@@ -232,7 +232,28 @@ function codexHistory(home, action, oldRoot, newRoot) {
   return dbPath ? withDatabase(join(dir, dbPath), action, apply) : apply(null)
 }
 
+function relocateCodexHome(home) {
+  const dir = join(home, '.codex')
+  let updated = 0
+  for (const entry of files(dir)) {
+    if (!entry.isFile() || !/^state_\d+\.sqlite$/.test(entry.name)) continue
+    updated += withDatabase(join(dir, entry.name), 'relocate-home', db => {
+      if (!db.prepare('PRAGMA table_info(threads)').all().some(column => column.name === 'rollout_path')) return 0
+      const move = db.prepare(`UPDATE threads SET rollout_path = ? || substr(rollout_path, length(?) + 1)
+        WHERE substr(rollout_path, 1, length(?)) = ?`)
+      let changed = 0
+      for (const folder of ['sessions/', 'archived_sessions/']) {
+        const old = '/core/.codex/' + folder
+        changed += move.run(dir + '/' + folder, old, old, old).changes
+      }
+      return changed
+    }) ?? 0
+  }
+  return updated
+}
+
 export function history(provider, action, payload = {}, home = process.env.HOME) {
+  if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
   if (!['list', 'rename', 'delete'].includes(action) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
   if (action !== 'list' && (!validProject(payload.oldName) || (action === 'rename' && !validProject(payload.newName)))) {
     throw new Error('Invalid project history path')

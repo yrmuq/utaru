@@ -203,7 +203,7 @@ server.on('upgrade', (request, socket, head) => {
 
 try {
   await sandbox.probe()
-  state.initializeAccounts()
+  await state.initializeAccounts()
   healthy = true
 } catch (error) {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)

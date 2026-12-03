@@ -172,12 +172,23 @@ export class State {
     }
   }
 
-  initializeAccounts() {
+  async initializeAccounts() {
     for (const profile of this.profiles()) this.sandbox.createProfile?.(profile)
-    if (this.db.prepare('PRAGMA user_version').get().user_version >= 1) return
+    const version = this.db.prepare('PRAGMA user_version').get().user_version
+    if (version < 1) this.#initializeProjectAccess()
+    if (version < 2) {
+      for (const profile of this.profiles().filter(profile => profile.provider === 'codex')) {
+        await this.sandbox.metadata(profile, 'relocate-home')
+      }
+      this.db.exec('PRAGMA user_version = 2')
+    }
+  }
+
+  #initializeProjectAccess() {
+    const operations = this.#operations()
     for (const { name, profile } of this.db.prepare('SELECT name, profile FROM projects WHERE profile IS NOT NULL').all()) {
       const current = join(this.projects, name)
-      const pending = this.#operations().find(entry => entry.oldName === name)
+      const pending = operations.find(entry => entry.oldName === name)
       const target = pending ? join(this.projects, pending.newName ?? `.utaru-deleting-${pending.id}`) : current
       const path = realDirectory(current) ? current : target
       if (realDirectory(path)) this.sandbox.assignAccess?.(path, null, this.profile(profile))
