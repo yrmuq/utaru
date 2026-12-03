@@ -10,10 +10,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: utaru-checks-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
     strategy:
@@ -21,10 +17,13 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
           - arch: arm64
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
+    concurrency:
+      group: utaru-checks-${{ github.ref }}-${{ matrix.arch }}
+      cancel-in-progress: true
     permissions:
       contents: read
       packages: write
@@ -58,6 +57,8 @@ jobs:
           build-args: UTARU_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=utaru-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=utaru-${{ matrix.arch }}
+      - name: Load the Utaru AppArmor profile
+        run: sudo apparmor_parser -r deployment/utaru.apparmor
       - name: Verify the built image
         run: |
           test "$(docker image inspect utaru:check -f '{{.Architecture}}')" = "$ARCH"

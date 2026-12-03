@@ -81,8 +81,8 @@ async function terminal(profile, project, mode, chat, input, marker) {
 }
 
 try {
-  docker('run', '-d', '--name', name, '--init', '--security-opt', 'apparmor:unconfined',
-    '--security-opt', 'seccomp:unconfined', '--security-opt', 'no-new-privileges:true',
+  docker('run', '-d', '--name', name, '--init', '--security-opt', 'apparmor:utaru',
+    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true', '--security-opt', 'no-new-privileges:true',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-p', '127.0.0.1::7681', image)
   origin = 'http://' + docker('port', name, '7681/tcp')
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')

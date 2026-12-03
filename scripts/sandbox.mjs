@@ -17,7 +17,8 @@ export function filesystemArgs({ shared, home, runtime, project, writable, insta
     '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
     '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/sbin', '/sbin',
     '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
-    '--dev', '/dev', '--proc', '/proc', '--tmpfs', '/tmp',
+    // Keep Docker's procfs masks when the kernel refuses a nested proc mount.
+    '--dev', '/dev', '--ro-bind', '/proc', '/proc', '--tmpfs', '/tmp',
     '--ro-bind', rootPath, rootPath,
     installer ? '--bind' : '--ro-bind', shared.cli, cliPath,
     '--setenv', 'PATH', '/core/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin',
