@@ -61,6 +61,7 @@ export class Sandbox {
   #installing = new Map()
   #installProgress = new Map()
   #retired = new Set()
+  #skillsAccess
 
   constructor(shared, accountsPath, runtimePath) {
     this.shared = shared
@@ -187,7 +188,16 @@ export class Sandbox {
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
   }
 
+  refreshSkillsAccess() {
+    this.#skillsAccess ??= run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', this.shared.skills],
+      { timeout: 10_000 }).catch(error => {
+      console.warn('Could not refresh shared skills permissions:', error.stderr || error.message)
+    }).finally(() => { this.#skillsAccess = undefined })
+    return this.#skillsAccess
+  }
+
   async prepareSkills(profile) {
+    await this.refreshSkillsAccess()
     const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'skills', profile.provider]
     try {
       await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })

@@ -119,6 +119,16 @@ try {
   assert.equal((await fetch(openOrigin + '/')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
+  docker('exec', openContainer, 'sh', '-ec', `
+    install -d -o 1000 -g 1000 -m 2700 /skills/imported
+    install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
+    install -o 1000 -g 1000 -m 0600 /dev/null /tmp/unshared
+    ln -s /tmp/unshared /skills/imported/unshared
+  `)
+  docker('restart', openContainer)
+  await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
+  assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
+  assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
   origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
@@ -142,7 +152,9 @@ try {
   docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
-    mkdir -p /skills/shared /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
+    mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
+    install -d -o 1000 -g 1000 -m 2700 /skills/shared
+    install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
     printf 'shared' > /skills/shared/SKILL.md
     printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
     printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
@@ -156,7 +168,7 @@ try {
   }
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; test -r /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; test $(cat /skills/shared/SKILL.md) = shared && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",

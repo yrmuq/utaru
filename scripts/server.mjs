@@ -315,6 +315,7 @@ server.on('upgrade', (request, socket, head) => {
 
 try {
   await sandbox.probe()
+  await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
   healthy = true
 } catch (error) {
