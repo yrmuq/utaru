@@ -12,7 +12,6 @@ services:
       - apparmor:utaru
       - seccomp:deployment/seccomp.json
       - no-new-privileges:true
-      - no-new-privileges:true
     volumes:
       - state:/state
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
