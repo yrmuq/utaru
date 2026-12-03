@@ -7,6 +7,10 @@
 > [!NOTE]
 > Utaru is in active development.
 
+> [!WARNING]
+> Utaru is an unofficial wrapper for Google Antigravity CLI and OpenAI Codex CLI.
+> The official CLI executables are distributed separately. Utaru downloads them from their providers into persistent storage at runtime.
+
 ---
 
 Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docker container holds multiple accounts and shows their projects and chat histories in a single sidebar.
@@ -61,14 +65,21 @@ Open [http://127.0.0.1:7681](http://127.0.0.1:7681) and sign in with the configu
 
 Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
 
+---
+
 ## License &amp; Attribution
 
-Utaru is licensed under [GPL-3.0](LICENSE).
+Utaru is licensed under [`GPL-3.0`](LICENSE).
 
 | Component | Upstream | License | Integration Details |
 | --- | --- | --- | --- |
-| Antigravity Docker | [yrmuq/antigravity-docker](https://github.com/yrmuq/antigravity-docker) | GPL-3.0 | Sidebar style, authentication and clipboard helpers, Antigravity installer and history format. |
-| Codex Docker | [yrmuq/codex-docker](https://github.com/yrmuq/codex-docker) | GPL-3.0 | Codex installer and session storage conventions. |
-| xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | MIT | Browser terminal. |
-| JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | OFL-1.1 | Terminal font. |
-| Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | OFL-1.1 | Bundled terminal font. |
+| Google Antigravity CLI | [Google Antigravity](https://antigravity.google/download) | [Google Antigravity terms](https://www.antigravity.google/terms) | Downloaded through Google's official installer. |
+| OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
+| xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
+| tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
+| ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
+| Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
+| Bubblewrap | [containers/bubblewrap](https://github.com/containers/bubblewrap) | `LGPL-2.0-or-later` | Per-session filesystem isolation. |
+| Docker seccomp profile | [moby/profiles](https://github.com/moby/profiles) | `Apache-2.0` | Adapted for Utaru's unprivileged namespaces. [Attribution notice](deployment/NOTICE) |
+| Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
+| JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |
