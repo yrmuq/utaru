@@ -187,6 +187,15 @@ export class Sandbox {
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
   }
 
+  async prepareSkills(profile) {
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'skills', profile.provider]
+    try {
+      await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    } catch (error) {
+      console.error('UTR-060', profile.folder, error.stderr || error.message)
+    }
+  }
+
   async hasAntigravityKeyring(profile) {
     for (const service of ['antigravity-acp', 'antigravity-cli']) {
       const command = ['/usr/bin/dbus-send', '--session', '--print-reply', '--reply-timeout=2000',

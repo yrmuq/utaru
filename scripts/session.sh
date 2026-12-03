@@ -13,19 +13,12 @@ if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
 fi
 if [[ $provider == antigravity ]]; then
     bin="$cli/agy"
-    mkdir -p "$HOME/.gemini/config"
-    if [[ ! -e $HOME/.gemini/config/skills && ! -L $HOME/.gemini/config/skills ]]; then
-        ln -s /skills "$HOME/.gemini/config/skills"
-    fi
     args=()
     if [[ $mode == resume ]]; then args=(--conversation "$chat"); fi
     if [[ $mode == remote ]]; then args=(--remote-control); fi
 else
     bin="$cli/codex"
     mkdir -p "$CODEX_HOME" "$HOME/.agents"
-    for dir in "$CODEX_HOME" "$HOME/.agents"; do
-        if [[ ! -e "$dir/skills" && ! -L "$dir/skills" ]]; then ln -s /skills "$dir/skills"; fi
-    done
     args=()
     if [[ $mode == login ]]; then args=(login --device-auth); fi
     if [[ $mode == new || $mode == resume ]]; then

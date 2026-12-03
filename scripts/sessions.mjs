@@ -73,6 +73,7 @@ export class Sessions {
         await this.sandbox.install(profile.provider)
       }
     }
+    await this.sandbox.prepareSkills(profile)
     await this.sandbox.bus(profile)
   }
 

@@ -440,11 +440,13 @@ function editChat(project, chat, action) {
   }
 }
 
-function renderSession(session) {
+function renderSession(session, project) {
   const row = element('div', 'chat-row')
   if (session.id === active) row.classList.add('active')
-  const pick = control('', sessionLabel(session), () => selectSession(session.id), 'chat-row-btn')
-  pick.append(activityDot(session.status, profile(session.profile)?.provider), element('span', 'chat-row-title', sessionLabel(session)))
+  const ownChat = project?.profile === session.profile && ['new', 'resume'].includes(session.mode)
+  const label = sessionLabel(session, !ownChat)
+  const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
+  pick.append(activityDot(session.status, profile(session.profile)?.provider), element('span', 'chat-row-title', label))
   row.append(pick)
   return row
 }
@@ -459,9 +461,11 @@ function renderChat(project, chat) {
     if (session) selectSession(session.id)
     else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
   }, 'chat-row-btn')
-  button.append(badge(owner), element('span', 'chat-row-title', title), element('span', 'chat-row-meta', owner?.label))
+  button.append(badge(owner), element('span', 'chat-row-title', title))
   if (session && session.status !== 'idle') button.prepend(activityDot(session.status, owner?.provider))
-  if (chat.profile !== project.profile) button.append(element('span', 'chat-row-meta', t(31)))
+  if (chat.profile !== project.profile) {
+    button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
+  }
   const actions = element('div', 'chat-row-actions')
   actions.append(
     control('✎', t(47), () => editChat(project, chat, 'title')),
@@ -516,7 +520,7 @@ function renderProject(project) {
     globe.dataset.state = remote?.status || 'disabled'
     globe.setAttribute('aria-pressed', String(enabled))
     globe.disabled = remote?.status === 'stopping'
-    row.append(globe)
+    actions.append(globe)
     if (enabled && remote?.url) {
       const link = element('a', 'icon-btn', '↗')
       link.href = remote.url
@@ -543,7 +547,7 @@ function renderProject(project) {
     for (const chat of chats) children.append(renderChat(project, chat))
     const liveOnly = projectSessions.filter(session => !session.chat ||
       !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile))
-    for (const session of liveOnly) children.append(renderSession(session))
+    for (const session of liveOnly) children.append(renderSession(session, project))
     if (project.chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
     const archived = project.chats.filter(chat => chat.archived)
     if (archived.length) {
@@ -609,22 +613,24 @@ function renderAccount(account, projects) {
   return group
 }
 
-function sessionLabel(session) {
+function sessionLabel(session, withContext = true) {
   const owner = profile(session.profile)
   let action = session.mode === 'login' ? t(37) : session.mode === 'shell' ? t(33) : t(39)
   if (session.chat) {
     action = snapshot.projects.find(project => project.name === session.project)?.chats
       .find(chat => chat.id === session.chat && chat.profile === session.profile)?.title || action
   }
-  return [session.project, action, owner?.label].filter(Boolean).join(' · ')
+  return withContext ? [session.project, action, owner?.label].filter(Boolean).join(' · ') : action
 }
 
 function renderReleases() {
   const footer = byId('cli-versions')
-  footer.replaceChildren(...snapshot.releases.map(release => {
+  const installed = snapshot.releases.filter(release => release.current)
+  footer.hidden = installed.length === 0
+  footer.replaceChildren(...installed.map(release => {
     const row = element('div', 'cli-version')
     row.style.setProperty('--provider', providerColors[release.provider])
-    row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current || t(58)))
+    row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current))
     if (release.updating) row.append(element('span', 'version', t(60)))
     else if (release.available) {
       const update = control('↑', t(59, { version: release.latest }), async () => {
@@ -896,6 +902,19 @@ byId('font-size').onchange = event => {
   localStorage.setItem('utaru.fontSize', String(fontSize))
   if (terminal) terminal.options.fontSize = fontSize
   resizeTerminal()
+}
+const paddingInput = byId('terminal-padding')
+function setTerminalPadding(value) {
+  const padding = Math.round(Math.max(Number(paddingInput.min), Math.min(Number(paddingInput.max), Number(value))))
+  if (!Number.isFinite(padding)) return
+  paddingInput.value = padding
+  workspace.style.setProperty('--terminal-padding', padding + 'px')
+  resizeTerminal()
+}
+setTerminalPadding(localStorage.getItem('utaru.terminalPadding') ?? paddingInput.value)
+paddingInput.onchange = () => {
+  setTerminalPadding(paddingInput.value || paddingInput.defaultValue)
+  localStorage.setItem('utaru.terminalPadding', paddingInput.value)
 }
 dark.addEventListener('change', applyTheme)
 new ResizeObserver(resizeTerminal).observe(byId('workspace'))

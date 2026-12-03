@@ -141,17 +141,30 @@ try {
   assert.deepEqual((await api('/api/state')).preferences, preferences)
   docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
+  docker('exec', name, 'sh', '-ec', `
+    mkdir -p /skills/shared /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
+    printf 'shared' > /skills/shared/SKILL.md
+    printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
+    printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
+    ln -s /skills /core/${codex.folder}/.codex/skills
+    chown -R ${operator.uid}:1000 /core/${operator.folder}/.gemini
+    chown -R ${codex.uid}:1000 /core/${codex.folder}/.codex
+  `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; test -r /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
       'UTARU_PEER_OK'),
+  ])
+  const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
+  assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
+    { path: '/personal-skills' }, { path: '/skills' },
   ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
@@ -163,7 +176,7 @@ try {
     "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
   await terminal(codex.id, 'one', 'shell', null,
     "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
     'UTARU_DETACH_OK')

@@ -36,6 +36,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         groupadd -g 1000 coder && useradd -u 1000 -g coder -d /core -s /usr/bin/zsh coder; \
       fi \
     && install -d -m 0755 /projects /utilities /skills /terminal/fonts \
+    && install -d -m 0755 /etc/codex && ln -s /skills /etc/codex/skills \
     && install -d -m 0711 /core /run/utaru
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm

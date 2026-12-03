@@ -24,6 +24,29 @@ def write_json(path, value):
             os.unlink(pending.name)
 
 
+def prepare_skills(provider):
+    shared = Path("/skills")
+    home = Path.home()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with (runtime / "utaru-config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if provider == "antigravity":
+            config = home / ".gemini" / "config"
+            manifest = config / "skills.json"
+            settings = json.loads(manifest.read_text()) if manifest.exists() else {}
+            entries = settings.setdefault("entries", [])
+            if not any(Path(entry["path"]) == shared for entry in entries):
+                entries.append({"path": str(shared)})
+                write_json(manifest, settings)
+            old_links = [config / "skills"]
+        else:
+            # The image exposes /skills through the admin discovery path.
+            old_links = [home / ".agents" / "skills", Path(os.environ["CODEX_HOME"]) / "skills"]
+        for path in old_links:
+            if path.is_symlink() and path.readlink() == shared:
+                path.unlink()
+
+
 def prepare(provider):
     home = Path.home()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -83,8 +106,12 @@ def publish(event):
 try:
     if sys.argv[1] == "prepare":
         prepare(sys.argv[2])
+    elif sys.argv[1] == "skills":
+        prepare_skills(sys.argv[2])
     else:
         publish(sys.argv[2])
 except (KeyError, OSError, TypeError, ValueError):
+    if sys.argv[1] == "skills":
+        sys.exit("UTR-060: Could not configure shared skills.")
     if sys.argv[1] == "prepare":
         print("UTR-060: Could not configure account integrations.", file=sys.stderr)
