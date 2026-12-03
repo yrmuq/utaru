@@ -71,7 +71,7 @@ async function webhookResult(payload) {
   }, 'webhook result')
 }
 
-async function terminal(profile, project, mode, chat, input, marker) {
+async function terminal(profile, project, mode, chat, input, marker, interact) {
   const active = await api('/api/sessions/start', { profile, project, mode, chat })
   const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
     headers: { Authorization: authenticate, Origin: origin },
@@ -106,6 +106,7 @@ async function terminal(profile, project, mode, chat, input, marker) {
   })
   try {
     await received
+    await interact?.(socket, active.id)
   } finally {
     socket.close()
     await api('/api/sessions/stop', { id: active.id })
@@ -126,7 +127,8 @@ try {
     ln -s /tmp/unshared /skills/imported/unshared
   `)
   docker('restart', openContainer)
-  await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
+  const restartedOrigin = 'http://' + docker('port', openContainer, '7681/tcp')
+  await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
@@ -182,6 +184,19 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
   docker('exec', name, 'test', '!', '-e', '/projects/one/foreign')
   docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    "seq 120; stty raw -echo; printf '\\r\\nUTARU_SCROLL_%s\\r\\n' READY; head -c 6 | od -An -tx1 > ./arrow-input; stty sane",
+    'UTARU_SCROLL_READY', async (socket, id) => {
+      const state = () => docker('exec', '--user', `${operator.uid}:1000`, name, 'tmux', '-S',
+        `/run/utaru/${operator.id}/${id}`, 'display-message', '-p', '#{pane_in_mode}:#{scroll_position}')
+      socket.send(Buffer.from('\x1b[<64;10;5M'))
+      await until(() => /^1:[1-9]/.test(state()), 'mouse scrollback')
+      socket.send(Buffer.from('\x1b[A\x1b[B'))
+      await until(() => docker('exec', name, 'cat', '/projects/one/arrow-input').length > 0, 'prompt arrow keys')
+      assert.match(state(), /^0:/)
+      assert.match(docker('exec', name, 'cat', '/projects/one/arrow-input'), /^1b (?:5b|4f) 41 1b (?:5b|4f) 42$/)
+    })
 
   await api('/api/projects/bind', { name: 'one', profile: codex.id })
   await terminal(operator.id, 'one', 'shell', null,
