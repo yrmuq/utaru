@@ -403,10 +403,42 @@ try {
   await api('/api/integrations/mcp/add', {
     name: 'local-fixture', kind: 'local', command: '/usr/bin/printenv', args: ['MCP_FIXTURE'], env: { MCP_FIXTURE: 'fixture' },
   })
+  docker('exec', '-d', name, 'node', '--input-type=module', '-e', `
+    import { createServer } from 'node:http'
+    createServer(async (req, res) => {
+      if (req.method === 'GET') return res.writeHead(405).end()
+      if (req.headers.authorization !== 'Bearer remote-fixture') return res.writeHead(401).end()
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString())
+      if (id === undefined) return res.writeHead(202).end()
+      const result = method === 'initialize'
+        ? { protocolVersion: params.protocolVersion, serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
+        : { tools: [{ name: 'shared_fixture', inputSchema: { type: 'object' } }] }
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    }).listen(37681, '127.0.0.1')
+  `)
+  await until(() => docker('exec', name, 'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'http://127.0.0.1:37681/mcp') === '405',
+    'shared MCP test server')
+  await api('/api/integrations/mcp/add', {
+    name: 'remote-fixture', kind: 'remote', url: 'http://127.0.0.1:37681/mcp', bearer: 'remote-fixture',
+  })
+  docker('exec', name, 'node', '-e', 'require("node:fs").writeFileSync("/opt/utaru/probe-shared-mcp.mjs", process.argv[1])', `
+    import assert from 'node:assert/strict'
+    import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+    import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+    const client = new Client({ name: 'fixture', version: '1' })
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath,
+        args: ['/opt/utaru/scripts/shared-cli.mjs', 'remote', 'remote-fixture'] }))
+      assert.equal((await client.listTools()).tools[0].name, 'shared_fixture')
+      console.log('UTARU_INTEGRATIONS_OK')
+    } finally { await client.close() }
+  `)
   const afterSetup = await api('/api/profiles', { label: 'Codex added after setup', provider: 'codex' })
   for (const profile of [operator, afterSetup]) {
     await terminal(profile.id, 'two', 'shell', null,
-      'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && printf "\\nUTARU_INTEGRATIONS_%s\\n" OK',
+      'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && node /opt/utaru/probe-shared-mcp.mjs',
       'UTARU_INTEGRATIONS_OK')
   }
   const agyMcp = JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/config/mcp_config.json'))

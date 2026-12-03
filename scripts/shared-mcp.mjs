@@ -122,7 +122,7 @@ export class RemoteMcp {
     await response.body?.cancel()
     if (await this.#authorize(challenge, token) === 'AUTHORIZED') {
       const retry = await request(entry.tokens?.access_token)
-      if (retry.ok) return retry
+      if (retry.status !== 401 && !(retry.status === 403 && extractWWWAuthenticateParams(retry).error === 'insufficient_scope')) return retry
       await retry.body?.cancel()
     }
     if (entry.connected) { entry.connected = false; this.save() }

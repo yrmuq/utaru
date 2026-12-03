@@ -88,7 +88,6 @@ def sync_shared_mcp(config):
             updated.setdefault("utaru-" + item["name"], {
                 "command": "/usr/local/bin/node",
                 "args": [SHARED_MCP_SCRIPT, item["kind"], item["name"]],
-                "timeout": 45000,
             })
     if entries != updated:
         settings["mcpServers"] = updated
