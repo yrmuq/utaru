@@ -25,11 +25,12 @@ let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
-const themeSelect = byId('theme')
+const themeButton = byId('theme')
+const themeMenu = byId('theme-menu')
 const accountThemes = new Map()
 const themeReads = new Map()
 const themeWrites = new Set()
-let themeCatalog = {}, themeOptionsKey
+let themeCatalog = {}, themeOptionsKey, previewTheme = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 
 function t(id, vars) {
@@ -268,6 +269,7 @@ function ask(title, fields, action, { main = t(14), danger = false } = {}) {
   byId('dialog-fields').replaceChildren(...fields)
   byId('dialog-error').hidden = true
   byId('dialog-save').textContent = main
+  byId('dialog-save').hidden = main === null
   byId('dialog-save').classList.toggle('danger', danger)
   dialogAction = action
   dialog.showModal()
@@ -290,6 +292,7 @@ function showAccountMenu(account, button) {
     if (selectedAccount === account.id) return
   }
   selectedAccount = account.id
+  byId('change-avatar').disabled = Boolean(account.deleting)
   byId('rename-account').disabled = Boolean(account.deleting)
   const anchor = button.getBoundingClientRect()
   accountMenu.showPopover()
@@ -303,7 +306,30 @@ function accountAction(action) {
   const account = profile(selectedAccount)
   accountMenu.hidePopover()
   if (!account) return
-  if (action === 'rename') {
+  if (action === 'avatar') {
+    const avatars = element('div', 'avatar-grid')
+    avatars.setAttribute('role', 'group')
+    avatars.setAttribute('aria-label', t(93))
+    const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
+    for (const name of snapshot.avatars ?? []) {
+      const option = element('label', 'avatar-choice')
+      const input = element('input')
+      const image = avatar({ avatar: name })
+      image.alt = t(labels[name]) || name
+      input.type = 'radio'
+      input.name = 'avatar'
+      input.value = name
+      input.checked = name === account.avatar
+      input.required = true
+      option.append(input, image)
+      avatars.append(option)
+    }
+    ask(t(93), [avatars], async form => {
+      await api('/profiles/avatar', { profile: account.id, avatar: form.get('avatar') })
+      await refresh()
+    })
+    avatars.querySelector(':checked')?.focus()
+  } else if (action === 'rename') {
     ask(t(77), [field('label', t(16), { required: true, limit: 64, value: account.label })], async form => {
       await api('/profiles/rename', { profile: account.id, label: form.get('label') })
       await refresh()
@@ -364,6 +390,34 @@ async function signIn(account) {
 
 function projectAccounts() {
   return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+}
+
+function terminalProjects() {
+  return snapshot.projects.filter(project => {
+    const account = profile(project.profile)
+    return account && !account.deleting
+  })
+}
+
+function connectTerminal() {
+  const projects = terminalProjects()
+  if (!projects.length) return
+  const choices = element('div', 'terminal-projects')
+  for (const project of projects) {
+    const option = element('button', 'action', project.name)
+    option.type = 'submit'
+    option.name = 'project'
+    option.value = project.name
+    choices.append(option)
+  }
+  ask(t(94), [choices],
+    async form => {
+      const project = terminalProjects().find(item => item.name === form.get('project'))
+      if (!project) throw Object.assign(new Error(t(114)), { code: 'UTR-014' })
+      showSession(await api('/sessions/start', { profile: project.profile, project: project.name, mode: 'shell' }))
+      await refresh()
+    }, { main: null })
+  choices.firstElementChild.focus()
 }
 
 function newProject() {
@@ -511,11 +565,12 @@ function renderProject(project) {
   row.append(toggle)
   if (!isOpen && activity && provider) row.append(activityDot(activity, provider))
   const actions = element('div', 'project-actions')
+  let globe
   if (project.profile) {
     const enabled = remote?.status === 'enabled' || remote?.status === 'starting'
     const toggling = { starting: 63, stopping: 76 }
     const remoteLabel = t(toggling[remote?.status] ?? (enabled ? 62 : 61))
-    const globe = control('', remote?.displayName ? `${remoteLabel} · ${remote.displayName}` : remoteLabel, async () => {
+    globe = control('', remote?.displayName ? `${remoteLabel} · ${remote.displayName}` : remoteLabel, async () => {
       globe.disabled = true
       try {
         await api('/projects/remote', { project: project.name, enabled: !enabled })
@@ -526,7 +581,6 @@ function renderProject(project) {
     globe.dataset.state = remote?.status || 'disabled'
     globe.setAttribute('aria-pressed', String(enabled))
     globe.disabled = remote?.status === 'stopping'
-    actions.append(globe)
     if (enabled && remote?.url) {
       const link = element('a', 'icon-btn', '↗')
       link.href = remote.url
@@ -536,15 +590,13 @@ function renderProject(project) {
       link.setAttribute('aria-label', link.title)
       actions.append(link)
     }
-    actions.append(
-      control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' })),
-      control('>_', t(33), () => void start({ profile: project.profile, project: project.name, mode: 'shell' })),
-    )
+    actions.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' })))
   }
   actions.append(
-    control('⋯', t(20, { name: project.name }), () => projectOptions(project)),
+    control('✎', t(20, { name: project.name }), () => projectOptions(project)),
     control('×', t(21, { name: project.name }), () => deleteProject(project), 'icon-btn danger'),
   )
+  if (globe) actions.append(globe)
   row.append(actions)
   block.append(row)
   if (isOpen) {
@@ -577,7 +629,9 @@ function renderAccount(account, projects) {
   const header = element('div', 'account-header')
   if (account) {
     const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
+    identity.dataset.account = account.id
     identity.setAttribute('aria-controls', 'account-menu')
+    identity.setAttribute('aria-expanded', String(selectedAccount === account.id && accountMenu.matches(':popover-open')))
     identity.append(avatar(account), element('span', 'account-name', account.label))
     header.append(identity)
     if (account.deleting) {
@@ -652,6 +706,24 @@ function renderReleases() {
     }
     return row
   }))
+  byId('connect-terminal').disabled = terminalProjects().length === 0
+  const app = byId('app-version')
+  const release = snapshot.appRelease
+  app.replaceChildren()
+  if (release) {
+    const row = element('div', 'cli-version app-version')
+    row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
+    if (release.update) {
+      const link = element('a', 'icon-btn', '↑')
+      link.href = release.update.url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.title = t(97, { version: release.update.version })
+      link.setAttribute('aria-label', link.title)
+      row.append(link)
+    }
+    app.append(row)
+  }
 }
 
 function render() {
@@ -733,6 +805,7 @@ function connect(id) {
 
 function selectSession(id, skipRender = false) {
   if (id === active) return
+  themeMenu.hidePopover()
   active = id
   clearTimeout(reconnect)
   socket?.close()
@@ -799,15 +872,37 @@ function applyTheme() {
       : [['auto', t(4)], ['dark', t(5)], ['light', t(6)]]
     if (account?.provider === 'codex') options.unshift(['', t(4)])
     if (unknown) options.push([unknown, unknown])
-    themeSelect.replaceChildren(...options.map(([value, name]) => new Option(name, value)))
-    themeSelect.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
-    themeSelect.title = themeSelect.getAttribute('aria-label')
+    themeMenu.replaceChildren(...options.map(([value, name]) => {
+      const option = element('button', '', name)
+      option.type = 'button'
+      option.dataset.value = value
+      option.setAttribute('role', 'menuitemradio')
+      option.onpointerenter = event => {
+        if (event.pointerType === 'mouse') {
+          previewTheme = value
+          applyTheme()
+        }
+      }
+      option.onclick = () => {
+        themeMenu.hidePopover()
+        void changeTheme(value)
+      }
+      return option
+    }))
+    themeButton.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
+    themeButton.title = themeButton.getAttribute('aria-label')
   }
-  if (themeSelect.value !== selected) themeSelect.value = selected
-  themeSelect.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
+  for (const option of themeMenu.children) {
+    const checked = option.dataset.value === selected
+    option.setAttribute('aria-checked', String(checked))
+    if (checked) themeButton.textContent = option.textContent
+  }
+  themeButton.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
 
-  const palette = Object.hasOwn(choices, selected) ? choices[selected] : null
-  const defaultDark = globalTheme === 'dark' || (globalTheme === 'auto' && dark.matches)
+  const displayed = previewTheme ?? selected
+  const palette = Object.hasOwn(choices, displayed) ? choices[displayed] : null
+  const baseTheme = account ? globalTheme : displayed
+  const defaultDark = baseTheme === 'dark' || (baseTheme === 'auto' && dark.matches)
   const [background, foreground, accent] = palette ?? (defaultDark
     ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
   const isDark = palette ? parseInt(background.slice(3, 5), 16) < 140 : defaultDark
@@ -843,9 +938,8 @@ async function syncAccountTheme() {
   }
 }
 
-async function changeTheme() {
+async function changeTheme(selected) {
   const account = themeAccount()
-  const selected = themeSelect.value
   if (!account) {
     globalTheme = selected
     localStorage.setItem('utaru.theme', globalTheme)
@@ -936,6 +1030,8 @@ byId('sidebar-toggle-btn').onclick = () => {
 }
 byId('new-account').onclick = newAccount
 byId('new-project').onclick = newProject
+byId('connect-terminal').onclick = connectTerminal
+byId('change-avatar').onclick = () => accountAction('avatar')
 byId('rename-account').onclick = () => accountAction('rename')
 byId('delete-account').onclick = () => accountAction('delete')
 byId('login-dismiss').onclick = () => loginDialog.close()
@@ -944,11 +1040,13 @@ byId('dialog-cancel').onclick = () => dialog.close()
 byId('dialog-form').onsubmit = async event => {
   event.preventDefault()
   const submit = byId('dialog-save')
+  if (submit.disabled) return
   const message = byId('dialog-error')
+  const form = new FormData(event.currentTarget, event.submitter)
   submit.disabled = true
   message.hidden = true
   try {
-    await dialogAction(new FormData(event.currentTarget))
+    await dialogAction(form)
     dialog.close()
   } catch (error) {
     message.textContent = errorText(error)
@@ -976,7 +1074,45 @@ byId('sidebar-resizer').onpointerdown = event => {
 }
 sidebar.style.width = sidebarWidth + 'px'
 byId('language').value = localStorage.getItem('utaru.language') || 'auto'
-themeSelect.onchange = changeTheme
+accountMenu.addEventListener('toggle', event => {
+  for (const identity of layout.querySelectorAll('.account-identity')) {
+    identity.setAttribute('aria-expanded', String(event.newState === 'open' && identity.dataset.account === selectedAccount))
+  }
+})
+document.addEventListener('pointerdown', event => {
+  if (!accountMenu.contains(event.target) && !event.target.closest('.account-identity')) accountMenu.hidePopover()
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !accountMenu.matches(':popover-open')) return
+  accountMenu.hidePopover()
+  const trigger = [...layout.querySelectorAll('.account-identity')].find(button => button.dataset.account === selectedAccount)
+  trigger?.focus()
+})
+themeMenu.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') {
+    const box = themeButton.getBoundingClientRect()
+    themeMenu.style.top = `${box.bottom + 5}px`
+    themeMenu.style.right = `${Math.max(8, innerWidth - box.right)}px`
+    themeMenu.style.maxHeight = `${Math.min(380, innerHeight - box.bottom - 13)}px`
+  } else {
+    previewTheme = null
+    applyTheme()
+  }
+})
+themeMenu.addEventListener('toggle', event => {
+  if (event.newState === 'open') (themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.firstElementChild)?.focus()
+})
+themeMenu.addEventListener('keydown', event => {
+  const options = [...themeMenu.children]
+  const current = options.indexOf(document.activeElement)
+  if (current < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+    : (current + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
+  options[next].focus()
+  previewTheme = options[next].dataset.value
+  applyTheme()
+})
 byId('language').onchange = event => {
   localStorage.setItem('utaru.language', event.target.value)
   void applyLanguage().catch(report)

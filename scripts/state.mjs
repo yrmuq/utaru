@@ -152,6 +152,13 @@ export class State {
     return this.profile(id)
   }
 
+  changeAvatar(id, avatar) {
+    const profile = this.profile(id)
+    if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
+    this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(avatar, profile.id)
+    return this.profile(id)
+  }
+
   async deleteProfile(id, confirm) {
     const profile = this.profile(id, true)
     if (confirm !== profile.label) throw new Fault('UTR-073', 'Type the account’s exact name to confirm deletion.')

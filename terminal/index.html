@@ -28,11 +28,7 @@
           <span aria-hidden="true">↔</span>
           <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90">
         </label>
-        <select id="theme" aria-label="Theme">
-          <option value="auto" data-text="4"></option>
-          <option value="dark" data-text="5"></option>
-          <option value="light" data-text="6"></option>
-        </select>
+        <button id="theme" class="action" type="button" popovertarget="theme-menu" aria-haspopup="menu" aria-label="Theme"></button>
         <select id="language" data-label="7">
           <option value="auto" data-text="4"></option>
           <option value="en">English</option>
@@ -51,7 +47,11 @@
           <button type="button" class="action" id="new-account" data-text="10" aria-haspopup="dialog"></button>
         </div>
         <div id="sidebar-scroll"></div>
-        <footer id="cli-versions" data-label="57" hidden></footer>
+        <footer id="sidebar-footer">
+          <button type="button" class="action" id="connect-terminal" data-text="94" aria-haspopup="dialog" disabled></button>
+          <div id="cli-versions" data-label="57" hidden></div>
+          <div id="app-version"></div>
+        </footer>
       </aside>
       <div id="sidebar-resizer"></div>
       <main id="workspace">
@@ -73,10 +73,12 @@
       </footer>
     </form>
   </dialog>
-  <div id="account-menu" class="account-menu" popover>
+  <div id="account-menu" class="account-menu" popover="manual">
+    <button id="change-avatar" type="button" data-text="93"></button>
     <button id="rename-account" type="button" data-text="77"></button>
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
+  <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
   <dialog id="login-dialog" aria-labelledby="login-title">
     <h2 id="login-title"></h2>
     <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>

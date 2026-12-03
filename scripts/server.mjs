@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
@@ -12,7 +12,7 @@ import { AVATARS, PROVIDERS, UUID } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
 import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
-import { Releases } from './releases.mjs'
+import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
@@ -56,6 +56,7 @@ const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
 const usage = new Usage(sandbox)
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
+const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
 const accountAuth = new AccountAuth(sandbox)
 const logins = new Map()
 sessions.onClosed = session => { if (session.mode === 'login') accountAuth.refresh(session.profile) }
@@ -248,7 +249,7 @@ const server = createServer(async (request, response) => {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, releases: releases.list() })
+      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, releases: releases.list(), appRelease: appRelease.status() })
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
     const themePath = /^\/api\/profiles\/([a-f0-9-]+)\/theme$/i.exec(path)
@@ -283,6 +284,7 @@ const server = createServer(async (request, response) => {
       switch (path) {
         case '/api/profiles': result = state.addProfile(payload.provider, payload.label); break
         case '/api/profiles/rename': result = state.renameProfile(payload.profile, payload.label); break
+        case '/api/profiles/avatar': result = state.changeAvatar(payload.profile, payload.avatar); break
         case '/api/profiles/delete':
           await state.deleteProfile(payload.profile, payload.confirm)
           accountAuth.forget(payload.profile)
@@ -342,6 +344,8 @@ try {
 }
 server.listen(7681, '0.0.0.0')
 for (const provider of PROVIDERS) void releases.check(provider)
+void appRelease.check()
+setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     sessions.close()

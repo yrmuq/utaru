@@ -35,15 +35,16 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Add account** | Add an Antigravity or Codex account. |
 | **Sign in** | Prepare the CLI and open the account's authentication terminal. The button disappears after sign-in. |
 | **+** beside **Projects** | Create a project folder and optionally assign it to an account. |
-| Account name | Rename the account or delete it by typing its exact name. Its local chats and credentials are deleted, and its project folders move to **Unassigned**. |
+| Account name | Open or close account actions. Pick a built-in avatar, rename the account, or delete it by typing its exact name. Deletion removes its local chats and credentials and moves its project folders to **Unassigned**. |
 | Drag a project | Change its assignment, including **Unassigned**. Project settings provide the same action with the keyboard. |
-| **+** / **>_** next to a project | Open a new chat or a shell with its assigned account. |
+| **+** next to a project | Open a new chat with its assigned account. |
+| **Connect to terminal** | Pick an assigned project and open its terminal. |
 | Chat row | Resume the saved chat through its original account. |
-| **⋯** / **×** next to a project | Change the folder name or request permanent deletion. |
+| **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | **↔** next to font size | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
-| Theme | Choose a built-in theme for the active account. Utaru reads changes from the CLI settings and writes selections back to those settings. |
+| Theme | Hover over a theme to preview it. Select it to save it to the active account's CLI settings. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
 
@@ -81,6 +82,8 @@ To upgrade an existing Utaru deployment, mount its existing storage at `/core`. 
 Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
 
 The sidebar lists the installed CLI versions. Updates are checked in the background after startup and can be installed from the sidebar after the provider's work finishes. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
+
+The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 
 ### Automation webhook
 

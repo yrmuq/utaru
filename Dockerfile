@@ -42,6 +42,7 @@ COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
 WORKDIR /opt/utaru
+COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
 COPY terminal/ terminal/

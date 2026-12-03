@@ -145,6 +145,12 @@ try {
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
   assert.equal(new Set([operator.avatar, reviewer.avatar, codex.avatar]).size, 3)
   assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
+  const version = (await api('/api/state')).appRelease.current
+  assert.equal(version, docker('exec', name, 'cat', '/opt/utaru/VERSION'))
+  const pickedAvatar = operator.avatar === 'fox' ? 'owl' : 'fox'
+  await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
+  await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
+  assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
   const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
