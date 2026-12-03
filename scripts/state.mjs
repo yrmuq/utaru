@@ -44,6 +44,8 @@ export class State {
         conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
       );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
     `)
     this.#migrateProfiles()
   }
@@ -56,6 +58,7 @@ export class State {
     if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
     if (!columns.includes('avatar')) this.db.exec('ALTER TABLE profiles ADD COLUMN avatar TEXT')
     this.db.exec('UPDATE profiles SET uid = 20000 + rowid WHERE uid IS NULL')
+    this.db.exec('INSERT OR IGNORE INTO profile_uid_sequence SELECT 1, COALESCE(MAX(uid), 20000) FROM profiles')
     const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
     const setFolder = this.db.prepare('UPDATE profiles SET folder = ? WHERE id = ?')
     for (const profile of rows) {
@@ -99,23 +102,31 @@ export class State {
   }
 
   profiles() {
-    return this.db.prepare('SELECT id, label, provider, folder, uid, avatar FROM profiles ORDER BY label, id').all()
+    return this.db.prepare(`SELECT id, label, provider, folder, uid, avatar,
+      EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
+      FROM profiles ORDER BY label, id`).all()
+  }
+
+  #accountLabel(rawLabel, id) {
+    const label = typeof rawLabel === 'string' && rawLabel.trim()
+    if (!label || label.length > 64 || /\p{Cc}/u.test(label)) {
+      throw new Fault('UTR-072', 'Enter an account name of up to 64 characters.')
+    }
+    if (this.profiles().some(profile => profile.label === label && profile.id !== id)) {
+      throw new Fault('UTR-011', 'That account name is already in use.', 409)
+    }
+    return label
   }
 
   addProfile(provider, rawLabel) {
-    const label = typeof rawLabel === 'string' && rawLabel.trim()
-    if (!PROVIDERS.has(provider) || !label || label.length > 64 || /\p{Cc}/u.test(label)) {
-      throw new Fault('UTR-010', 'Choose a CLI and enter an account name of up to 64 characters.')
-    }
-    if (this.profiles().some(profile => profile.label === label)) {
-      throw new Fault('UTR-011', 'That account name is already in use.', 409)
-    }
+    if (!PROVIDERS.has(provider)) throw new Fault('UTR-010', 'Choose a supported CLI.')
+    const label = this.#accountLabel(rawLabel)
     const id = randomUUID()
     const folder = this.#nextFolder(provider)
-    const { uid } = this.db.prepare('SELECT COALESCE(MAX(uid), 20000) + 1 AS uid FROM profiles').get()
-    if (uid >= 60000) throw new Fault('UTR-023', 'The account limit was reached.', 409)
+    const allocation = this.db.prepare('UPDATE profile_uid_sequence SET last_uid = last_uid + 1 WHERE slot = 1 AND last_uid < 59999 RETURNING last_uid AS uid').get()
+    if (!allocation) throw new Fault('UTR-023', 'The account limit was reached.', 409)
     this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, label, provider, folder, uid, this.#chooseAvatar())
+      .run(id, label, provider, folder, allocation.uid, this.#chooseAvatar())
     const profile = this.profile(id)
     try {
       this.sandbox.createProfile?.(profile)
@@ -126,10 +137,66 @@ export class State {
     return profile
   }
 
-  profile(id) {
-    const profile = this.db.prepare('SELECT id, label, provider, folder, uid, avatar FROM profiles WHERE id = ?').get(String(id ?? ''))
+  profile(id, allowDeleting = false) {
+    const profile = this.db.prepare(`SELECT id, label, provider, folder, uid, avatar,
+      EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
+      FROM profiles WHERE id = ?`).get(String(id ?? ''))
     if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
+    if (profile.deleting && !allowDeleting) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
     return profile
+  }
+
+  renameProfile(id, label) {
+    const profile = this.profile(id)
+    this.db.prepare('UPDATE profiles SET label = ? WHERE id = ?').run(this.#accountLabel(label, profile.id), profile.id)
+    return this.profile(id)
+  }
+
+  async deleteProfile(id, confirm) {
+    const profile = this.profile(id, true)
+    if (confirm !== profile.label) throw new Fault('UTR-073', 'Type the account’s exact name to confirm deletion.')
+    const terminals = this.sessions.list().filter(session => session.profile === id)
+    const remotes = this.remote?.list().filter(entry => entry.profile === id) ?? []
+    const jobs = this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?
+      AND (status IN ('queued', 'running') OR json_extract(result, '$.callbackStatus') = 'pending')`).get(id)
+    if (jobs || terminals.some(session => session.status !== 'idle') || remotes.some(entry => entry.activity !== 'idle')) {
+      throw new Fault('UTR-074', 'Wait for this account’s tasks before deleting it.', 409)
+    }
+    const projects = this.db.prepare('SELECT name FROM projects WHERE profile = ?').all(id)
+    for (const { name } of projects) this.ensureAvailable(name)
+    for (const entry of remotes) {
+      await this.remote.toggle(entry.project, false)
+      if (this.remote.forProject(entry.project)) throw new Fault('UTR-074', 'Wait for this account’s tasks before deleting it.', 409)
+    }
+    this.db.prepare('INSERT OR IGNORE INTO profile_deletions VALUES (?)').run(id)
+    this.sandbox.retireProfile?.(profile)
+    await Promise.all(terminals.map(session => this.sessions.stopAndWait(session.id)))
+    await this.#finishProfileDeletion(profile, projects)
+  }
+
+  async #finishProfileDeletion(profile, projects) {
+    const { id } = profile
+    try {
+      for (const { name } of projects) {
+        const path = join(this.projects, name)
+        if (realDirectory(path)) this.sandbox.assignAccess?.(path, profile, null)
+      }
+      await this.sandbox.deleteProfile(profile)
+      this.db.exec('BEGIN')
+      try {
+        this.db.prepare('UPDATE projects SET profile = NULL WHERE profile = ?').run(id)
+        this.db.prepare('DELETE FROM webhook_chats WHERE profile = ?').run(id)
+        this.db.prepare(`DELETE FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?`).run(id)
+        this.db.prepare('DELETE FROM profiles WHERE id = ?').run(id)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    } catch (error) {
+      console.error('UTR-076', id, error.message)
+      throw new Fault('UTR-076', 'Account deletion is incomplete. Retry it from the account menu.', 503)
+    }
   }
 
   binding(name) {
@@ -237,11 +304,20 @@ export class State {
   }
 
   async initializeAccounts() {
-    for (const profile of this.profiles()) this.sandbox.createProfile?.(profile)
+    for (const profile of this.profiles()) {
+      if (!profile.deleting) this.sandbox.createProfile?.(profile)
+      else {
+        this.sandbox.retireProfile?.(profile)
+        try {
+          const projects = this.db.prepare('SELECT name FROM projects WHERE profile = ?').all(profile.id)
+          await this.#finishProfileDeletion(profile, projects)
+        } catch { /* Leave the account visible so deletion can be retried. */ }
+      }
+    }
     const version = this.db.prepare('PRAGMA user_version').get().user_version
     if (version < 1) this.#initializeProjectAccess()
     if (version < 2) {
-      for (const profile of this.profiles().filter(profile => profile.provider === 'codex')) {
+      for (const profile of this.profiles().filter(profile => profile.provider === 'codex' && !profile.deleting)) {
         await this.sandbox.metadata(profile, 'relocate-home')
       }
       this.db.exec('PRAGMA user_version = 2')
@@ -255,13 +331,15 @@ export class State {
       const pending = operations.find(entry => entry.oldName === name)
       const target = pending ? join(this.projects, pending.newName ?? `.utaru-deleting-${pending.id}`) : current
       const path = realDirectory(current) ? current : target
-      if (realDirectory(path)) this.sandbox.assignAccess?.(path, null, this.profile(profile))
+      const owner = this.profile(profile, true)
+      if (!owner.deleting && realDirectory(path)) this.sandbox.assignAccess?.(path, null, owner)
     }
     this.db.exec('PRAGMA user_version = 1')
   }
 
   async list() {
     const profiles = this.profiles()
+    const readable = profiles.filter(profile => !profile.deleting)
     const operations = this.#operations()
     const rows = this.db.prepare('SELECT name, profile FROM projects').all()
     const bindings = new Map(rows.map(row => [row.name, row.profile]))
@@ -270,10 +348,10 @@ export class State {
       .filter(entry => entry.isDirectory() && validProject(entry.name) && !pending.has(entry.name))
       .map(entry => ({ name: entry.name, profile: bindings.get(entry.name) ?? null, chats: [] }))
     const byName = new Map(projects.map(project => [project.name, project]))
-    const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'list')))
+    const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list')))
     const unavailable = []
     results.forEach((result, index) => {
-      const profile = profiles[index]
+      const profile = readable[index]
       if (result.status === 'rejected') {
         console.error('UTR-018', profile.id, result.reason.stderr || result.reason.message)
         unavailable.push(profile.id)
@@ -302,7 +380,7 @@ export class State {
       newName = null
     }
     try {
-      await Promise.all(this.profiles().map(profile => this.sandbox.metadata(profile, 'list')))
+      await Promise.all(this.profiles().filter(profile => !profile.deleting).map(profile => this.sandbox.metadata(profile, 'list')))
     } catch (error) {
       console.error('UTR-018', error.stderr || error.message)
       throw new Fault('UTR-018', 'Account history could not be loaded.', 503)
@@ -319,7 +397,9 @@ export class State {
     try {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
-      for (const profile of this.profiles()) await this.sandbox.metadata(profile, action, { oldName, newName })
+      for (const profile of this.profiles().filter(profile => !profile.deleting)) {
+        await this.sandbox.metadata(profile, action, { oldName, newName })
+      }
       if (action === 'delete') rmSync(target, { recursive: true, force: true })
       this.db.exec('BEGIN')
       try {

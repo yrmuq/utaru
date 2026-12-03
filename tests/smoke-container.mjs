@@ -222,6 +222,12 @@ try {
       emit({ type: 'turn.completed', usage: { input_tokens: 8 } }),
       'elif test "$1" = app-server; then',
       '  exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-rpc.mjs',
+      'elif test "$1" = login; then',
+      '  case "$2" in',
+      '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
+      '    --device-auth) touch "$CODEX_HOME/.mock-login" ;;',
+      '    *) exit 1 ;;',
+      '  esac',
       'else',
       '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
       'fi',
@@ -294,6 +300,25 @@ try {
     const table = database.endsWith('state_5.sqlite') ? 'threads' : 'conversation_summaries'
     assert.equal(docker('exec', name, 'sqlite3', database, `SELECT count(*) FROM ${table}`), '0')
   }
+  const startLogin = await api('/api/profiles/login', { profile: codex.id })
+  assert.equal(startLogin.ok, true)
+  const login = await until(async () => {
+    const progress = await api('/api/profiles/' + codex.id + '/login')
+    return progress.stage === 'ready' && progress
+  }, 'sign-in preparation')
+  assert.equal(login.percent, 100)
+  assert.equal(login.session.profile, codex.id)
+  await until(async () => (await api('/api/state')).profiles.find(profile => profile.id === codex.id).signedIn, 'signed-in account')
+
+  await api('/api/profiles/rename', { profile: reviewer.id, label: 'New display name' })
+  await api('/api/profiles/delete', { profile: reviewer.id, confirm: reviewer.label }, 400)
+  await api('/api/profiles/delete', { profile: reviewer.id, confirm: 'New display name' })
+  const deleted = await api('/api/state')
+  assert.ok(!deleted.profiles.some(profile => profile.id === reviewer.id))
+  assert.equal(deleted.projects.find(project => project.name === 'two').profile, null)
+  docker('exec', name, 'test', '!', '-e', '/core/' + reviewer.folder)
+  docker('exec', name, 'test', '-f', '/projects/two/seed')
+  await webhook('/jobs/' + agyJob.jobId, undefined, 404)
   console.log('Verified account isolation, WebSocket terminals, reassignment, resume, rename, and deletion.')
 } catch (error) {
   console.error(error)

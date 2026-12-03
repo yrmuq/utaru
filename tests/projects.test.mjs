@@ -98,3 +98,81 @@ test('moves existing account homes into provider-numbered folders without changi
   assert.equal(restarted.profile('old-google').folder, 'agy-1')
   restarted.db.close()
 })
+
+test('requires the current account name, preserves projects and removes account data on deletion', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const access = []
+  let sessions = []
+  const sandbox = {
+    createProfile: profile => mkdirSync(join(root, profile.folder)),
+    assignAccess: (path, previous, next) => access.push([path, previous?.id, next?.id]),
+    deleteProfile: async profile => rmSync(join(root, profile.folder), { recursive: true }),
+    metadata: async () => [],
+  }
+  const state = new State(root, projects, sandbox, {
+    forProject: () => false,
+    list: () => sessions,
+    stopAndWait: async id => { sessions = sessions.filter(session => session.id !== id) },
+  })
+  t.after(() => state.db.close())
+  const agy = state.addProfile('antigravity', 'First account')
+  const codex = state.addProfile('codex', 'Other account')
+  const renamed = state.renameProfile(agy.id, 'Рабочий аккаунт')
+  assert.equal(renamed.folder, agy.folder)
+  assert.equal(renamed.uid, agy.uid)
+  assert.throws(() => state.renameProfile(agy.id, codex.label), { code: 'UTR-011' })
+  state.create('keep', agy.id)
+  const projectFile = join(projects, 'keep', 'source')
+  writeFileSync(projectFile, 'preserved')
+  writeFileSync(join(root, codex.folder, 'other-chat'), 'unrelated')
+  state.db.prepare('INSERT INTO webhook_chats VALUES (?, ?, ?, ?)').run(agy.id, 'keep', 'chat', 'conversation')
+  const save = state.db.prepare('INSERT INTO webhook_jobs (id, project, status, result) VALUES (?, ?, ?, ?)')
+  save.run('account-job', 'keep', 'succeeded', JSON.stringify({ profile: agy.id }))
+  save.run('other-job', 'keep', 'succeeded', JSON.stringify({ profile: codex.id }))
+  sessions = [{ id: 'terminal', profile: agy.id, status: 'working' }]
+
+  await assert.rejects(state.deleteProfile(agy.id, 'First account'), { code: 'UTR-073' })
+  await assert.rejects(state.deleteProfile(agy.id, 'Рабочий аккаунт '), { code: 'UTR-073' })
+  await assert.rejects(state.deleteProfile(agy.id, renamed.label), { code: 'UTR-074' })
+  sessions[0].status = 'idle'
+  await state.deleteProfile(agy.id, renamed.label)
+  assert.deepEqual(sessions, [])
+  assert.equal(state.binding('keep'), null)
+  assert.equal(readFileSync(projectFile, 'utf8'), 'preserved')
+  assert.deepEqual(access.at(-1), [join(projects, 'keep'), agy.id, undefined])
+  assert.equal(readFileSync(join(root, codex.folder, 'other-chat'), 'utf8'), 'unrelated')
+  assert.ok(!readdirSync(root).includes(agy.folder))
+  assert.throws(() => state.profile(agy.id), { code: 'UTR-012' })
+  assert.equal(state.db.prepare('SELECT count(*) AS count FROM webhook_chats').get().count, 0)
+  assert.deepEqual(state.db.prepare('SELECT id FROM webhook_jobs').all().map(row => row.id), ['other-job'])
+  assert.ok(state.addProfile('antigravity', 'New account').uid > codex.uid)
+})
+
+test('resumes incomplete account deletion during startup', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-retry-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  let unavailable = true
+  const sandbox = { async deleteProfile() {
+    if (unavailable) throw new Error('test failure while removing account data')
+  } }
+  const state = new State(root, projects, sandbox, { list: () => [], forProject: () => false })
+  const account = state.addProfile('antigravity', 'Account to remove')
+  state.create('keep', account.id)
+  try {
+    await assert.rejects(state.deleteProfile(account.id, account.label), { code: 'UTR-076' })
+    assert.throws(() => state.profile(account.id), { code: 'UTR-075' })
+  } finally { state.db.close() }
+
+  unavailable = false
+  const restarted = new State(root, projects, sandbox, {})
+  t.after(() => restarted.db.close())
+  await restarted.initializeAccounts()
+  assert.equal(restarted.binding('keep'), null)
+  assert.deepEqual(restarted.profiles(), [])
+  assert.deepEqual(readdirSync(projects), ['keep'])
+})

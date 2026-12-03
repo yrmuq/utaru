@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createReadStream, lstatSync, mkdirSync, readdirSync } from 'node:fs'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
@@ -13,6 +13,7 @@ import { Webhook } from './webhook.mjs'
 import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { Releases } from './releases.mjs'
+import { AccountAuth } from './account-auth.mjs'
 
 const root = new URL('../', import.meta.url).pathname
 const data = '/core'
@@ -54,6 +55,9 @@ const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
 const usage = new Usage(sandbox)
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
+const accountAuth = new AccountAuth(sandbox)
+const logins = new Map()
+sessions.onClosed = session => { if (session.mode === 'login') accountAuth.refresh(session.profile) }
 state.remote = remote
 sessions.updating = releases.updating
 sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
@@ -105,7 +109,7 @@ async function body(request, webhookRequest = false) {
   return result
 }
 
-async function startSession(payload) {
+async function startSession(payload, prepared) {
   const { mode, chat } = payload
   if (!['new', 'resume', 'shell', 'login'].includes(mode)) throw new Fault('UTR-035', 'Choose a terminal action.')
   if (mode === 'resume' && (typeof chat !== 'string' || !UUID.test(chat))) throw new Fault('UTR-036', 'The chat ID is invalid.')
@@ -123,6 +127,7 @@ async function startSession(payload) {
   }
   const { profile } = await state.serial(verify)
   await sessions.prepare(profile, mode)
+  prepared?.()
   return state.serial(async () => {
     const { writable } = verify()
     if (mode === 'resume') {
@@ -131,6 +136,32 @@ async function startSession(payload) {
     }
     return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null })
   })
+}
+
+function beginLogin(id) {
+  state.profile(id)
+  if (logins.get(id)?.stage !== 'preparing' && logins.get(id)?.stage !== 'starting') {
+    const login = { stage: 'preparing' }
+    logins.set(id, login)
+    void startSession({ profile: id, mode: 'login' }, () => { login.stage = 'starting' }).then(session => {
+      accountAuth.forget(id)
+      Object.assign(login, { stage: 'ready', percent: 100, session })
+    }).catch(error => {
+      if (!(error instanceof Fault)) console.error('UTR-077', error.message)
+      Object.assign(login, { stage: 'failed', code: error instanceof Fault ? error.code : 'UTR-077' })
+    })
+  }
+  return { ok: true }
+}
+
+function loginProgress(id) {
+  const profile = state.profile(id)
+  const login = logins.get(id)
+  if (!login) throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+  if (login.stage === 'starting') return { ...login, percent: 98 }
+  if (login.stage !== 'preparing') return login
+  return sandbox.installProgress(profile.provider) ?? (existsSync(sandbox.binary(profile.provider))
+    ? { stage: 'starting', percent: 95 } : { stage: 'checking', percent: 5 })
 }
 
 const types = {
@@ -210,8 +241,15 @@ const server = createServer(async (request, response) => {
       throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
     }
     if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
-    if (method === 'GET' && path === '/api/state') return json(response, 200, { ...await state.list(), releases: releases.list() })
+    if (method === 'GET' && path === '/api/state') {
+      const snapshot = await state.list()
+      const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
+      const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
+      return json(response, 200, { ...snapshot, profiles, releases: releases.list() })
+    }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
+    const loginPath = /^\/api\/profiles\/([a-f0-9-]+)\/login$/i.exec(path)
+    if (method === 'GET' && loginPath && UUID.test(loginPath[1])) return json(response, 200, loginProgress(loginPath[1]))
     const usagePath = /^\/api\/usage\/([a-f0-9-]+)$/i.exec(path)
     if (method === 'GET' && usagePath && UUID.test(usagePath[1])) {
       const force = new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1'
@@ -222,9 +260,17 @@ const server = createServer(async (request, response) => {
     const payload = await body(request)
     let result = { ok: true }
     if (path === '/api/sessions/start') result = await startSession(payload)
+    else if (path === '/api/profiles/login') result = beginLogin(payload.profile)
     else await state.serial(async () => {
       switch (path) {
         case '/api/profiles': result = state.addProfile(payload.provider, payload.label); break
+        case '/api/profiles/rename': result = state.renameProfile(payload.profile, payload.label); break
+        case '/api/profiles/delete':
+          await state.deleteProfile(payload.profile, payload.confirm)
+          accountAuth.forget(payload.profile)
+          usage.forget(payload.profile)
+          logins.delete(payload.profile)
+          break
         case '/api/projects': state.create(payload.name, payload.profile ?? null); break
         case '/api/projects/bind': state.bind(payload.name, payload.profile ?? null); break
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break

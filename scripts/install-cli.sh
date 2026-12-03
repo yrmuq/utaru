@@ -10,13 +10,13 @@ extract_semver() {
 agy_version() {
     local arch
     case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) return 1 ;; esac
-    curl -fsSL --retry 3 --connect-timeout 15 --max-time 30 \
+    /usr/bin/curl -fsSL --retry 3 --connect-timeout 15 --max-time 30 \
         "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${arch}.json" \
         | jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'
 }
 codex_tag() {
     local effective_url tag
-    effective_url=$(curl -fsSLI --retry 3 --connect-timeout 15 --max-time 30 \
+    effective_url=$(/usr/bin/curl -fsSLI --retry 3 --connect-timeout 15 --max-time 30 \
         -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest) || return
     tag=${effective_url##*/}
     [[ $tag =~ ^(rust-v|v)?([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
@@ -32,6 +32,21 @@ if [[ ${2:-} == versions ]]; then
     jq -cn --arg current "$current" --arg latest "$latest" '{current:$current,latest:$latest}'
     exit 0
 fi
+
+report_installing() {
+    printf 'UTARU_INSTALL {"stage":"installing","percent":92}\n' >&2
+}
+
+curl() {
+    local arg
+    for arg in "$@"; do
+        if [[ $arg == -o || $arg == --output ]]; then
+            /usr/bin/python3 /opt/utaru/scripts/download-cli.py download "$@"
+            return
+        fi
+    done
+    /usr/bin/curl "$@"
+}
 
 install_agy() (
     local target="$HOME/.local/bin/agy" staging remote="" current="" installed
@@ -49,15 +64,17 @@ install_agy() (
     staging=$(mktemp -d "$HOME/.local/bin/.install.XXXXXXXX") || return
     trap 'rm -rf -- "$staging"' EXIT
     trap 'exit 143' TERM INT
-    if ! curl -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
+    if ! /usr/bin/python3 /opt/utaru/scripts/download-cli.py bootstrap -fsSL --retry 3 --connect-timeout 15 --max-time 60 \
         https://antigravity.google/cli/install.sh -o "$staging/install.sh"; then
         [[ -x $target ]]
         return
     fi
+    export -f curl
     if ! HOME="$staging" bash "$staging/install.sh"; then
         [[ -x $target ]]
         return
     fi
+    report_installing
     installed=$("$staging/.local/bin/agy" --version 2>/dev/null | head -n 1 | tr -d '[:space:]') || installed=""
     if [[ -z $installed || ( -n $remote && $installed != "$remote" ) ]]; then
         [[ -x $target ]]
@@ -99,6 +116,7 @@ install_codex() (
         [[ -x $target ]]
         return
     fi
+    report_installing
     if ! tar -xzf "$staging/codex-package.tar.gz" -C "$staging"; then
         [[ -x $target ]]
         return

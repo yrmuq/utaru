@@ -1,5 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
 import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
@@ -9,6 +11,17 @@ const run = promisify(execFile)
 const installerUid = 1000
 const rootPath = '/opt/utaru'
 const isolation = '/usr/local/libexec/utaru-landlock'
+
+export function installationEvent(line) {
+  if (!line.startsWith('UTARU_INSTALL ')) return null
+  try {
+    const event = JSON.parse(line.slice('UTARU_INSTALL '.length))
+    if (!['checking', 'bootstrap', 'download', 'installing'].includes(event.stage) ||
+        !Number.isFinite(event.percent) || event.percent < 0 || event.percent > 98) return null
+    return { stage: event.stage, percent: event.percent,
+      speed: Number.isFinite(event.speed) && event.speed > 0 ? event.speed : undefined }
+  } catch { return null }
+}
 
 export function filesystemArgs({ shared, home, runtime, project, writable, installer = false }) {
   const args = [
@@ -46,6 +59,8 @@ export class Sandbox {
 
   #buses = new Map()
   #installing = new Map()
+  #installProgress = new Map()
+  #retired = new Set()
 
   constructor(shared, accountsPath, runtimePath) {
     this.shared = shared
@@ -78,7 +93,42 @@ export class Sandbox {
     prepareDirectory(home, { owner: profile.uid, group: installerUid })
   }
 
+  retireProfile(profile) {
+    this.#retired.add(profile.id)
+  }
+
+  async deleteProfile(profile) {
+    this.retireProfile(profile)
+    if (!/^(?:agy|codex)-[1-9]\d*$/.test(profile.folder) ||
+        !/^[a-z0-9_-]+$/i.test(profile.id) ||
+        !Number.isInteger(profile.uid) || profile.uid < 20001 || profile.uid > 59999) throw new Error('Invalid account identity.')
+    const home = join(this.accountsPath, profile.folder)
+    const account = execFileSync('/usr/bin/getent', ['passwd'], { encoding: 'utf8' })
+      .split('\n').map(line => line.split(':')).find(row => row[0] === profile.folder)
+    if (account && (Number(account[2]) !== profile.uid || account[5] !== home)) throw new Error('The system account does not match.')
+    const bus = this.#buses.get(profile.id)
+    bus?.process.kill()
+    try { await run('/usr/bin/pkill', ['-KILL', '-u', String(profile.uid)]) } catch (error) {
+      if (error.code !== 1) throw error
+    }
+    await bus?.closed
+    if (account) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await run('/usr/sbin/userdel', [profile.folder])
+          break
+        } catch (error) {
+          if (error.code !== 8 || attempt >= 20) throw error
+          await delay(100)
+        }
+      }
+    }
+    rmSync(home, { recursive: true, force: true })
+    rmSync(join(this.runtimePath, profile.id), { recursive: true, force: true })
+  }
+
   #profileOptions(profile, options) {
+    if (this.#retired.has(profile.id)) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
     const home = join(this.accountsPath, profile.folder)
     const runtime = join(this.runtimePath, profile.id)
     prepareDirectory(runtime, { owner: profile.uid, group: installerUid })
@@ -137,6 +187,17 @@ export class Sandbox {
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
   }
 
+  async hasAntigravityKeyring(profile) {
+    for (const service of ['antigravity-acp', 'antigravity-cli']) {
+      const command = ['/usr/bin/dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
+        '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets',
+        'org.freedesktop.Secret.Service.SearchItems', `dict:string:string:service,${service}`]
+      const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 3000 })
+      if (/object path "\/org\/freedesktop\/secrets\/[^"]+"/.test(stdout)) return true
+    }
+    return false
+  }
+
   spawnCli(profile, args, options = {}) {
     const launch = this.terminalArguments(profile, options, [this.binary(profile.provider), ...args])
     return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
@@ -151,6 +212,7 @@ export class Sandbox {
   }
 
   async bus(profile) {
+    if (this.#retired.has(profile.id)) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
     if (!this.#buses.has(profile.id)) {
       const command = ['/usr/bin/bash', '/opt/utaru/scripts/keyring.sh']
       const args = this.terminalArguments(profile, {}, command)
@@ -180,7 +242,7 @@ export class Sandbox {
           reject(new Fault('UTR-031', 'The account keyring did not start.', 503))
         })
       })
-      const record = { process, ready }
+      const record = { process, ready, closed: new Promise(resolve => process.once('close', resolve)) }
       this.#buses.set(profile.id, record)
       process.once('close', () => {
         if (this.#buses.get(profile.id) === record) this.#buses.delete(profile.id)
@@ -189,17 +251,35 @@ export class Sandbox {
     await this.#buses.get(profile.id).ready
   }
 
+  installProgress(provider) {
+    return this.#installProgress.get(provider)
+  }
+
   async install(provider) {
     if (this.#installing.has(provider)) return this.#installing.get(provider)
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider]
-    const work = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
-      { timeout: 600_000, maxBuffer: 1024 * 1024 }).then(result => {
+    this.#installProgress.set(provider, { stage: 'checking', percent: 5 })
+    const execution = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
+      { timeout: 600_000, maxBuffer: 1024 * 1024 })
+    const lines = createInterface({ input: execution.child.stderr })
+    lines.on('line', line => {
+      const step = installationEvent(line)
+      if (step) {
+        step.percent = Math.max(this.#installProgress.get(provider).percent, step.percent)
+        this.#installProgress.set(provider, step)
+      }
+    })
+    const work = execution.then(result => {
       this.onInstall?.(provider)
       return result
     }).catch(error => {
       console.error('UTR-032', provider, error.stderr || error.message)
       throw new Fault('UTR-032', 'The official CLI could not be installed.', 503)
-    }).finally(() => this.#installing.delete(provider))
+    }).finally(() => {
+      lines.close()
+      this.#installing.delete(provider)
+      this.#installProgress.delete(provider)
+    })
     this.#installing.set(provider, work)
     return work
   }

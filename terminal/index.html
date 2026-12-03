@@ -40,9 +40,11 @@
     <div id="main">
       <aside id="sidebar">
         <div id="sidebar-header">
-          <h1 id="sidebar-title" data-text="8"></h1>
-          <button type="button" class="icon-btn" id="new-project" data-title="9" aria-haspopup="dialog">+P</button>
-          <button type="button" class="icon-btn" id="new-account" data-title="10" aria-haspopup="dialog">+A</button>
+          <div class="project-heading">
+            <h1 id="sidebar-title" data-text="8"></h1>
+            <button type="button" class="icon-btn" id="new-project" data-title="9" aria-haspopup="dialog">+</button>
+          </div>
+          <button type="button" class="action" id="new-account" data-text="10" aria-haspopup="dialog"></button>
         </div>
         <div id="sidebar-scroll"></div>
         <footer id="cli-versions" data-label="57"></footer>
@@ -60,11 +62,22 @@
     <form id="dialog-form">
       <h2 id="dialog-title"></h2>
       <div id="dialog-fields"></div>
+      <p id="dialog-error" role="alert" hidden></p>
       <footer>
         <button type="button" class="action" id="dialog-cancel" data-text="12"></button>
         <button type="submit" class="action primary" id="dialog-save"></button>
       </footer>
     </form>
+  </dialog>
+  <div id="account-menu" class="account-menu" popover>
+    <button id="rename-account" type="button" data-text="77"></button>
+    <button id="delete-account" class="danger" type="button" data-text="78"></button>
+  </div>
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <h2 id="login-title"></h2>
+    <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
+    <p id="login-stage" role="status"></p>
+    <footer><button type="button" id="login-dismiss" class="action" data-text="27"></button></footer>
   </dialog>
 </body>
 </html>

@@ -132,6 +132,8 @@
 .brand { font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
 #top-right select { min-width: 90px; }
 #sidebar-header { gap: 8px; }
+#sidebar-header { flex-wrap: wrap; }
+.project-heading { display: flex; align-items: center; gap: 5px; }
 #sidebar-header h1 { font-size: 13px; font-weight: 600; flex: 1; }
 #sidebar-title { text-transform: none; letter-spacing: 0; opacity: 1; }
 #sidebar-scroll { padding: 8px; }
@@ -140,6 +142,14 @@
 .account-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 7px; }
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
+.account-identity { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; }
+.account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.account-deleting { font-size: 11px; color: var(--warn); }
+.account-login { padding-block: 4px; white-space: nowrap; }
+.account-menu { position: fixed; inset: auto; margin: 0; padding: 4px; min-width: 160px; max-width: calc(100vw - 16px); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
+.account-menu button { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; }
+.account-menu button:hover { background: var(--tab-active-bg); }
+.account-menu button.danger { color: var(--danger); }
 .account-children { padding: 0 4px 3px; }
 .account-empty { margin: 0 8px 8px; font-size: 11px; color: var(--subtle); }
 .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: var(--tab-active-bg); color: var(--accent); font-size: 10px; font-weight: 700; flex-shrink: 0; }
@@ -218,7 +228,13 @@ dialog h2 { margin: 0 0 12px; font-size: 16px; }
 dialog form, #dialog-fields { display: grid; gap: 12px; }
 dialog label { display: grid; gap: 5px; font-size: 13px; }
 dialog p { font-size: 13px; color: var(--subtle); overflow-wrap: anywhere; }
+#dialog-error { color: var(--danger); margin: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
+#login-progress { display: block; margin: 4px 0 10px; height: 8px; width: 100%; appearance: none; border: 0; border-radius: 5px; overflow: hidden; background: var(--tab-active-bg); }
+#login-progress::-webkit-progress-bar { background: var(--tab-active-bg); }
+#login-progress::-webkit-progress-value { background: #22c55e; transition: width 180ms ease-out; }
+#login-progress::-moz-progress-bar { background: #22c55e; }
+#login-stage { margin-bottom: 14px; min-height: 18px; font-variant-numeric: tabular-nums; }
 .auth-bar { position: absolute; right: 12px; top: 12px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 6px; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 4px 18px #0006; }
 .auth-bar button { background: var(--tab-bg); color: inherit; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
 @media (max-width: 680px) {

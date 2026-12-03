@@ -17,7 +17,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 ## Features
 
-- Add multiple Antigravity and Codex accounts and sign in from their terminal tabs.
+- Add multiple Antigravity and Codex accounts. Each account opens its own sign-in terminal after a shared CLI installation, with progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running.
 - Check account limits and reset times in the usage strip. Click an account to refresh its limits.
@@ -32,8 +32,10 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 | Input | Action |
 | --- | --- |
-| **+A** / **Sign in** | Add an account and open its authentication terminal. The official CLI installs on first use. |
-| **+P** | Create a folder or assign it to an account. |
+| **Add account** | Add an Antigravity or Codex account. |
+| **Sign in** | Prepare the CLI and open the account's authentication terminal. The button disappears after sign-in. |
+| **+** beside **Projects** | Create a project folder and optionally assign it to an account. |
+| Account name | Rename the account or delete it by typing its exact name. Its local chats and credentials are deleted, and its project folders move to **Unassigned**. |
 | Drag a project | Change its assignment, including **Unassigned**. Project settings provide the same action with the keyboard. |
 | **+** / **>_** next to a project | Open a new chat or a shell with its assigned account. |
 | Chat row | Resume the saved chat through its original account. |

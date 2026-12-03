@@ -49,6 +49,11 @@ export class Usage {
     this.sandbox = sandbox
   }
 
+  forget(id) {
+    this.#entries.delete(id)
+    this.#inFlight.delete(id)
+  }
+
   async read(profile, force = false) {
     const cached = this.#entries.get(profile.id)
     const now = Date.now()
@@ -58,13 +63,15 @@ export class Usage {
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
     const pending = this.#query(profile).then(windows => {
       const result = { at: Date.now(), windows, unavailable: !windows.length }
-      this.#entries.set(profile.id, result)
+      if (this.#inFlight.get(profile.id) === pending) this.#entries.set(profile.id, result)
       return result
     }).catch(() => {
       const result = { at: Date.now(), windows: cached?.windows ?? [], unavailable: true }
-      this.#entries.set(profile.id, result)
+      if (this.#inFlight.get(profile.id) === pending) this.#entries.set(profile.id, result)
       return result
-    }).finally(() => this.#inFlight.delete(profile.id))
+    }).finally(() => {
+      if (this.#inFlight.get(profile.id) === pending) this.#inFlight.delete(profile.id)
+    })
     this.#inFlight.set(profile.id, pending)
     return pending
   }

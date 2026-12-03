@@ -112,6 +112,7 @@ export class Sessions {
     process.once('error', error => console.error('UTR-033', id, error.message))
     session.closed = new Promise(resolve => process.once('close', code => {
       this.#running.delete(id)
+      this.onClosed?.(info)
       try { rmSync(session.statusPath, { force: true }) } catch {}
       for (const client of session.clients) {
         if (client.readyState !== 1) continue

@@ -5,6 +5,8 @@ const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const sidebar = byId('sidebar')
 const dialog = byId('dialog')
+const accountMenu = byId('account-menu')
+const loginDialog = byId('login-dialog')
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
 const expanded = new Set(JSON.parse(localStorage.getItem('utaru.expanded') || '[]'))
@@ -22,6 +24,7 @@ let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded =
 let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0
+let selectedAccount, loginAttempt
 
 function t(id, vars) {
   const language = catalog?.entries[id] ? catalog : english
@@ -51,9 +54,13 @@ function status(text, error = false) {
   byId('status').hidden = !text
 }
 
+function errorText(error) {
+  return error.code ? `${error.code} · ${t(100 + Number(error.code.slice(-3))) || error.message}` : t(13)
+}
+
 function report(error) {
-  if (error.code === 'UTR-020') refresh()
-  status(error.code ? `${error.code} · ${t(100 + Number(error.code.slice(-3))) || error.message}` : t(13), true)
+  if (error.code === 'UTR-020') void refresh()
+  status(errorText(error), true)
 }
 
 async function api(path, body) {
@@ -253,6 +260,7 @@ function field(name, label, options = {}) {
 function ask(title, fields, action, { main = t(14), danger = false } = {}) {
   byId('dialog-title').textContent = title
   byId('dialog-fields').replaceChildren(...fields)
+  byId('dialog-error').hidden = true
   byId('dialog-save').textContent = main
   byId('dialog-save').classList.toggle('danger', danger)
   dialogAction = action
@@ -268,6 +276,84 @@ function newAccount() {
     await api('/profiles', Object.fromEntries(form))
     await refresh()
   })
+}
+
+function showAccountMenu(account, button) {
+  if (accountMenu.matches(':popover-open')) {
+    accountMenu.hidePopover()
+    if (selectedAccount === account.id) return
+  }
+  selectedAccount = account.id
+  byId('rename-account').disabled = Boolean(account.deleting)
+  const anchor = button.getBoundingClientRect()
+  accountMenu.showPopover()
+  accountMenu.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - accountMenu.offsetWidth - 8))}px`
+  const below = anchor.bottom + 5
+  accountMenu.style.top = `${below + accountMenu.offsetHeight < innerHeight ? below : anchor.top - accountMenu.offsetHeight - 5}px`
+  accountMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function accountAction(action) {
+  const account = profile(selectedAccount)
+  accountMenu.hidePopover()
+  if (!account) return
+  if (action === 'rename') {
+    ask(t(77), [field('label', t(16), { required: true, limit: 64, value: account.label })], async form => {
+      await api('/profiles/rename', { profile: account.id, label: form.get('label') })
+      await refresh()
+    })
+  } else {
+    ask(t(21, { name: account.label }), [element('p', '', t(79)),
+      field('confirm', t(28, { name: account.label }), { required: true, limit: 64 })], async form => {
+      await api('/profiles/delete', { profile: account.id, confirm: form.get('confirm') })
+      quotas.delete(account.id)
+      await refresh()
+    }, { main: t(29), danger: true })
+  }
+}
+
+const loginStages = { checking: 80, bootstrap: 81, download: 82, installing: 83, starting: 84, ready: 85 }
+
+function displayLogin(progress) {
+  byId('login-progress').value = progress.percent ?? 0
+  let text = t(loginStages[progress.stage] ?? 84)
+  if (progress.speed) {
+    const bytes = progress.speed
+    const large = bytes >= 1024 * 1024
+    const value = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })
+      .format(bytes / (large ? 1024 * 1024 : 1024))
+    text += ' · ' + t(large ? 86 : 87, { value })
+  }
+  byId('login-stage').textContent = text
+}
+
+async function signIn(account) {
+  const attempt = Symbol()
+  loginAttempt = attempt
+  byId('login-title').textContent = t(88, { name: providerLabel(account.provider) })
+  displayLogin({ stage: 'checking', percent: 5 })
+  loginDialog.showModal()
+  const stillOpen = () => loginAttempt === attempt && loginDialog.open
+  try {
+    await api('/profiles/login', { profile: account.id })
+    while (stillOpen()) {
+      const progress = await api('/profiles/' + account.id + '/login')
+      if (!stillOpen()) return
+      if (progress.stage === 'failed') throw Object.assign(new Error(t(13)), { code: progress.code })
+      displayLogin(progress)
+      if (progress.stage === 'ready') {
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (!stillOpen()) return
+        loginDialog.close()
+        showSession(progress.session)
+        await refresh()
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 350))
+    }
+  } catch (error) {
+    if (stillOpen()) byId('login-stage').textContent = errorText(error)
+  }
 }
 
 function projectAccounts() {
@@ -479,12 +565,23 @@ function renderProject(project) {
 function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
-  header.append(avatar(account), element('h2', '', account?.label || t(17)))
   if (account) {
-    if (snapshot.unavailable.includes(account.id)) {
+    const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
+    identity.setAttribute('aria-controls', 'account-menu')
+    identity.append(avatar(account), element('span', 'account-name', account.label))
+    header.append(identity)
+    if (account.deleting) {
+      header.append(element('span', 'account-deleting', t(89)))
+    } else if (snapshot.unavailable.includes(account.id)) {
       header.append(control('!', t(36), () => status('UTR-018 · ' + t(36), true)))
     }
-    header.append(control('⇥', t(37), () => void start({ profile: account.id, mode: 'login' })))
+    if (!account.signedIn && !account.deleting) {
+      const signInButton = control(t(37), t(37), () => void signIn(account), 'action account-login')
+      signInButton.setAttribute('aria-haspopup', 'dialog')
+      header.append(signInButton)
+    }
+  } else {
+    header.append(avatar(null), element('h2', '', t(17)))
   }
   group.append(header)
   const children = element('div', 'account-children')
@@ -654,14 +751,18 @@ async function start(payload) {
   status(t(42))
   try {
     const result = await api('/sessions/start', payload)
-    snapshot.sessions = snapshot.sessions.filter(session => session.id !== result.id).concat(result)
-    if (narrow.matches) setSidebar(false)
-    selectSession(result.id)
+    showSession(result)
     status('')
     await refresh()
   } catch (error) {
     report(error)
   }
+}
+
+function showSession(session) {
+  snapshot.sessions = snapshot.sessions.filter(item => item.id !== session.id).concat(session)
+  if (narrow.matches) setSidebar(false)
+  selectSession(session.id)
 }
 
 function applyTheme() {
@@ -733,17 +834,24 @@ byId('sidebar-toggle-btn').onclick = () => {
 }
 byId('new-account').onclick = newAccount
 byId('new-project').onclick = newProject
+byId('rename-account').onclick = () => accountAction('rename')
+byId('delete-account').onclick = () => accountAction('delete')
+byId('login-dismiss').onclick = () => loginDialog.close()
 byId('dismiss-status').onclick = () => status('')
 byId('dialog-cancel').onclick = () => dialog.close()
 byId('dialog-form').onsubmit = async event => {
   event.preventDefault()
   const submit = byId('dialog-save')
+  const message = byId('dialog-error')
   submit.disabled = true
+  message.hidden = true
   try {
     await dialogAction(new FormData(event.currentTarget))
     dialog.close()
   } catch (error) {
-    report(error)
+    message.textContent = errorText(error)
+    message.hidden = false
+    if (['UTR-020', 'UTR-076'].includes(error.code)) void refresh()
   } finally {
     submit.disabled = false
   }

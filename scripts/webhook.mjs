@@ -141,7 +141,7 @@ export class Webhook {
   async #profile(project, chat) {
     const assigned = this.state.binding(project)
     if (UUID.test(chat)) {
-      const profiles = this.state.profiles()
+      const profiles = this.state.profiles().filter(profile => !profile.deleting)
       const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'list')))
       const matches = profiles.filter((_, index) => results[index].value?.some(row => row.project === project && row.id === chat))
       const owner = matches.find(profile => profile.id === assigned) ?? (matches.length === 1 ? matches[0] : null)

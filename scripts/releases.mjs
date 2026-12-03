@@ -22,7 +22,7 @@ export class Releases {
   busy(provider) {
     if (this.remote.forProvider(provider) ||
         this.sessions.list().some(item => (item.status !== 'idle' || item.mode === 'login') &&
-          this.state.profile(item.profile).provider === provider)) return true
+          this.state.profile(item.profile, true).provider === provider)) return true
     return Boolean(this.state.db.prepare(`SELECT 1 FROM webhook_jobs
       WHERE status IN ('queued', 'running') AND json_extract(result, '$.provider') = ?`).get(provider))
   }
