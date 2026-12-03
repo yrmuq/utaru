@@ -47,7 +47,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open [http://127.0.0.1:7681](http://127.0.0.1:7681) and sign in with the configured username and password. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header. The host needs to allow unprivileged user namespaces for `bubblewrap`. The Compose profile permits the namespace syscalls and the service checks at startup that workspace isolation is available.
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681) and sign in with the configured username and password. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header. The host needs to allow unprivileged user namespaces for `bubblewrap`. Docker integration checks target Ubuntu 22.04 hosts. Ubuntu 24.04 hosts with the default AppArmor restrictions can fail startup with `UTR-030`. Startup checks that workspace isolation is available.
 
 | Container Path | Purpose |
 | --- | --- |
