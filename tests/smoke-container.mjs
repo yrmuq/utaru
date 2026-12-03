@@ -189,9 +189,12 @@ try {
     "seq 120; stty raw -echo; printf '\\r\\nUTARU_SCROLL_%s\\r\\n' READY; head -c 6 | od -An -tx1 > ./arrow-input; stty sane",
     'UTARU_SCROLL_READY', async (socket, id) => {
       const state = () => docker('exec', '--user', `${operator.uid}:1000`, name, 'tmux', '-S',
-        `/run/utaru/${operator.id}/${id}`, 'display-message', '-p', '#{pane_in_mode}:#{scroll_position}')
+        `/run/utaru/${operator.id}/${id}`, 'display-message', '-p', '#{pane_in_mode}:#{scroll_position}:#{history_size}')
       socket.send(Buffer.from('\x1b[<64;10;5M'))
-      await until(() => /^1:[1-9]/.test(state()), 'mouse scrollback')
+      await until(() => {
+        assert.match(state(), /^1:[1-9]/)
+        return true
+      }, 'mouse scrollback')
       socket.send(Buffer.from('\x1b[A\x1b[B'))
       await until(() => docker('exec', name, 'cat', '/projects/one/arrow-input').length > 0, 'prompt arrow keys')
       assert.match(state(), /^0:/)
