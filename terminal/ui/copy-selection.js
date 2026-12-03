@@ -1,6 +1,6 @@
 /* terminal-copy-selection: a drag selects text even while the CLI has mouse reporting on.
    Releasing the button copies the text, clears the highlight, and shows "copied".
-   A plain click still goes to the CLI. */
+   A plain click is replayed through xterm's link and mouse handlers. */
 (function () {
   let banner;
   let bannerTimer;
@@ -81,9 +81,9 @@
 
   const replayed = new WeakSet();
 
-  function mouseInit(type, x, y, shift, detail) {
+  function mouseInit(type, x, y, shift, detail, bubbles = true) {
     const event = new MouseEvent(type, {
-      bubbles: true,
+      bubbles,
       cancelable: true,
       view: window,
       button: 0,
@@ -136,8 +136,10 @@
       function up() {
         detach();
         if (!drag) {
-          root.dispatchEvent(mouseInit('mousedown', startX, startY, false, 1));
-          root.dispatchEvent(mouseInit('mouseup', startX, startY, false, 1));
+          // xterm handles links on the screen and reports mouse input on the terminal root.
+          const forward = !screen.classList.contains('xterm-cursor-pointer');
+          screen.dispatchEvent(mouseInit('mousedown', startX, startY, false, 1, forward));
+          screen.dispatchEvent(mouseInit('mouseup', startX, startY, false, 1, forward));
           return;
         }
         const text = term.getSelection();

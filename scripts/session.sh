@@ -6,6 +6,9 @@ mode=$2
 chat=$3
 socket="$XDG_RUNTIME_DIR/$4"
 export UTARU_SESSION_ID=$4
+if [[ $mode == login || $mode == shell || $mode == new || $mode == resume ]]; then
+    export BROWSER=/opt/utaru/scripts/open-url.sh
+fi
 cli="/core/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
 if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then

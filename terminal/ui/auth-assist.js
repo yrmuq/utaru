@@ -18,10 +18,10 @@
   }
 
   function openUrl(url) {
-    if (!/^https:\/\//i.test(url)) return;
-    var popup = window.open(url, '_blank', 'noopener,noreferrer');
-    if (popup) {
-      try { popup.opener = null; } catch (err) {}
+    var target;
+    try { target = new URL(url); } catch { return; }
+    if (target.protocol === 'https:' || target.protocol === 'http:') {
+      window.open(target.href, '_blank', 'noopener,noreferrer');
     }
   }
 
@@ -56,6 +56,7 @@
   function register(term) {
     if (!term || term.__authLinks || !term.registerLinkProvider) return;
     term.__authLinks = true;
+    term.options.linkHandler = { activate: function (event, url) { openUrl(url); } };
     term.registerLinkProvider({
       provideLinks: function (y, callback) {
         var api = window.TerminalAuthText;

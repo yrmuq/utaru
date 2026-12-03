@@ -105,8 +105,9 @@ async function terminal(profile, project, mode, chat, input, marker, interact) {
     })
   })
   try {
-    await received
+    const output = await received
     await interact?.(socket, active.id)
+    return output
   } finally {
     socket.close()
     await api('/api/sessions/stop', { id: active.id })
@@ -204,6 +205,12 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
   docker('exec', name, 'test', '!', '-e', '/projects/one/foreign')
   docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
+
+  const links = await terminal(operator.id, 'one', 'shell', null,
+    '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
+    'UTARU_LINKS_OK')
+  assert.match(links, /https:\/\/example\.com\/browser/)
+  assert.match(links, /\x1b\]8;[^;]*;https:\/\/example\.com\/label/)
 
   await terminal(operator.id, 'one', 'shell', null,
     "seq 120; stty raw -echo; printf '\\r\\nUTARU_SCROLL_%s\\r\\n' READY; head -c 6 | od -An -tx1 > ./arrow-input; stty sane",
