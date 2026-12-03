@@ -22,9 +22,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0755 /projects /utilities /skills /terminal/fonts \
     && install -d -m 0711 /state /run/utaru
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
-COPY --from=web /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 WORKDIR /opt/utaru
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
