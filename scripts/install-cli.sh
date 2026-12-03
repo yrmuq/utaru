@@ -41,8 +41,9 @@ curl() {
     local arg
     for arg in "$@"; do
         if [[ $arg == -o || $arg == --output ]]; then
-            /usr/bin/python3 /opt/utaru/scripts/download-cli.py download "$@"
-            return
+            /usr/bin/python3 /opt/utaru/scripts/download-cli.py download "$@" || return
+            report_installing
+            return 0
         fi
     done
     /usr/bin/curl "$@"
@@ -74,7 +75,6 @@ install_agy() (
         [[ -x $target ]]
         return
     fi
-    report_installing
     installed=$("$staging/.local/bin/agy" --version 2>/dev/null | head -n 1 | tr -d '[:space:]') || installed=""
     if [[ -z $installed || ( -n $remote && $installed != "$remote" ) ]]; then
         [[ -x $target ]]
@@ -116,7 +116,6 @@ install_codex() (
         [[ -x $target ]]
         return
     fi
-    report_installing
     if ! tar -xzf "$staging/codex-package.tar.gz" -C "$staging"; then
         [[ -x $target ]]
         return
