@@ -58,16 +58,15 @@ test('assigns a project once and recovers a cross-account rename before deleting
   assert.deepEqual(Array.from(chats.values()), [[], []])
 })
 
-test('workspace bind is read-only except the assigned current project', () => {
+test('only the assigned current project has a writable Landlock rule', () => {
   const shared = { projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
-  assert.equal(readOnly.slice(readOnly.indexOf('/source/projects') - 1, readOnly.indexOf('/source/projects') + 2).join(' '),
-    '--ro-bind /source/projects /projects')
-  assert.ok(!readOnly.includes('/source/projects/my project'))
-  assert.deepEqual(owned.slice(-5), ['--bind', '/source/projects/my project', '/projects/my project', '--chdir', '/projects/my project'])
-  assert.ok(owned.includes('--unshare-pid'))
+  assert.deepEqual(readOnly.slice(readOnly.indexOf('/source/projects') - 1, readOnly.indexOf('/source/projects') + 1), ['--exec', '/source/projects'])
+  assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
+  assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
+  assert.ok(!owned.includes('/source'))
 })
 
 test('moves existing account homes into provider-numbered folders without changing project links', t => {

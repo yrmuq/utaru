@@ -9,8 +9,6 @@ services:
       UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
       UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
     security_opt:
-      - apparmor:utaru
-      - seccomp:deployment/seccomp.json
       - no-new-privileges:true
     volumes:
       - core:/core

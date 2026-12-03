@@ -40,7 +40,7 @@ export class Sessions {
     if (active) return active
     const id = randomUUID()
     const info = { id, profile: profile.id, project, writable, mode, chat }
-    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '']
+    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id]
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })

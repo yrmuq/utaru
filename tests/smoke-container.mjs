@@ -33,8 +33,7 @@ const openContainer = name + '-open'
 let origin
 
 function startContainer(container, ...environment) {
-  docker('run', '-d', '--name', container, '--init', '--security-opt', 'apparmor:utaru',
-    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true',
+  docker('run', '-d', '--name', container, '--init', '--security-opt', 'no-new-privileges:true',
     ...environment, '-p', '127.0.0.1::7681', image)
   return 'http://' + docker('port', container, '7681/tcp')
 }
@@ -109,6 +108,7 @@ try {
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
+  assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
@@ -116,7 +116,7 @@ try {
   }
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; test -r /projects/two/seed && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
@@ -129,10 +129,16 @@ try {
 
   await api('/api/projects/bind', { name: 'one', profile: codex.id })
   await terminal(operator.id, 'one', 'shell', null,
-    "test -r ./seed && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
+    "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "printf 'changed' > ./after && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+  await terminal(codex.id, 'one', 'shell', null,
+    "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
+    'UTARU_DETACH_OK')
+  const detached = docker('exec', name, 'cat', '/projects/one/detached-pid')
+  assert.match(detached, /^\d+$/)
+  docker('exec', name, 'test', '!', '-e', `/proc/${detached}`)
 
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
@@ -152,10 +158,15 @@ try {
     const bin = '/core/cli/antigravity/.local/bin'
     mkdirSync(bin, { recursive: true })
     writeFileSync(bin + '/agy', '#!/bin/sh\ntest "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45\n', { mode: 0o755 })
+    const codexBin = '/core/cli/codex/.local/bin'
+    mkdirSync(codexBin, { recursive: true })
+    writeFileSync(codexBin + '/codex', '#!/bin/sh\ntest "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45\n', { mode: 0o755 })
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
-  docker('exec', name, 'chown', '-R', '1000:1000', '/core/' + operator.folder,
-    '/core/' + codex.folder, '/core/cli/antigravity')
+  for (const profile of [operator, codex]) {
+    docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
+  }
+  docker('exec', name, 'chown', '-R', '1000:1000', '/core/cli/antigravity')
   const before = (await api('/api/state')).projects.find(project => project.name === 'one')
   assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
   assert.equal(before.profile, codex.id)
@@ -166,6 +177,8 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
   await terminal(operator.id, 'one moved', 'resume', chats.antigravity, null, 'UTARU_RESUME_RO')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME')
+  docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
   for (const database of [
@@ -178,6 +191,7 @@ try {
   console.log('Verified account isolation, WebSocket terminals, reassignment, resume, rename, and deletion.')
 } catch (error) {
   console.error(error)
+  try { console.error(docker('logs', openContainer)) } catch {}
   try { console.error(docker('logs', name)) } catch {}
   process.exitCode = 1
 } finally {

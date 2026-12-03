@@ -1,63 +1,49 @@
-import { execFile, spawn } from 'node:child_process'
+import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
-import { chmodSync, chownSync, mkdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { PROJECTS } from './paths.mjs'
+import { assignAccess } from './project-access.mjs'
 
 const run = promisify(execFile)
-const uid = 1000
-const cliPath = '/cli'
+const installerUid = 1000
 const rootPath = '/opt/utaru'
+const isolation = '/usr/local/libexec/utaru-landlock'
 
 export function filesystemArgs({ shared, home, runtime, project, writable, installer = false }) {
   const args = [
-    '--unshare-user', '--unshare-pid', '--unshare-ipc', '--unshare-uts',
-    '--die-with-parent', '--cap-drop', 'ALL', '--clearenv',
-    '--ro-bind', '/usr', '/usr', '--ro-bind', '/etc', '/etc',
-    '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/sbin', '/sbin',
-    '--symlink', 'usr/lib', '/lib', '--symlink', 'usr/lib64', '/lib64',
-    // Keep Docker's procfs masks when the kernel refuses a nested proc mount.
-    '--dev', '/dev', '--ro-bind', '/proc', '/proc', '--tmpfs', '/tmp',
-    '--ro-bind', rootPath, rootPath,
-    installer ? '--bind' : '--ro-bind', shared.cli, cliPath,
-    '--setenv', 'PATH', '/core/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin',
-    '--setenv', 'LANG', 'C.UTF-8',
-    '--setenv', 'HOME', '/core', '--setenv', 'USER', 'coder',
-    '--setenv', 'XDG_CONFIG_HOME', '/core/.config',
-    '--setenv', 'XDG_DATA_HOME', '/core/.local/share',
-    '--setenv', 'CODEX_HOME', '/core/.codex',
-    '--setenv', 'TERM', 'xterm-256color',
-    '--setenv', 'skip_global_compinit', '1',
+    '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
+    '--exec', rootPath, '--read', '/dev',
+    '--write', '/dev/null', '--write', '/dev/zero', '--write', '/dev/full',
+    '--write', '/dev/tty', '--write', '/dev/ptmx', '--write', '/dev/pts',
   ]
-  if (installer) return [...args, '--tmpfs', '/core', '--chdir', '/tmp']
+  if (installer) return [...args, '--write', home, '--write', runtime, '--cwd', home]
+
   args.push(
-    '--ro-bind', shared.projects, PROJECTS,
-    '--ro-bind', shared.skills, '/skills',
-    '--ro-bind', shared.utilities, '/utilities',
-    '--ro-bind', shared.fonts, '/terminal/fonts',
-    '--bind', home, '/core',
-    '--bind', runtime, '/run/utaru-profile',
-    '--setenv', 'XDG_RUNTIME_DIR', '/run/utaru-profile',
-    '--setenv', 'DBUS_SESSION_BUS_ADDRESS', 'unix:path=/run/utaru-profile/bus',
-    '--setenv', 'MISE_DATA_DIR', '/utilities/mise',
-    '--setenv', 'CARGO_HOME', '/utilities/cargo',
-    '--setenv', 'NPM_CONFIG_PREFIX', '/utilities/npm',
-    '--setenv', 'UV_TOOL_DIR', '/utilities/uv/tools',
+    '--exec', shared.projects,
+    '--exec', shared.skills,
+    '--exec', shared.utilities,
+    '--read', shared.fonts,
+    '--exec', shared.cli,
+    '--write', home,
+    '--write', runtime,
   )
-  if (project && writable) args.push('--bind', join(shared.projects, project), join(PROJECTS, project))
-  args.push('--chdir', project ? join(PROJECTS, project) : PROJECTS)
+  if (project && writable) args.push('--write', join(shared.projects, project))
+  args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
   return args
 }
 
-export function prepareDirectory(path, { mode = 0o700, owner = uid } = {}) {
+export function prepareDirectory(path, { mode = 0o700, owner = installerUid, group = owner } = {}) {
   mkdirSync(path, { recursive: true, mode })
+  const info = lstatSync(path)
+  if (!info.isDirectory()) throw new Fault('UTR-030', 'An isolation directory is invalid.', 500)
+  if (info.uid !== owner || info.gid !== group) chownSync(path, owner, group)
   chmodSync(path, mode)
-  const info = statSync(path)
-  if (info.uid !== owner || info.gid !== owner) chownSync(path, owner, owner)
 }
 
 export class Sandbox {
+  assignAccess = assignAccess
+
   #buses = new Map()
   #installing = new Map()
 
@@ -68,24 +54,70 @@ export class Sandbox {
   }
 
   createProfile(profile) {
-    prepareDirectory(join(this.accountsPath, profile.folder))
+    const home = join(this.accountsPath, profile.folder)
+    const account = execFileSync('/usr/bin/getent', ['passwd'], { encoding: 'utf8' })
+      .split('\n').map(line => line.split(':')).find(row => row[0] === profile.folder)
+    if (account && (Number(account[2]) !== profile.uid || account[5] !== home)) {
+      throw new Fault('UTR-030', 'A Linux user conflicts with this account.', 500)
+    }
+    if (!account) {
+      execFileSync('/usr/sbin/useradd', ['--no-create-home', '--no-log-init',
+        '--uid', String(profile.uid), '--gid', String(installerUid), '--home-dir', home,
+        '--shell', '/usr/bin/zsh', profile.folder])
+    }
+    try {
+      const info = lstatSync(home)
+      if (info.isDirectory() && info.uid === installerUid) {
+        // Keep the directory's old owner until its contents have been migrated.
+        execFileSync('/usr/bin/find', [home, '-mindepth', '1', '-user', String(installerUid),
+          '-exec', '/usr/bin/chown', '-h', String(profile.uid), '--', '{}', '+'])
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    prepareDirectory(home, { owner: profile.uid, group: installerUid })
   }
 
   #profileOptions(profile, options) {
     const home = join(this.accountsPath, profile.folder)
     const runtime = join(this.runtimePath, profile.id)
-    this.createProfile(profile)
-    prepareDirectory(runtime)
-    return { shared: this.shared, home, runtime, ...options }
+    prepareDirectory(runtime, { owner: profile.uid, group: installerUid })
+    return { shared: this.shared, home, runtime, uid: profile.uid, user: profile.folder, ...options }
   }
 
   #arguments(options, command) {
-    return ['--reuid=1000', '--regid=1000', '--clear-groups', '--no-new-privs',
-      '/usr/bin/bwrap', ...filesystemArgs(options), '--', ...command]
+    const { home, runtime, uid, user } = options
+    const environment = [
+      `PATH=${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
+      'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
+      `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
+      `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`,
+      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
+      'TERM=xterm-256color', 'skip_global_compinit=1',
+      'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
+      'NPM_CONFIG_PREFIX=/utilities/npm', 'UV_TOOL_DIR=/utilities/uv/tools',
+    ]
+    if (options.project) {
+      environment.push('GIT_CONFIG_COUNT=1', 'GIT_CONFIG_KEY_0=safe.directory',
+        `GIT_CONFIG_VALUE_0=${join(this.shared.projects, options.project)}`)
+    }
+    return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
+      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs(options), '--', ...command]
+  }
+
+  #installerOptions() {
+    const home = this.shared.cli
+    const runtime = join(this.runtimePath, 'installer')
+    prepareDirectory(runtime)
+    return { home, runtime, uid: installerUid, user: 'coder', installer: true }
   }
 
   async probe() {
-    await run('/usr/bin/setpriv', this.#arguments({ shared: this.shared, installer: true }, ['/usr/bin/true']))
+    await run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), ['/usr/bin/true']))
+    const codexPackage = join(this.shared.cli, 'codex/.local/share/codex-package')
+    try { chmodSync(codexPackage, 0o755) } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
   }
 
   terminalArguments(profile, options, command) {
@@ -141,7 +173,7 @@ export class Sandbox {
   async install(provider) {
     if (this.#installing.has(provider)) return this.#installing.get(provider)
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider]
-    const work = run('/usr/bin/setpriv', this.#arguments({ shared: this.shared, installer: true }, command),
+    const work = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
       { timeout: 600_000, maxBuffer: 1024 * 1024 }).catch(error => {
       console.error('UTR-032', provider, error.stderr || error.message)
       throw new Fault('UTR-032', 'The official CLI could not be installed.', 503)

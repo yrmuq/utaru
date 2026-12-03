@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { PROVIDERS, realDirectory, validProject } from './paths.mjs'
@@ -28,7 +28,7 @@ export class State {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS profiles(
-        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
       CREATE TABLE IF NOT EXISTS operations(
@@ -39,9 +39,12 @@ export class State {
   }
 
   #migrateProfiles() {
-    if (!this.db.prepare('PRAGMA table_info(profiles)').all().some(column => column.name === 'folder')) {
+    const columns = this.db.prepare('PRAGMA table_info(profiles)').all().map(column => column.name)
+    if (!columns.includes('folder')) {
       this.db.exec('ALTER TABLE profiles ADD COLUMN folder TEXT')
     }
+    if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
+    this.db.exec('UPDATE profiles SET uid = 20000 + rowid WHERE uid IS NULL')
     const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
     const setFolder = this.db.prepare('UPDATE profiles SET folder = ? WHERE id = ?')
     for (const profile of rows) {
@@ -49,6 +52,7 @@ export class State {
       setFolder.run(folder, profile.id)
     }
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_folders ON profiles(folder)')
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_uids ON profiles(uid)')
     for (const profile of this.profiles()) {
       const legacy = join(this.data, 'accounts', profile.id)
       const target = join(this.data, profile.folder)
@@ -73,7 +77,7 @@ export class State {
   }
 
   profiles() {
-    return this.db.prepare('SELECT id, label, provider, folder FROM profiles ORDER BY label, id').all()
+    return this.db.prepare('SELECT id, label, provider, folder, uid FROM profiles ORDER BY label, id').all()
   }
 
   addProfile(provider, rawLabel) {
@@ -86,7 +90,9 @@ export class State {
     }
     const id = randomUUID()
     const folder = this.#nextFolder(provider)
-    this.db.prepare('INSERT INTO profiles (id, label, provider, folder) VALUES (?, ?, ?, ?)').run(id, label, provider, folder)
+    const { uid } = this.db.prepare('SELECT COALESCE(MAX(uid), 20000) + 1 AS uid FROM profiles').get()
+    if (uid >= 60000) throw new Fault('UTR-023', 'The account limit was reached.', 409)
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid) VALUES (?, ?, ?, ?, ?)').run(id, label, provider, folder, uid)
     const profile = this.profile(id)
     try {
       this.sandbox.createProfile?.(profile)
@@ -98,7 +104,7 @@ export class State {
   }
 
   profile(id) {
-    const profile = this.db.prepare('SELECT id, label, provider, folder FROM profiles WHERE id = ?').get(String(id ?? ''))
+    const profile = this.db.prepare('SELECT id, label, provider, folder, uid FROM profiles WHERE id = ?').get(String(id ?? ''))
     if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
     return profile
   }
@@ -132,9 +138,20 @@ export class State {
   bind(name, profile) {
     this.project(name)
     this.ensureAvailable(name)
-    if (profile !== null) this.profile(profile)
-    if (this.binding(name) === profile) return
+    const next = profile === null ? null : this.profile(profile)
+    const current = this.binding(name)
+    if (current === profile) return
     this.#ensureFree(name)
+    const previous = current === null ? null : this.profile(current)
+    const path = join(this.projects, name)
+    try {
+      this.sandbox.assignAccess?.(path, previous, next)
+    } catch (error) {
+      try { this.sandbox.assignAccess?.(path, next, previous) } catch (rollback) {
+        console.error('UTR-022', 'Could not restore project ACLs:', rollback.message)
+      }
+      throw error
+    }
     this.db.prepare('INSERT INTO projects VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET profile = excluded.profile').run(name, profile)
   }
 
@@ -146,7 +163,26 @@ export class State {
     if (exists(target)) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
     mkdirSync(target, { mode: 0o755 })
     if (process.getuid() === 0) chownSync(target, 1000, 1000)
-    this.bind(name, profile)
+    try {
+      if (profile === null) this.sandbox.assignAccess?.(target, null, null)
+      else this.bind(name, profile)
+    } catch (error) {
+      rmdirSync(target)
+      throw error
+    }
+  }
+
+  initializeAccounts() {
+    for (const profile of this.profiles()) this.sandbox.createProfile?.(profile)
+    if (this.db.prepare('PRAGMA user_version').get().user_version >= 1) return
+    for (const { name, profile } of this.db.prepare('SELECT name, profile FROM projects WHERE profile IS NOT NULL').all()) {
+      const current = join(this.projects, name)
+      const pending = this.#operations().find(entry => entry.oldName === name)
+      const target = pending ? join(this.projects, pending.newName ?? `.utaru-deleting-${pending.id}`) : current
+      const path = realDirectory(current) ? current : target
+      if (realDirectory(path)) this.sandbox.assignAccess?.(path, null, this.profile(profile))
+    }
+    this.db.exec('PRAGMA user_version = 1')
   }
 
   async list() {

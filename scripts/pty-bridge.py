@@ -1,4 +1,5 @@
 import base64
+import ctypes
 import errno
 import fcntl
 import json
@@ -10,17 +11,42 @@ import struct
 import sys
 import termios
 
-pid, terminal = pty.fork()
-if pid == 0:
-    os.execv(sys.argv[1], sys.argv[1:])
-
-
 def stop(_number, _frame):
     raise SystemExit(0)
 
 
 signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGINT, stop)
+
+# Adopt detached tmux and CLI descendants so stopping a tab closes their workspace handles.
+libc = ctypes.CDLL(None, use_errno=True)
+PR_SET_CHILD_SUBREAPER = 36
+if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
+    code = ctypes.get_errno()
+    raise OSError(code, os.strerror(code))
+
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execv(sys.argv[1], sys.argv[1:])
+
+
+def close_children():
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    status = 0
+    while True:
+        with open(f'/proc/self/task/{os.getpid()}/children', encoding='ascii') as children:
+            for child in children.read().split():
+                try:
+                    os.kill(int(child), signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+        try:
+            reaped, result = os.waitpid(-1, 0)
+        except ChildProcessError:
+            return status
+        if reaped == pid:
+            status = result
 
 
 def resize(cols, rows):
@@ -69,11 +95,7 @@ try:
                     command(line)
 finally:
     os.close(terminal)
-    try:
-        os.kill(pid, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    _, status = os.waitpid(pid, 0)
+    status = close_children()
 
 if os.WIFEXITED(status):
     raise SystemExit(os.WEXITSTATUS(status))

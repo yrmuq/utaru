@@ -4,7 +4,8 @@ umask 022
 provider=$1
 mode=$2
 chat=$3
-cli="/cli/$provider/.local/bin"
+socket="$XDG_RUNTIME_DIR/$4"
+cli="/core/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
 if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
     (umask 077; set -o noclobber; cat /opt/utaru/scripts/zshrc > "$HOME/.zshrc") || [[ -f $HOME/.zshrc ]]
@@ -25,13 +26,17 @@ else
     done
     args=()
     if [[ $mode == login ]]; then args=(login --device-auth); fi
-    if [[ $mode == resume ]]; then args=(resume "$chat"); fi
+    if [[ $mode == new || $mode == resume ]]; then
+        # Utaru has already confined this session. Keep Codex's approvals enabled.
+        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request)
+        if [[ $mode == resume ]]; then args+=(resume "$chat"); fi
+    fi
 fi
 export PATH="$cli:$PATH"
 if [[ $mode == shell ]]; then
-    exec tmux -f /etc/tmux.conf new-session /usr/bin/zsh -il
+    exec tmux -S "$socket" -f /etc/tmux.conf new-session /usr/bin/zsh -il
 fi
 if [[ $provider == antigravity && $mode == login ]]; then
-    exec tmux -f /etc/tmux.conf new-session "$bin"
+    exec tmux -S "$socket" -f /etc/tmux.conf new-session "$bin"
 fi
-exec tmux -f /etc/tmux.conf new-session "$bin" "${args[@]}"
+exec tmux -S "$socket" -f /etc/tmux.conf new-session "$bin" "${args[@]}"

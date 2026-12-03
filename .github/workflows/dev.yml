@@ -57,8 +57,6 @@ jobs:
           build-args: UTARU_REVISION=${{ github.sha }}
           cache-from: type=gha,scope=utaru-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=utaru-${{ matrix.arch }}
-      - name: Load the Utaru AppArmor profile
-        run: sudo apparmor_parser -r deployment/utaru.apparmor
       - name: Verify the built image
         run: |
           test "$(docker image inspect utaru:check -f '{{.Architecture}}')" = "$ARCH"

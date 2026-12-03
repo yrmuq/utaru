@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, lstatSync, mkdirSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { Fault } from './fault.mjs'
@@ -33,7 +34,7 @@ process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
 for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
-prepareDirectory(shared.cli)
+prepareDirectory(shared.cli, { mode: 0o755 })
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
@@ -47,6 +48,10 @@ function sameOrigin(request) {
   } catch {
     return false
   }
+}
+
+function fromContainer(request) {
+  return Object.values(networkInterfaces()).flat().some(info => info.address === request.socket.remoteAddress)
 }
 
 function authenticated(request) {
@@ -151,6 +156,7 @@ const server = createServer(async (request, response) => {
     const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
     const method = request.method
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
+    if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
     if (!authenticated(request)) {
       response.setHeader('WWW-Authenticate', 'Basic realm="Utaru", charset="UTF-8"')
       throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
@@ -188,7 +194,7 @@ const server = createServer(async (request, response) => {
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
 server.on('upgrade', (request, socket, head) => {
   const match = /^\/ws\/([a-f0-9-]+)$/i.exec(request.url)
-  if (!match || !UUID.test(match[1]) || !authenticated(request) || !request.headers.origin || !sameOrigin(request)) {
+  if (!match || !UUID.test(match[1]) || fromContainer(request) || !authenticated(request) || !request.headers.origin || !sameOrigin(request)) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
   }
@@ -197,6 +203,7 @@ server.on('upgrade', (request, socket, head) => {
 
 try {
   await sandbox.probe()
+  state.initializeAccounts()
   healthy = true
 } catch (error) {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)

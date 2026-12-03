@@ -20,7 +20,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 - Add multiple Antigravity and Codex accounts and sign in from their terminal tabs.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
 - Open multiple terminals and switch tabs while their processes continue in the background.
-- Each project account can write to its selected workspace. Other workspaces are mounted read-only in the terminal.
+- Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - English and Russian, with light, dark and system themes.
 
@@ -44,21 +44,21 @@ Close live project terminals after their work finishes before moving, renaming o
 
 ### Docker / Self-Hosting
 
-On an Ubuntu Docker host, first load the Utaru AppArmor profile and start the container:
+On Ubuntu Server 24.04 or another Docker host with Landlock ABI 3 or newer, start with Docker Compose:
 
 ```sh
-sudo install -m 0644 deployment/utaru.apparmor /etc/apparmor.d/utaru
-sudo apparmor_parser -r /etc/apparmor.d/utaru
 cp .env.example .env
 docker compose up -d --build
 ```
 
-Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header. The profiles allow unprivileged Bubblewrap namespaces for Utaru while retaining Docker’s masked system paths. Startup checks that workspace isolation is available.
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header.
+
+Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
 | Container Path | Purpose |
 | --- | --- |
 | `/core` | Account registry, CLI binaries, and separate account folders such as `agy-1`, `agy-2` and `codex-1`. |
-| `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. The terminal user is UID/GID `1000:1000`. |
+| `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Common skills, read by both CLIs. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal/fonts` | Optional shared terminal fonts. |
@@ -81,7 +81,5 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
 | ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
 | Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
-| Bubblewrap | [containers/bubblewrap](https://github.com/containers/bubblewrap) | `LGPL-2.0-or-later` | Per-session filesystem isolation. |
-| Docker seccomp profile | [moby/profiles](https://github.com/moby/profiles) | `Apache-2.0` | Adapted for Utaru's unprivileged namespaces. [Attribution notice](deployment/NOTICE) |
 | Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
 | JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |

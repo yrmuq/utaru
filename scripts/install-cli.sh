@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 022
 case "${1:-}" in antigravity|codex) ;; *) exit 2 ;; esac
-export HOME="/cli/$1"
+export HOME="$HOME/$1"
 mkdir -p "$HOME/.local/bin"
 extract_semver() {
     grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
@@ -92,6 +92,7 @@ install_codex() (
         return
     fi
     rm -f -- "$staging/codex-package.tar.gz"
+    chmod 755 "$staging" || return
     if [[ ! -f $staging/codex-package.json || ! -f $staging/bin/codex ]]; then
         [[ -x $target ]]
         return

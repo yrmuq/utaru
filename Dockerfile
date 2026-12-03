@@ -3,6 +3,11 @@ WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
 
+FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS isolation
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
+COPY scripts/landlock.c /tmp/landlock.c
+RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
+
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UTARU_REVISION=unknown
 ARG UTARU_VERSION=0.1.0
@@ -11,7 +16,7 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      bash bubblewrap ca-certificates curl dbus file git gnome-keyring jq less libatomic1 \
+      acl bash ca-certificates curl dbus file git gnome-keyring jq less libatomic1 \
       libcap2-bin libsecret-tools openssh-client python3 ripgrep sqlite3 tmux util-linux zsh \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then \
@@ -22,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0755 /projects /utilities /skills /terminal/fonts \
     && install -d -m 0711 /core /run/utaru
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
 WORKDIR /opt/utaru
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/

@@ -1,4 +1,0 @@
-seccomp.json is derived from the default Docker seccomp profile.
-Copyright The Moby Authors. Licensed under Apache-2.0. See Moby-LICENSE.
-Upstream blob 9c0fcd1c2ab524e1044af172b003b8b5563388f5 in moby/profiles.
-Utaru adds the syscalls for Bubblewrap's unprivileged user and mount namespaces.
