@@ -1,0 +1,89 @@
+name: Trivy
+
+on:
+  pull_request:
+    branches: [main, dev, deps]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      staged:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  repository:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          format: table
+          exit-code: "0"
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          scanners: vuln,secret,misconfig
+          cache: false
+          output: trivy-repo.txt
+      - name: Report repository results
+        run: |
+          cat trivy-repo.txt
+          {
+            echo '### Repository'
+            echo '```'
+            cat trivy-repo.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  image:
+    if: inputs.staged
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    env:
+      ARCH: ${{ matrix.arch }}
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: digest-${{ matrix.arch }}
+          path: digests
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Select the tested image
+        id: target
+        run: |
+          digest=$(cat "digests/$ARCH")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.target.outputs.ref }}
+          format: table
+          exit-code: "0"
+          severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
+          scanners: vuln
+          cache: false
+          output: trivy-image.txt
+      - name: Report image results
+        run: |
+          cat trivy-image.txt
+          {
+            echo "### Linux $ARCH"
+            echo '```'
+            cat trivy-image.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

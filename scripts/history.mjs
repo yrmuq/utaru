@@ -1,0 +1,248 @@
+import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+import { readdirSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { PROJECTS, UUID, projectPath, validProject } from './paths.mjs'
+
+const filename = /^rollout-.*-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i
+
+function files(path) {
+  try {
+    return readdirSync(path, { withFileTypes: true })
+  } catch (error) {
+    if (error.code === 'ENOENT') return []
+    throw error
+  }
+}
+
+function regular(path) {
+  try {
+    return lstatSync(path).isFile()
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+function withDatabase(path, action, callback) {
+  if (!path || !regular(path)) return null
+  const db = new DatabaseSync(path, { readOnly: action === 'list' })
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    return callback(db)
+  } finally {
+    db.close()
+  }
+}
+
+function atomicWrite(path, text) {
+  const temp = `${path}.utaru-${randomUUID()}`
+  writeFileSync(temp, text, { flag: 'wx', mode: 0o600 })
+  try {
+    renameSync(temp, path)
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+function pathFromUri(value) {
+  try {
+    return fileURLToPath(value)
+  } catch {
+    return null
+  }
+}
+
+function timestamp(value) {
+  const numeric = Number(value)
+  if (value && Number.isFinite(numeric)) return numeric < 1e12 ? numeric * 1000 : numeric
+  return Date.parse(value) || 0
+}
+
+function projectOf(path) {
+  const name = typeof path === 'string' && path.startsWith(PROJECTS + '/') && path.slice(PROJECTS.length + 1).split('/')[0]
+  return validProject(name) ? name : null
+}
+
+function array(value) {
+  try {
+    const parsed = JSON.parse(value)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+function agyHistory(home, action, oldRoot, newRoot) {
+  const dir = join(home, '.gemini', 'antigravity-cli')
+  const uiPath = join(dir, 'terminal-ui.json')
+  const archive = regular(uiPath) ? JSON.parse(readFileSync(uiPath, 'utf8')) : {}
+  const archived = new Set(archive.archivedChats || [])
+  return withDatabase(join(dir, 'conversation_summaries.db'), action, db => {
+    const rows = db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries').all()
+      .filter(row => UUID.test(row.conversation_id))
+    if (action === 'list') {
+      return rows.flatMap(row => {
+        const projects = new Set(array(row.workspace_uris).map(uri => projectOf(pathFromUri(uri))).filter(Boolean))
+        return Array.from(projects, project => ({
+          id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
+          project, archived: archived.has(row.conversation_id),
+        }))
+      })
+    }
+
+    const update = db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?')
+    const remove = db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?')
+    const matching = rows.filter(row => array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const row of matching) {
+        const id = row.conversation_id
+        if (action === 'rename') {
+          const uris = array(row.workspace_uris).map(uri => {
+            const path = pathFromUri(uri)
+            return projectPath(path, oldRoot) ? pathToFileURL(newRoot + path.slice(oldRoot.length)).href : uri
+          })
+          update.run(JSON.stringify(uris), id)
+        } else {
+          rmSync(join(dir, 'conversations', id + '.db'), { force: true })
+          rmSync(join(dir, 'conversations', id + '.db-wal'), { force: true })
+          rmSync(join(dir, 'conversations', id + '.db-shm'), { force: true })
+          rmSync(join(dir, 'annotations', id + '.pbtxt'), { force: true })
+          archived.delete(id)
+          remove.run(id)
+        }
+      }
+      if (action === 'delete' && matching.length && regular(uiPath)) {
+        atomicWrite(uiPath, JSON.stringify({ ...archive, archivedChats: Array.from(archived) }) + '\n')
+      }
+      db.exec('COMMIT')
+      return matching.length
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+  }) ?? (action === 'list' ? [] : 0)
+}
+
+function codexRolloutPaths(dir) {
+  return files(dir).flatMap(entry => {
+    if (entry.isDirectory()) return codexRolloutPaths(join(dir, entry.name))
+    return entry.isFile() && filename.test(entry.name) ? [join(dir, entry.name)] : []
+  })
+}
+
+function readCodexIndex(path) {
+  if (!regular(path)) return []
+  return readFileSync(path, 'utf8').trimEnd().split('\n').filter(Boolean)
+}
+
+function parseLine(text) {
+  try { return JSON.parse(text) } catch { return null }
+}
+
+function rolloutPath(path, home) {
+  if (typeof path !== 'string' || !regular(path)) return null
+  const actual = realpathSync(path)
+  return ['sessions', 'archived_sessions'].some(dir => projectPath(actual, join(home, dir))) &&
+    filename.test(basename(actual)) ? actual : null
+}
+
+function rewriteCodexRollout(path, oldRoot, newRoot) {
+  const raw = readFileSync(path, 'utf8')
+  let changed = false
+  const next = raw.split('\n').map(line => {
+    const item = parseLine(line)
+    if (!item || !['session_meta', 'turn_context'].includes(item.type) ||
+        !projectPath(item.payload?.cwd, oldRoot)) return line
+    item.payload.cwd = newRoot + item.payload.cwd.slice(oldRoot.length)
+    changed = true
+    return JSON.stringify(item)
+  })
+  if (changed) atomicWrite(path, next.join('\n'))
+}
+
+function codexHistory(home, action, oldRoot, newRoot) {
+  const dir = join(home, '.codex')
+  const indexPath = join(dir, 'session_index.jsonl')
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  const index = readCodexIndex(indexPath)
+  const names = new Map(index.map(parseLine).filter(entry => entry && UUID.test(entry.id))
+    .map(entry => [entry.id, entry.thread_name]))
+  const apply = db => {
+    const fields = db ? new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name)) : new Set()
+    if (db && (!fields.has('id') || !fields.has('cwd'))) throw new Error('Unsupported Codex thread schema')
+    const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived']
+      .filter(field => fields.has(field))
+    const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
+    const byId = new Map(rows.filter(row => UUID.test(row.id)).map(row => [row.id, row]))
+    const paths = new Map()
+    if (action !== 'list' || !db) {
+      for (const section of ['sessions', 'archived_sessions']) {
+        for (const path of codexRolloutPaths(join(dir, section))) {
+          const id = basename(path).match(filename)[1]
+          if (!paths.has(id)) paths.set(id, [])
+          paths.get(id).push(path)
+          if (byId.has(id)) continue
+          const firstLine = readFileSync(path, 'utf8').split('\n', 1)[0]
+          const meta = parseLine(firstLine)
+          if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
+          byId.set(id, { id, cwd: meta.payload.cwd, archived: section === 'archived_sessions', updated_at: meta.timestamp })
+        }
+      }
+    }
+    if (action === 'list') return Array.from(byId.values()).filter(row => projectOf(row.cwd)).map(row => ({
+      id: row.id, project: projectOf(row.cwd), title: names.get(row.id) || row.name || row.title || '',
+      archived: Boolean(row.archived), updated: timestamp(row.updated_at_ms || row.updated_at),
+    }))
+
+    const matches = Array.from(byId.values()).filter(row => projectPath(row.cwd, oldRoot))
+    const changeCwd = db?.prepare('UPDATE threads SET cwd = ? WHERE id = ?')
+    const remove = db?.prepare('DELETE FROM threads WHERE id = ?')
+    db?.exec('BEGIN IMMEDIATE')
+    try {
+      const removed = new Set()
+      for (const row of matches) {
+        const listed = rolloutPath(row.rollout_path, dir)
+        const rollouts = new Set(paths.get(row.id) || [])
+        if (listed) rollouts.add(listed)
+        for (const path of rollouts) {
+          if (action === 'rename') rewriteCodexRollout(path, oldRoot, newRoot)
+          else rmSync(path, { force: true })
+        }
+        if (action === 'rename') changeCwd?.run(newRoot + row.cwd.slice(oldRoot.length), row.id)
+        else {
+          removed.add(row.id)
+          remove?.run(row.id)
+        }
+      }
+      if (removed.size && regular(indexPath)) {
+        const keep = readCodexIndex(indexPath).filter(line => !removed.has(parseLine(line)?.id))
+        atomicWrite(indexPath, keep.length ? keep.join('\n') + '\n' : '')
+      }
+      db?.exec('COMMIT')
+      return matches.length
+    } catch (error) {
+      db?.exec('ROLLBACK')
+      throw error
+    }
+  }
+  return dbPath ? withDatabase(join(dir, dbPath), action, apply) : apply(null)
+}
+
+export function history(provider, action, payload = {}, home = process.env.HOME) {
+  if (!['list', 'rename', 'delete'].includes(action) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
+  if (action !== 'list' && (!validProject(payload.oldName) || (action === 'rename' && !validProject(payload.newName)))) {
+    throw new Error('Invalid project history path')
+  }
+  const oldRoot = action === 'list' ? null : join(PROJECTS, payload.oldName)
+  const newRoot = action === 'rename' ? join(PROJECTS, payload.newName) : null
+  return provider === 'antigravity' ? agyHistory(home, action, oldRoot, newRoot) : codexHistory(home, action, oldRoot, newRoot)
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const [, , provider, action, payload] = process.argv
+  process.stdout.write(JSON.stringify(history(provider, action, JSON.parse(payload))))
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Utaru</title>
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/xterm.js"></script>
+  <script defer src="/vendor/fit.js"></script>
+  <script defer src="/ui/i18n.js"></script>
+  <script defer src="/ui/auth-text.js"></script>
+  <script defer src="/ui/copy-selection.js"></script>
+  <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div id="top-left">
+        <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
+        <span class="brand">Utaru</span>
+        <nav id="tabs" data-label="2"></nav>
+      </div>
+      <div id="top-right">
+        <select id="theme" data-label="3">
+          <option value="auto" data-text="4"></option>
+          <option value="dark" data-text="5"></option>
+          <option value="light" data-text="6"></option>
+        </select>
+        <select id="language" data-label="7">
+          <option value="auto" data-text="4"></option>
+          <option value="en">English</option>
+          <option value="ru">Русский</option>
+        </select>
+      </div>
+    </header>
+    <div id="main">
+      <aside id="sidebar">
+        <div id="sidebar-header">
+          <h1 id="sidebar-title" data-text="8"></h1>
+          <button type="button" class="icon-btn" id="new-project" data-title="9" aria-haspopup="dialog">+P</button>
+          <button type="button" class="icon-btn" id="new-account" data-title="10" aria-haspopup="dialog">+A</button>
+        </div>
+        <div id="sidebar-scroll"></div>
+      </aside>
+      <div id="sidebar-resizer"></div>
+      <main id="workspace">
+        <div id="empty" data-text="11"></div>
+        <div id="terminal-view" hidden></div>
+        <div id="status" role="status" hidden><span id="status-text"></span><button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button></div>
+      </main>
+    </div>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-fields"></div>
+      <footer>
+        <button type="button" class="action" id="dialog-cancel" data-text="12"></button>
+        <button type="submit" class="action primary" id="dialog-save"></button>
+      </footer>
+    </form>
+  </dialog>
+</body>
+</html>

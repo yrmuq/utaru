@@ -1,0 +1,214 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import { createReadStream, lstatSync, mkdirSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { join, extname } from 'node:path'
+import { WebSocketServer } from 'ws'
+import { Fault } from './fault.mjs'
+import { prepareDirectory, Sandbox } from './sandbox.mjs'
+import { Sessions } from './sessions.mjs'
+import { State } from './state.mjs'
+import { UUID } from './paths.mjs'
+
+const root = new URL('../', import.meta.url).pathname
+const data = '/state'
+const runtime = '/run/utaru'
+const password = process.env.UTARU_WEB_PASSWORD
+const user = process.env.UTARU_WEB_USER || 'admin'
+let healthy = false
+
+function digest(value) {
+  return createHash('sha256').update(value).digest()
+}
+
+if (!password || password.length < 12 || user.includes(':')) {
+  console.error('UTR-001: Set a web password of at least 12 characters and a username without a colon.')
+  process.exit(1)
+}
+const auth = digest(`Basic ${Buffer.from(user + ':' + password).toString('base64')}`)
+delete process.env.UTARU_WEB_PASSWORD
+delete process.env.UTARU_WEB_USER
+
+const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+process.umask(0o077)
+prepareDirectory(data, { owner: 0, mode: 0o711 })
+prepareDirectory(runtime, { owner: 0, mode: 0o711 })
+prepareDirectory(join(data, 'accounts'), { owner: 0, mode: 0o711 })
+for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
+prepareDirectory(shared.cli)
+const sandbox = new Sandbox(shared, join(data, 'accounts'), runtime)
+const sessions = new Sessions(sandbox)
+const state = new State(data, shared.projects, sandbox, sessions)
+
+function sameOrigin(request) {
+  const origin = request.headers.origin
+  if (!origin) return true
+  try {
+    const url = new URL(origin)
+    return ['http:', 'https:'].includes(url.protocol) && url.host === request.headers.host
+  } catch {
+    return false
+  }
+}
+
+function authenticated(request) {
+  return timingSafeEqual(digest(request.headers.authorization || ''), auth)
+}
+
+function json(response, status, value) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  response.end(JSON.stringify(value))
+}
+
+async function body(request) {
+  if (!(request.headers['content-type'] || '').startsWith('application/json')) {
+    throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
+  }
+  let raw = ''
+  for await (const chunk of request) {
+    raw += chunk
+    if (raw.length > 16_384) throw new Fault('UTR-003', 'The request is too large.', 413)
+  }
+  let result
+  try { result = JSON.parse(raw) } catch { throw new Fault('UTR-004', 'The request contains invalid JSON.') }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Fault('UTR-004', 'The request contains invalid JSON.')
+  return result
+}
+
+async function startSession(payload) {
+  const { mode, chat } = payload
+  if (!['new', 'resume', 'shell', 'login'].includes(mode)) throw new Fault('UTR-035', 'Choose a terminal action.')
+  if (mode === 'resume' && (typeof chat !== 'string' || !UUID.test(chat))) throw new Fault('UTR-036', 'The chat ID is invalid.')
+  const project = payload.project ?? null
+  const verify = () => {
+    const profile = state.profile(payload.profile)
+    if (project !== null) {
+      state.project(project)
+      state.ensureAvailable(project)
+    }
+    if ((mode === 'new' || mode === 'resume') && project === null) throw new Fault('UTR-037', 'Choose a project for this chat.')
+    const writable = project !== null && state.binding(project) === profile.id
+    if (mode === 'new' && !writable) throw new Fault('UTR-038', 'Assign the project to this account to start a new chat.', 409)
+    return { profile, writable }
+  }
+  const { profile } = await state.serial(verify)
+  await sessions.prepare(profile, mode)
+  return state.serial(async () => {
+    const { writable } = verify()
+    if (mode === 'resume') {
+      const rows = await sandbox.metadata(profile, 'list')
+      if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
+    }
+    return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null })
+  })
+}
+
+const types = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
+}
+const assets = new Map([
+  ['/', 'terminal/index.html'],
+  ['/app.js', 'terminal/app.js'],
+  ['/style.css', 'terminal/style.css'],
+  ['/vendor/xterm.js', 'node_modules/@xterm/xterm/lib/xterm.js'],
+  ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
+  ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
+])
+for (const name of ['i18n', 'auth-text', 'auth-assist', 'copy-selection']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
+
+function staticFile(path, response) {
+  const file = assets.has(path) ? join(root, assets.get(path)) : null
+  let candidates = file ? [file] : []
+  if (/^\/fonts\/[\w .-]+\.(?:woff2?|otf|ttf)$/i.test(path)) {
+    const name = path.slice('/fonts/'.length)
+    candidates = [join(shared.fonts, name), join(root, 'terminal/fonts', name)]
+  }
+  for (const candidate of candidates) {
+    try {
+      if (!lstatSync(candidate).isFile()) continue
+      response.writeHead(200, {
+        'Content-Type': types[extname(candidate)] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      })
+      const stream = createReadStream(candidate)
+      stream.on('error', () => response.destroy())
+      stream.pipe(response)
+      return
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+  throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+}
+
+const server = createServer(async (request, response) => {
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+  response.setHeader('X-Frame-Options', 'DENY')
+  response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+  response.setHeader('Referrer-Policy', 'no-referrer')
+  try {
+    const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+    const method = request.method
+    if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
+    if (!authenticated(request)) {
+      response.setHeader('WWW-Authenticate', 'Basic realm="Utaru", charset="UTF-8"')
+      throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    }
+    if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+    if (method === 'GET' && path === '/api/state') return json(response, 200, await state.list())
+    if (method === 'GET') return staticFile(path, response)
+    if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
+    const payload = await body(request)
+    let result = { ok: true }
+    if (path === '/api/sessions/start') result = await startSession(payload)
+    else await state.serial(async () => {
+      switch (path) {
+        case '/api/profiles': result = state.addProfile(payload.provider, payload.label); break
+        case '/api/projects': state.create(payload.name, payload.profile ?? null); break
+        case '/api/projects/bind': state.bind(payload.name, payload.profile ?? null); break
+        case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
+        case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
+        case '/api/projects/retry': await state.retry(payload.id); break
+        case '/api/sessions/stop': sessions.stop(payload.id); break
+        default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+      }
+    })
+    json(response, 200, result)
+  } catch (error) {
+    if (!(error instanceof Fault)) console.error('UTR-009', error.stderr || error.stack || error.message)
+    if (!response.headersSent) json(response, error.status || 500, {
+      code: error.code && error instanceof Fault ? error.code : 'UTR-009',
+      message: error instanceof Fault ? error.message : 'Utaru could not complete the request.',
+    })
+    else response.destroy()
+  }
+})
+
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
+server.on('upgrade', (request, socket, head) => {
+  const match = /^\/ws\/([a-f0-9-]+)$/i.exec(request.url)
+  if (!match || !UUID.test(match[1]) || !authenticated(request) || !request.headers.origin || !sameOrigin(request)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    return
+  }
+  sockets.handleUpgrade(request, socket, head, client => sessions.attach(match[1], client))
+})
+
+try {
+  await sandbox.probe()
+  healthy = true
+} catch (error) {
+  console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
+  process.exit(1)
+}
+server.listen(7681, '0.0.0.0')
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    sessions.close()
+    sandbox.close()
+    for (const client of sockets.clients) client.terminate()
+    server.close(() => process.exit(0))
+  })
+}

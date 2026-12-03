@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
+import WebSocket from 'ws'
+
+const image = process.argv[2] || 'utaru:local'
+const password = randomBytes(24).toString('hex')
+const name = 'utaru-test-' + password.slice(0, 10)
+const authenticate = 'Basic ' + Buffer.from('admin:' + password).toString('base64')
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim()
+const chats = {
+  antigravity: '010f3c6f-c8cf-4bbf-a304-4889c509f8a8',
+  codex: '79f0455a-f924-4373-bc58-a494e36d3579',
+}
+
+async function until(callback, label, timeout = 25_000) {
+  const end = Date.now() + timeout
+  let last
+  do {
+    try {
+      const result = await callback()
+      if (result) return result
+    } catch (error) {
+      last = error.message
+    }
+    await sleep(250)
+  } while (Date.now() < end)
+  throw new Error(`${label}: ${last || 'timed out'}`)
+}
+
+let origin
+async function api(path, payload, expected = 200) {
+  const res = await fetch(origin + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers: { Authorization: authenticate, 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const data = await res.json()
+  assert.equal(res.status, expected, JSON.stringify(data))
+  return data
+}
+
+async function terminal(profile, project, mode, chat, input, marker) {
+  const active = await api('/api/sessions/start', { profile, project, mode, chat })
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
+    headers: { Authorization: authenticate, Origin: origin },
+  })
+  let tty = ''
+  const received = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Missing ${marker} in terminal: ${tty}`)), 15_000)
+    socket.on('message', (data, binary) => {
+      if (!binary) return
+      tty += data.toString()
+      if (tty.includes(marker)) {
+        clearTimeout(timer)
+        resolve(tty)
+      }
+    })
+    socket.once('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    socket.once('close', () => {
+      clearTimeout(timer)
+      if (!tty.includes(marker)) reject(new Error(`Terminal closed before ${marker}: ${tty}`))
+    })
+    socket.once('open', () => {
+      socket.send(JSON.stringify({ cols: 120, rows: 30 }))
+      if (input) socket.send(Buffer.from(input + '\r'))
+    })
+  })
+  try {
+    await received
+  } finally {
+    socket.close()
+    await api('/api/sessions/stop', { id: active.id })
+    await until(async () => !(await api('/api/state')).sessions.some(session => session.id === active.id), 'terminal stop')
+  }
+}
+
+try {
+  docker('run', '-d', '--name', name, '--init', '--security-opt', 'apparmor:unconfined',
+    '--security-opt', 'seccomp:unconfined', '--security-opt', 'no-new-privileges:true',
+    '-e', `UTARU_WEB_PASSWORD=${password}`, '-p', '127.0.0.1::7681', image)
+  origin = 'http://' + docker('port', name, '7681/tcp')
+  await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
+  assert.equal((await fetch(origin + '/')).status, 401)
+  const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
+  assert.ok((await page.text()).includes('<title>Utaru</title>'))
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
+  const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
+  const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
+  for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
+    await api('/api/projects', { name: folder, profile: account.id })
+    docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
+  }
+  await terminal(operator.id, 'one', 'shell', null,
+    "umask 022; test -r /projects/two/seed && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
+    'UTARU_WRITE_OK')
+  assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
+  docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
+
+  await api('/api/projects/bind', { name: 'one', profile: codex.id })
+  await terminal(operator.id, 'one', 'shell', null,
+    "test -r ./seed && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
+  docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
+  await terminal(codex.id, 'one', 'shell', null,
+    "printf 'changed' > ./after && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+
+  const seed = String.raw`
+    import { mkdirSync, writeFileSync } from 'node:fs'
+    import { DatabaseSync } from 'node:sqlite'
+    const agyHome = '/state/accounts/${operator.id}/.gemini/antigravity-cli'
+    const codexHome = '/state/accounts/${codex.id}/.codex'
+    mkdirSync(agyHome, { recursive: true })
+    mkdirSync(codexHome, { recursive: true })
+    const agyDb = new DatabaseSync(agyHome + '/conversation_summaries.db')
+    agyDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('${chats.antigravity}', 'Old chat', '["file:///projects/one"]', '2026-01-01')
+    agyDb.close()
+    const cdxDb = new DatabaseSync(codexHome + '/state_5.sqlite')
+    cdxDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
+    cdxDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run('${chats.codex}', '/projects/one', 'Current chat', 1)
+    cdxDb.close()
+    const bin = '/state/cli/antigravity/.local/bin'
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(bin + '/agy', '#!/bin/sh\ntest "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45\n', { mode: 0o755 })
+  `
+  docker('exec', name, 'node', '--input-type=module', '-e', seed)
+  docker('exec', name, 'chown', '-R', '1000:1000', '/state/accounts/' + operator.id,
+    '/state/accounts/' + codex.id, '/state/cli/antigravity')
+  const before = (await api('/api/state')).projects.find(project => project.name === 'one')
+  assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
+  assert.equal(before.profile, codex.id)
+  await api('/api/projects/rename', { name: 'one', newName: 'one moved' })
+  const after = (await api('/api/state')).projects.find(project => project.name === 'one moved')
+  assert.equal(after.chats.length, 2)
+  assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
+  assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
+  await terminal(operator.id, 'one moved', 'resume', chats.antigravity, null, 'UTARU_RESUME_RO')
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved')
+  for (const database of [
+    `/state/accounts/${operator.id}/.gemini/antigravity-cli/conversation_summaries.db`,
+    `/state/accounts/${codex.id}/.codex/state_5.sqlite`,
+  ]) {
+    const table = database.endsWith('state_5.sqlite') ? 'threads' : 'conversation_summaries'
+    assert.equal(docker('exec', name, 'sqlite3', database, `SELECT count(*) FROM ${table}`), '0')
+  }
+  console.log('Verified account isolation, WebSocket terminals, reassignment, resume, rename, and deletion.')
+} catch (error) {
+  console.error(error)
+  try { console.error(docker('logs', name)) } catch {}
+  process.exitCode = 1
+} finally {
+  try { docker('rm', '-f', name) } catch {}
+}
