@@ -127,6 +127,16 @@
   --subtle: #545d70;
   --danger: #a81e40;
 }
+:root[data-account-palette] {
+  --terminal-bg: var(--account-background);
+  --bar-fg: var(--account-foreground);
+  --accent: var(--account-accent);
+  --bar-bg: color-mix(in srgb, var(--terminal-bg), var(--bar-fg) 5%);
+  --tab-bg: color-mix(in srgb, var(--terminal-bg), var(--bar-fg) 9%);
+  --tab-active-bg: color-mix(in srgb, var(--terminal-bg), var(--accent) 18%);
+  --border: color-mix(in srgb, var(--terminal-bg), var(--bar-fg) 24%);
+  --subtle: color-mix(in srgb, var(--terminal-bg), var(--bar-fg) 76%);
+}
 #topbar { grid-template-columns: minmax(0, 1fr) auto; gap: 12px; }
 #top-left { height: 34px; }
 .brand { font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
@@ -175,7 +185,7 @@ select, input, .action {
 .action.danger { color: var(--danger); border-color: var(--danger); }
 #workspace { min-width: 0; flex: 1; position: relative; background: var(--terminal-bg); display: flex; flex-direction: column; }
 #empty { display: grid; place-items: center; flex: 1; text-align: center; color: var(--subtle); padding: 24px; font-size: 14px; }
-#terminal-view, #active-session-bar { width: 100%; max-width: var(--terminal-max-width, 1200px); margin-inline: auto; }
+#terminal-view, #active-session-bar { width: 100%; max-width: var(--terminal-max-width, 830px); margin-inline: auto; }
 #terminal-view { flex: 1; min-height: 0; position: relative; padding-block: 8px 4px; }
 #active-session-bar { flex: 0 0 40px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); }
 .active-session-label { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }

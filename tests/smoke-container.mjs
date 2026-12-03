@@ -151,6 +151,19 @@ try {
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)
+  const catalog = await api('/themes.json')
+  assert.equal(Object.keys(catalog.antigravity).length, 8)
+  assert.equal(Object.keys(catalog.codex).length, 38)
+  const operatorTheme = '/api/profiles/' + operator.id + '/theme'
+  assert.deepEqual(await api(operatorTheme, { theme: 'tokyo night' }), { theme: 'tokyo night' })
+  assert.deepEqual(await api('/api/profiles/' + reviewer.id + '/theme'), { theme: null })
+  docker('exec', '--user', operator.uid + ':1000', name, 'sh', '-ec',
+    'printf \'%s\' \'{"colorScheme":"solarized light","verbosity":"high"}\' > "$1"', 'sh',
+    '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')
+  assert.deepEqual(await api(operatorTheme), { theme: 'solarized light' })
+  assert.deepEqual(await api(operatorTheme, { theme: 'terminal' }), { theme: null })
+  assert.deepEqual(JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')),
+    { verbosity: 'high' })
   docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
@@ -276,10 +289,16 @@ try {
       'fi',
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
+      'import { writeFileSync } from "node:fs"',
       'import { createInterface } from "node:readline"',
       'for await (const line of createInterface({ input: process.stdin })) {',
-      '  const { id, method } = JSON.parse(line)',
+      '  const { id, method, params } = JSON.parse(line)',
       '  if (id === undefined) continue',
+      '  if (method === "config/value/write") {',
+      '    if (params.keyPath !== "tui.theme" || params.mergeStrategy !== "replace") process.exit(1)',
+      '    const theme = params.value === null ? "" : "theme = " + JSON.stringify(params.value) + "\\n"',
+      '    writeFileSync(process.env.CODEX_HOME + "/config.toml", "[tui]\\n" + theme)',
+      '  }',
       '  if (method === "remoteControl/enable" && !process.cwd().startsWith("/projects/")) process.exit(1)',
       '  const result = method === "account/rateLimits/read" ? { rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } } }',
       '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
@@ -292,6 +311,11 @@ try {
     docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
   }
   docker('exec', name, 'chown', '-R', '1000:1000', '/core/cli/antigravity')
+  const codexTheme = '/api/profiles/' + codex.id + '/theme'
+  await api(codexTheme, { theme: 'tokyo night' }, 400)
+  assert.deepEqual(await api(codexTheme, { theme: 'dracula' }), { theme: 'dracula' })
+  assert.deepEqual(await api(codexTheme), { theme: 'dracula' })
+  assert.deepEqual(await api(codexTheme, { theme: null }), { theme: null })
   const before = (await api('/api/state')).projects.find(project => project.name === 'one')
   assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
   assert.equal(before.profile, codex.id)

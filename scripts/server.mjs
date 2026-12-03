@@ -14,6 +14,7 @@ import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
+import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
 const data = '/core'
@@ -167,12 +168,14 @@ function loginProgress(id) {
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.webp': 'image/webp',
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
   ['/app.js', 'terminal/app.js'],
+  ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
   ['/vendor/xterm.js', 'node_modules/@xterm/xterm/lib/xterm.js'],
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
@@ -248,6 +251,21 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { ...snapshot, profiles, releases: releases.list() })
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
+    const themePath = /^\/api\/profiles\/([a-f0-9-]+)\/theme$/i.exec(path)
+    if (themePath && UUID.test(themePath[1]) && (method === 'GET' || method === 'POST')) {
+      const id = themePath[1]
+      const save = method === 'POST'
+      const value = save ? (await body(request)).theme : undefined
+      const update = async () => {
+        const owner = state.profile(id)
+        if (save && value !== null && (typeof value !== 'string' || !Object.hasOwn(themeCatalog[owner.provider], value))) {
+          throw new Fault('UTR-080', 'Choose a theme supported by this account.')
+        }
+        try { return await sandbox.theme(owner, value) }
+        catch { throw new Fault('UTR-079', 'Could not read or save the account theme.', 503) }
+      }
+      return json(response, 200, await (save ? state.serial(update) : update()))
+    }
     const loginPath = /^\/api\/profiles\/([a-f0-9-]+)\/login$/i.exec(path)
     if (method === 'GET' && loginPath && UUID.test(loginPath[1])) return json(response, 200, loginProgress(loginPath[1]))
     const usagePath = /^\/api\/usage\/([a-f0-9-]+)$/i.exec(path)

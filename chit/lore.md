@@ -6,6 +6,7 @@
 - A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
 - Deleting an account requires its exact display name. It removes the account's local home, credentials and automation history, and unassigns its projects while preserving their folders. Never reissue a deleted account's UID.
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
+- Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
 - Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
 - Preserve the shared `/api/webhook` contract of Antigravity Docker and Codex Docker. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
 - Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.

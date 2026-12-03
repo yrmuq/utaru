@@ -43,8 +43,11 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | **↔** next to font size | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
+| Theme | Choose a built-in theme for the active account. Utaru reads changes from the CLI settings and writes selections back to those settings. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
+
+Utaru applies account palettes immediately. A running Codex CLI can keep its current syntax highlighting until its next launch. The built-in Codex presets follow [Codex CLI 0.173.0](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs/tui).
 
 </details>
 

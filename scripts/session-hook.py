@@ -47,6 +47,30 @@ def prepare_skills(provider):
                 path.unlink()
 
 
+def account_theme(provider, values):
+    if provider == "codex":
+        path = Path(os.environ["CODEX_HOME"]) / "config.toml"
+        settings = tomllib.loads(path.read_text()) if path.exists() else {}
+        theme = settings.get("tui", {}).get("theme")
+    else:
+        path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+        lock_path = Path(os.environ["XDG_RUNTIME_DIR"]) / "agy-settings.lock"
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            settings = json.loads(path.read_text()) if path.exists() else {}
+            previous = settings.get("colorScheme")
+            if values:
+                theme = json.loads(values[0])
+                if theme is None or theme == "terminal":
+                    settings.pop("colorScheme", None)
+                else:
+                    settings["colorScheme"] = theme
+                if settings.get("colorScheme") != previous:
+                    write_json(path, settings)
+            theme = settings.get("colorScheme")
+    return theme if isinstance(theme, str) and 0 < len(theme) <= 128 else None
+
+
 def prepare(provider):
     home = Path.home()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -108,10 +132,14 @@ try:
         prepare(sys.argv[2])
     elif sys.argv[1] == "skills":
         prepare_skills(sys.argv[2])
+    elif sys.argv[1] == "theme":
+        print(json.dumps({"theme": account_theme(sys.argv[2], sys.argv[3:])}))
     else:
         publish(sys.argv[2])
 except (KeyError, OSError, TypeError, ValueError):
     if sys.argv[1] == "skills":
         sys.exit("UTR-060: Could not configure shared skills.")
+    if sys.argv[1] == "theme":
+        sys.exit("UTR-079: Could not read or save the account theme.")
     if sys.argv[1] == "prepare":
         print("UTR-060: Could not configure account integrations.", file=sys.stderr)

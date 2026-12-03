@@ -25,6 +25,12 @@ let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
+const themeSelect = byId('theme')
+const accountThemes = new Map()
+const themeReads = new Map()
+const themeWrites = new Set()
+let themeCatalog = {}, themeOptionsKey
+let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 
 function t(id, vars) {
   const language = catalog?.entries[id] ? catalog : english
@@ -687,6 +693,7 @@ function render() {
   }
   renderUsage()
   renderReleases()
+  applyTheme()
 }
 
 function resizeTerminal() {
@@ -750,6 +757,7 @@ function selectSession(id, skipRender = false) {
     resizeTerminal()
     terminal.focus()
   }
+  void syncAccountTheme()
   if (!skipRender) render()
 }
 
@@ -771,13 +779,101 @@ function showSession(session) {
   selectSession(session.id)
 }
 
+function themeAccount() {
+  return profile(snapshot.sessions.find(session => session.id === active)?.profile)
+}
+
+function themeName(name) {
+  return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
+}
+
 function applyTheme() {
-  const current = byId('theme').value
-  const isDark = current === 'dark' || (current === 'auto' && dark.matches)
-  document.documentElement.dataset.theme = isDark ? 'dark' : 'light'
-  if (terminal) terminal.options.theme = isDark
-    ? { background: '#111319', foreground: '#e4e6ed', cursor: '#a4baff', selectionBackground: '#374365' }
-    : { background: '#fafbff', foreground: '#20283a', cursor: '#2e509c', selectionBackground: '#cad8f7' }
+  const account = themeAccount()
+  const choices = themeCatalog[account?.provider] ?? {}
+  const selected = account ? accountThemes.get(account.id) ?? (account.provider === 'codex' ? '' : 'terminal') : globalTheme
+  const unknown = account && selected && !Object.hasOwn(choices, selected) && selected !== 'terminal' ? selected : ''
+  const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
+  if (themeOptionsKey !== key) {
+    themeOptionsKey = key
+    const options = account ? Object.keys(choices).map(name => [name, name === 'terminal' ? t(91) : themeName(name)])
+      : [['auto', t(4)], ['dark', t(5)], ['light', t(6)]]
+    if (account?.provider === 'codex') options.unshift(['', t(4)])
+    if (unknown) options.push([unknown, unknown])
+    themeSelect.replaceChildren(...options.map(([value, name]) => new Option(name, value)))
+    themeSelect.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
+    themeSelect.title = themeSelect.getAttribute('aria-label')
+  }
+  if (themeSelect.value !== selected) themeSelect.value = selected
+  themeSelect.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
+
+  const palette = Object.hasOwn(choices, selected) ? choices[selected] : null
+  const defaultDark = globalTheme === 'dark' || (globalTheme === 'auto' && dark.matches)
+  const [background, foreground, accent] = palette ?? (defaultDark
+    ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
+  const isDark = palette ? parseInt(background.slice(3, 5), 16) < 140 : defaultDark
+  const root = document.documentElement
+  root.dataset.theme = isDark ? 'dark' : 'light'
+  root.toggleAttribute('data-account-palette', Boolean(palette))
+  root.style.setProperty('--account-background', background)
+  root.style.setProperty('--account-foreground', foreground)
+  root.style.setProperty('--account-accent', accent)
+  const selectionBackground = palette ? accent + '45' : (isDark ? '#374365' : '#cad8f7')
+  const current = terminal?.options.theme
+  if (terminal && (current?.background !== background || current.foreground !== foreground || current.cursor !== accent ||
+      current.selectionBackground !== selectionBackground)) {
+    terminal.options.theme = { background, foreground, cursor: accent, selectionBackground }
+  }
+}
+
+async function syncAccountTheme() {
+  const account = themeAccount()
+  if (!account || document.hidden || themeReads.has(account.id) || themeWrites.has(account.id)) return
+  const request = Symbol()
+  themeReads.set(account.id, request)
+  try {
+    const { theme } = await api('/profiles/' + account.id + '/theme')
+    if (themeReads.get(account.id) !== request) return
+    if (accountThemes.get(account.id) !== theme) {
+      accountThemes.set(account.id, theme)
+      if (themeAccount()?.id === account.id) applyTheme()
+    }
+  } catch { /* Retry on the next poll and retain the displayed theme. */ }
+  finally {
+    if (themeReads.get(account.id) === request) themeReads.delete(account.id)
+  }
+}
+
+async function changeTheme() {
+  const account = themeAccount()
+  const selected = themeSelect.value
+  if (!account) {
+    globalTheme = selected
+    localStorage.setItem('utaru.theme', globalTheme)
+    applyTheme()
+    return
+  }
+  const previous = accountThemes.get(account.id)
+  themeReads.delete(account.id)
+  themeWrites.add(account.id)
+  accountThemes.set(account.id, selected || null)
+  applyTheme()
+  try {
+    const { theme } = await api('/profiles/' + account.id + '/theme', { theme: selected || null })
+    accountThemes.set(account.id, theme)
+  } catch (error) {
+    accountThemes.set(account.id, previous)
+    report(error)
+  } finally {
+    themeWrites.delete(account.id)
+    if (themeAccount()?.id === account.id) applyTheme()
+  }
+}
+
+async function loadThemeCatalog() {
+  const response = await fetch('/themes.json')
+  if (!response.ok) throw new Error('Could not load themes.')
+  themeCatalog = await response.json()
+  applyTheme()
 }
 
 async function applyLanguage() {
@@ -879,12 +975,8 @@ byId('sidebar-resizer').onpointerdown = event => {
   }
 }
 sidebar.style.width = sidebarWidth + 'px'
-byId('theme').value = localStorage.getItem('utaru.theme') || 'auto'
 byId('language').value = localStorage.getItem('utaru.language') || 'auto'
-byId('theme').onchange = event => {
-  localStorage.setItem('utaru.theme', event.target.value)
-  applyTheme()
-}
+themeSelect.onchange = changeTheme
 byId('language').onchange = event => {
   localStorage.setItem('utaru.language', event.target.value)
   void applyLanguage().catch(report)
@@ -917,9 +1009,11 @@ widthInput.onchange = () => {
   localStorage.setItem('utaru.terminalMaxWidth', widthInput.value)
 }
 dark.addEventListener('change', applyTheme)
+document.addEventListener('visibilitychange', syncAccountTheme)
 new ResizeObserver(resizeTerminal).observe(byId('workspace'))
 setSidebar(sidebarOpen)
 applyTheme()
-void applyLanguage().then(() => Promise.all([loadFonts(), refresh()])).catch(report)
+void applyLanguage().then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
 setInterval(refresh, 4500)
+setInterval(syncAccountTheme, 3000)
 setInterval(renderUsage, 60_000)

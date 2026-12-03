@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { CodexRPC } from './codex-rpc.mjs'
 import { assignAccess } from './project-access.mjs'
 
 const run = promisify(execFile)
@@ -204,6 +205,22 @@ export class Sandbox {
     } catch (error) {
       console.error('UTR-060', profile.folder, error.stderr || error.message)
     }
+  }
+
+  async theme(profile, value) {
+    if (profile.provider === 'codex' && value !== undefined) {
+      const server = new CodexRPC(this, profile)
+      try {
+        await server.ready
+        await server.request('config/value/write', { keyPath: 'tui.theme', value, mergeStrategy: 'replace' })
+      } finally {
+        await server.close()
+      }
+    }
+    const args = profile.provider === 'antigravity' && value !== undefined ? [JSON.stringify(value)] : []
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'theme', profile.provider, ...args]
+    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    return JSON.parse(stdout)
   }
 
   async hasAntigravityKeyring(profile) {
