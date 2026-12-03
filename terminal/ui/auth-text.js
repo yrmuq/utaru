@@ -79,6 +79,7 @@
     return /[?&]code_challenge=/i.test(url)
       || /[?&]response_type=code\b/i.test(url)
       || /^https:\/\/accounts\.google\.com\//i.test(url)
+      || /^https:\/\/auth\.openai\.com\//i.test(url)
       || /^https:\/\/[^/?#]*antigravity\.google\/[^?#]*oauth/i.test(url);
   }
 
@@ -90,6 +91,7 @@
       var rank = item.url.length;
       if (/[?&]code_challenge=/i.test(item.url)) rank += 100000;
       else if (/[?&]response_type=code\b/i.test(item.url)) rank += 50000;
+      else if (/\/device\b/i.test(item.url)) rank += 25000;
       if (rank > bestRank) {
         best = item.url;
         bestRank = rank;

@@ -54,7 +54,7 @@ async function terminal(profile, project, mode, chat, input, marker) {
     socket.on('message', (data, binary) => {
       if (!binary) return
       tty += data.toString()
-      if (input && !inputSent && tty.includes('% ')) {
+      if (input && !inputSent && tty.includes('%')) {
         inputSent = true
         socket.send(Buffer.from(input + '\r'))
       }
@@ -103,8 +103,8 @@ try {
   }
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-    "umask 022; test -r /projects/two/seed && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
-    'UTARU_WRITE_OK'),
+      "umask 022; test -r /projects/two/seed && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
+      'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
       'UTARU_PEER_OK'),

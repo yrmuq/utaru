@@ -43,7 +43,8 @@ Close live project terminals after their work finishes before moving, renaming o
 On an Ubuntu Docker host, first load the Utaru AppArmor profile. Set a unique password in the sample `.env` before starting the container:
 
 ```sh
-sudo apparmor_parser -r deployment/utaru.apparmor
+sudo install -m 0644 deployment/utaru.apparmor /etc/apparmor.d/utaru
+sudo apparmor_parser -r /etc/apparmor.d/utaru
 cp .env.example .env
 docker compose up -d --build
 ```

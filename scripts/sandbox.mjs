@@ -28,6 +28,7 @@ export function filesystemArgs({ shared, home, runtime, project, writable, insta
     '--setenv', 'XDG_DATA_HOME', '/core/.local/share',
     '--setenv', 'CODEX_HOME', '/core/.codex',
     '--setenv', 'TERM', 'xterm-256color',
+    '--setenv', 'skip_global_compinit', '1',
   ]
   if (installer) return [...args, '--tmpfs', '/core', '--chdir', '/tmp']
   args.push(

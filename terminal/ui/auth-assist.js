@@ -147,7 +147,7 @@
       copyText(targetUrl, term).then(function (ok) {
         if (!ok || currentUrl !== targetUrl) return;
         copying = true;
-        copyBtn.textContent = label(16, 'copied');
+        copyBtn.textContent = label(43, 'Copied');
         clearTimeout(copiedTimer);
         copiedTimer = setTimeout(function () {
           copying = false;
@@ -204,6 +204,12 @@
     }
     wrappedOpen.__authBar = true;
     Terminal.prototype.open = wrappedOpen;
+    var dispose = Terminal.prototype.dispose;
+    Terminal.prototype.dispose = function () {
+      var index = terms.indexOf(this);
+      if (index !== -1) terms.splice(index, 1);
+      return dispose.apply(this, arguments);
+    };
     return true;
   }
 

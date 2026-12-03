@@ -441,6 +441,7 @@ async function applyLanguage() {
     node.setAttribute('aria-label', node.title)
   })
   document.querySelectorAll('[data-label]').forEach(node => node.setAttribute('aria-label', t(node.dataset.label)))
+  window.TerminalAuth?.refresh()
   render()
 }
 
