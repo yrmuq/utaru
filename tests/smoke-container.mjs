@@ -48,11 +48,16 @@ async function terminal(profile, project, mode, chat, input, marker) {
     headers: { Authorization: authenticate, Origin: origin },
   })
   let tty = ''
+  let inputSent = false
   const received = new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`Missing ${marker} in terminal: ${tty}`)), 15_000)
     socket.on('message', (data, binary) => {
       if (!binary) return
       tty += data.toString()
+      if (input && !inputSent && tty.includes('% ')) {
+        inputSent = true
+        socket.send(Buffer.from(input + '\r'))
+      }
       if (tty.includes(marker)) {
         clearTimeout(timer)
         resolve(tty)
@@ -68,7 +73,6 @@ async function terminal(profile, project, mode, chat, input, marker) {
     })
     socket.once('open', () => {
       socket.send(JSON.stringify({ cols: 120, rows: 30 }))
-      if (input) socket.send(Buffer.from(input + '\r'))
     })
   })
   try {
@@ -97,10 +101,17 @@ try {
     await api('/api/projects', { name: folder, profile: account.id })
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
-  await terminal(operator.id, 'one', 'shell', null,
+  await Promise.all([
+    terminal(operator.id, 'one', 'shell', null,
     "umask 022; test -r /projects/two/seed && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
-    'UTARU_WRITE_OK')
+    'UTARU_WRITE_OK'),
+    terminal(reviewer.id, 'two', 'shell', null,
+      "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
+      'UTARU_PEER_OK'),
+  ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
+  assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
+  docker('exec', name, 'test', '!', '-e', '/projects/one/foreign')
   docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
 
   await api('/api/projects/bind', { name: 'one', profile: codex.id })

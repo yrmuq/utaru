@@ -6,6 +6,9 @@ mode=$2
 chat=$3
 cli="/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
+if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
+    (umask 077; set -o noclobber; cat /opt/utaru/scripts/zshrc > "$HOME/.zshrc") || [[ -f $HOME/.zshrc ]]
+fi
 if [[ $provider == antigravity ]]; then
     bin="$cli/agy"
     mkdir -p "$HOME/.gemini/config"

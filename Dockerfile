@@ -11,7 +11,7 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      bash bubblewrap ca-certificates curl dbus file git gnome-keyring jq libatomic1 \
+      bash bubblewrap ca-certificates curl dbus file git gnome-keyring jq less libatomic1 \
       libcap2-bin libsecret-tools openssh-client python3 ripgrep sqlite3 tmux util-linux zsh \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then \
