@@ -1,0 +1,256 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { Fault } from './fault.mjs'
+import { readOnlyMode, runHeadless } from './headless.mjs'
+import { UUID, validProject } from './paths.mjs'
+
+const aliasPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
+const modes = {
+  antigravity: new Set(['plan', 'accept-edits', 'auto']),
+  codex: new Set(['plan', 'read-only', 'accept-edits', 'workspace-write', 'auto', 'danger-full-access']),
+}
+const efforts = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+const retention = 200
+
+function digest(value) {
+  return createHash('sha256').update(value).digest()
+}
+
+function idempotency(headers, value) {
+  const header = headers['idempotency-key']
+  if ((header != null && typeof header !== 'string') || (value != null && typeof value !== 'string')) {
+    throw new Fault('UTR-042', 'Invalid Idempotency-Key.')
+  }
+  const key = header?.trim() || value?.trim() || null
+  if (header?.trim() && value?.trim() && header.trim() !== value.trim()) {
+    throw new Fault('UTR-042', 'Conflicting Idempotency-Key header and body values.')
+  }
+  if (key && (key.length > 128 || /\p{Cc}/u.test(key))) throw new Fault('UTR-042', 'Invalid Idempotency-Key.')
+  return key
+}
+
+function optional(value, fallback = null) {
+  return value == null || value === '' ? fallback : value
+}
+
+function callbackUrl(raw) {
+  if (raw === null) return null
+  try {
+    const url = new URL(raw)
+    if (typeof raw === 'string' && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password) {
+      return url.href
+    }
+  } catch {}
+  throw new Fault('UTR-046', 'Invalid callbackUrl. Use an HTTP or HTTPS URL.')
+}
+
+function readOptions(body, defaults) {
+  const { project, message, jsonSchema } = body
+  if (!validProject(project)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
+  if (typeof message !== 'string' || !message.trim() || message.includes('\0')) {
+    throw new Fault('UTR-044', 'Request field "message" must be a non-empty string.')
+  }
+  if (body.chat != null && typeof body.chat !== 'string') throw new Fault('UTR-045', 'Invalid chat identifier.')
+  const target = body.chat?.trim()
+  const chat = !target || target.toLowerCase() === 'new' ? 'new' : UUID.test(target) ? target.toLowerCase() : target
+  if (chat !== 'new' && !UUID.test(chat) && !aliasPattern.test(chat)) {
+    throw new Fault('UTR-045', 'Invalid chat identifier.')
+  }
+  if (jsonSchema != null && (typeof jsonSchema !== 'object' || Array.isArray(jsonSchema))) {
+    throw new Fault('UTR-047', 'Invalid jsonSchema. Use a JSON object.')
+  }
+  const mode = optional(body.mode)
+  const model = optional(body.model, defaults.model)
+  const effort = optional(body.effort, defaults.effort)
+  if (model !== null && (typeof model !== 'string' || !modelPattern.test(model))) {
+    throw new Fault('UTR-048', 'Invalid model identifier.')
+  }
+  return {
+    project, message, chat, mode, model, effort,
+    schema: jsonSchema == null ? null : JSON.stringify(jsonSchema),
+    callback: callbackUrl(optional(body.callbackUrl, defaults.callback)),
+  }
+}
+
+async function deliver(url, job, signal) {
+  let failure
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const result = await fetch(url, {
+        method: 'POST',
+        redirect: 'manual',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(job),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+      })
+      await result.body?.cancel()
+      if (result.ok) return null
+      failure = 'HTTP ' + result.status
+      if (result.status < 500 && result.status !== 429) break
+    } catch (error) {
+      failure = error.message
+      if (signal.aborted) break
+    }
+    if (attempt === 0) {
+      try { await sleep(1000, null, { signal }) } catch { break }
+    }
+  }
+  return failure
+}
+
+export class Webhook {
+  #queues = new Map()
+  #controller = new AbortController()
+
+  constructor(state, sandbox, sessions, { token, model, effort, callback, timeout, runner = runHeadless } = {}) {
+    this.state = state
+    this.sandbox = sandbox
+    this.sessions = sessions
+    this.token = token ? digest(token.trim()) : null
+    this.defaults = { model: model || null, effort: effort || null, callback: callback || null }
+    this.timeout = Number.isSafeInteger(Number(timeout)) && Number(timeout) > 0 && Number(timeout) <= 0x7fffffff
+      ? Number(timeout) : 1_800_000
+    this.runner = runner
+    this.db = state.db
+    this.db.prepare(`UPDATE webhook_jobs SET status = 'failed',
+      result = json_set(result, '$.status', 'failed', '$.finishedAt', ?, '$.error',
+        'UTR-049: Utaru restarted before the job completed.') WHERE status IN ('queued', 'running')`)
+      .run(new Date().toISOString())
+    this.db.exec(`UPDATE webhook_jobs SET result = json_set(result, '$.callbackStatus', 'failed',
+      '$.callbackError', 'Utaru restarted before delivery completed.')
+      WHERE json_extract(result, '$.callbackStatus') = 'pending'`)
+  }
+
+  authorize(headers) {
+    if (!this.token) throw new Fault('UTR-040', 'Webhook is disabled until UTARU_WEBHOOK_TOKEN is set.', 503)
+    const authorization = headers.authorization
+    const supplied = /^bearer\s+/i.test(authorization || '')
+      ? authorization.replace(/^bearer\s+/i, '').trim() : headers['x-webhook-token']?.trim()
+    if (!supplied || !timingSafeEqual(digest(supplied), this.token)) {
+      throw new Fault('UTR-041', 'Invalid or missing webhook token.', 401)
+    }
+  }
+
+  get(id) {
+    const found = this.db.prepare('SELECT result FROM webhook_jobs WHERE id = ?').get(id)
+    if (!found) throw new Fault('UTR-043', 'Webhook job was not found.', 404)
+    return JSON.parse(found.result)
+  }
+
+  async #profile(project, chat) {
+    const assigned = this.state.binding(project)
+    if (UUID.test(chat)) {
+      const profiles = this.state.profiles()
+      const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'list')))
+      const matches = profiles.filter((_, index) => results[index].value?.some(row => row.project === project && row.id === chat))
+      const owner = matches.find(profile => profile.id === assigned) ?? (matches.length === 1 ? matches[0] : null)
+      if (owner) return owner
+      if (matches.length) throw new Fault('UTR-039', 'More than one account has this chat.', 409)
+      if (results.some(result => result.status === 'rejected')) throw new Fault('UTR-018', 'Account history could not be loaded.', 503)
+      throw new Fault('UTR-039', 'This chat does not belong to the selected project.', 404)
+    }
+    if (!assigned) throw new Fault('UTR-038', 'Assign the project to an account to start a webhook job.', 409)
+    return this.state.profile(assigned)
+  }
+
+  async accept(headers, body) {
+    const options = readOptions(body, this.defaults)
+    const key = idempotency(headers, body.idempotencyKey)
+    const hash = key ? digest(JSON.stringify(options)).toString('hex') : null
+    return this.state.serial(async () => {
+      const existing = key && this.db.prepare('SELECT request_hash, result FROM webhook_jobs WHERE idempotency_key = ?').get(key)
+      if (existing) {
+        if (existing.request_hash !== hash) throw new Fault('UTR-050', 'Idempotency-Key already has a different request.', 409)
+        return { status: 200, body: this.#acknowledgment(JSON.parse(existing.result), true) }
+      }
+
+      const { project, chat, mode, model, effort, callback } = options
+      this.state.project(project)
+      this.state.ensureAvailable(project)
+      const profile = await this.#profile(project, chat)
+      if (mode !== null && !modes[profile.provider].has(mode)) throw new Fault('UTR-051', 'Invalid mode for the project’s CLI.')
+      if (effort !== null && !efforts.has(effort) && !(profile.provider === 'codex' && effort === 'minimal')) {
+        throw new Fault('UTR-052', 'Invalid effort for the project’s CLI.')
+      }
+      const job = {
+        jobId: randomUUID(), status: 'queued', project, chat, mode, model, effort,
+        profile: profile.id, provider: profile.provider,
+        conversationId: UUID.test(chat) ? chat : null,
+        response: null, structuredOutput: null, error: null, durationSeconds: null,
+        numTurns: null, usage: null, callbackStatus: callback ? 'pending' : null,
+        callbackError: null, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+      }
+      this.db.prepare(`INSERT INTO webhook_jobs VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(job.jobId, project, job.status, key, hash, JSON.stringify(job))
+      this.db.prepare(`DELETE FROM webhook_jobs WHERE id IN (
+        SELECT id FROM webhook_jobs WHERE status IN ('succeeded', 'failed')
+        AND json_extract(result, '$.callbackStatus') IS NOT 'pending' ORDER BY rowid DESC LIMIT -1 OFFSET ?
+      )`).run(retention)
+
+      const previous = this.#queues.get(project) ?? Promise.resolve()
+      const next = previous.then(() => this.#run(job, profile, options)).catch(error => {
+        console.error('UTR-049', job.jobId, error.message)
+      }).finally(() => {
+        if (this.#queues.get(project) === next) this.#queues.delete(project)
+      })
+      this.#queues.set(project, next)
+      return { status: 202, body: this.#acknowledgment(job) }
+    })
+  }
+
+  #acknowledgment({ jobId, status, project, chat }, deduplicated = false) {
+    const body = { ok: true, jobId, status, project, chat, statusUrl: '/api/webhook/jobs/' + jobId }
+    if (deduplicated) body.deduplicated = true
+    return body
+  }
+
+  #save(job) {
+    this.db.prepare('UPDATE webhook_jobs SET status = ?, result = ? WHERE id = ?')
+      .run(job.status, JSON.stringify(job), job.jobId)
+  }
+
+  async #run(job, profile, options) {
+    const { signal } = this.#controller
+    const useAlias = job.chat !== 'new' && !job.conversationId
+    const conversation = useAlias
+      ? this.db.prepare('SELECT conversation FROM webhook_chats WHERE profile = ? AND project = ? AND alias = ?')
+        .get(profile.id, job.project, job.chat)?.conversation ?? null
+      : job.conversationId
+    job.conversationId = conversation
+    job.status = 'running'
+    job.startedAt = new Date().toISOString()
+    this.#save(job)
+    try {
+      signal.throwIfAborted()
+      await this.sessions.prepare(profile, 'headless')
+      signal.throwIfAborted()
+      const writable = !readOnlyMode(job.mode) && this.state.binding(job.project) === profile.id
+      const onConversation = id => {
+        job.conversationId = id
+        if (useAlias && !conversation) {
+          this.db.prepare('INSERT OR IGNORE INTO webhook_chats VALUES (?, ?, ?, ?)')
+            .run(profile.id, job.project, job.chat, id)
+        }
+        this.#save(job)
+      }
+      Object.assign(job, await this.runner(this.sandbox, profile, { ...options, writable, conversation },
+        { signal, timeout: this.timeout, onConversation }))
+    } catch (error) {
+      job.error = error.message
+    }
+    if (job.error) job.error = 'UTR-049: ' + job.error
+    job.status = job.error ? 'failed' : 'succeeded'
+    job.finishedAt = new Date().toISOString()
+    this.#save(job)
+    if (options.callback) {
+      job.callbackError = await deliver(options.callback, job, signal)
+      job.callbackStatus = job.callbackError ? 'failed' : 'sent'
+      this.#save(job)
+    }
+  }
+
+  close() {
+    this.#controller.abort(new Error('Utaru stopped before the job completed.'))
+  }
+}

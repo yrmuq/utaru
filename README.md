@@ -20,6 +20,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 - Add multiple Antigravity and Codex accounts and sign in from their terminal tabs.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
 - Open multiple terminals and switch tabs while their processes continue in the background.
+- Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - English and Russian, with light, dark and system themes.
@@ -66,6 +67,25 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
 
 Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
+
+### Automation webhook
+
+Set `UTARU_WEBHOOK_TOKEN` to enable the webhook. Send the token as `X-Webhook-Token` or `Authorization: Bearer <token>`. This token works independently of the web sign-in.
+
+Submit a JSON body to `POST /api/webhook` and fetch the response later from the returned `statusUrl` (`GET /api/webhook/jobs/<jobId>`). A new job returns `202`. An identical retry with the same `Idempotency-Key` header or `idempotencyKey` body field returns the existing job, even after a restart. Reusing the key with a different request returns `409`.
+
+| Field | Behavior |
+| --- | --- |
+| `project`, `message` | Required project folder name and prompt. The project assignment selects the CLI and account. |
+| `chat` | Omit it or use `new` for a new conversation. An alias continues a conversation for its account and project. A saved chat UUID resumes in the original account with read-only project access if ownership changed. |
+| `mode` | Antigravity supports `plan`, `accept-edits` and `auto`. Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `model`, `effort` | Override the CLI defaults. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. Codex also accepts `minimal`. |
+| `jsonSchema` | Optional JSON schema for structured output. |
+| `callbackUrl` | Optional HTTP(S) URL. Utaru posts the finished job to it and reports the delivery status on the job endpoint. |
+
+Jobs for the same project run in order. Other projects can run in parallel. The result includes the conversation ID, response, structured output, usage and any error. A restart preserves finished results and aliases and marks interrupted jobs as failed without running them again. The default CLI timeout is 30 minutes. Use `UTARU_WEBHOOK_TIMEOUT_MS` to override it, or set `UTARU_WEBHOOK_MODEL`, `UTARU_WEBHOOK_EFFORT` and `UTARU_WEBHOOK_CALLBACK_URL` for request defaults.
+
+When moving an automation from a standalone Antigravity or Codex container, use Utaru’s host in the existing webhook URL and assign the project to the intended account. Set `UTARU_WEBHOOK_TOKEN` to the token already used by the client.
 
 ---
 

@@ -9,6 +9,7 @@ import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
 import { State } from './state.mjs'
 import { UUID } from './paths.mjs'
+import { Webhook } from './webhook.mjs'
 
 const root = new URL('../', import.meta.url).pathname
 const data = '/core'
@@ -38,6 +39,15 @@ prepareDirectory(shared.cli, { mode: 0o755 })
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const webhookOptions = {}
+for (const [option, suffix] of Object.entries({
+  token: 'TOKEN', model: 'MODEL', effort: 'EFFORT', callback: 'CALLBACK_URL', timeout: 'TIMEOUT_MS',
+})) {
+  const key = 'UTARU_WEBHOOK_' + suffix
+  webhookOptions[option] = process.env[key]?.trim()
+  delete process.env[key]
+}
+const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
 
 function sameOrigin(request) {
   const origin = request.headers.origin
@@ -63,17 +73,25 @@ function json(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
-async function body(request) {
-  if (!(request.headers['content-type'] || '').startsWith('application/json')) {
+async function body(request, webhookRequest = false) {
+  if (!webhookRequest && !(request.headers['content-type'] || '').startsWith('application/json')) {
     throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
   }
-  let raw = ''
-  for await (const chunk of request) {
-    raw += chunk
-    if (raw.length > 16_384) throw new Fault('UTR-003', 'The request is too large.', 413)
+  const maxBytes = webhookRequest ? 256 * 1024 : 16_384
+  const chunks = []
+  let bytes = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length
+    if (bytes > maxBytes) {
+      request.resume()
+      throw new Fault('UTR-003', 'The request is too large.', 413)
+    }
+    chunks.push(chunk)
   }
   let result
-  try { result = JSON.parse(raw) } catch { throw new Fault('UTR-004', 'The request contains invalid JSON.') }
+  try { result = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {
+    throw new Fault('UTR-004', 'The request contains invalid JSON.')
+  }
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Fault('UTR-004', 'The request contains invalid JSON.')
   return result
 }
@@ -152,11 +170,23 @@ const server = createServer(async (request, response) => {
   response.setHeader('X-Frame-Options', 'DENY')
   response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
   response.setHeader('Referrer-Policy', 'no-referrer')
+  let webhookRequest = false
   try {
     const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
     const method = request.method
+    webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
     if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
+    if (webhookRequest) {
+      webhook.authorize(request.headers)
+      if (method === 'POST' && path === '/api/webhook') {
+        const accepted = await webhook.accept(request.headers, await body(request, true))
+        return json(response, accepted.status, accepted.body)
+      }
+      const id = path.slice('/api/webhook/jobs/'.length)
+      if (method === 'GET' && UUID.test(id)) return json(response, 200, webhook.get(id))
+      throw new Fault('UTR-043', 'Webhook route or job was not found.', 404)
+    }
     if (!authenticated(request)) {
       response.setHeader('WWW-Authenticate', 'Basic realm="Utaru", charset="UTF-8"')
       throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
@@ -183,6 +213,12 @@ const server = createServer(async (request, response) => {
     json(response, 200, result)
   } catch (error) {
     if (!(error instanceof Fault)) console.error('UTR-009', error.stderr || error.stack || error.message)
+    if (webhookRequest && !response.headersSent) {
+      if (error.status === 401) response.setHeader('WWW-Authenticate', 'Bearer')
+      return json(response, error.status || 500, {
+        error: error instanceof Fault ? `${error.code}: ${error.message}` : 'UTR-009: Utaru could not complete the request.',
+      })
+    }
     if (!response.headersSent) json(response, error.status || 500, {
       code: error.code && error instanceof Fault ? error.code : 'UTR-009',
       message: error instanceof Fault ? error.message : 'Utaru could not complete the request.',
@@ -213,6 +249,7 @@ server.listen(7681, '0.0.0.0')
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     sessions.close()
+    webhook.close()
     sandbox.close()
     for (const client of sockets.clients) client.terminate()
     server.close(() => process.exit(0))

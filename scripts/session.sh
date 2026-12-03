@@ -33,6 +33,36 @@ else
     fi
 fi
 export PATH="$cli:$PATH"
+if [[ $mode == headless ]]; then
+    IFS= read -r schema
+    shift 4
+    if [[ $provider == antigravity ]]; then
+        settings="$HOME/.gemini/antigravity-cli/settings.json"
+        mkdir -p "$(dirname -- "$settings")"
+        (
+            flock 9
+            if [[ ! -e $settings ]]; then
+                (umask 077; printf '%s\n' '{"enableTerminalSandbox":false}' > "$settings")
+            elif ! jq -e '.enableTerminalSandbox == false' "$settings" >/dev/null; then
+                temp=$(mktemp "${settings}.XXXXXXXX")
+                trap 'rm -f -- "$temp"' EXIT
+                jq '.enableTerminalSandbox = false' "$settings" > "$temp"
+                mv -T -- "$temp" "$settings"
+            fi
+        ) 9>"$XDG_RUNTIME_DIR/agy-settings.lock"
+    fi
+    args=("$@")
+    if [[ -n $schema ]]; then
+        temp=$(mktemp --suffix=.json "$TMPDIR/utaru-schema.XXXXXXXX")
+        trap 'rm -f -- "$temp"' EXIT
+        printf '%s' "$schema" > "$temp"
+        if [[ $provider == antigravity ]]; then args+=(--json-schema "$temp"); else args+=(--output-schema "$temp"); fi
+    fi
+    if [[ $provider == codex ]]; then args+=(-); fi
+    if [[ -z $schema ]]; then exec "$bin" "${args[@]}"; fi
+    "$bin" "${args[@]}"
+    exit $?
+fi
 if [[ $mode == shell ]]; then
     exec tmux -S "$socket" -f /etc/tmux.conf new-session /usr/bin/zsh -il
 fi

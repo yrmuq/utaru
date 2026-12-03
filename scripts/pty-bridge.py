@@ -1,71 +1,20 @@
 import base64
-import ctypes
 import errno
 import fcntl
 import json
 import os
 import pty
 import selectors
-import signal
 import struct
 import sys
 import termios
 
-def stop(_number, _frame):
-    raise SystemExit(0)
+from children import close_children, supervise_children
 
-
-signal.signal(signal.SIGTERM, stop)
-signal.signal(signal.SIGINT, stop)
-
-# Adopt detached tmux and CLI descendants so stopping a tab closes their workspace handles.
-libc = ctypes.CDLL(None, use_errno=True)
-PR_SET_CHILD_SUBREAPER = 36
-if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0:
-    code = ctypes.get_errno()
-    raise OSError(code, os.strerror(code))
-
+supervise_children()
 pid, terminal = pty.fork()
 if pid == 0:
     os.execv(sys.argv[1], sys.argv[1:])
-
-
-def close_children():
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
-    status = 0
-    while True:
-        for child in child_pids():
-            try:
-                os.kill(child, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-        try:
-            reaped, result = os.waitpid(-1, 0)
-        except ChildProcessError:
-            return status
-        if reaped == pid:
-            status = result
-
-
-def child_pids():
-    parent = os.getpid()
-    try:
-        with open(f'/proc/self/task/{parent}/children', encoding='ascii') as children:
-            return [int(child) for child in children.read().split()]
-    except FileNotFoundError:
-        # Some kernels omit the task/children shortcut.
-        children = []
-        for entry in os.scandir('/proc'):
-            if not entry.name.isdecimal():
-                continue
-            try:
-                with open(entry.path + '/status', encoding='utf-8', errors='replace') as status:
-                    if any(line.startswith('PPid:') and int(line.split()[1]) == parent for line in status):
-                        children.append(int(entry.name))
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                pass
-        return children
 
 
 def resize(cols, rows):
@@ -114,7 +63,7 @@ try:
                     command(line)
 finally:
     os.close(terminal)
-    status = close_children()
+    status = close_children(pid)
 
 if os.WIFEXITED(status):
     raise SystemExit(os.WEXITSTATUS(status))

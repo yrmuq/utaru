@@ -8,6 +8,11 @@ services:
     environment:
       UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
       UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
+      UTARU_WEBHOOK_TOKEN: "${UTARU_WEBHOOK_TOKEN:-}"
+      UTARU_WEBHOOK_CALLBACK_URL: "${UTARU_WEBHOOK_CALLBACK_URL:-}"
+      UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
+      UTARU_WEBHOOK_EFFORT: "${UTARU_WEBHOOK_EFFORT:-}"
+      UTARU_WEBHOOK_TIMEOUT_MS: "${UTARU_WEBHOOK_TIMEOUT_MS:-1800000}"
     security_opt:
       - no-new-privileges:true
     volumes:

@@ -5,6 +5,7 @@
 - Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Prevent reassignment, rename and deletion while the affected project has live terminals so stale rules cannot be used.
 - A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
+- Preserve the shared `/api/webhook` contract of Antigravity Docker and Codex Docker. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
 
 ## Compatibility Workarounds
 

@@ -34,6 +34,15 @@ export class State {
       CREATE TABLE IF NOT EXISTS operations(
         id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
       );
+      CREATE TABLE IF NOT EXISTS webhook_jobs(
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, status TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE, request_hash TEXT, result TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS webhook_project_status ON webhook_jobs(project, status);
+      CREATE TABLE IF NOT EXISTS webhook_chats(
+        profile TEXT REFERENCES profiles(id), project TEXT NOT NULL, alias TEXT NOT NULL,
+        conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
+      );
     `)
     this.#migrateProfiles()
   }
@@ -120,6 +129,9 @@ export class State {
   }
 
   #ensureFree(name) {
+    if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
+      throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
+    }
     if (this.sessions.forProject(name)) {
       throw new Fault('UTR-015', 'Close the project’s active terminals after their work finishes.', 409)
     }
@@ -258,7 +270,12 @@ export class State {
       this.db.exec('BEGIN')
       try {
         const profile = this.binding(oldName)
-        if (newName) this.db.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(newName, profile)
+        if (newName) {
+          this.db.prepare('INSERT OR REPLACE INTO projects VALUES (?, ?)').run(newName, profile)
+          this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+        } else {
+          this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+        }
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)
         this.db.prepare('DELETE FROM operations WHERE id = ?').run(id)
         this.db.exec('COMMIT')

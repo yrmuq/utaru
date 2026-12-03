@@ -8,6 +8,7 @@ const image = process.argv[2] || 'utaru:local'
 const password = randomBytes(24).toString('hex')
 const name = 'utaru-test-' + password.slice(0, 10)
 const authenticate = 'Basic ' + Buffer.from('admin:' + password).toString('base64')
+const webhookToken = randomBytes(24).toString('hex')
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim()
 const chats = {
   antigravity: '010f3c6f-c8cf-4bbf-a304-4889c509f8a8',
@@ -48,6 +49,26 @@ async function api(path, payload, expected = 200) {
   const data = await res.json()
   assert.equal(res.status, expected, JSON.stringify(data))
   return data
+}
+
+async function webhook(path, payload, expected = 200, token = webhookToken) {
+  const res = await fetch(origin + '/api/webhook' + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers: { 'X-Webhook-Token': token, 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const data = await res.json()
+  assert.equal(res.status, expected, JSON.stringify(data))
+  return data
+}
+
+async function webhookResult(payload) {
+  const accepted = await webhook('', payload, 202)
+  return until(async () => {
+    const job = await webhook('/jobs/' + accepted.jobId)
+    return ['succeeded', 'failed'].includes(job.status) && job
+  }, 'webhook result')
 }
 
 async function terminal(profile, project, mode, chat, input, marker) {
@@ -97,8 +118,9 @@ try {
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
+  assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
   docker('rm', '-f', openContainer)
-  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`)
+  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -107,6 +129,7 @@ try {
   const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
+  await webhook('', { project: 'one', message: 'test' }, 401, 'wrong')
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
   assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
@@ -155,12 +178,38 @@ try {
     cdxDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
     cdxDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run('${chats.codex}', '/projects/one', 'Current chat', 1)
     cdxDb.close()
-    const bin = '/core/cli/antigravity/.local/bin'
-    mkdirSync(bin, { recursive: true })
-    writeFileSync(bin + '/agy', '#!/bin/sh\ntest "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45\n', { mode: 0o755 })
-    const codexBin = '/core/cli/codex/.local/bin'
-    mkdirSync(codexBin, { recursive: true })
-    writeFileSync(codexBin + '/codex', '#!/bin/sh\ntest "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45\n', { mode: 0o755 })
+    const fixture = (provider, name, lines) => {
+      const dir = '/core/cli/' + provider + '/.local/bin'
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(dir + '/' + name, ['#!/bin/sh', ...lines, ''].join('\n'), { mode: 0o755 })
+    }
+    const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
+    fixture('antigravity', 'agy', [
+      'if test "$1" = --output-format; then',
+      '  set -e',
+      '  jq -e \' .message.content == "callback sample" \' > /dev/null',
+      '  test -z "$UTARU_WEBHOOK_TOKEN"',
+      '  if test -f ./codex-edit; then ! touch ./unexpected 2>/dev/null; else echo agy > ./agy-edit; fi',
+      emit({ event: 'result', result: {
+        conversation_id: '${chats.antigravity}', status: 'SUCCESS', response: 'agy', structured_output: { ok: true },
+      } }),
+      'else',
+      '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
+      'fi',
+    ])
+    fixture('codex', 'codex', [
+      'if test "$1" = exec; then',
+      '  set -e',
+      '  test "$(cat)" = "callback sample"',
+      '  test -z "$UTARU_WEBHOOK_TOKEN"',
+      '  echo codex > ./codex-webhook-edit',
+      emit({ type: 'thread.started', thread_id: '${chats.codex}' }),
+      emit({ type: 'item.completed', item: { type: 'agent_message', text: '{"ok":true}' } }),
+      emit({ type: 'turn.completed', usage: { input_tokens: 8 } }),
+      'else',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
+      'fi',
+    ])
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
   for (const profile of [operator, codex]) {
@@ -179,6 +228,20 @@ try {
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME')
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
+  const jsonSchema = { type: 'object' }
+  const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema })
+  assert.equal(agyJob.status, 'succeeded', agyJob.error)
+  assert.equal(agyJob.profile, reviewer.id)
+  assert.deepEqual(agyJob.structuredOutput, { ok: true })
+  docker('exec', name, 'test', '-f', '/projects/two/agy-edit')
+  const codexJob = await webhookResult({ project: 'one moved', message: 'callback sample', jsonSchema })
+  assert.equal(codexJob.status, 'succeeded', codexJob.error)
+  assert.equal(codexJob.profile, codex.id)
+  assert.deepEqual(codexJob.structuredOutput, { ok: true })
+  const oldChat = await webhookResult({ project: 'one moved', message: 'callback sample', chat: chats.antigravity })
+  assert.equal(oldChat.status, 'succeeded', oldChat.error)
+  assert.equal(oldChat.profile, operator.id)
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
   for (const database of [
