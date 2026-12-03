@@ -82,7 +82,7 @@ async function terminal(profile, project, mode, chat, input, marker) {
 
 try {
   docker('run', '-d', '--name', name, '--init', '--security-opt', 'apparmor:utaru',
-    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true', '--security-opt', 'no-new-privileges:true',
+    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-p', '127.0.0.1::7681', image)
   origin = 'http://' + docker('port', name, '7681/tcp')
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
@@ -98,7 +98,7 @@ try {
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
   await terminal(operator.id, 'one', 'shell', null,
-    "umask 022; test -r /projects/two/seed && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
+    "umask 022; test -r /projects/two/seed && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && printf '\\nUTARU_WRITE_%s\\n' OK",
     'UTARU_WRITE_OK')
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')

@@ -1,41 +1,22 @@
 abi <abi/4.0>,
 
 profile utaru flags=(attach_disconnected,mediate_deleted) {
+  userns,
   file,
   network,
   unix,
   deny network alg,
   deny network vsock,
   capability,
-  deny mount,
+  mount,
+  umount,
+  pivot_root,
   deny /proc/sys/** w,
   deny /proc/sysrq-trigger rw,
   deny /proc/kcore rw,
   deny /sys/** w,
 
-  /usr/bin/bwrap Cx -> sandbox,
   signal (receive) peer={unconfined,runc,crun},
-  signal (send,receive) peer={utaru,utaru//sandbox},
-  ptrace (read,readby) peer={utaru,utaru//sandbox},
-
-  profile sandbox flags=(attach_disconnected,mediate_deleted) {
-    userns,
-    file,
-    network,
-    unix,
-    deny network alg,
-    deny network vsock,
-    capability,
-    mount,
-    umount,
-    pivot_root,
-    deny /proc/sys/** w,
-    deny /proc/sysrq-trigger rw,
-    deny /proc/kcore rw,
-    deny /sys/** w,
-
-    signal (receive) peer={unconfined,runc,crun},
-    signal (send,receive) peer={utaru,utaru//sandbox},
-    ptrace (read,readby) peer={utaru,utaru//sandbox},
-  }
+  signal (send,receive) peer=utaru,
+  ptrace (read,readby) peer=utaru,
 }
