@@ -42,6 +42,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **⋯** / **×** next to a project | Change the folder name or request permanent deletion. |
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
+| **↔** next to font size | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
 

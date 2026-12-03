@@ -903,18 +903,18 @@ byId('font-size').onchange = event => {
   if (terminal) terminal.options.fontSize = fontSize
   resizeTerminal()
 }
-const paddingInput = byId('terminal-padding')
-function setTerminalPadding(value) {
-  const padding = Math.round(Math.max(Number(paddingInput.min), Math.min(Number(paddingInput.max), Number(value))))
-  if (!Number.isFinite(padding)) return
-  paddingInput.value = padding
-  workspace.style.setProperty('--terminal-padding', padding + 'px')
+const widthInput = byId('terminal-width')
+function setTerminalWidth(value) {
+  const width = Math.round(Math.max(Number(widthInput.min), Math.min(Number(widthInput.max), Number(value))))
+  if (!Number.isFinite(width)) return
+  widthInput.value = value === '' ? '' : width
+  byId('workspace').style.setProperty('--terminal-max-width', widthInput.value ? `${width}px` : 'none')
   resizeTerminal()
 }
-setTerminalPadding(localStorage.getItem('utaru.terminalPadding') ?? paddingInput.value)
-paddingInput.onchange = () => {
-  setTerminalPadding(paddingInput.value || paddingInput.defaultValue)
-  localStorage.setItem('utaru.terminalPadding', paddingInput.value)
+setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth') ?? widthInput.value)
+widthInput.onchange = () => {
+  setTerminalWidth(widthInput.value)
+  localStorage.setItem('utaru.terminalMaxWidth', widthInput.value)
 }
 dark.addEventListener('change', applyTheme)
 new ResizeObserver(resizeTerminal).observe(byId('workspace'))
