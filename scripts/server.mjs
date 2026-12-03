@@ -14,6 +14,7 @@ import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
+import { SharedAuth } from './shared-auth.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -41,6 +42,10 @@ prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
 for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
 prepareDirectory(shared.cli, { mode: 0o755 })
+const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
+  ? new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth')) : null
+if (integrations) shared.auth = integrations.runtime
+delete process.env.UTARU_SHARED_AUTH
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
@@ -182,7 +187,7 @@ const assets = new Map([
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
 ])
-for (const name of ['i18n', 'auth-text', 'auth-assist', 'copy-selection']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'auth-text', 'auth-assist', 'copy-selection', 'integrations']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
@@ -218,6 +223,38 @@ function staticFile(path, response) {
   throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
 }
 
+async function integrationRequest(path, request, response) {
+  if (!integrations) throw new Fault('UTR-082', 'Shared integrations are disabled.', 404)
+  if (request.method === 'GET') {
+    if (path === '/api/integrations') return json(response, 200, await integrations.status())
+    if (path === '/api/integrations/oauth/callback') {
+      const { searchParams } = new URL(request.url, 'http://localhost')
+      let outcome = 'connected'
+      try { await integrations.finish(searchParams.get('state'), searchParams.get('code')) } catch {
+        outcome = 'failed'
+      }
+      response.writeHead(303, { Location: '/?integrations=' + outcome, 'Cache-Control': 'no-store' }).end()
+      return
+    }
+  }
+  if (request.method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
+  const payload = await body(request)
+  switch (path) {
+    case '/api/integrations/github/login': integrations.github.login(); break
+    case '/api/integrations/github/logout': await integrations.github.logout(); break
+    case '/api/integrations/mcp/add': {
+      const origin = request.headers.origin
+      if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+      const entry = integrations.add(payload, new URL(origin).origin)
+      return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
+    }
+    case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
+    case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
+    default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+  }
+  return json(response, 200, { ok: true })
+}
+
 const server = createServer(async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff')
   response.setHeader('X-Frame-Options', 'DENY')
@@ -245,11 +282,15 @@ const server = createServer(async (request, response) => {
       throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
     }
     if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+    if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
+      return await integrationRequest(path, request, response)
+    }
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, releases: releases.list(), appRelease: appRelease.status() })
+      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, releases: releases.list(),
+        appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
     const themePath = /^\/api\/profiles\/([a-f0-9-]+)\/theme$/i.exec(path)
@@ -337,6 +378,7 @@ try {
   await sandbox.probe()
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
+  await integrations?.listen()
   healthy = true
 } catch (error) {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
@@ -352,6 +394,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     remote.close()
     webhook.close()
     sandbox.close()
+    integrations?.close()
     for (const client of sockets.clients) client.terminate()
     server.close(() => process.exit(0))
   })

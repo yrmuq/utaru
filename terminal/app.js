@@ -79,6 +79,8 @@ async function api(path, body) {
   return value
 }
 
+const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+
 async function refresh() {
   if (loading) {
     pollRequested = true
@@ -727,6 +729,7 @@ function renderReleases() {
 }
 
 function render() {
+  setIntegrationsEnabled(snapshot.sharedAuth)
   if (active && !snapshot.sessions.some(session => session.id === active)) selectSession(snapshot.sessions[0]?.id || null, true)
   if (!drag) {
     const scroll = layout.scrollTop

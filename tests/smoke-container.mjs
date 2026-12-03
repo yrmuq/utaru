@@ -42,7 +42,7 @@ function startContainer(container, ...environment) {
 async function api(path, payload, expected = 200) {
   const res = await fetch(origin + path, {
     method: payload === undefined ? 'GET' : 'POST',
-    headers: { Authorization: authenticate, 'Content-Type': 'application/json' },
+    headers: { Authorization: authenticate, 'Content-Type': 'application/json', Origin: origin },
     body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: AbortSignal.timeout(10_000),
   })
@@ -119,6 +119,7 @@ try {
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
+  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 404)
   assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
   docker('exec', openContainer, 'sh', '-ec', `
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
@@ -132,7 +133,7 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
-  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
+  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -392,6 +393,35 @@ try {
   docker('exec', name, 'test', '!', '-e', '/core/' + reviewer.folder)
   docker('exec', name, 'test', '-f', '/projects/two/seed')
   await webhook('/jobs/' + agyJob.jobId, undefined, 404)
+
+  const sharedToken = 'fixture-gh-token'
+  docker('exec', name, 'sh', '-ec', `
+    umask 077
+    printf 'github.com:\\n    user: fixture\\n    oauth_token: %s\\n    git_protocol: https\\n' "$1" > /core/shared-auth/github/hosts.yml
+  `, 'sh', sharedToken)
+  assert.equal((await api('/api/integrations')).github.connected, true)
+  await api('/api/integrations/mcp/add', {
+    name: 'local-fixture', kind: 'local', command: '/usr/bin/printenv', args: ['MCP_FIXTURE'], env: { MCP_FIXTURE: 'fixture' },
+  })
+  const afterSetup = await api('/api/profiles', { label: 'Codex added after setup', provider: 'codex' })
+  for (const profile of [operator, afterSetup]) {
+    await terminal(profile.id, 'two', 'shell', null,
+      'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && printf "\\nUTARU_INTEGRATIONS_%s\\n" OK',
+      'UTARU_INTEGRATIONS_OK')
+  }
+  const agyMcp = JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/config/mcp_config.json'))
+  assert.deepEqual(agyMcp.mcpServers['utaru-local-fixture'].args, ['/opt/utaru/scripts/shared-cli.mjs', 'local', 'local-fixture'])
+  docker('exec', name, 'sh', '-ec', `cat > /core/cli/codex/.local/bin/codex <<'EOF'
+#!/bin/sh
+test "$1" = -c && case "$2" in
+  mcp_servers.utaru-local-fixture=*) echo UTARU_CODEX_INTEGRATION_OK ;;
+esac
+EOF`)
+  await terminal(afterSetup.id, 'two', 'shell', null, 'codex --version', 'UTARU_CODEX_INTEGRATION_OK')
+  assert.equal((await api('/api/integrations')).mcp[0].name, 'local-fixture')
+  await api('/api/integrations/mcp/remove', { name: 'local-fixture' })
+  await api('/api/integrations/github/logout', {})
+  assert.equal((await api('/api/integrations')).github.connected, false)
   console.log('Verified account isolation, WebSocket terminals, reassignment, resume, rename, and deletion.')
 } catch (error) {
   console.error(error)

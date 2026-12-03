@@ -42,6 +42,7 @@ export function filesystemArgs({ shared, home, runtime, project, writable, insta
     '--write', home,
     '--write', runtime,
   )
+  if (shared.auth) args.push('--read', shared.auth)
   if (project && writable) args.push('--write', join(shared.projects, project))
   args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
   return args
@@ -139,8 +140,10 @@ export class Sandbox {
 
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
+    const sharedAuth = !options.installer && this.shared.auth
+    const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
-      `PATH=${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
+      `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
       'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
       `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
       `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`,
@@ -153,10 +156,17 @@ export class Sandbox {
       'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
       'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
+    const gitConfig = []
     if (options.project) {
-      environment.push('GIT_CONFIG_COUNT=1', 'GIT_CONFIG_KEY_0=safe.directory',
-        `GIT_CONFIG_VALUE_0=${join(this.shared.projects, options.project)}`)
+      gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
     }
+    if (sharedAuth) {
+      environment.push(`UTARU_SHARED_AUTH_DIR=${sharedAuth}`)
+      const key = 'credential.https://github.com.helper'
+      gitConfig.push([key, ''], [key, '!/opt/utaru/scripts/shared-bin/gh auth git-credential'])
+    }
+    if (gitConfig.length) environment.push(`GIT_CONFIG_COUNT=${gitConfig.length}`,
+      ...gitConfig.flatMap(([key, value], index) => [`GIT_CONFIG_KEY_${index}=${key}`, `GIT_CONFIG_VALUE_${index}=${value}`]))
     return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
       '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs(options), '--', ...command]
   }
@@ -182,6 +192,11 @@ export class Sandbox {
 
   binary(provider) {
     return join(this.shared.cli, provider, '.local', 'bin', provider === 'codex' ? 'codex' : 'agy')
+  }
+
+  sessionBinary(provider) {
+    if (!this.shared.auth) return this.binary(provider)
+    return rootPath + '/scripts/shared-bin/' + (provider === 'codex' ? 'codex' : 'agy')
   }
 
   runCli(profile, args, options = {}) {
@@ -235,7 +250,7 @@ export class Sandbox {
   }
 
   spawnCli(profile, args, options = {}) {
-    const launch = this.terminalArguments(profile, options, [this.binary(profile.provider), ...args])
+    const launch = this.terminalArguments(profile, options, [this.sessionBinary(profile.provider), ...args])
     return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
       { stdio: ['pipe', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin' } })
   }

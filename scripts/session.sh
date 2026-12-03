@@ -28,6 +28,10 @@ else
     fi
 fi
 export PATH="$cli:$PATH"
+if [[ -n ${UTARU_SHARED_AUTH_DIR:-} ]]; then
+    export PATH="/opt/utaru/scripts/shared-bin:$PATH"
+    bin="/opt/utaru/scripts/shared-bin/${bin##*/}"
+fi
 if [[ $mode != shell ]]; then
     /usr/bin/python3 /opt/utaru/scripts/session-hook.py prepare "$provider"
 fi

@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /usr/local/bin/node /opt/utaru/scripts/shared-cli.mjs gh "$@"

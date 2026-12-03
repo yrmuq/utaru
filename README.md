@@ -85,6 +85,14 @@ The sidebar lists the installed CLI versions. Updates are checked in the backgro
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 
+### Shared integrations
+
+Set `UTARU_SHARED_AUTH=true` in the Compose environment and recreate the container. Open **Integrations** in the sidebar, sign in to GitHub with the device code, and add your MCP servers. The shared GitHub login is used by `gh` and Git over HTTPS on `github.com`. Shared MCP entries use an `utaru-` prefix in both CLIs.
+
+Every existing and future Utaru account can use these integrations with the permissions granted at sign-in. Credentials are stored in `/core/shared-auth`. Open a new CLI session or stop and resume the current session to load a changed MCP list. Local MCP commands run inside the calling account’s sandbox.
+
+For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
+
 ### Automation webhook
 
 Set `UTARU_WEBHOOK_TOKEN` to enable the webhook. Send the token as `X-Webhook-Token` or `Authorization: Bearer <token>`. This token works independently of the web sign-in.

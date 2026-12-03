@@ -260,6 +260,18 @@ dialog label { display: grid; gap: 5px; font-size: 13px; }
 dialog p { font-size: 13px; color: var(--subtle); overflow-wrap: anywhere; }
 #dialog-error { color: var(--danger); margin: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
+#integrations-dialog { width: min(520px, calc(100% - 28px)); max-height: calc(100dvh - 28px); }
+#integrations-dialog h3 { margin: 14px 0 6px; font-size: 13px; }
+#integrations-dialog fieldset { display: grid; gap: 9px; border: 0; padding: 0; margin: 0; }
+#integrations-dialog details label { margin-top: 6px; }
+#integrations-dialog textarea { width: 100%; resize: vertical; font: inherit; }
+#integrations-dialog footer { margin-top: 12px; }
+#integration-servers { margin-bottom: 10px; }
+.integration-row, #github-device { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.integration-row { min-height: 32px; }
+.integration-row strong { margin-right: auto; overflow-wrap: anywhere; }
+.integration-row span { color: var(--subtle); }
+#integration-error { color: var(--danger); }
 #login-progress { display: block; margin: 4px 0 10px; height: 8px; width: 100%; appearance: none; border: 0; border-radius: 5px; overflow: hidden; background: var(--tab-active-bg); }
 #login-progress::-webkit-progress-bar { background: var(--tab-active-bg); }
 #login-progress::-webkit-progress-value { background: #22c55e; transition: width 180ms ease-out; }

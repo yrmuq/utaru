@@ -11,6 +11,7 @@ from pathlib import Path
 SCRIPT = "/opt/utaru/scripts/session-hook.py"
 SESSION = re.compile(r"[a-f0-9-]{36}")
 CONVERSATION = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
+SHARED_MCP_SCRIPT = "/opt/utaru/scripts/shared-cli.mjs"
 
 
 def write_json(path, value):
@@ -32,6 +33,7 @@ def prepare_skills(provider):
         fcntl.flock(lock, fcntl.LOCK_EX)
         if provider == "antigravity":
             config = home / ".gemini" / "config"
+            sync_shared_mcp(config)
             manifest = config / "skills.json"
             settings = json.loads(manifest.read_text()) if manifest.exists() else {}
             entries = settings.setdefault("entries", [])
@@ -69,6 +71,28 @@ def account_theme(provider, values):
                     write_json(path, settings)
             theme = settings.get("colorScheme")
     return theme if isinstance(theme, str) and 0 < len(theme) <= 128 else None
+
+
+def sync_shared_mcp(config):
+    path = config / "mcp_config.json"
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    entries = settings.get("mcpServers", {})
+    updated = {
+        key: value for key, value in entries.items()
+        if not (key.startswith("utaru-") and isinstance(value, dict)
+                and (value.get("args") or [None])[0] == SHARED_MCP_SCRIPT)
+    }
+    runtime = os.environ.get("UTARU_SHARED_AUTH_DIR")
+    if runtime:
+        for item in json.loads((Path(runtime) / "mcp.json").read_text()):
+            updated.setdefault("utaru-" + item["name"], {
+                "command": "/usr/local/bin/node",
+                "args": [SHARED_MCP_SCRIPT, item["kind"], item["name"]],
+                "timeout": 45000,
+            })
+    if entries != updated:
+        settings["mcpServers"] = updated
+        write_json(path, settings)
 
 
 def prepare(provider):
@@ -132,6 +156,11 @@ try:
         prepare(sys.argv[2])
     elif sys.argv[1] == "skills":
         prepare_skills(sys.argv[2])
+    elif sys.argv[1] == "mcp":
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        with (runtime / "utaru-config.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sync_shared_mcp(Path.home() / ".gemini" / "config")
     elif sys.argv[1] == "theme":
         print(json.dumps({"theme": account_theme(sys.argv[2], sys.argv[3:])}))
     else:
@@ -143,3 +172,5 @@ except (KeyError, OSError, TypeError, ValueError):
         sys.exit("UTR-079: Could not read or save the account theme.")
     if sys.argv[1] == "prepare":
         print("UTR-060: Could not configure account integrations.", file=sys.stderr)
+    if sys.argv[1] == "mcp":
+        print("UTR-096: Could not configure shared MCP for Antigravity.", file=sys.stderr)

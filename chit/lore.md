@@ -11,6 +11,7 @@
 - Preserve the shared `/api/webhook` contract of Antigravity Docker and Codex Docker. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
 - Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
+- Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
 
 ## Compatibility Workarounds
 

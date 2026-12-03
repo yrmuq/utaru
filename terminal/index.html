@@ -12,6 +12,7 @@
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/ui/integrations.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -48,6 +49,7 @@
         </div>
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
+          <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
           <button type="button" class="action" id="connect-terminal" data-text="94" aria-haspopup="dialog" disabled></button>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
@@ -84,6 +86,47 @@
     <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
     <p id="login-stage" role="status"></p>
     <footer><button type="button" id="login-dismiss" class="action" data-text="27"></button></footer>
+  </dialog>
+  <dialog id="integrations-dialog" aria-labelledby="integrations-title">
+    <h2 id="integrations-title" data-text="220"></h2>
+    <div class="integration-row">
+      <strong>GitHub</strong>
+      <span id="github-status"></span>
+      <button type="button" class="action" id="github-action"></button>
+    </div>
+    <div id="github-device" hidden>
+      <code id="github-device-code"></code>
+      <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
+    </div>
+    <h3>MCP</h3>
+    <div id="integration-servers"></div>
+    <form id="integration-form" autocomplete="off">
+      <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
+      <label><span data-text="228"></span>
+        <select name="kind">
+          <option value="remote" data-text="229"></option>
+          <option value="local" data-text="230"></option>
+        </select>
+      </label>
+      <fieldset id="integration-remote">
+        <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
+        <label><span data-text="232"></span><input name="bearer" type="password"></label>
+        <details>
+          <summary data-text="233"></summary>
+          <label><span data-text="234"></span><input name="clientId"></label>
+          <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
+          <label><span data-text="236"></span><input id="integration-callback" readonly></label>
+        </details>
+      </fieldset>
+      <fieldset id="integration-local" disabled hidden>
+        <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
+        <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
+        <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
+      </fieldset>
+      <button type="submit" class="action primary" data-text="240"></button>
+    </form>
+    <p id="integration-error" role="alert" hidden></p>
+    <footer><button type="button" class="action" id="close-integrations" data-text="27"></button></footer>
   </dialog>
 </body>
 </html>
