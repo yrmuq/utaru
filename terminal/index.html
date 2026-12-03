@@ -20,9 +20,10 @@
       <div id="top-left">
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
         <span class="brand">Utaru</span>
-        <nav id="tabs" data-label="2"></nav>
       </div>
       <div id="top-right">
+        <select id="font" data-label="55"></select>
+        <input id="font-size" type="number" min="8" max="32" value="13" data-label="56">
         <select id="theme" data-label="3">
           <option value="auto" data-text="4"></option>
           <option value="dark" data-text="5"></option>
@@ -35,6 +36,7 @@
         </select>
       </div>
     </header>
+    <section id="usage-strip" data-label="53" hidden></section>
     <div id="main">
       <aside id="sidebar">
         <div id="sidebar-header">
@@ -43,9 +45,11 @@
           <button type="button" class="icon-btn" id="new-account" data-title="10" aria-haspopup="dialog">+A</button>
         </div>
         <div id="sidebar-scroll"></div>
+        <footer id="cli-versions" data-label="57"></footer>
       </aside>
       <div id="sidebar-resizer"></div>
       <main id="workspace">
+        <header id="active-session-bar" hidden></header>
         <div id="empty" data-text="11"></div>
         <div id="terminal-view" hidden></div>
         <div id="status" role="status" hidden><span id="status-text"></span><button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button></div>

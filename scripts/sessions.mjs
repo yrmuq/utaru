@@ -1,16 +1,37 @@
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { accessSync, constants } from 'node:fs'
+import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { UUID } from './paths.mjs'
 
 const bufferLimit = 1024 * 1024
+const idleTimeout = 24 * 60 * 60 * 1000
+const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
+const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
+
+function readStatus(path, uid) {
+  let fd
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const stat = fstatSync(fd)
+    if (!stat.isFile() || stat.uid !== uid || stat.size > 1024) return null
+    const buffer = Buffer.alloc(stat.size)
+    return JSON.parse(buffer.toString('utf8', 0, readSync(fd, buffer)))
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
 
 export class Sessions {
   #running = new Map()
 
   constructor(sandbox) {
     this.sandbox = sandbox
+    this.reaper = setInterval(() => this.reap(), 60_000)
+    this.reaper.unref()
   }
 
   forProject(name) {
@@ -18,14 +39,36 @@ export class Sessions {
   }
 
   list() {
-    return Array.from(this.#running.values(), session => session.info)
+    return Array.from(this.#running.values(), session => {
+      this.#refresh(session)
+      return session.info
+    }).filter(info => info.mode !== 'remote')
+  }
+
+  #refresh(session) {
+    const event = readStatus(session.statusPath, session.uid)
+    if (!event || !['ready', 'idle', 'working', 'waiting'].includes(event.state) ||
+        !Number.isSafeInteger(event.at) || event.at <= session.reportedAt || event.at > Date.now()) return
+    session.reportedAt = event.at
+    session.activity = Math.max(session.activity, event.at)
+    session.info.status = event.state === 'ready' ? 'idle' : event.state
+    if (typeof event.chat === 'string' && UUID.test(event.chat)) session.info.chat = event.chat
+  }
+
+  reap(now = Date.now()) {
+    for (const session of this.#running.values()) {
+      this.#refresh(session)
+      if (session.info.mode !== 'remote' && !session.clients.size && session.info.status === 'idle' && now - session.activity >= idleTimeout) {
+        session.process.kill()
+      }
+    }
   }
 
   async prepare(profile, mode) {
+    if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
     if (mode !== 'shell') {
-      const binary = profile.provider === 'codex' ? 'codex' : 'agy'
       try {
-        accessSync(join(this.sandbox.shared.cli, profile.provider, '.local', 'bin', binary), constants.X_OK)
+        accessSync(this.sandbox.binary(profile.provider), constants.X_OK)
       } catch {
         await this.sandbox.install(profile.provider)
       }
@@ -34,36 +77,57 @@ export class Sessions {
   }
 
   start(profile, { project, writable, mode, chat }) {
+    if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
     const active = this.list().find(session => session.profile === profile.id &&
       ((mode === 'resume' && session.chat === chat && session.project === project) ||
+        (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
         (mode === 'login' && session.mode === 'login')))
     if (active) return active
     const id = randomUUID()
-    const info = { id, profile: profile.id, project, writable, mode, chat }
+    const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id]
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
-    const session = { process, info, clients: new Set(), buffer: Buffer.alloc(0) }
+    const session = { process, info, clients: new Set(), buffer: Buffer.alloc(0), activity: Date.now(), reportedAt: 0,
+      uid: profile.uid, provider: profile.provider, statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
     process.stdout.on('data', data => {
       session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
+      session.activity = Date.now()
+      this.#refresh(session)
+      const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
+      if (session.info.status === 'working' && waiting.test(recent)) session.info.status = 'waiting'
+      if (mode === 'remote' && !session.remote) {
+        const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
+        if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
+        else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
+      }
       for (const client of session.clients) {
         if (client.bufferedAmount > bufferLimit * 2) client.close(1013)
         else if (client.readyState === 1) client.send(data)
       }
     })
     process.once('error', error => console.error('UTR-033', id, error.message))
-    process.once('close', code => {
+    session.closed = new Promise(resolve => process.once('close', code => {
       this.#running.delete(id)
+      try { rmSync(session.statusPath, { force: true }) } catch {}
       for (const client of session.clients) {
         if (client.readyState !== 1) continue
         client.send(JSON.stringify({ exit: code }))
         client.close(1000)
       }
-    })
+      resolve()
+    }))
     return info
+  }
+
+  remoteStatus(id) {
+    const session = this.#running.get(id)
+    if (!session) return { status: 'failed' }
+    const remote = session.remote ?? { status: 'starting' }
+    return { ...remote, activity: session.info.status }
   }
 
   attach(id, client) {
@@ -79,6 +143,11 @@ export class Sessions {
     client.on('message', (message, binary) => {
       if (!session.process.stdin.writable) return
       if (binary) {
+        if (this.updating?.has(session.provider) && session.info.mode !== 'shell') return
+        session.activity = Date.now()
+        if (['new', 'resume'].includes(session.info.mode) && (message.includes(13) || message.includes(10))) {
+          session.info.status = 'working'
+        }
         if (!session.process.stdin.write(JSON.stringify({ input: message.toString('base64') }) + '\n')) client.close(1013)
         return
       }
@@ -97,7 +166,15 @@ export class Sessions {
     session.process.kill()
   }
 
+  async stopAndWait(id) {
+    const session = this.#running.get(id)
+    if (!session) return
+    session.process.kill()
+    await session.closed
+  }
+
   close() {
+    clearInterval(this.reaper)
     for (const session of this.#running.values()) session.process.kill()
   }
 }

@@ -131,7 +131,15 @@ try {
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
   await webhook('', { project: 'one', message: 'test' }, 401, 'wrong')
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
+  assert.equal(new Set([operator.avatar, reviewer.avatar, codex.avatar]).size, 3)
   assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
+  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
+  assert.equal(image.headers.get('content-type'), 'image/webp')
+  assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
+  const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
+  await api('/api/preferences', preferences)
+  assert.deepEqual((await api('/api/state')).preferences, preferences)
+  docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
@@ -193,6 +201,12 @@ try {
       emit({ event: 'result', result: {
         conversation_id: '${chats.antigravity}', status: 'SUCCESS', response: 'agy', structured_output: { ok: true },
       } }),
+      'elif test "$1" = --remote-control; then',
+      '  test -w . && ! touch /projects/one\\ moved/blocked-by-remote 2>/dev/null || exit 1',
+      '  printf "%s\\n" "Remote control on for this session."',
+      '  sleep 45',
+      'elif test "$1" = usage; then',
+      emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
       'else',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
@@ -206,10 +220,23 @@ try {
       emit({ type: 'thread.started', thread_id: '${chats.codex}' }),
       emit({ type: 'item.completed', item: { type: 'agent_message', text: '{"ok":true}' } }),
       emit({ type: 'turn.completed', usage: { input_tokens: 8 } }),
+      'elif test "$1" = app-server; then',
+      '  exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-rpc.mjs',
       'else',
       '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
       'fi',
     ])
+    writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
+      'import { createInterface } from "node:readline"',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const { id, method } = JSON.parse(line)',
+      '  if (id === undefined) continue',
+      '  if (method === "remoteControl/enable" && !process.cwd().startsWith("/projects/")) process.exit(1)',
+      '  const result = method === "account/rateLimits/read" ? { rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } } }',
+      '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
+      '  console.log(JSON.stringify({ id, result }))',
+      '}',
+    ].join('\n'))
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
   for (const profile of [operator, codex]) {
@@ -224,6 +251,22 @@ try {
   assert.equal(after.chats.length, 2)
   assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
+  assert.equal((await api('/api/usage/' + reviewer.id)).windows[0].remaining, 62)
+  assert.equal((await api('/api/usage/' + codex.id)).windows[0].remaining, 77)
+  await api('/api/projects/remote', { project: 'two', enabled: true })
+  await api('/api/projects/remote', { project: 'one moved', enabled: true })
+  const enabled = await api('/api/state')
+  assert.equal(enabled.sessions.length, 0)
+  assert.deepEqual(enabled.remote.map(project => project.status), ['enabled', 'enabled'])
+  await api('/api/projects/remote', { project: 'two', enabled: false })
+  assert.deepEqual((await api('/api/state')).remote.map(project => project.project), ['one moved'])
+  await api('/api/projects/remote', { project: 'one moved', enabled: false })
+  const chatEdit = { project: 'one moved', profile: codex.id, id: chats.codex }
+  await api('/api/chats/title', { ...chatEdit, title: 'Renamed in Utaru' })
+  await api('/api/chats/archive', { ...chatEdit, archived: false })
+  const updatedChat = (await api('/api/state')).projects.find(project => project.name === 'one moved').chats.find(chat => chat.id === chats.codex)
+  assert.equal(updatedChat.title, 'Renamed in Utaru')
+  assert.equal(updatedChat.archived, false)
   await terminal(operator.id, 'one moved', 'resume', chats.antigravity, null, 'UTARU_RESUME_RO')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME')

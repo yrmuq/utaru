@@ -2,6 +2,12 @@ FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4b
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+RUN set -eu; \
+    npm install --prefix /opt/npm --no-save --ignore-scripts --no-audit --no-fund npm@12.2.3; \
+    npm install --prefix /opt/npm-tar --no-save --ignore-scripts --no-audit --no-fund tar@7.5.24; \
+    rm -rf /opt/npm/node_modules/npm/node_modules/tar /opt/npm-tar/node_modules/tar/node_modules; \
+    mv /opt/npm-tar/node_modules/tar /opt/npm/node_modules/npm/node_modules/tar; \
+    mv /opt/npm-tar/node_modules /opt/npm/node_modules/npm/node_modules/tar/node_modules
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS isolation
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
@@ -11,13 +17,18 @@ RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UTARU_REVISION=unknown
 ARG UTARU_VERSION=0.1.0
+ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.revision="${UTARU_REVISION}" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      acl bash ca-certificates curl dbus file git gnome-keyring jq less libatomic1 \
-      libcap2-bin libsecret-tools openssh-client python3 ripgrep sqlite3 tmux util-linux zsh \
+      acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils fd-find file fonts-liberation \
+      fzf gh git git-lfs gnome-keyring jq less libatomic1 libcap2-bin libsecret-tools locales \
+      nano netcat-openbsd openssh-client pkg-config python3 python3-pip python3-venv \
+      ripgrep shellcheck sqlite3 tmux tree tzdata unzip util-linux vim-tiny xz-utils zsh \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \
+      libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then \
         usermod -l coder -d /core -s /usr/bin/zsh ubuntu && groupmod -n coder ubuntu; \
@@ -27,6 +38,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0755 /projects /utilities /skills /terminal/fonts \
     && install -d -m 0711 /core /run/utaru
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
 WORKDIR /opt/utaru
 COPY --from=web /build/node_modules ./node_modules
@@ -34,6 +46,33 @@ COPY scripts/ scripts/
 COPY terminal/ terminal/
 COPY languages/ languages/
 COPY tmux.conf /etc/tmux.conf
+COPY scripts/codex-hooks.json /etc/codex/hooks.json
+COPY scripts/chrome-mcp.sh /usr/local/bin/utaru-chrome-mcp
+ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright
+RUN set -eu; \
+    case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) exit 1 ;; esac; \
+    locale-gen en_US.UTF-8 ru_RU.UTF-8; \
+    ln -s /usr/bin/fdfind /usr/local/bin/fd; \
+    ln -s /usr/bin/vim.tiny /usr/local/bin/vim; \
+    ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
+    ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx; \
+    ln -s /opt/utaru/node_modules/.bin/chrome-devtools-mcp /usr/local/bin/chrome-devtools-mcp; \
+    ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright; \
+    ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright-core; \
+    curl -fsSL --retry 3 https://mise.jdx.dev/install.sh -o /tmp/mise-install.sh; \
+    MISE_INSTALL_PATH=/usr/local/bin/mise sh /tmp/mise-install.sh; \
+    rm /tmp/mise-install.sh; \
+    curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/latest/download/uv-${arch}-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz; \
+    tar -xzf /tmp/uv.tar.gz --strip-components=1 -C /usr/local/bin; \
+    rm /tmp/uv.tar.gz; \
+    /usr/local/bin/playwright install --no-shell chromium; \
+    chrome_bin=$(node -e "console.log(require('playwright-core').chromium.executablePath())"); \
+    test -x "$chrome_bin"; \
+    ln -s "$chrome_bin" /usr/local/bin/chromium; \
+    ln -s "$chrome_bin" /usr/local/bin/google-chrome; \
+    chmod a+x /usr/local/bin/utaru-chrome-mcp; \
+    chmod -R a+rX /usr/local/share/ms-playwright; \
+    printf '\nsource /opt/utaru/scripts/shell-status.zsh\n' >> /etc/zsh/zshrc
 EXPOSE 7681
 HEALTHCHECK --interval=10s --timeout=4s --retries=5 CMD curl -fsS http://127.0.0.1:7681/healthz || exit 1
 ENTRYPOINT ["/usr/local/bin/node", "/opt/utaru/scripts/server.mjs"]

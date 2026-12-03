@@ -6,5 +6,7 @@
 - `scripts/history.mjs` reads provider storage and updates Antigravity workspace URIs and Codex SQLite and JSONL histories.
 - `scripts/webhook.mjs` handles automation authentication, project queues, saved aliases, idempotency and callbacks. `scripts/headless.mjs` invokes the providers in the account sandbox and reads their JSON streams.
 - `scripts/sessions.mjs`, `scripts/pty-bridge.py` and `scripts/session.sh` launch and relay terminal sessions. `scripts/install-cli.sh` fetches official releases into the state volume.
+- `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account. `scripts/releases.mjs` checks and updates shared CLI installations.
+- `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
 - `terminal/` contains the xterm.js frontend and the account/project tree. `languages/` holds English and Russian catalogs.
 - `Dockerfile` and `compose.yaml` build and run the Linux container. `tests/` covers history, project state and the Docker integration.

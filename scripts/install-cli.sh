@@ -7,17 +7,36 @@ mkdir -p "$HOME/.local/bin"
 extract_semver() {
     grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n 1
 }
-install_agy() (
-    local target="$HOME/.local/bin/agy" staging remote="" current="" arch installed
-    flock 9 || return
-    case "$(uname -m)" in
-        x86_64|amd64) arch=amd64 ;;
-        aarch64|arm64) arch=arm64 ;;
-        *) return 1 ;;
-    esac
-    remote=$(curl -fsSL --retry 3 --connect-timeout 15 --max-time 30 \
+agy_version() {
+    local arch
+    case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) return 1 ;; esac
+    curl -fsSL --retry 3 --connect-timeout 15 --max-time 30 \
         "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_${arch}.json" \
-        | jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))') || remote=""
+        | jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'
+}
+codex_tag() {
+    local effective_url tag
+    effective_url=$(curl -fsSLI --retry 3 --connect-timeout 15 --max-time 30 \
+        -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest) || return
+    tag=${effective_url##*/}
+    [[ $tag =~ ^(rust-v|v)?([0-9]+\.[0-9]+\.[0-9]+)$ ]] || return 1
+    printf '%s\n' "$tag"
+}
+
+if [[ ${2:-} == versions ]]; then
+    bin=agy
+    if [[ $1 == codex ]]; then bin=codex; fi
+    current=$("$HOME/.local/bin/$bin" --version 2>/dev/null | extract_semver) || current=""
+    if [[ $1 == codex ]]; then latest=$(codex_tag | extract_semver) || latest=""
+    else latest=$(agy_version) || latest=""; fi
+    jq -cn --arg current "$current" --arg latest "$latest" '{current:$current,latest:$latest}'
+    exit 0
+fi
+
+install_agy() (
+    local target="$HOME/.local/bin/agy" staging remote="" current="" installed
+    flock 9 || return
+    remote=$(agy_version) || remote=""
     if [[ -x $target ]]; then
         current=$("$target" --version 2>/dev/null | head -n 1 | tr -d '[:space:]') || current=""
         if [[ -n $remote && $current == "$remote" ]]; then
@@ -50,22 +69,15 @@ install_agy() (
 install_codex() (
     local target="$HOME/.local/bin/codex"
     local pkg_dir="$HOME/.local/share/codex-package"
-    local staging="" backup="" effective_url="" tag="" remote="" current="" arch installed pkg_name
+    local staging="" backup="" tag="" remote="" current="" arch installed pkg_name
     flock 9 || return
     case "$(uname -m)" in
         x86_64|amd64) arch=x86_64 ;;
         aarch64|arm64) arch=aarch64 ;;
         *) return 1 ;;
     esac
-    effective_url=$(curl -fsSLI --retry 3 --connect-timeout 15 --max-time 30 \
-        -o /dev/null -w '%{url_effective}' https://github.com/openai/codex/releases/latest) || effective_url=""
-    tag=${effective_url##*/}
-    if [[ $tag =~ ^(rust-v|v)?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
-        remote=${BASH_REMATCH[2]}
-    else
-        tag=""
-        remote=""
-    fi
+    tag=$(codex_tag) || tag=""
+    remote=$(printf '%s\n' "$tag" | extract_semver) || remote=""
     if [[ -x $target && -L $target && -f $pkg_dir/codex-package.json && -x $pkg_dir/bin/codex ]]; then
         current=$("$target" --version 2>/dev/null | extract_semver) || current=""
         if [[ -n $remote && $current == "$remote" ]]; then

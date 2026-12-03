@@ -5,6 +5,7 @@ provider=$1
 mode=$2
 chat=$3
 socket="$XDG_RUNTIME_DIR/$4"
+export UTARU_SESSION_ID=$4
 cli="/core/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
 if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
@@ -18,6 +19,7 @@ if [[ $provider == antigravity ]]; then
     fi
     args=()
     if [[ $mode == resume ]]; then args=(--conversation "$chat"); fi
+    if [[ $mode == remote ]]; then args=(--remote-control); fi
 else
     bin="$cli/codex"
     mkdir -p "$CODEX_HOME" "$HOME/.agents"
@@ -33,6 +35,9 @@ else
     fi
 fi
 export PATH="$cli:$PATH"
+if [[ $mode != shell ]]; then
+    /usr/bin/python3 /opt/utaru/scripts/session-hook.py prepare "$provider"
+fi
 if [[ $mode == headless ]]; then
     IFS= read -r schema
     shift 4

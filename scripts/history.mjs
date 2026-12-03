@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { readdirSync, lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { readdirSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PROJECTS, UUID, projectPath, validProject } from './paths.mjs'
 
@@ -74,7 +74,7 @@ function array(value) {
   }
 }
 
-function agyHistory(home, action, oldRoot, newRoot) {
+function agyHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.gemini', 'antigravity-cli')
   const uiPath = join(dir, 'terminal-ui.json')
   const archive = regular(uiPath) ? JSON.parse(readFileSync(uiPath, 'utf8')) : {}
@@ -92,9 +92,29 @@ function agyHistory(home, action, oldRoot, newRoot) {
       })
     }
 
+    if (chat && !rows.some(row => row.conversation_id === chat.id &&
+        array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))) return 0
+    if (action === 'chat-title') {
+      const path = join(dir, 'annotations', chat.id + '.pbtxt')
+      const current = regular(path) ? readFileSync(path, 'utf8') : ''
+      const title = 'title:' + JSON.stringify(chat.title)
+      const field = /\btitle:\s*"(?:\\.|[^"\\])*"/
+      mkdirSync(dirname(path), { recursive: true })
+      atomicWrite(path, field.test(current) ? current.replace(field, () => title) : `${title} ${current}`.trimEnd() + '\n')
+      db.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run(chat.title, chat.id)
+      return 1
+    }
+    if (action === 'chat-archive') {
+      if (chat.archived) archived.add(chat.id)
+      else archived.delete(chat.id)
+      atomicWrite(uiPath, JSON.stringify({ ...archive, archivedChats: Array.from(archived) }) + '\n')
+      return 1
+    }
+
     const update = db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?')
     const remove = db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?')
-    const matching = rows.filter(row => array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))
+    const matching = rows.filter(row => (!chat || row.conversation_id === chat.id) &&
+      array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const row of matching) {
@@ -114,7 +134,7 @@ function agyHistory(home, action, oldRoot, newRoot) {
           remove.run(id)
         }
       }
-      if (action === 'delete' && matching.length && regular(uiPath)) {
+      if (action !== 'rename' && matching.length && regular(uiPath)) {
         atomicWrite(uiPath, JSON.stringify({ ...archive, archivedChats: Array.from(archived) }) + '\n')
       }
       db.exec('COMMIT')
@@ -163,7 +183,19 @@ function rewriteCodexRollout(path, oldRoot, newRoot) {
   if (changed) atomicWrite(path, next.join('\n'))
 }
 
-function codexHistory(home, action, oldRoot, newRoot) {
+function moveCodexRollout(dir, path, archived) {
+  const name = basename(path)
+  const date = /^rollout-(\d{4})-(\d{2})-(\d{2})T/.exec(name)
+  const directory = archived ? join(dir, 'archived_sessions') : join(dir, 'sessions', ...(date?.slice(1) ?? []))
+  const target = join(directory, name)
+  if (target === path) return target
+  if (files(directory).some(entry => entry.name === name)) throw new Error('A conversation log already exists at the archive destination.')
+  mkdirSync(directory, { recursive: true })
+  renameSync(path, target)
+  return target
+}
+
+function codexHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.codex')
   const indexPath = join(dir, 'session_index.jsonl')
   const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
@@ -198,7 +230,31 @@ function codexHistory(home, action, oldRoot, newRoot) {
       archived: Boolean(row.archived), updated: timestamp(row.updated_at_ms || row.updated_at),
     }))
 
-    const matches = Array.from(byId.values()).filter(row => projectPath(row.cwd, oldRoot))
+    const matches = Array.from(byId.values()).filter(row => (!chat || row.id === chat.id) && projectPath(row.cwd, oldRoot))
+    if (chat && !matches.length) return 0
+    if (action === 'chat-title') {
+      const entry = JSON.stringify({ id: chat.id, thread_name: chat.title, updated_at: new Date().toISOString() })
+      atomicWrite(indexPath, [...index.filter(line => parseLine(line)?.id !== chat.id), entry].join('\n') + '\n')
+      for (const column of ['title', 'name'].filter(field => fields.has(field))) {
+        db.prepare(`UPDATE threads SET ${column} = ? WHERE id = ?`).run(chat.title, chat.id)
+      }
+      return 1
+    }
+    if (action === 'chat-archive') {
+      const row = matches[0]
+      const stored = rolloutPath(row.rollout_path, dir)
+      const rollouts = new Set(paths.get(row.id) || [])
+      if (stored) rollouts.add(stored)
+      if (!rollouts.size && !fields.has('archived')) return 0
+      let updatedPath
+      for (const path of rollouts) {
+        const target = moveCodexRollout(dir, path, chat.archived)
+        if (!updatedPath || path === stored) updatedPath = target
+      }
+      if (fields.has('archived')) db.prepare('UPDATE threads SET archived = ? WHERE id = ?').run(Number(chat.archived), row.id)
+      if (updatedPath && fields.has('rollout_path')) db.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(updatedPath, row.id)
+      return 1
+    }
     const changeCwd = db?.prepare('UPDATE threads SET cwd = ? WHERE id = ?')
     const remove = db?.prepare('DELETE FROM threads WHERE id = ?')
     db?.exec('BEGIN IMMEDIATE')
@@ -254,13 +310,17 @@ function relocateCodexHome(home) {
 
 export function history(provider, action, payload = {}, home = process.env.HOME) {
   if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
-  if (!['list', 'rename', 'delete'].includes(action) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
+  const chat = ['chat-title', 'chat-archive', 'chat-delete'].includes(action) ? payload : null
+  if ((!chat && !['list', 'rename', 'delete'].includes(action)) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
+  if (chat && (typeof chat.id !== 'string' || !UUID.test(chat.id) ||
+      (action === 'chat-title' && (typeof chat.title !== 'string' || !chat.title || chat.title.length > 120 || /\p{Cc}/u.test(chat.title))) ||
+      (action === 'chat-archive' && typeof chat.archived !== 'boolean'))) throw new Error('Invalid chat request')
   if (action !== 'list' && (!validProject(payload.oldName) || (action === 'rename' && !validProject(payload.newName)))) {
     throw new Error('Invalid project history path')
   }
   const oldRoot = action === 'list' ? null : join(PROJECTS, payload.oldName)
   const newRoot = action === 'rename' ? join(PROJECTS, payload.newName) : null
-  return provider === 'antigravity' ? agyHistory(home, action, oldRoot, newRoot) : codexHistory(home, action, oldRoot, newRoot)
+  return provider === 'antigravity' ? agyHistory(home, action, oldRoot, newRoot, chat) : codexHistory(home, action, oldRoot, newRoot, chat)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

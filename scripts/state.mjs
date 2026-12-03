@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
-import { randomUUID } from 'node:crypto'
+import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { PROVIDERS, realDirectory, validProject } from './paths.mjs'
+import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
   try {
@@ -28,7 +28,7 @@ export class State {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS profiles(
-        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
       CREATE TABLE IF NOT EXISTS operations(
@@ -43,6 +43,7 @@ export class State {
         profile TEXT REFERENCES profiles(id), project TEXT NOT NULL, alias TEXT NOT NULL,
         conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
       );
+      CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `)
     this.#migrateProfiles()
   }
@@ -53,12 +54,16 @@ export class State {
       this.db.exec('ALTER TABLE profiles ADD COLUMN folder TEXT')
     }
     if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
+    if (!columns.includes('avatar')) this.db.exec('ALTER TABLE profiles ADD COLUMN avatar TEXT')
     this.db.exec('UPDATE profiles SET uid = 20000 + rowid WHERE uid IS NULL')
     const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
     const setFolder = this.db.prepare('UPDATE profiles SET folder = ? WHERE id = ?')
     for (const profile of rows) {
       const folder = this.#nextFolder(profile.provider)
       setFolder.run(folder, profile.id)
+    }
+    for (const { id } of this.db.prepare('SELECT id FROM profiles WHERE avatar IS NULL ORDER BY rowid').all()) {
+      this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(this.#chooseAvatar(), id)
     }
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_folders ON profiles(folder)')
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_uids ON profiles(uid)')
@@ -79,6 +84,14 @@ export class State {
     return `${prefix}-${number}`
   }
 
+  #chooseAvatar() {
+    const counts = new Map(this.db.prepare('SELECT avatar, count(*) AS count FROM profiles GROUP BY avatar').all()
+      .map(row => [row.avatar, row.count]))
+    const minimum = Math.min(...AVATARS.map(avatar => counts.get(avatar) ?? 0))
+    const available = AVATARS.filter(avatar => (counts.get(avatar) ?? 0) === minimum)
+    return available[randomInt(available.length)]
+  }
+
   serial(callback) {
     const result = this.#tail.then(callback)
     this.#tail = result.catch(() => {})
@@ -86,7 +99,7 @@ export class State {
   }
 
   profiles() {
-    return this.db.prepare('SELECT id, label, provider, folder, uid FROM profiles ORDER BY label, id').all()
+    return this.db.prepare('SELECT id, label, provider, folder, uid, avatar FROM profiles ORDER BY label, id').all()
   }
 
   addProfile(provider, rawLabel) {
@@ -101,7 +114,8 @@ export class State {
     const folder = this.#nextFolder(provider)
     const { uid } = this.db.prepare('SELECT COALESCE(MAX(uid), 20000) + 1 AS uid FROM profiles').get()
     if (uid >= 60000) throw new Fault('UTR-023', 'The account limit was reached.', 409)
-    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid) VALUES (?, ?, ?, ?, ?)').run(id, label, provider, folder, uid)
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, label, provider, folder, uid, this.#chooseAvatar())
     const profile = this.profile(id)
     try {
       this.sandbox.createProfile?.(profile)
@@ -113,7 +127,7 @@ export class State {
   }
 
   profile(id) {
-    const profile = this.db.prepare('SELECT id, label, provider, folder, uid FROM profiles WHERE id = ?').get(String(id ?? ''))
+    const profile = this.db.prepare('SELECT id, label, provider, folder, uid, avatar FROM profiles WHERE id = ?').get(String(id ?? ''))
     if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
     return profile
   }
@@ -128,6 +142,43 @@ export class State {
     return name
   }
 
+  preferences() {
+    return Object.fromEntries(this.db.prepare('SELECT key, value FROM preferences').all().map(row => [row.key, JSON.parse(row.value)]))
+  }
+
+  savePreferences(patch) {
+    const values = {}
+    if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
+    if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
+    const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
+    return this.preferences()
+  }
+
+  async editChat(action, { project, profile, id, title, archived, confirm }) {
+    this.project(project)
+    this.ensureAvailable(project)
+    if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    const owner = this.profile(profile)
+    const value = typeof title === 'string' ? title.trim() : ''
+    if (action === 'chat-title' && (!value || value.length > 120 || /\p{Cc}/u.test(value))) {
+      throw new Fault('UTR-055', 'Enter a single-line chat title of up to 120 characters.')
+    }
+    if (action === 'chat-archive' && typeof archived !== 'boolean') throw new Fault('UTR-056', 'Invalid archive setting.')
+    if (action === 'chat-delete' && confirm !== true) throw new Fault('UTR-057', 'Confirm permanent deletion of the chat.')
+    if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(project)) {
+      throw new Fault('UTR-058', 'Wait for the project’s jobs before editing its chats.', 409)
+    }
+    if (this.remote?.forProject(project)) throw new Fault('UTR-058', 'Disable project Remote Control before editing its chats.', 409)
+    const sessions = this.sessions.list().filter(session => session.profile === owner.id && session.chat === id)
+    if (sessions.some(session => session.status !== 'idle')) throw new Fault('UTR-058', 'Wait for the chat to finish its work.', 409)
+    await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
+    const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived })
+    if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
+    if (action === 'chat-delete') this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+  }
+
   #ensureFree(name) {
     if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
       throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
@@ -135,6 +186,7 @@ export class State {
     if (this.sessions.forProject(name)) {
       throw new Fault('UTR-015', 'Close the project’s active terminals after their work finishes.', 409)
     }
+    if (this.remote?.forProject(name)) throw new Fault('UTR-059', 'Disable Remote Control for this project first.', 409)
   }
 
   #operations() {
@@ -231,7 +283,9 @@ export class State {
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     projects.sort((a, b) => a.name.localeCompare(b.name))
-    return { profiles, projects, pending: operations, unavailable, sessions: this.sessions.list() }
+    const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
+    return { profiles, projects, pending: operations, unavailable, sessions: this.sessions.list(), jobs,
+      remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }
 
   async mutate(action, oldName, newName) {

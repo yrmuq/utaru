@@ -96,6 +96,10 @@ export class Sandbox {
       'TERM=xterm-256color', 'skip_global_compinit=1',
       'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
       'NPM_CONFIG_PREFIX=/utilities/npm', 'UV_TOOL_DIR=/utilities/uv/tools',
+      `TZ=${process.env.TZ || 'UTC'}`,
+      'PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright',
+      'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
+      'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
     if (options.project) {
       environment.push('GIT_CONFIG_COUNT=1', 'GIT_CONFIG_KEY_0=safe.directory',
@@ -122,6 +126,21 @@ export class Sandbox {
 
   terminalArguments(profile, options, command) {
     return this.#arguments(this.#profileOptions(profile, options), command)
+  }
+
+  binary(provider) {
+    return join(this.shared.cli, provider, '.local', 'bin', provider === 'codex' ? 'codex' : 'agy')
+  }
+
+  runCli(profile, args, options = {}) {
+    return run('/usr/bin/setpriv', this.terminalArguments(profile, options, [this.binary(profile.provider), ...args]),
+      { timeout: 15_000, maxBuffer: 1024 * 1024 })
+  }
+
+  spawnCli(profile, args, options = {}) {
+    const launch = this.terminalArguments(profile, options, [this.binary(profile.provider), ...args])
+    return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
+      { stdio: ['pipe', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin' } })
   }
 
   async metadata(profile, action, payload = {}) {
@@ -174,12 +193,21 @@ export class Sandbox {
     if (this.#installing.has(provider)) return this.#installing.get(provider)
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider]
     const work = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
-      { timeout: 600_000, maxBuffer: 1024 * 1024 }).catch(error => {
+      { timeout: 600_000, maxBuffer: 1024 * 1024 }).then(result => {
+      this.onInstall?.(provider)
+      return result
+    }).catch(error => {
       console.error('UTR-032', provider, error.stderr || error.message)
       throw new Fault('UTR-032', 'The official CLI could not be installed.', 503)
     }).finally(() => this.#installing.delete(provider))
     this.#installing.set(provider, work)
     return work
+  }
+
+  async versions(provider) {
+    const command = ['/usr/bin/bash', rootPath + '/scripts/install-cli.sh', provider, 'versions']
+    const { stdout } = await run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command), { timeout: 100_000 })
+    return JSON.parse(stdout)
   }
 
   close() {

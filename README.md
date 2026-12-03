@@ -19,7 +19,9 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 - Add multiple Antigravity and Codex accounts and sign in from their terminal tabs.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
-- Open multiple terminals and switch tabs while their processes continue in the background.
+- Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running.
+- Check account limits and reset times in the usage strip. Click an account to refresh its limits.
+- Rename, archive, restore, or delete saved chats through the sidebar.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
@@ -36,6 +38,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **+** / **>_** next to a project | Open a new chat or a shell with its assigned account. |
 | Chat row | Resume the saved chat through its original account. |
 | **⋯** / **×** next to a project | Change the folder name or request permanent deletion. |
+| Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
+| Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
 
@@ -54,6 +58,8 @@ docker compose up -d --build
 
 Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header.
 
+Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, command-line tools, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
+
 Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
 | Container Path | Purpose |
@@ -67,6 +73,8 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
 
 Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
+
+The sidebar lists the installed CLI versions. Updates are checked in the background after startup and can be installed from the sidebar after the provider's work finishes. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
 ### Automation webhook
 

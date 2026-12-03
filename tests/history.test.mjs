@@ -33,7 +33,11 @@ test('Antigravity moves workspace URIs and removes archived history from only th
   assert.ok(renamed.some(item => item.id === target && item.archived && item.project === 'тест #1'))
   assert.ok(renamed.some(item => item.id === target && item.project === 'other'))
   assert.ok(renamed.some(item => item.id === neighbor && item.project === 'name-suffix'))
-  assert.equal(history('antigravity', 'delete', { oldName: 'тест #1' }, home), 1)
+  const selected = { id: target, oldName: 'тест #1' }
+  assert.equal(history('antigravity', 'chat-title', { ...selected, title: 'New "title" $1' }, home), 1)
+  assert.equal(history('antigravity', 'chat-archive', { ...selected, archived: false }, home), 1)
+  assert.ok(history('antigravity', 'list', {}, home).some(item => item.id === target && !item.archived && item.title === 'New "title" $1'))
+  assert.equal(history('antigravity', 'chat-delete', selected, home), 1)
   assert.ok(!existsSync(chat))
   assert.deepEqual(history('antigravity', 'list', {}, home).map(item => item.id), [neighbor])
 })
@@ -66,7 +70,15 @@ test('Codex moves the SQLite cwd and rollout paths for archived chats without re
   assert.deepEqual(lines, [
     { id: target, cwd: '/projects/new name/sub' }, { cwd: '/projects/new name' }, { content: '/projects/name' },
   ])
-  assert.equal(history('codex', 'delete', { oldName: 'new name' }, home), 1)
+  const selected = { id: target, oldName: 'new name' }
+  assert.equal(history('codex', 'chat-title', { ...selected, title: 'New title' }, home), 1)
+  assert.equal(history('codex', 'chat-archive', { ...selected, archived: false }, home), 1)
+  const restored = join(dir, 'sessions', '2026', '01', '02', rollout.split('/').pop())
+  assert.ok(existsSync(restored))
+  assert.ok(history('codex', 'list', {}, home).some(item => item.id === target && !item.archived && item.title === 'New title'))
+  assert.equal(history('codex', 'chat-archive', { ...selected, archived: true }, home), 1)
+  assert.ok(existsSync(rollout))
+  assert.equal(history('codex', 'chat-delete', selected, home), 1)
   assert.ok(!existsSync(rollout))
   assert.equal(readFileSync(join(dir, 'session_index.jsonl'), 'utf8'), '')
   assert.deepEqual(history('codex', 'list', {}, home).map(item => item.id), [neighbor])

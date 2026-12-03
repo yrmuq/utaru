@@ -6,6 +6,7 @@ services:
     ports:
       - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
     environment:
+      TZ: "${UTARU_TZ:-UTC}"
       UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
       UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
       UTARU_WEBHOOK_TOKEN: "${UTARU_WEBHOOK_TOKEN:-}"

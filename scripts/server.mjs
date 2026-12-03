@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createReadStream, lstatSync, mkdirSync } from 'node:fs'
+import { createReadStream, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
@@ -8,8 +8,11 @@ import { Fault } from './fault.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
 import { State } from './state.mjs'
-import { UUID } from './paths.mjs'
+import { AVATARS, PROVIDERS, UUID } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
+import { Usage } from './usage.mjs'
+import { RemoteControl } from './remote-control.mjs'
+import { Releases } from './releases.mjs'
 
 const root = new URL('../', import.meta.url).pathname
 const data = '/core'
@@ -48,6 +51,12 @@ for (const [option, suffix] of Object.entries({
   delete process.env[key]
 }
 const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
+const usage = new Usage(sandbox)
+const remote = new RemoteControl(state, sandbox, sessions)
+const releases = new Releases(state, sandbox, sessions, remote)
+state.remote = remote
+sessions.updating = releases.updating
+sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
 
 function sameOrigin(request) {
   const origin = request.headers.origin
@@ -128,6 +137,7 @@ const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.webp': 'image/webp',
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
@@ -139,11 +149,19 @@ const assets = new Map([
 ])
 for (const name of ['i18n', 'auth-text', 'auth-assist', 'copy-selection']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
+for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
+const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
+
+function fonts() {
+  return [...new Set([shared.fonts, join(root, 'terminal/fonts')].flatMap(directory =>
+    readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile() && fontName.test(entry.name))
+      .map(entry => entry.name)))].sort((a, b) => a.localeCompare(b))
+}
 
 function staticFile(path, response) {
   const file = assets.has(path) ? join(root, assets.get(path)) : null
   let candidates = file ? [file] : []
-  if (/^\/fonts\/[\w .-]+\.(?:woff2?|otf|ttf)$/i.test(path)) {
+  if (path.startsWith('/fonts/') && fontName.test(path.slice('/fonts/'.length))) {
     const name = path.slice('/fonts/'.length)
     candidates = [join(shared.fonts, name), join(root, 'terminal/fonts', name)]
   }
@@ -192,7 +210,13 @@ const server = createServer(async (request, response) => {
       throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
     }
     if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
-    if (method === 'GET' && path === '/api/state') return json(response, 200, await state.list())
+    if (method === 'GET' && path === '/api/state') return json(response, 200, { ...await state.list(), releases: releases.list() })
+    if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
+    const usagePath = /^\/api\/usage\/([a-f0-9-]+)$/i.exec(path)
+    if (method === 'GET' && usagePath && UUID.test(usagePath[1])) {
+      const force = new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1'
+      return json(response, 200, await usage.read(state.profile(usagePath[1]), force))
+    }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
     const payload = await body(request)
@@ -206,6 +230,12 @@ const server = createServer(async (request, response) => {
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
         case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
         case '/api/projects/retry': await state.retry(payload.id); break
+        case '/api/projects/remote': result = await remote.toggle(payload.project, payload.enabled); break
+        case '/api/chats/title': await state.editChat('chat-title', payload); break
+        case '/api/chats/archive': await state.editChat('chat-archive', payload); break
+        case '/api/chats/delete': await state.editChat('chat-delete', payload); break
+        case '/api/preferences': result = state.savePreferences(payload); break
+        case '/api/cli/update': releases.update(payload.provider); break
         case '/api/sessions/stop': sessions.stop(payload.id); break
         default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       }
@@ -246,9 +276,11 @@ try {
   process.exit(1)
 }
 server.listen(7681, '0.0.0.0')
+for (const provider of PROVIDERS) void releases.check(provider)
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     sessions.close()
+    remote.close()
     webhook.close()
     sandbox.close()
     for (const client of sockets.clients) client.terminate()
