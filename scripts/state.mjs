@@ -19,6 +19,7 @@ export class State {
   #tail = Promise.resolve()
 
   constructor(data, projects, sandbox, sessions) {
+    this.data = data
     this.projects = projects
     this.sandbox = sandbox
     this.sessions = sessions
@@ -26,12 +27,43 @@ export class State {
     this.db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
-      CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS profiles(
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
       CREATE TABLE IF NOT EXISTS operations(
         id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
       );
     `)
+    this.#migrateProfiles()
+  }
+
+  #migrateProfiles() {
+    if (!this.db.prepare('PRAGMA table_info(profiles)').all().some(column => column.name === 'folder')) {
+      this.db.exec('ALTER TABLE profiles ADD COLUMN folder TEXT')
+    }
+    const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
+    const setFolder = this.db.prepare('UPDATE profiles SET folder = ? WHERE id = ?')
+    for (const profile of rows) {
+      const folder = this.#nextFolder(profile.provider)
+      setFolder.run(folder, profile.id)
+    }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_folders ON profiles(folder)')
+    for (const profile of this.profiles()) {
+      const legacy = join(this.data, 'accounts', profile.id)
+      const target = join(this.data, profile.folder)
+      if (!realDirectory(legacy)) continue
+      if (exists(target)) throw new Fault('UTR-025', 'The legacy and numbered account directories both exist.', 500)
+      renameSync(legacy, target)
+    }
+  }
+
+  #nextFolder(provider) {
+    const prefix = provider === 'antigravity' ? 'agy' : 'codex'
+    const assigned = new Set(this.db.prepare('SELECT folder FROM profiles').all().map(row => row.folder))
+    let number = 1
+    while (assigned.has(`${prefix}-${number}`) || exists(join(this.data, `${prefix}-${number}`))) number++
+    return `${prefix}-${number}`
   }
 
   serial(callback) {
@@ -41,7 +73,7 @@ export class State {
   }
 
   profiles() {
-    return this.db.prepare('SELECT id, label, provider FROM profiles ORDER BY label, id').all()
+    return this.db.prepare('SELECT id, label, provider, folder FROM profiles ORDER BY label, id').all()
   }
 
   addProfile(provider, rawLabel) {
@@ -53,12 +85,20 @@ export class State {
       throw new Fault('UTR-011', 'That account name is already in use.', 409)
     }
     const id = randomUUID()
-    this.db.prepare('INSERT INTO profiles VALUES (?, ?, ?)').run(id, label, provider)
-    return { id, label, provider }
+    const folder = this.#nextFolder(provider)
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder) VALUES (?, ?, ?, ?)').run(id, label, provider, folder)
+    const profile = this.profile(id)
+    try {
+      this.sandbox.createProfile?.(profile)
+    } catch (error) {
+      this.db.prepare('DELETE FROM profiles WHERE id = ?').run(id)
+      throw error
+    }
+    return profile
   }
 
   profile(id) {
-    const profile = this.db.prepare('SELECT id, label, provider FROM profiles WHERE id = ?').get(String(id ?? ''))
+    const profile = this.db.prepare('SELECT id, label, provider, folder FROM profiles WHERE id = ?').get(String(id ?? ''))
     if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
     return profile
   }

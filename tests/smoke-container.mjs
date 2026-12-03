@@ -29,7 +29,16 @@ async function until(callback, label, timeout = 25_000) {
   throw new Error(`${label}: ${last || 'timed out'}`)
 }
 
+const openContainer = name + '-open'
 let origin
+
+function startContainer(container, ...environment) {
+  docker('run', '-d', '--name', container, '--init', '--security-opt', 'apparmor:utaru',
+    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true',
+    ...environment, '-p', '127.0.0.1::7681', image)
+  return 'http://' + docker('port', container, '7681/tcp')
+}
+
 async function api(path, payload, expected = 200) {
   const res = await fetch(origin + path, {
     method: payload === undefined ? 'GET' : 'POST',
@@ -85,10 +94,12 @@ async function terminal(profile, project, mode, chat, input, marker) {
 }
 
 try {
-  docker('run', '-d', '--name', name, '--init', '--security-opt', 'apparmor:utaru',
-    '--security-opt', 'seccomp=deployment/seccomp.json', '--security-opt', 'no-new-privileges:true',
-    '-e', `UTARU_WEB_PASSWORD=${password}`, '-p', '127.0.0.1::7681', image)
-  origin = 'http://' + docker('port', name, '7681/tcp')
+  const openOrigin = startContainer(openContainer)
+  await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
+  assert.equal((await fetch(openOrigin + '/')).status, 200)
+  assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
+  docker('rm', '-f', openContainer)
+  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -97,6 +108,8 @@ try {
   const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
+  assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
+  for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
@@ -124,8 +137,8 @@ try {
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
     import { DatabaseSync } from 'node:sqlite'
-    const agyHome = '/state/accounts/${operator.id}/.gemini/antigravity-cli'
-    const codexHome = '/state/accounts/${codex.id}/.codex'
+    const agyHome = '/core/${operator.folder}/.gemini/antigravity-cli'
+    const codexHome = '/core/${codex.folder}/.codex'
     mkdirSync(agyHome, { recursive: true })
     mkdirSync(codexHome, { recursive: true })
     const agyDb = new DatabaseSync(agyHome + '/conversation_summaries.db')
@@ -136,13 +149,13 @@ try {
     cdxDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
     cdxDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run('${chats.codex}', '/projects/one', 'Current chat', 1)
     cdxDb.close()
-    const bin = '/state/cli/antigravity/.local/bin'
+    const bin = '/core/cli/antigravity/.local/bin'
     mkdirSync(bin, { recursive: true })
     writeFileSync(bin + '/agy', '#!/bin/sh\ntest "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45\n', { mode: 0o755 })
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
-  docker('exec', name, 'chown', '-R', '1000:1000', '/state/accounts/' + operator.id,
-    '/state/accounts/' + codex.id, '/state/cli/antigravity')
+  docker('exec', name, 'chown', '-R', '1000:1000', '/core/' + operator.folder,
+    '/core/' + codex.folder, '/core/cli/antigravity')
   const before = (await api('/api/state')).projects.find(project => project.name === 'one')
   assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
   assert.equal(before.profile, codex.id)
@@ -156,8 +169,8 @@ try {
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
   for (const database of [
-    `/state/accounts/${operator.id}/.gemini/antigravity-cli/conversation_summaries.db`,
-    `/state/accounts/${codex.id}/.codex/state_5.sqlite`,
+    `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
+    `/core/${codex.folder}/.codex/state_5.sqlite`,
   ]) {
     const table = database.endsWith('state_5.sqlite') ? 'threads' : 'conversation_summaries'
     assert.equal(docker('exec', name, 'sqlite3', database, `SELECT count(*) FROM ${table}`), '0')
@@ -169,4 +182,5 @@ try {
   process.exitCode = 1
 } finally {
   try { docker('rm', '-f', name) } catch {}
+  try { docker('rm', '-f', openContainer) } catch {}
 }

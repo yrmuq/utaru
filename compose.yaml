@@ -7,13 +7,13 @@ services:
       - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
     environment:
       UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
-      UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:?Set a unique password in .env}"
+      UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
     security_opt:
       - apparmor:utaru
       - seccomp:deployment/seccomp.json
       - no-new-privileges:true
     volumes:
-      - state:/state
+      - core:/core
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
       - skills:/skills
@@ -21,7 +21,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  state:
+  core:
   projects:
   utilities:
   skills:

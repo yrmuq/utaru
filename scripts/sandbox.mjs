@@ -67,10 +67,14 @@ export class Sandbox {
     this.runtimePath = runtimePath
   }
 
+  createProfile(profile) {
+    prepareDirectory(join(this.accountsPath, profile.folder))
+  }
+
   #profileOptions(profile, options) {
-    const home = join(this.accountsPath, profile.id)
+    const home = join(this.accountsPath, profile.folder)
     const runtime = join(this.runtimePath, profile.id)
-    prepareDirectory(home)
+    this.createProfile(profile)
     prepareDirectory(runtime)
     return { shared: this.shared, home, runtime, ...options }
   }

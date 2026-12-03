@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -67,4 +68,34 @@ test('workspace bind is read-only except the assigned current project', () => {
   assert.ok(!readOnly.includes('/source/projects/my project'))
   assert.deepEqual(owned.slice(-5), ['--bind', '/source/projects/my project', '/projects/my project', '--chdir', '/projects/my project'])
   assert.ok(owned.includes('--unshare-pid'))
+})
+
+test('moves existing account homes into provider-numbered folders without changing project links', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-core-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec(`
+    CREATE TABLE profiles(id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL);
+    CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
+    INSERT INTO profiles VALUES ('old-google', 'Zebra', 'antigravity');
+    INSERT INTO profiles VALUES ('old-codex', 'Apples', 'codex');
+    INSERT INTO profiles VALUES ('other-google', 'First', 'antigravity');
+    INSERT INTO projects VALUES ('yucha', 'old-google');
+  `)
+  legacy.close()
+  mkdirSync(join(root, 'accounts', 'old-google'), { recursive: true })
+  writeFileSync(join(root, 'accounts', 'old-google', 'example'), 'saved account')
+  const sandbox = { createProfile: profile => mkdirSync(join(root, profile.folder)) }
+  const state = new State(root, root, sandbox, {})
+  assert.equal(state.profile('old-google').folder, 'agy-1')
+  assert.equal(state.profile('other-google').folder, 'agy-2')
+  assert.equal(state.profile('old-codex').folder, 'codex-1')
+  assert.equal(state.binding('yucha'), 'old-google')
+  assert.equal(readFileSync(join(root, 'agy-1', 'example'), 'utf8'), 'saved account')
+  assert.equal(state.addProfile('antigravity', 'Third Google').folder, 'agy-3')
+  assert.equal(state.addProfile('codex', 'Second OpenAI').folder, 'codex-2')
+  state.db.close()
+  const restarted = new State(root, root, sandbox, {})
+  assert.equal(restarted.profile('old-google').folder, 'agy-1')
+  restarted.db.close()
 })

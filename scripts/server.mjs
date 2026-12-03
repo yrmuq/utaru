@@ -10,7 +10,7 @@ import { State } from './state.mjs'
 import { UUID } from './paths.mjs'
 
 const root = new URL('../', import.meta.url).pathname
-const data = '/state'
+const data = '/core'
 const runtime = '/run/utaru'
 const password = process.env.UTARU_WEB_PASSWORD
 const user = process.env.UTARU_WEB_USER || 'admin'
@@ -20,11 +20,11 @@ function digest(value) {
   return createHash('sha256').update(value).digest()
 }
 
-if (!password || password.length < 12 || user.includes(':')) {
-  console.error('UTR-001: Set a web password of at least 12 characters and a username without a colon.')
+if (password && user.includes(':')) {
+  console.error('UTR-001: The web username cannot contain a colon.')
   process.exit(1)
 }
-const auth = digest(`Basic ${Buffer.from(user + ':' + password).toString('base64')}`)
+const auth = password ? digest(`Basic ${Buffer.from(user + ':' + password).toString('base64')}`) : null
 delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 
@@ -32,10 +32,9 @@ const shared = { projects: '/projects', skills: '/skills', utilities: '/utilitie
 process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
-prepareDirectory(join(data, 'accounts'), { owner: 0, mode: 0o711 })
 for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
 prepareDirectory(shared.cli)
-const sandbox = new Sandbox(shared, join(data, 'accounts'), runtime)
+const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 
@@ -51,7 +50,7 @@ function sameOrigin(request) {
 }
 
 function authenticated(request) {
-  return timingSafeEqual(digest(request.headers.authorization || ''), auth)
+  return auth === null || timingSafeEqual(digest(request.headers.authorization || ''), auth)
 }
 
 function json(response, status, value) {

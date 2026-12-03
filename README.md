@@ -44,7 +44,7 @@ Close live project terminals after their work finishes before moving, renaming o
 
 ### Docker / Self-Hosting
 
-On an Ubuntu Docker host, first load the Utaru AppArmor profile. Set a unique password in the sample `.env` before starting the container:
+On an Ubuntu Docker host, first load the Utaru AppArmor profile and start the container:
 
 ```sh
 sudo install -m 0644 deployment/utaru.apparmor /etc/apparmor.d/utaru
@@ -53,15 +53,17 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Open [http://127.0.0.1:7681](http://127.0.0.1:7681) and sign in with the configured username and password. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header. The profiles allow unprivileged Bubblewrap namespaces for Utaru while retaining Docker’s masked system paths. Startup checks that workspace isolation is available.
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header. The profiles allow unprivileged Bubblewrap namespaces for Utaru while retaining Docker’s masked system paths. Startup checks that workspace isolation is available.
 
 | Container Path | Purpose |
 | --- | --- |
-| `/state` | Account registry, private CLI state, and downloaded official CLI packages. |
+| `/core` | Account registry, CLI binaries, and separate account folders such as `agy-1`, `agy-2` and `codex-1`. |
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. The terminal user is UID/GID `1000:1000`. |
 | `/skills` | Common skills, read by both CLIs. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal/fonts` | Optional shared terminal fonts. |
+
+To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
 
 Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
 
