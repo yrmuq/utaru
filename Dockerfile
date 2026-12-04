@@ -16,7 +16,7 @@ RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UTARU_REVISION=unknown
-ARG UTARU_VERSION=0.1.0
+ARG UTARU_VERSION=0.2.0
 ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.revision="${UTARU_REVISION}" \
