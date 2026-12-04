@@ -1146,14 +1146,7 @@ function selectSession(id, skipRender = false) {
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(input))
     })
     const session = snapshot.sessions.find(session => session.id === id)
-    if (session?.mode === 'new' || session?.mode === 'resume') {
-      terminal.attachCustomKeyEventHandler(event => {
-        if (event.key !== 'Enter' || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return true
-        event.preventDefault()
-        if (event.type === 'keydown') terminal.input('\n', true)
-        return false
-      })
-    }
+    window.TerminalClipboard.attach(terminal, session?.mode === 'new' || session?.mode === 'resume')
     connect(id)
     resizeTerminal()
     terminal.focus()

@@ -153,9 +153,7 @@
     }, true);
   }
 
-  function hook(term) {
-    if (!term || term.__terminalCopy) return;
-    term.__terminalCopy = true;
+  function attach(term, multiline) {
     const theme = term.options.theme || {};
     if (theme.selectionBackground && !theme.selectionInactiveBackground) {
       term.options.theme = Object.assign({}, theme, {
@@ -168,15 +166,19 @@
       const pasteKey = event.key === 'v' || event.key === 'V' || event.code === 'KeyV'
         || event.charCode === 22 || event.which === 22;
       if (plainCtrl && pasteKey) {
-        // keydown and keypress both reach here. Returning false skips xterm's
-        // own handling, which would send Ctrl+V to the CLI. The browser paste
-        // event still runs and inserts the clipboard text.
+        // Let the browser insert clipboard text instead of sending Ctrl+V to the CLI.
         return false;
       }
       const copyKey = event.key === 'c' || event.key === 'C' || event.code === 'KeyC'
         || event.charCode === 3 || event.which === 3;
       if ((plainCtrl || plainMeta) && copyKey && term.hasSelection()) {
         if (event.type === 'keydown') copyAndNotify(term.getSelection(), term);
+        return false;
+      }
+      if (multiline && event.key === 'Enter' && event.shiftKey && !event.altKey &&
+          !event.ctrlKey && !event.metaKey && !event.isComposing) {
+        event.preventDefault();
+        if (event.type === 'keydown') term.input('\n', true);
         return false;
       }
       return true;
@@ -196,24 +198,5 @@
     attachMouseCopy(term);
   }
 
-  function install() {
-    if (typeof Terminal === 'undefined' || !Terminal.prototype) return false;
-    const original = Terminal.prototype.open;
-    if (original.__terminalCopy) return true;
-    function wrappedOpen() {
-      const result = original.apply(this, arguments);
-      hook(this);
-      return result;
-    }
-    wrappedOpen.__terminalCopy = true;
-    Terminal.prototype.open = wrappedOpen;
-    return true;
-  }
-
-  window.TerminalClipboard = { copy: copyRawText };
-  if (!install()) {
-    const timer = setInterval(function () {
-      if (install()) clearInterval(timer);
-    }, 20);
-  }
+  window.TerminalClipboard = { attach: attach, copy: copyRawText };
 })();
