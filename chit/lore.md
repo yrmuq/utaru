@@ -13,6 +13,7 @@
 - Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation, and other quota errors stay stopped until the container restarts.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
 - Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
+- Remember the resolved theme of the last chat in the browser so the inactive interface can restore it before fetching account data.
 - Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
 - Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
 - Resolve webhook model fallbacks against the selected account's catalog before sending a prompt. Keep model selection inside that account and preserve the requested reasoning level across candidates.

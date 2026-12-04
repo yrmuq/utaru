@@ -9,6 +9,9 @@ const topbar = byId('topbar')
 const headerHeightInput = byId('header-height')
 const logoSizeInput = byId('brand-logo-size')
 const dialog = byId('dialog')
+const dialogClose = byId('dialog-close')
+const dialogCancel = byId('dialog-cancel')
+const dialogSave = byId('dialog-save')
 const accountMenu = byId('account-menu')
 const settingsButton = byId('open-settings')
 const settingsPopover = byId('settings-popover')
@@ -36,7 +39,7 @@ let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
 let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
-  (previousHeaderInset >= 1 && previousHeaderInset <= 18 ? Number(headerHeightInput.defaultValue) + 2 * (previousHeaderInset - 7) : headerHeightInput.defaultValue)
+  (previousHeaderInset >= 1 && previousHeaderInset <= 18 ? 54 + 2 * (previousHeaderInset - 7) : headerHeightInput.defaultValue)
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
 let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
@@ -44,6 +47,7 @@ let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
 let loginAccount, accountDrag
 let projectDropTarget
+let pressedDialogBackdrop = false
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
@@ -52,6 +56,19 @@ const themeReads = new Map()
 const themeWrites = new Set()
 let themeCatalog = {}, themeOptionsKey, previewTheme = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
+const lastChatThemeKey = 'utaru.lastChatTheme'
+let lastChatTheme = readLastChatTheme()
+
+function readLastChatTheme() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastChatThemeKey))
+    if (!saved || !['dark', 'light'].includes(saved.mode)) return null
+    const { palette } = saved
+    if (palette === null || (Array.isArray(palette) && palette.length === 3 &&
+        palette.every(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))) return saved
+  } catch { /* Ignore a malformed browser preference. */ }
+  return null
+}
 
 function t(id, vars) {
   const language = catalog?.entries[id] ? catalog : english
@@ -524,13 +541,17 @@ function field(name, label, options = {}) {
   return container
 }
 
-function ask(title, fields, action, { main = t(14), danger = false } = {}) {
+function ask(title, fields, action, { main = t(14), danger = false, accountForm = false } = {}) {
   byId('dialog-title').textContent = title
   byId('dialog-fields').replaceChildren(...fields)
   byId('dialog-error').hidden = true
-  byId('dialog-save').textContent = main
-  byId('dialog-save').hidden = main === null
-  byId('dialog-save').classList.toggle('danger', danger)
+  dialogSave.textContent = main
+  dialogSave.hidden = main === null
+  dialogSave.classList.toggle('danger', danger)
+  dialog.toggleAttribute('data-account-form', accountForm)
+  dialogCancel.hidden = accountForm
+  dialogClose.hidden = !accountForm
+  pressedDialogBackdrop = false
   dialogAction = action
   dialog.showModal()
   dialog.querySelector('input, select')?.focus()
@@ -589,7 +610,7 @@ function accountForm(account) {
     if (account) await api('/profiles/edit', { profile: account.id, ...details })
     else await api('/profiles', { provider: form.get('provider'), ...details })
     await refresh()
-  })
+  }, { main: t(account ? 14 : 299), accountForm: true })
 }
 
 function showAccountMenu(account, button) {
@@ -1358,9 +1379,13 @@ function renderThemeOptions(account, choices, unknown) {
 }
 
 function applyTheme() {
-  const account = themeAccount()
+  const session = snapshot.sessions.find(item => item.id === active)
+  const account = profile(session?.profile)
+  const isChat = ['new', 'resume'].includes(session?.mode)
+  const accountTheme = accountThemes.get(account?.id)
+  const themeReady = account && accountTheme !== undefined && Object.hasOwn(themeCatalog, account.provider)
   const choices = themeCatalog[account?.provider] ?? {}
-  const selected = account ? accountThemes.get(account.id) ?? (account.provider === 'codex' ? '' : 'terminal') : globalTheme
+  const selected = account ? accountTheme ?? (account.provider === 'codex' ? '' : 'terminal') : lastChatTheme?.mode ?? globalTheme
   const unknown = account && selected && !Object.hasOwn(choices, selected) && selected !== 'terminal' ? selected : ''
   const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
   if (themeOptionsKey !== key) {
@@ -1377,19 +1402,26 @@ function applyTheme() {
   themeButton.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
 
   const displayed = previewTheme ?? selected
-  const palette = Object.hasOwn(choices, displayed) ? choices[displayed] : null
-  const baseTheme = account ? globalTheme : displayed
+  const remembered = previewTheme === null && (!account || (isChat && !themeReady)) ? lastChatTheme : null
+  const palette = remembered ? remembered.palette : (Object.hasOwn(choices, displayed) ? choices[displayed] : null)
+  const baseTheme = remembered?.mode ?? (account ? globalTheme : displayed)
   const defaultDark = baseTheme === 'dark' || (baseTheme === 'auto' && dark.matches)
   const [background, foreground, accent] = palette ?? (defaultDark
     ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
   const isDark = palette ? window.UtaruTheme.isDark(background) : defaultDark
+  const mode = isDark ? 'dark' : 'light'
   const root = document.documentElement
-  root.dataset.theme = isDark ? 'dark' : 'light'
+  root.dataset.theme = mode
   root.toggleAttribute('data-account-palette', Boolean(palette))
   if (palette) {
     for (const [name, color] of Object.entries(window.UtaruTheme.interfaceColors(palette))) {
       root.style.setProperty('--account-' + name, color)
     }
+  }
+  if (isChat && themeReady && previewTheme === null && !themeWrites.has(account.id) &&
+      (lastChatTheme?.mode !== mode || lastChatTheme.palette !== palette)) {
+    lastChatTheme = { mode, palette }
+    localStorage.setItem(lastChatThemeKey, JSON.stringify(lastChatTheme))
   }
   const selectionBackground = palette ? accent + '45' : (isDark ? '#374365' : '#cad8f7')
   const current = terminal?.options.theme
@@ -1422,6 +1454,8 @@ async function changeTheme(selected) {
   if (!account) {
     globalTheme = selected
     localStorage.setItem('utaru.theme', globalTheme)
+    lastChatTheme = null
+    localStorage.removeItem(lastChatThemeKey)
     applyTheme()
     return
   }
@@ -1542,14 +1576,32 @@ copyStatusButton.onclick = async () => {
   statusCopyTimer = setTimeout(() => delete copyStatusButton.dataset.copied, 1500)
 }
 byId('dismiss-status').onclick = () => status('')
-byId('dialog-cancel').onclick = () => dialog.close()
+dialogCancel.onclick = () => dialog.close()
+dialogClose.onclick = () => dialog.close()
+function isDialogBackdrop(event) {
+  if (event.target !== dialog) return false
+  const { top, right, bottom, left } = dialog.getBoundingClientRect()
+  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
+}
+dialog.addEventListener('pointerdown', event => {
+  pressedDialogBackdrop = event.button === 0 && isDialogBackdrop(event)
+})
+dialog.addEventListener('click', event => {
+  if (pressedDialogBackdrop && isDialogBackdrop(event) && dialog.hasAttribute('data-account-form') && !dialogSave.disabled) {
+    dialog.close()
+  }
+  pressedDialogBackdrop = false
+})
+dialog.addEventListener('cancel', event => {
+  if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
+})
 byId('dialog-form').onsubmit = async event => {
   event.preventDefault()
-  const submit = byId('dialog-save')
-  if (submit.disabled) return
+  if (dialogSave.disabled) return
   const message = byId('dialog-error')
   const form = new FormData(event.currentTarget, event.submitter)
-  submit.disabled = true
+  dialogSave.disabled = true
+  dialogClose.disabled = true
   message.hidden = true
   try {
     await dialogAction(form)
@@ -1559,7 +1611,8 @@ byId('dialog-form').onsubmit = async event => {
     message.hidden = false
     if (['UTR-020', 'UTR-076'].includes(error.code)) void refresh()
   } finally {
-    submit.disabled = false
+    dialogSave.disabled = false
+    dialogClose.disabled = false
   }
 }
 byId('sidebar-resizer').onpointerdown = event => {

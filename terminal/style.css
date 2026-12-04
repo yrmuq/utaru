@@ -11,8 +11,8 @@
       --border: #383838;
       --sidebar-w: 300px;
       --sidebar-width: clamp(200px, var(--sidebar-w), min(560px, calc((100vw - 200px) / var(--interface-scale))));
-      --header-height: 54px;
-      --brand-logo-size: 34px;
+      --header-height: 46px;
+      --brand-logo-size: 39px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: var(--tab-bg); font-family: system-ui, -apple-system, sans-serif; color: var(--bar-fg); }
@@ -350,6 +350,9 @@ dialog .default-accent { display: flex; align-items: center; gap: 5px; }
 dialog p { font-size: 13px; color: var(--subtle); overflow-wrap: anywhere; }
 #dialog-error { color: var(--danger); margin: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
+#dialog-close { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
+#dialog[data-account-form] h2 { padding-inline-end: 32px; }
+#dialog[data-account-form] footer { justify-content: center; }
 #integrations-dialog { width: min(520px, calc((100vw - 28px) / var(--interface-scale))); }
 #integrations-dialog h3 { margin: 14px 0 6px; font-size: 13px; }
 #integrations-dialog fieldset { display: grid; gap: 9px; border: 0; padding: 0; margin: 0; }
