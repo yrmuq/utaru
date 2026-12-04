@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.licenses="GPL-3.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
       acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils fd-find file fonts-liberation \
-      fzf gh git git-lfs gnome-keyring jq less libatomic1 libcap2-bin libsecret-tools locales \
+      fzf gh git git-lfs gnome-keyring iproute2 jq less libatomic1 libcap2-bin libsecret-tools locales lsof \
       nano netcat-openbsd openssh-client pkg-config procps python3 python3-pip python3-venv \
       ripgrep shellcheck sqlite3 tmux tree tzdata unzip util-linux vim-tiny xz-utils zsh \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \

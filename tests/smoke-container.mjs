@@ -172,7 +172,7 @@ try {
   assert.deepEqual(await api(operatorTheme, { theme: 'terminal' }), { theme: null })
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')),
     { verbosity: 'high' })
-  docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
+  docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf ss lsof shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
     mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
@@ -205,6 +205,10 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
   docker('exec', name, 'test', '!', '-e', '/projects/one/foreign')
   docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    'zsh -fc $\'test "$TMPPREFIX" = "${TMPDIR%/}/zsh" && grep -qx heredoc <<EOF\\nheredoc\\nEOF\\n\' && printf \'\\nUTARU_HEREDOC_%s\\n\' OK',
+    'UTARU_HEREDOC_OK')
 
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',

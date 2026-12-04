@@ -146,7 +146,7 @@ export class Sandbox {
       `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
       'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
       `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
-      `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`,
+      `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
       `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
       'TERM=xterm-256color', 'skip_global_compinit=1',
       'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',

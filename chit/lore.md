@@ -16,3 +16,4 @@
 ## Compatibility Workarounds
 
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal, with filesystem isolation inherited from Utaru and the approval policy enabled.
+- Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
