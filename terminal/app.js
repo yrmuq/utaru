@@ -335,6 +335,9 @@ function renderUsage() {
       control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
     card.dataset.usageAccount = account.id
     card.style.setProperty('--provider', account.accent ?? providerColors[account.provider])
+    if (account.provider === 'codex' && !data?.unavailable && Number.isSafeInteger(data?.availableResets)) {
+      attachUsageReset(card, account)
+    }
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
     card.append(identity)
@@ -376,6 +379,90 @@ function renderUsage() {
   focus?.focus({ preventScroll: true })
   if (openUsageIssue) positionUsageIssue()
   if (Number.isFinite(nextReady)) usageReadyTimer = setTimeout(renderUsage, Math.max(0, nextReady - Date.now()))
+}
+
+function attachUsageReset(card, account) {
+  let hold, x, y, opened = false
+  const stop = () => clearTimeout(hold)
+  const open = () => {
+    const data = quotas.get(account.id)
+    if (!card.isConnected || dialog.open || data?.unavailable || !Number.isSafeInteger(data?.availableResets)) return
+    opened = true
+    showUsageReset(account, data.availableResets)
+  }
+  card.setAttribute('aria-keyshortcuts', 'Shift+Enter')
+  card.title += ' · ' + t(289)
+  card.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return
+    opened = false
+    x = event.clientX
+    y = event.clientY
+    hold = setTimeout(open, 500)
+  })
+  card.addEventListener('pointermove', event => {
+    if (Math.hypot(event.clientX - x, event.clientY - y) > 8) stop()
+  })
+  for (const event of ['pointerup', 'pointerleave', 'pointercancel']) card.addEventListener(event, stop)
+  card.addEventListener('click', event => {
+    if (!opened || !event.detail) return
+    opened = false
+    event.stopImmediatePropagation()
+  }, true)
+  card.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+    event.preventDefault()
+    open()
+  })
+}
+
+function resetRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const numbers = crypto.getRandomValues(new Uint16Array(8))
+  numbers[3] = (numbers[3] & 0x0fff) | 0x4000
+  numbers[4] = (numbers[4] & 0x3fff) | 0x8000
+  const [a, b, c, d, e, f, g, h] = Array.from(numbers, part => part.toString(16).padStart(4, '0'))
+  return `${a}${b}-${c}-${d}-${e}-${f}${g}${h}`
+}
+
+function showUsageReset(account, count) {
+  const use = control(t(285), t(285), () => {
+    ask(t(285), [element('p', '', t(286, { name: account.label }))],
+      () => redeemUsageReset(account), { main: t(287), danger: true })
+    byId('dialog-cancel').focus()
+  }, 'action primary')
+  use.disabled = count === 0
+  const remaining = new Intl.NumberFormat(document.documentElement.lang).format(count)
+  ask(t(283, { name: account.label }), [element('p', '', t(284, { count: remaining })), use], null, { main: null })
+}
+
+async function redeemUsageReset(account) {
+  const storageKey = 'utaru.usageReset.' + account.id
+  const idempotencyKey = sessionStorage.getItem(storageKey) ?? resetRequestId()
+  sessionStorage.setItem(storageKey, idempotencyKey)
+  const cancel = byId('dialog-cancel')
+  const keepOpen = event => event.preventDefault()
+  cancel.disabled = true
+  dialog.addEventListener('cancel', keepOpen)
+  try {
+    let response
+    try { response = await api('/usage/' + account.id + '/reset', { idempotencyKey }) }
+    catch (error) {
+      if (error.code) throw error
+      throw Object.assign(error, { code: 'UTR-182' })
+    }
+    sessionStorage.removeItem(storageKey)
+    quotaRequests.delete(account.id)
+    quotas.set(account.id, response.usage)
+    renderUsage()
+    if (response.outcome === 'noCredit' || response.outcome === 'nothingToReset') {
+      status(t(response.outcome === 'noCredit' ? 290 : 291), true)
+    } else {
+      status(t(288))
+    }
+  } finally {
+    cancel.disabled = false
+    dialog.removeEventListener('cancel', keepOpen)
+  }
 }
 
 function field(name, label, options = {}) {

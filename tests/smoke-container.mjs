@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import WebSocket from 'ws'
 
@@ -350,8 +350,9 @@ try {
       '})',
     ].join('\n'))
     writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
-      'import { writeFileSync } from "node:fs"',
+      'import { existsSync, readFileSync, writeFileSync } from "node:fs"',
       'import { createInterface } from "node:readline"',
+      'const redeemedPath = process.env.CODEX_HOME + "/.mock-redeemed-reset"',
       'for await (const line of createInterface({ input: process.stdin })) {',
       '  const { id, method, params } = JSON.parse(line)',
       '  if (id === undefined) continue',
@@ -361,7 +362,18 @@ try {
       '    writeFileSync(process.env.CODEX_HOME + "/config.toml", "[tui]\\n" + theme)',
       '  }',
       '  if (method === "remoteControl/enable" && !process.cwd().startsWith("/projects/")) process.exit(1)',
-      '  const result = method === "account/rateLimits/read" ? { rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } } }',
+      '  const redeemed = existsSync(redeemedPath) ? readFileSync(redeemedPath, "utf8") : null',
+      '  if (method === "account/rateLimitResetCredit/consume") {',
+      '    if (!params?.idempotencyKey || params.creditId) process.exit(1)',
+      '    const outcome = redeemed === params.idempotencyKey ? "alreadyRedeemed" : redeemed ? "noCredit" : "reset"',
+      '    if (outcome === "reset") writeFileSync(redeemedPath, params.idempotencyKey)',
+      '    console.log(JSON.stringify({ id, result: { outcome } }))',
+      '    continue',
+      '  }',
+      '  const result = method === "account/rateLimits/read" ? {',
+      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 } },',
+      '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
+      '  }',
       '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
       '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
       '  console.log(JSON.stringify({ id, result }))',
@@ -386,8 +398,24 @@ try {
   assert.equal(after.chats.length, 2)
   assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
-  assert.equal((await api('/api/usage/' + reviewer.id)).windows[0].remaining, 62)
-  assert.equal((await api('/api/usage/' + codex.id)).windows[0].remaining, 77)
+  const agyUsage = await api('/api/usage/' + reviewer.id)
+  assert.equal(agyUsage.windows[0].remaining, 62)
+  assert.equal(agyUsage.availableResets, undefined)
+  const codexUsage = '/api/usage/' + codex.id
+  const quota = await api(codexUsage)
+  assert.equal(quota.windows[0].remaining, 77)
+  assert.equal(quota.availableResets, 1)
+  const reset = codexUsage + '/reset'
+  assert.equal((await api(reset, {}, 400)).code, 'UTR-181')
+  const attempt = { idempotencyKey: randomUUID() }
+  assert.equal((await api('/api/usage/' + reviewer.id + '/reset', attempt, 409)).code, 'UTR-180')
+  const redeemed = await api(reset, attempt)
+  assert.equal(redeemed.outcome, 'reset')
+  assert.equal(redeemed.usage.availableResets, 0)
+  assert.equal(redeemed.usage.windows[0].remaining, 100)
+  assert.equal((await api(codexUsage)).availableResets, 0)
+  assert.equal((await api(reset, attempt)).outcome, 'alreadyRedeemed')
+  assert.equal((await api(reset, { idempotencyKey: randomUUID() })).outcome, 'noCredit')
   await api('/api/projects/remote', { project: 'two', enabled: true })
   await api('/api/projects/remote', { project: 'one moved', enabled: true })
   const enabled = await api('/api/state')

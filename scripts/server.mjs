@@ -337,6 +337,15 @@ const server = createServer(async (request, response) => {
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
     const payload = await body(request)
+    const resetPath = /^\/api\/usage\/([a-f0-9-]+)\/reset$/i.exec(path)
+    if (resetPath && UUID.test(resetPath[1])) {
+      const { idempotencyKey } = payload
+      if (typeof idempotencyKey !== 'string' || !UUID.test(idempotencyKey)) {
+        throw new Fault('UTR-181', 'The reset confirmation ID is invalid.')
+      }
+      return json(response, 200, await state.serial(() =>
+        usage.redeemReset(state.profile(resetPath[1]), idempotencyKey)))
+    }
     let result = { ok: true }
     if (path === '/api/sessions/start') result = await startSession(payload)
     else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod)

@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs'
 import { CodexRPC } from './codex-rpc.mjs'
+import { Fault } from './fault.mjs'
 import { usageFailure } from '../terminal/ui/usage-policy.js'
 
 const cacheTime = 5 * 60 * 1000
@@ -90,11 +91,12 @@ export class Usage {
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined }
       })
-      .then(({ windows, issue, signedIn }) => {
+      .then(({ windows, issue, signedIn, availableResets }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
         const result = windows.length
-          ? { at, windows, unavailable: false, retryAt: null, signedIn: true }
+          ? { at, windows, unavailable: false, retryAt: null, signedIn: true,
+            ...(availableResets !== undefined && { availableResets }) }
           : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn }
         if (this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
@@ -108,6 +110,23 @@ export class Usage {
     return pending
   }
 
+  async redeemReset(profile, idempotencyKey) {
+    if (profile.provider !== 'codex' || !existsSync(this.sandbox.binary(profile.provider))) {
+      throw new Fault('UTR-180', 'This account does not support manual resets.', 409)
+    }
+
+    let outcome
+    try {
+      const result = await this.#codexRequest(profile, 'account/rateLimitResetCredit/consume', { idempotencyKey })
+      outcome = result?.outcome
+      if (!['reset', 'alreadyRedeemed', 'nothingToReset', 'noCredit'].includes(outcome)) throw new Error('Unknown reset outcome')
+    } catch {
+      throw new Fault('UTR-182', 'Could not confirm the reset result. You can retry the same confirmation.', 502)
+    }
+    this.forget(profile.id)
+    return { outcome, usage: await this.read(profile) }
+  }
+
   async #query(profile) {
     if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false }
     if (profile.provider === 'antigravity') {
@@ -117,11 +136,17 @@ export class Usage {
       return { windows: quotaWindows(profile.provider, data),
         signedIn: Array.isArray(data?.command?.data?.groups) ? true : undefined }
     }
+    const data = await this.#codexRequest(profile, 'account/rateLimits/read')
+    const count = data?.rateLimitResetCredits?.availableCount
+    return { windows: quotaWindows(profile.provider, data),
+      availableResets: Number.isSafeInteger(count) && count >= 0 ? count : undefined }
+  }
+
+  async #codexRequest(profile, method, params) {
     const server = new CodexRPC(this.sandbox, profile, { captureStderr: true })
     try {
       await server.ready
-      const result = await server.request('account/rateLimits/read')
-      return { windows: quotaWindows(profile.provider, result) }
+      return await server.request(method, params)
     } finally {
       await server.close()
     }

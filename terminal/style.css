@@ -159,7 +159,7 @@
 #sidebar-header { gap: 8px; }
 #sidebar-header { flex-wrap: wrap; }
 #chat-filter[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--tab-active-bg); }
-.filter-icon { width: 14px; height: 14px; background: currentColor; clip-path: polygon(0 10%, 100% 10%, 63% 55%, 63% 91%, 37% 76%, 37% 55%); }
+.filter-icon { width: 7px; height: 7px; background: currentColor; clip-path: polygon(0 10%, 100% 10%, 63% 55%, 63% 91%, 37% 76%, 37% 55%); }
 .project-heading { display: flex; align-items: center; gap: 5px; }
 #sidebar-header h1 { font-size: 13px; font-weight: 600; flex: 1; }
 #sidebar-title { text-transform: none; letter-spacing: 0; opacity: 1; }
