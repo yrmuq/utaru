@@ -7,6 +7,8 @@ const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const dialog = byId('dialog')
 const accountMenu = byId('account-menu')
+const settingsButton = byId('open-settings')
+const settingsPopover = byId('settings-popover')
 const loginDialog = byId('login-dialog')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
@@ -58,11 +60,11 @@ function element(tag, className = '', label = '') {
   return node
 }
 
-function control(symbol, title, action, className = 'icon-btn') {
+function control(symbol, title, action, className = 'icon-btn', label = title) {
   const node = element('button', className, symbol)
   node.type = 'button'
   node.title = title
-  node.setAttribute('aria-label', title)
+  node.setAttribute('aria-label', label)
   node.addEventListener('click', action)
   return node
 }
@@ -73,6 +75,7 @@ function interfaceScale() {
 
 function applyInterfaceScale() {
   document.documentElement.style.setProperty('--interface-scale', interfaceScale())
+  positionSettingsPopovers()
 }
 
 function status(text, error = false) {
@@ -844,7 +847,7 @@ function renderChat(project, chat) {
   actions.append(
     control('✎', t(47), () => editChat(project, chat, 'title')),
     control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => editChat(project, chat, 'archive')),
-    control('×', t(21, { name: title }), () => editChat(project, chat, 'delete'), 'icon-btn danger'),
+    control('×', t(292), () => editChat(project, chat, 'delete'), 'icon-btn danger', t(21, { name: title })),
   )
   row.append(button, actions)
   return row
@@ -927,8 +930,8 @@ function renderProject(project) {
     actions.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' })))
   }
   actions.append(
-    control('✎', t(20, { name: project.name }), () => projectOptions(project)),
-    control('×', t(21, { name: project.name }), () => deleteProject(project), 'icon-btn danger'),
+    control('✎', t(293), () => projectOptions(project), 'icon-btn', t(20, { name: project.name })),
+    control('×', t(294), () => deleteProject(project), 'icon-btn danger', t(21, { name: project.name })),
   )
   if (globe) actions.append(globe)
   row.append(actions)
@@ -1077,9 +1080,12 @@ function renderReleases() {
       progress.setAttribute('aria-label', t(60))
       row.append(progress)
     } else if (release.available) {
-      const update = control('↑', t(59, { version: release.latest }), async () => {
+      const update = control('', t(59, { version: release.latest }), async () => {
         try { await api('/cli/update', { provider: release.provider }); await refresh() } catch (error) { report(error) }
-      })
+      }, 'action cli-update')
+      const arrow = element('span', '', '↑')
+      arrow.setAttribute('aria-hidden', 'true')
+      update.append(arrow, element('span', '', release.latest))
       update.disabled = release.busy
       if (release.busy) update.title = t(170)
       row.append(update)
@@ -1430,6 +1436,7 @@ function setSidebar(open) {
   sidebar.classList.toggle('collapsed', !open)
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
+  if (!open) settingsPopover.hidePopover()
   resizeTerminal()
 }
 
@@ -1550,20 +1557,55 @@ document.addEventListener('keydown', event => {
   const trigger = [...layout.querySelectorAll('.account-identity')].find(button => button.dataset.account === selectedAccount)
   trigger?.focus()
 })
-themeMenu.addEventListener('beforetoggle', event => {
+function positionPopover(popover, button, { beside = false, maxHeight = Infinity } = {}) {
+  const scale = interfaceScale()
+  const margin = 8
+  const gap = 6
+  const anchor = button.getBoundingClientRect()
+  popover.style.maxHeight = `${Math.min(maxHeight, (innerHeight - margin * 2) / scale)}px`
+  const { width, height } = popover.getBoundingClientRect()
+  const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
+  const left = opensBeside ? anchor.right + gap : Math.min(anchor.left, innerWidth - width - margin)
+  let top = Math.min(anchor.top, innerHeight - height - margin)
+  if (!opensBeside) {
+    const above = Math.max(0, anchor.top - gap - margin)
+    const below = Math.max(0, innerHeight - anchor.bottom - gap - margin)
+    const opensBelow = below >= height || below >= above
+    const available = opensBelow ? below : above
+    popover.style.maxHeight = `${Math.min(maxHeight, available / scale)}px`
+    top = opensBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, available)
+  }
+  popover.style.left = `${Math.max(margin, left) / scale}px`
+  popover.style.top = `${Math.max(margin, top) / scale}px`
+}
+
+function positionSettingsPopovers() {
+  if (settingsPopover.matches(':popover-open')) {
+    positionPopover(settingsPopover, settingsButton, { beside: true })
+  }
+  if (themeMenu.matches(':popover-open')) {
+    positionPopover(themeMenu, themeButton, { maxHeight: 380 })
+  }
+}
+
+settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
-    const box = themeButton.getBoundingClientRect()
-    const scale = interfaceScale()
-    themeMenu.style.top = `${(box.bottom + 5) / scale}px`
-    themeMenu.style.right = `${Math.max(8, innerWidth - box.right) / scale}px`
-    themeMenu.style.maxHeight = `${Math.min(380, (innerHeight - box.bottom - 13) / scale)}px`
-  } else {
+    positionSettingsPopovers()
+    byId('font').focus({ preventScroll: true })
+  }
+})
+themeMenu.addEventListener('beforetoggle', event => {
+  if (event.newState === 'closed') {
     previewTheme = null
     applyTheme()
   }
 })
 themeMenu.addEventListener('toggle', event => {
-  if (event.newState === 'open') (themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.querySelector('button'))?.focus()
+  if (event.newState === 'open') {
+    positionSettingsPopovers()
+    const option = themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.querySelector('button')
+    option?.focus()
+  }
 })
 themeMenu.addEventListener('keydown', event => {
   const options = [...themeMenu.querySelectorAll('button[data-value]')]
@@ -1628,7 +1670,10 @@ dark.addEventListener('change', applyTheme)
 document.addEventListener('visibilitychange', syncAccountTheme)
 document.addEventListener('visibilitychange', recoverVisibleQuotas)
 window.addEventListener('focus', recoverVisibleQuotas)
-window.addEventListener('resize', () => { if (openUsageIssue) positionUsageIssue() })
+window.addEventListener('resize', () => {
+  if (openUsageIssue) positionUsageIssue()
+  positionSettingsPopovers()
+})
 usageStrip.addEventListener('scroll', () => { if (openUsageIssue) positionUsageIssue() })
 usageIssuePopover.addEventListener('pointerenter', () => clearTimeout(usageIssueTimer))
 usageIssuePopover.addEventListener('pointerleave', hideUsageIssueSoon)
@@ -1641,6 +1686,9 @@ document.addEventListener('click', event => {
 })
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
 new ResizeObserver(resizeTerminal).observe(workspace)
+const settingsObserver = new ResizeObserver(positionSettingsPopovers)
+settingsObserver.observe(sidebar)
+settingsObserver.observe(byId('sidebar-footer'))
 setSidebar(sidebarOpen)
 applyTheme()
 void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)

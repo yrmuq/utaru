@@ -23,31 +23,8 @@
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
         <span class="brand">Utaru</span>
       </div>
-      <div id="top-right">
-        <select id="font" data-label="55"></select>
-        <input id="font-size" type="number" min="8" max="32" value="13" data-label="56">
-        <label id="terminal-width-setting">
-          <span aria-hidden="true">↔</span>
-          <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90">
-        </label>
-        <button id="theme" class="action" type="button" popovertarget="theme-menu" aria-haspopup="menu" aria-label="Theme"></button>
-        <select id="language" data-label="7">
-          <option value="auto" data-text="4"></option>
-          <option value="en">English</option>
-          <option value="ru">Русский</option>
-        </select>
-        <select id="interface-scale" data-title="262">
-          <option value="80">80%</option>
-          <option value="90">90%</option>
-          <option value="100" selected>100%</option>
-          <option value="110">110%</option>
-          <option value="125">125%</option>
-          <option value="140">140%</option>
-          <option value="150">150%</option>
-        </select>
-      </div>
+      <section id="usage-strip" data-label="53" hidden></section>
     </header>
-    <section id="usage-strip" data-label="53" hidden></section>
     <div id="usage-issue-popover" popover="manual" role="region">
       <p id="usage-issue-text"></p>
       <a id="usage-issue-link" href="https://github.com/yrmuq/utaru/issues" target="_blank" rel="noopener noreferrer" data-text="266" hidden></a>
@@ -66,7 +43,8 @@
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
           <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
-          <button type="button" class="action" id="connect-terminal" data-text="94" aria-haspopup="dialog" disabled></button>
+          <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+          <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
         </footer>
@@ -95,6 +73,44 @@
         </div>
       </main>
     </div>
+  </div>
+  <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
+    <label class="settings-row">
+      <span data-text="55"></span>
+      <select id="font"></select>
+    </label>
+    <label class="settings-row">
+      <span data-text="56"></span>
+      <input id="font-size" type="number" min="8" max="32" value="13">
+    </label>
+    <label class="settings-row">
+      <span data-text="296"></span>
+      <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90" data-label="296">
+    </label>
+    <div class="settings-row">
+      <span data-text="3"></span>
+      <button id="theme" class="action" type="button" popovertarget="theme-menu" aria-haspopup="menu" aria-label="Theme"></button>
+    </div>
+    <label class="settings-row">
+      <span data-text="7"></span>
+      <select id="language">
+        <option value="auto" data-text="4"></option>
+        <option value="en">English</option>
+        <option value="ru">Русский</option>
+      </select>
+    </label>
+    <label class="settings-row">
+      <span data-text="262"></span>
+      <select id="interface-scale">
+        <option value="80">80%</option>
+        <option value="90">90%</option>
+        <option value="100" selected>100%</option>
+        <option value="110">110%</option>
+        <option value="120">120%</option>
+        <option value="130">130%</option>
+        <option value="150">150%</option>
+      </select>
+    </label>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="dialog-form">
