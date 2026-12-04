@@ -9,6 +9,7 @@
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
 - Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
 - Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
+- Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation, and other quota errors stay stopped until the container restarts.
 - Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
 - Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
 - Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.

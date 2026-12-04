@@ -43,6 +43,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Connect to terminal** | Pick an assigned project and open its terminal. |
 | Chat row | Resume the saved chat through its original account. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
+| Account usage icons | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
 | **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |

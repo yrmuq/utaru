@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
@@ -59,6 +59,7 @@ for (const [option, suffix] of Object.entries({
 }
 const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
 const usage = new Usage(sandbox)
+const usageGeneration = randomUUID()
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
@@ -204,7 +205,7 @@ const assets = new Map([
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
@@ -306,7 +307,7 @@ const server = createServer(async (request, response) => {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, releases: releases.list(),
+      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
@@ -330,7 +331,8 @@ const server = createServer(async (request, response) => {
     const usagePath = /^\/api\/usage\/([a-f0-9-]+)$/i.exec(path)
     if (method === 'GET' && usagePath && UUID.test(usagePath[1])) {
       const force = new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1'
-      return json(response, 200, await usage.read(state.profile(usagePath[1]), force))
+      const owner = state.profile(usagePath[1])
+      return json(response, 200, await usage.read(owner, { force, checkingSignIn: !accountAuth.status(owner) }))
     }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)

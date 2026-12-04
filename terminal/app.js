@@ -10,12 +10,16 @@ const accountMenu = byId('account-menu')
 const loginDialog = byId('login-dialog')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
+const usageStrip = byId('usage-strip')
+const usageIssuePopover = byId('usage-issue-popover')
+const usagePolicy = import('/ui/usage-policy.js')
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
 const expanded = new Set(JSON.parse(localStorage.getItem('utaru.expanded') || '[]'))
 const archives = new Set()
 const quotas = new Map()
-const quotaRequests = new Set()
+const quotaRequests = new Map()
+let openUsageIssue, usageIssueTimer, usageReadyTimer
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
@@ -113,6 +117,11 @@ async function refresh() {
       snapshotKey = key
       const previous = snapshot
       snapshot = next
+      if (previous.usageGeneration !== next.usageGeneration) {
+        quotas.clear()
+        quotaRequests.clear()
+        closeUsageIssue()
+      }
       applyPreferences(next.preferences)
       refreshUsage(previous)
       render()
@@ -120,6 +129,7 @@ async function refresh() {
       refreshUsage(snapshot)
     }
   } catch (error) {
+    if (error instanceof TypeError) refreshUsage(snapshot)
     report(error)
   } finally {
     loading = false
@@ -203,17 +213,22 @@ function applyPreferences(prefs = {}) {
 
 async function loadQuota(account, force = false) {
   if (quotaRequests.has(account.id)) return
-  quotaRequests.add(account.id)
+  const request = Symbol()
+  quotaRequests.set(account.id, request)
+  const old = quotas.get(account.id)
   try {
-    quotas.set(account.id, await api('/usage/' + account.id + (force ? '?refresh=1' : ''),
-      undefined, AbortSignal.timeout(35_000)))
+    const data = await api('/usage/' + account.id + (force ? '?refresh=1' : ''), undefined, AbortSignal.timeout(35_000))
+    if (quotaRequests.get(account.id) === request) quotas.set(account.id, data)
   } catch (error) {
-    const at = Date.now()
-    quotas.set(account.id, { at, windows: quotas.get(account.id)?.windows ?? [], unavailable: true, retryAt: at + 300_000 })
-    if (force) report(error)
+    const { usageFailure } = await usagePolicy
+    const issue = error instanceof TypeError || ['TimeoutError', 'NetworkError'].includes(error.name) ? 'network' :
+      error instanceof SyntaxError ? 'invalid-response' : 'unknown'
+    if (quotaRequests.get(account.id) === request) quotas.set(account.id, { ...usageFailure(old, issue), windows: old?.windows ?? [] })
   } finally {
-    quotaRequests.delete(account.id)
-    renderUsage()
+    if (quotaRequests.get(account.id) === request) {
+      quotaRequests.delete(account.id)
+      renderUsage()
+    }
   }
 }
 
@@ -222,8 +237,8 @@ function refreshUsage(previous) {
   for (const profile of snapshot.profiles) {
     const quota = quotas.get(profile.id)
     if (quota?.unavailable) {
-      const signedIn = profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
-      if (signedIn || now >= (quota.retryAt ?? quota.at + 300_000)) void loadQuota(profile)
+      const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
+      if (signedIn || (quota.issue === 'network' && !quota.manualOnly && now >= quota.retryAt)) void loadQuota(profile)
       continue
     }
     const finished = previous !== snapshot && (previous.sessions.some(session => session.profile === profile.id &&
@@ -234,6 +249,74 @@ function refreshUsage(previous) {
   }
 }
 
+function recoverQuota(account) {
+  const quota = quotas.get(account.id)
+  if (quota?.issue === 'network' && quota.manualOnly && Date.now() >= quota.retryAt) void loadQuota(account, true)
+}
+
+function recoverVisibleQuotas() {
+  if (document.visibilityState === 'visible') snapshot.profiles.forEach(recoverQuota)
+}
+
+const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272 }
+
+function positionUsageIssue() {
+  const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
+  if (!anchor) return closeUsageIssue()
+  const scale = interfaceScale()
+  const bounds = anchor.getBoundingClientRect()
+  usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
+  const width = usageIssuePopover.getBoundingClientRect().width
+  const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
+  usageIssuePopover.style.left = `${left / scale}px`
+  usageIssuePopover.style.top = `${(bounds.bottom + 5) / scale}px`
+}
+
+function closeUsageIssue() {
+  clearTimeout(usageIssueTimer)
+  usageStrip.querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false')
+  usageIssuePopover.hidePopover()
+  openUsageIssue = null
+}
+
+function hideUsageIssueSoon() {
+  clearTimeout(usageIssueTimer)
+  if (!openUsageIssue?.pinned) usageIssueTimer = setTimeout(closeUsageIssue, 190)
+}
+
+function usageIssueButton(account, issue) {
+  const text = t(usageIssueLabels[issue] ?? 267)
+  const show = pinned => {
+    if (openUsageIssue?.pinned && !pinned) return
+    closeUsageIssue()
+    openUsageIssue = { id: account.id, pinned }
+    byId('usage-issue-text').textContent = text
+    byId('usage-issue-link').hidden = issue !== 'flags'
+    usageIssuePopover.setAttribute('aria-label', text)
+    button.setAttribute('aria-expanded', 'true')
+    usageIssuePopover.showPopover()
+    positionUsageIssue()
+  }
+  const button = control(issue === 'flags' ? '!' : '?', text, () => {
+    if (openUsageIssue?.id === account.id && openUsageIssue.pinned) closeUsageIssue()
+    else show(true)
+  }, 'icon-btn usage-action usage-issue')
+  button.removeAttribute('title')
+  button.dataset.usageIssue = account.id
+  button.dataset.severity = issue === 'flags' ? 'error' : 'warning'
+  button.setAttribute('aria-controls', usageIssuePopover.id)
+  button.setAttribute('aria-expanded', String(openUsageIssue?.id === account.id))
+  button.addEventListener('pointerenter', () => {
+    clearTimeout(usageIssueTimer)
+    show(false)
+  })
+  button.addEventListener('pointerleave', hideUsageIssueSoon)
+  button.addEventListener('blur', event => {
+    if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
+  })
+  return button
+}
+
 function resetTime(value) {
   const minutes = Math.max(0, Math.ceil((value - Date.now()) / 60_000))
   if (minutes >= 1440) return t(71, { days: Math.floor(minutes / 1440), hours: Math.floor(minutes / 60) % 24 })
@@ -242,17 +325,33 @@ function resetTime(value) {
 }
 
 function renderUsage() {
-  const strip = byId('usage-strip')
-  strip.hidden = !snapshot.profiles.length
+  clearTimeout(usageReadyTimer)
+  const now = Date.now()
+  let nextReady = Infinity
+  usageStrip.hidden = !snapshot.profiles.length
   const cards = snapshot.profiles.map(account => {
     const data = quotas.get(account.id)
-    const tooltip = [providerLabel(account.provider), account.label, data?.unavailable ? t(52) : '', t(54)].filter(Boolean).join(' · ')
-    const card = control('', tooltip,
-      () => void loadQuota(account, true), 'usage-card')
+    const card = data?.unavailable ? element('div', 'usage-card') :
+      control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
+    card.dataset.usageAccount = account.id
     card.style.setProperty('--provider', providerColors[account.provider])
-    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
+    card.append(identity)
+    if (data?.issue === 'network' && data.manualOnly) {
+      const ready = now >= data.retryAt
+      const label = ready ? t(54) : t(273, { time: resetTime(data.retryAt) })
+      const reload = control('⟳', label, () => recoverQuota(account), 'icon-btn usage-action usage-reload')
+      reload.setAttribute('aria-disabled', String(!ready))
+      if (!ready) nextReady = Math.min(nextReady, data.retryAt)
+      card.append(reload)
+      return card
+    }
+    if (data?.issue && data.retryAt === null) {
+      card.append(usageIssueButton(account, data.issue))
+      return card
+    }
+    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
     const meters = element('span', 'usage-meters')
     for (const window of data?.windows ?? []) {
       const meter = element('span', 'usage-meter')
@@ -267,12 +366,16 @@ function renderUsage() {
       meters.append(meter)
     }
     if (!meters.childElementCount) meters.append(element('span', 'usage-unavailable', data ? t(52) : '…'))
-    card.append(identity, meters)
+    card.append(meters)
     return card
   })
-  const focus = [...strip.children].indexOf(document.activeElement)
-  strip.replaceChildren(...cards)
-  if (focus !== -1) cards[focus]?.focus({ preventScroll: true })
+  const activeCard = document.activeElement?.closest('[data-usage-account]')?.dataset.usageAccount
+  usageStrip.replaceChildren(...cards)
+  const target = cards.find(card => card.dataset.usageAccount === activeCard)
+  const focus = target?.querySelector('button') ?? target
+  focus?.focus({ preventScroll: true })
+  if (openUsageIssue) positionUsageIssue()
+  if (Number.isFinite(nextReady)) usageReadyTimer = setTimeout(renderUsage, Math.max(0, nextReady - Date.now()))
 }
 
 function field(name, label, options = {}) {
@@ -1412,10 +1515,24 @@ widthInput.onchange = () => {
 }
 dark.addEventListener('change', applyTheme)
 document.addEventListener('visibilitychange', syncAccountTheme)
+document.addEventListener('visibilitychange', recoverVisibleQuotas)
+window.addEventListener('focus', recoverVisibleQuotas)
+window.addEventListener('resize', () => { if (openUsageIssue) positionUsageIssue() })
+usageStrip.addEventListener('scroll', () => { if (openUsageIssue) positionUsageIssue() })
+usageIssuePopover.addEventListener('pointerenter', () => clearTimeout(usageIssueTimer))
+usageIssuePopover.addEventListener('pointerleave', hideUsageIssueSoon)
+usageIssuePopover.addEventListener('focusin', () => clearTimeout(usageIssueTimer))
+usageIssuePopover.addEventListener('focusout', event => {
+  if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
+})
+document.addEventListener('click', event => {
+  if (openUsageIssue && !usageIssuePopover.contains(event.target) && !event.target.closest('[data-usage-issue]')) closeUsageIssue()
+})
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
 new ResizeObserver(resizeTerminal).observe(workspace)
 setSidebar(sidebarOpen)
 applyTheme()
-void applyLanguage().then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
+void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
 statePollTimer = setTimeout(refresh, 4500)
 setInterval(syncAccountTheme, 3000)
 setInterval(renderUsage, 60_000)

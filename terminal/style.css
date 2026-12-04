@@ -15,7 +15,7 @@
     html, body { width: 100%; height: 100%; overflow: hidden; background: var(--tab-bg); font-family: system-ui, -apple-system, sans-serif; color: var(--bar-fg); }
     #topbar, #sidebar, .modal-dialog { user-select: none; }
     #app { display: flex; flex-direction: column; width: 100%; height: 100%; }
-    #topbar, #usage-strip, #sidebar, #sidebar-resizer, #active-session-bar, #oauth-callback,
+    #topbar, #usage-strip, #usage-issue-popover, #sidebar, #sidebar-resizer, #active-session-bar, #oauth-callback,
     #empty, #status, .account-menu, dialog, .auth-bar, .clipboard-notice {
       zoom: var(--interface-scale);
     }
@@ -262,6 +262,19 @@ select, input, .action {
 .usage-meter-label { display: flex; gap: 6px; justify-content: space-between; }
 .usage-meter-label > span, .usage-reset, .usage-unavailable { color: var(--subtle); }
 .usage-card[data-stale] { border-block-style: dashed; }
+.usage-action { margin-inline-start: auto; }
+.usage-reload { font-size: 19px; line-height: 1; }
+.usage-reload[aria-disabled="true"] { color: var(--subtle); cursor: default; }
+.usage-issue { width: 20px; height: 20px; border: 1px solid currentColor; border-radius: 50%; font-weight: 700; }
+.usage-issue[data-severity="error"] { color: var(--danger); }
+.usage-issue[data-severity="warning"] { color: var(--warn); }
+.usage-issue:is(:hover, :focus-visible) { border-color: currentColor; }
+#usage-issue-popover {
+  position: fixed; inset: auto; margin: 0; width: max-content; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
+  background: var(--bar-bg); color: var(--bar-fg); font: inherit; font-size: 12px; line-height: 1.4;
+  box-shadow: 0 5px 16px #0005;
+}
+#usage-issue-link { display: inline-block; margin-top: 5px; color: var(--accent); }
 .usage-track { height: 4px; border-radius: 2px; background: var(--tab-active-bg); border-inline: 1px solid var(--provider); overflow: hidden; }
 .usage-level { display: block; height: 100%; background: var(--provider); }
 #sidebar-footer { flex: 0 0 auto; display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 6px 9px; }

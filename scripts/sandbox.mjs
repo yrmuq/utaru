@@ -251,9 +251,10 @@ export class Sandbox {
   }
 
   spawnCli(profile, args, options = {}) {
-    const launch = this.terminalArguments(profile, options, [this.sessionBinary(profile.provider), ...args])
+    const { captureStderr = false, ...launchOptions } = options
+    const launch = this.terminalArguments(profile, launchOptions, [this.sessionBinary(profile.provider), ...args])
     return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
-      { stdio: ['pipe', 'pipe', 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+      { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
   }
 
   async metadata(profile, action, payload = {}) {

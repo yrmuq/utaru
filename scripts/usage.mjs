@@ -1,12 +1,22 @@
 import { existsSync } from 'node:fs'
 import { CodexRPC } from './codex-rpc.mjs'
+import { usageFailure } from '../terminal/ui/usage-policy.js'
 
 const cacheTime = 5 * 60 * 1000
-const maxRetryTime = 60 * 60 * 1000
 
 export function explicitlySignedOut(error) {
   return /\bnot (?:logged in|signed in|authenticated)\b|\b(?:authentication|sign.in) required\b|\bplease (?:log|sign) in\b/i
     .test(error.stderr || error.stdout || error.message)
+}
+
+function quotaIssue(error) {
+  const details = [error.code, error.message, error.stderr, error.stdout].filter(Boolean).join('\n')
+  if (/\b(?:(?:(?:unexpected|unrecogni[sz]ed|unknown|unsupported) (?:option|flag|argument)|no such option|flag provided but not defined)[^\n]*-[\w-]+|invalid value[^\n]*for[^\n]*--[\w-]+|(?:required arguments were not provided|required arguments are missing):\s*\n\s*<?--[\w-]+)/i.test(details)) return 'flags'
+  if (explicitlySignedOut(error) || /\b(?:HTTP(?: status)?\s+401|401 Unauthorized|token (?:has )?expired|invalid_grant)\b/i.test(details)) return 'auth'
+  if (/\b(?:HTTP(?: status)?\s+429|429 Too Many Requests|rate limit exceeded|rate.limited)\b/i.test(details)) return 'rate-limit'
+  if (/\b(?:HTTP(?: status)?\s+5\d{2}|50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout))\b/i.test(details)) return 'service'
+  if (/\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|no route to host|DNS (?:lookup|resolution)|(?:could not|failed to) resolve host|connection (?:timed out|reset|refused)|(?:error|failed) (?:trying )?to connect|error sending request|temporary failure in name resolution)\b/i.test(details)) return 'network'
+  return error instanceof SyntaxError ? 'invalid-response' : 'unknown'
 }
 
 function resetAt(value) {
@@ -50,6 +60,7 @@ export function quotaWindows(provider, data) {
 export class Usage {
   #entries = new Map()
   #inFlight = new Map()
+  #flags = new Map()
 
   constructor(sandbox) {
     this.sandbox = sandbox
@@ -61,27 +72,34 @@ export class Usage {
   }
 
   refresh(id) {
-    this.#entries.delete(id)
+    const cached = this.#entries.get(id)
+    if (!cached?.unavailable || cached.issue === 'setup') this.#entries.delete(id)
   }
 
-  async read(profile, force = false) {
-    const entry = this.#entries.get(profile.id)
-    const cached = entry?.result
+  async read(profile, { force = false, checkingSignIn = false } = {}) {
+    if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
+    const cached = this.#entries.get(profile.id)
     const now = Date.now()
-    if (cached?.unavailable && now < cached.retryAt) return cached
+    if (cached?.unavailable && (cached.retryAt === null || now < cached.retryAt || (cached.manualOnly && !force))) return cached
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
     const resets = cached?.windows?.some(window => window.resetAt && cached.at < window.resetAt && window.resetAt <= now)
     if (cached && !cached.unavailable && (force ? now - cached.at < 10_000 : !resets && now - cached.at < cacheTime)) return cached
     const pending = this.#query(profile)
-      .catch(error => ({ windows: [], signedIn: explicitlySignedOut(error) ? false : undefined }))
-      .then(({ windows, signedIn }) => {
+      .catch(error => {
+        const issue = quotaIssue(error)
+        const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
+        return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined }
+      })
+      .then(({ windows, issue, signedIn }) => {
+        if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
-        const unavailable = !windows.length
-        const failures = unavailable ? Math.min((entry?.failures ?? 0) + 1, 5) : 0
-        const delay = Math.min(cacheTime * 2 ** (failures - 1), maxRetryTime / 1.1)
-        const retryAt = unavailable ? at + Math.round(delay * (1 + Math.random() / 10)) : null
-        const result = { at, windows: unavailable ? cached?.windows ?? [] : windows, unavailable, retryAt, signedIn }
-        if (this.#inFlight.get(profile.id) === pending) this.#entries.set(profile.id, { result, failures })
+        const result = windows.length
+          ? { at, windows, unavailable: false, retryAt: null, signedIn: true }
+          : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn }
+        if (this.#inFlight.get(profile.id) === pending) {
+          if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
+          this.#entries.set(profile.id, result)
+        }
         return result
       }).finally(() => {
         if (this.#inFlight.get(profile.id) === pending) this.#inFlight.delete(profile.id)
@@ -91,7 +109,7 @@ export class Usage {
   }
 
   async #query(profile) {
-    if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], signedIn: false }
+    if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false }
     if (profile.provider === 'antigravity') {
       await this.sandbox.bus(profile)
       const result = await this.sandbox.runCli(profile, ['usage', '--json'])
@@ -99,7 +117,7 @@ export class Usage {
       return { windows: quotaWindows(profile.provider, data),
         signedIn: Array.isArray(data?.command?.data?.groups) ? true : undefined }
     }
-    const server = new CodexRPC(this.sandbox, profile)
+    const server = new CodexRPC(this.sandbox, profile, { captureStderr: true })
     try {
       await server.ready
       const result = await server.request('account/rateLimits/read')

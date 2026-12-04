@@ -15,7 +15,7 @@ export class AccountAuth {
     const saved = this.#entries.get(profile.id)
     const interval = signingIn && !saved?.signedIn ? 4000 : saved?.signedIn ? 60_000 : 25_000
     if ((!saved || Date.now() - saved.at >= interval) && !this.#checks.has(profile.id)) {
-      const probe = this.#read(profile).then(signedIn => {
+      const probe = this.#read(profile, !saved?.signedIn).then(signedIn => {
         if (this.#checks.get(profile.id) === probe) {
           this.#entries.set(profile.id, { at: Date.now(), signedIn: signedIn ?? saved?.signedIn ?? false })
         }
@@ -37,7 +37,7 @@ export class AccountAuth {
     if (prior) prior.at = 0
   }
 
-  async #read(profile) {
+  async #read(profile, checkingSignIn) {
     try {
       await this.sandbox.bus(profile)
       if (profile.provider === 'codex') {
@@ -45,7 +45,7 @@ export class AccountAuth {
         return true
       }
       if (await this.sandbox.hasAntigravityKeyring(profile).catch(() => false)) return true
-      return (await this.usage.read(profile)).signedIn
+      return (await this.usage.read(profile, { checkingSignIn })).signedIn
     } catch (error) {
       return explicitlySignedOut(error) ? false : undefined
     }
