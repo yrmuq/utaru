@@ -158,7 +158,6 @@
 #top-right #interface-scale { min-width: 0; }
 #sidebar-header { gap: 8px; }
 #sidebar-header { flex-wrap: wrap; }
-#sidebar-filter { display: flex; justify-content: flex-end; padding: 3px 9px 0; }
 #chat-filter[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--tab-active-bg); }
 .filter-icon { width: 14px; height: 14px; background: currentColor; clip-path: polygon(0 10%, 100% 10%, 63% 55%, 63% 91%, 37% 76%, 37% 55%); }
 .project-heading { display: flex; align-items: center; gap: 5px; }
@@ -166,6 +165,7 @@
 #sidebar-title { text-transform: none; letter-spacing: 0; opacity: 1; }
 #sidebar-scroll { padding: 8px; }
 .account { margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; min-height: 48px; }
+.account-profile { border-inline: 2px solid var(--account-outline); }
 .account[data-drag-over="true"] { border-color: var(--accent); background: var(--tab-active-bg); }
 .account-sortable { margin-bottom: 0; }
 .account-dragging { opacity: .55; }
@@ -180,6 +180,12 @@
 .account-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 7px; }
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
+.account-header .account-add-project { margin-inline-start: auto; flex-shrink: 0; }
+@media (hover: hover) {
+  .account[data-has-projects] .account-header:not(:hover, :focus-within) .account-add-project {
+    opacity: 0; pointer-events: none;
+  }
+}
 .account-identity { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; }
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .account-deleting { font-size: 11px; color: var(--warn); }
@@ -213,6 +219,8 @@
 .project-actions .icon-btn, .account-header .icon-btn { font-size: 12px; }
 .project-children { padding-left: 12px; }
 .chat-row-meta { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-row-btn .avatar { width: 16px; height: 16px; }
+.chat-row-btn .activity-dot { margin-inline-end: 3px; }
 button, select, input { font: inherit; }
 a { color: var(--accent); }
 button { cursor: pointer; }
@@ -327,6 +335,11 @@ dialog::backdrop { background: #090a0d91; }
 dialog h2 { margin: 0 0 12px; font-size: 16px; }
 dialog form, #dialog-fields { display: grid; gap: 12px; }
 dialog label { display: grid; gap: 5px; font-size: 13px; }
+.account-form-group { display: flex; align-items: center; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.account-form-group legend { padding: 0; margin-bottom: 5px; font-size: 13px; }
+.account-form-group .avatar-grid { width: 100%; }
+.account-form-group input[type="color"] { width: 42px; height: 27px; padding: 2px; }
+dialog .default-accent { display: flex; align-items: center; gap: 5px; }
 dialog p { font-size: 13px; color: var(--subtle); overflow-wrap: anywhere; }
 #dialog-error { color: var(--danger); margin: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 6px; }

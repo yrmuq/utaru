@@ -103,11 +103,12 @@ def prepare(provider):
             config = home / ".gemini" / "config"
             hooks_path = config / "hooks.json"
             hooks = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
-            if "utaru-session-status" not in hooks:
-                hooks["utaru-session-status"] = {
-                    event: [{"command": f"/usr/bin/python3 {SCRIPT} event {event}", "timeout": 3}]
-                    for event in ("SessionStart", "PreInvocation", "Stop")
-                }
+            status_hooks = {
+                event: [{"command": f"/usr/bin/python3 {SCRIPT} event {event}", "timeout": 3}]
+                for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
+            }
+            if hooks.get("utaru-session-status") != status_hooks:
+                hooks["utaru-session-status"] = status_hooks
                 write_json(hooks_path, hooks)
             mcp_path = config / "mcp_config.json"
             mcp = json.loads(mcp_path.read_text()) if mcp_path.exists() else {}
@@ -148,6 +149,8 @@ def publish(event):
     }[event]
     write_json(path, {"state": state, "at": time.time_ns() // 1_000_000,
                       "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None})
+    if "hookEventName" in payload:
+        print("{}")
 
 
 try:

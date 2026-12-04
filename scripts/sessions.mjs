@@ -115,9 +115,13 @@ export class Sessions {
       session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
       session.activity = Date.now()
       this.#refresh(session)
-      const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
-      if (session.info.status === 'working' && waiting.test(recent)) session.info.status = 'waiting'
+      // Antigravity has no approval hook. Look for its prompt in new output.
+      if (session.provider === 'antigravity' && session.info.status === 'working' &&
+          waiting.test(data.toString('utf8').replace(ansi, ''))) {
+        session.info.status = 'waiting'
+      }
       if (mode === 'remote' && !session.remote) {
+        const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
         const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
         if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
         else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
@@ -182,9 +186,6 @@ export class Sessions {
       if (binary) {
         if (this.updating?.has(session.provider) && session.info.mode !== 'shell') return
         session.activity = Date.now()
-        if (['new', 'resume'].includes(session.info.mode) && (message.includes(13) || message.includes(10))) {
-          session.info.status = 'working'
-        }
         if (!session.process.stdin.write(JSON.stringify({ input: message.toString('base64') }) + '\n')) client.close(1013)
         return
       }

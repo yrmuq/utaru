@@ -16,6 +16,7 @@
 - Resolve webhook model fallbacks against the selected account's catalog before sending a prompt. Keep model selection inside that account and preserve the requested reasoning level across candidates.
 - Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
+- Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator.
 - Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
 
 ## Compatibility Workarounds

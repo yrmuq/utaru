@@ -28,7 +28,7 @@ export class State {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS profiles(
-        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, position INTEGER
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER);
       CREATE TABLE IF NOT EXISTS operations(
@@ -60,6 +60,7 @@ export class State {
     }
     if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
     if (!columns.includes('avatar')) this.db.exec('ALTER TABLE profiles ADD COLUMN avatar TEXT')
+    if (!columns.includes('accent')) this.db.exec('ALTER TABLE profiles ADD COLUMN accent TEXT')
     if (!columns.includes('position')) {
       this.db.exec(`
         BEGIN;
@@ -114,7 +115,7 @@ export class State {
   }
 
   profiles() {
-    return this.db.prepare(`SELECT id, label, provider, folder, uid, avatar,
+    return this.db.prepare(`SELECT id, label, provider, folder, uid, avatar, accent,
       EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
       FROM profiles ORDER BY position, id`).all()
   }
@@ -130,15 +131,30 @@ export class State {
     return label
   }
 
-  addProfile(provider, rawLabel) {
+  #accountAvatar(avatar) {
+    if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
+    return avatar
+  }
+
+  #accountAccent(accent) {
+    if (accent === null) return null
+    if (typeof accent !== 'string' || !/^#[0-9a-f]{6}$/i.test(accent)) {
+      throw new Fault('UTR-174', 'Choose a valid accent color.')
+    }
+    return accent.toLowerCase()
+  }
+
+  addProfile(provider, rawLabel, { avatar = null, accent = null } = {}) {
     if (!PROVIDERS.has(provider)) throw new Fault('UTR-010', 'Choose a supported CLI.')
     const label = this.#accountLabel(rawLabel)
+    if (avatar !== null) this.#accountAvatar(avatar)
+    accent = this.#accountAccent(accent)
     const id = randomUUID()
     const folder = this.#nextFolder(provider)
     const allocation = this.db.prepare('UPDATE profile_uid_sequence SET last_uid = last_uid + 1 WHERE slot = 1 AND last_uid < 59999 RETURNING last_uid AS uid').get()
     if (!allocation) throw new Fault('UTR-023', 'The account limit was reached.', 409)
-    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar, position) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM profiles))')
-      .run(id, label, provider, folder, allocation.uid, this.#chooseAvatar())
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar, accent, position) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM profiles))')
+      .run(id, label, provider, folder, allocation.uid, avatar ?? this.#chooseAvatar(), accent)
     const profile = this.profile(id)
     try {
       this.sandbox.createProfile?.(profile)
@@ -150,7 +166,7 @@ export class State {
   }
 
   profile(id, allowDeleting = false) {
-    const profile = this.db.prepare(`SELECT id, label, provider, folder, uid, avatar,
+    const profile = this.db.prepare(`SELECT id, label, provider, folder, uid, avatar, accent,
       EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
       FROM profiles WHERE id = ?`).get(String(id ?? ''))
     if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
@@ -159,16 +175,20 @@ export class State {
   }
 
   renameProfile(id, label) {
-    const profile = this.profile(id)
-    this.db.prepare('UPDATE profiles SET label = ? WHERE id = ?').run(this.#accountLabel(label, profile.id), profile.id)
-    return this.profile(id)
+    return this.updateProfile(id, { label })
   }
 
   changeAvatar(id, avatar) {
+    return this.updateProfile(id, { avatar })
+  }
+
+  updateProfile(id, patch) {
     const profile = this.profile(id)
-    if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
-    this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(avatar, profile.id)
-    return this.profile(id)
+    const label = Object.hasOwn(patch, 'label') ? this.#accountLabel(patch.label, id) : profile.label
+    const avatar = Object.hasOwn(patch, 'avatar') ? this.#accountAvatar(patch.avatar) : profile.avatar
+    const accent = Object.hasOwn(patch, 'accent') ? this.#accountAccent(patch.accent) : profile.accent
+    this.db.prepare('UPDATE profiles SET label = ?, avatar = ?, accent = ? WHERE id = ?').run(label, avatar, accent, profile.id)
+    return this.profile(profile.id)
   }
 
   reorderProfile(id, before) {

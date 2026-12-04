@@ -334,7 +334,7 @@ function renderUsage() {
     const card = data?.unavailable ? element('div', 'usage-card') :
       control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
     card.dataset.usageAccount = account.id
-    card.style.setProperty('--provider', providerColors[account.provider])
+    card.style.setProperty('--provider', account.accent ?? providerColors[account.provider])
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
     card.append(identity)
@@ -411,12 +411,58 @@ function ask(title, fields, action, { main = t(14), danger = false } = {}) {
   dialog.querySelector('input, select')?.focus()
 }
 
-function newAccount() {
-  ask(t(10), [
-    field('provider', t(15), { values: [['antigravity', 'Antigravity'], ['codex', 'Codex']] }),
-    field('label', t(16), { required: true, limit: 64 }),
-  ], async form => {
-    await api('/profiles', Object.fromEntries(form))
+function accountForm(account) {
+  const providerField = account ? null : field('provider', t(15), {
+    values: [['antigravity', 'Antigravity'], ['codex', 'Codex']],
+  })
+  const provider = providerField?.querySelector('select')
+  const avatars = element('fieldset', 'account-form-group')
+  const choices = element('div', 'avatar-grid')
+  const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
+  for (const name of snapshot.avatars ?? []) {
+    const option = element('label', 'avatar-choice')
+    const input = element('input')
+    const image = avatar({ avatar: name })
+    image.alt = t(labels[name]) || name
+    input.type = 'radio'
+    input.name = 'avatar'
+    input.value = name
+    input.checked = name === account?.avatar
+    option.append(input, image)
+    choices.append(option)
+  }
+  avatars.append(element('legend', '', t(276)), choices)
+
+  const accent = element('fieldset', 'account-form-group')
+  const color = element('input')
+  color.type = 'color'
+  color.name = 'accent'
+  color.setAttribute('aria-label', t(277))
+  const useDefault = element('input')
+  useDefault.type = 'checkbox'
+  useDefault.checked = !account?.accent
+  const defaultLabel = element('label', 'default-accent')
+  defaultLabel.append(useDefault, element('span', '', t(278)))
+  const syncColor = () => {
+    color.disabled = useDefault.checked
+    if (useDefault.checked) color.value = providerColors[account?.provider ?? provider.value]
+  }
+  if (account?.accent) color.value = account.accent
+  useDefault.onchange = syncColor
+  if (provider) provider.onchange = syncColor
+  syncColor()
+  accent.append(element('legend', '', t(277)), color, defaultLabel)
+
+  const fields = [field('label', t(16), { required: true, limit: 64, value: account?.label }), avatars, accent]
+  if (providerField) fields.unshift(providerField)
+  ask(t(account ? 275 : 10), fields, async form => {
+    const details = {
+      label: form.get('label'),
+      avatar: form.get('avatar') ?? account?.avatar ?? null,
+      accent: form.get('accent'),
+    }
+    if (account) await api('/profiles/edit', { profile: account.id, ...details })
+    else await api('/profiles', { provider: form.get('provider'), ...details })
     await refresh()
   })
 }
@@ -427,8 +473,7 @@ function showAccountMenu(account, button) {
     if (selectedAccount === account.id) return
   }
   selectedAccount = account.id
-  byId('change-avatar').disabled = Boolean(account.deleting)
-  byId('rename-account').disabled = Boolean(account.deleting)
+  byId('edit-account').disabled = Boolean(account.deleting)
   const index = snapshot.profiles.indexOf(account)
   byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
   byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
@@ -449,34 +494,8 @@ function accountAction(action) {
   const account = profile(selectedAccount)
   accountMenu.hidePopover()
   if (!account) return
-  if (action === 'avatar') {
-    const avatars = element('div', 'avatar-grid')
-    avatars.setAttribute('role', 'group')
-    avatars.setAttribute('aria-label', t(93))
-    const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
-    for (const name of snapshot.avatars ?? []) {
-      const option = element('label', 'avatar-choice')
-      const input = element('input')
-      const image = avatar({ avatar: name })
-      image.alt = t(labels[name]) || name
-      input.type = 'radio'
-      input.name = 'avatar'
-      input.value = name
-      input.checked = name === account.avatar
-      input.required = true
-      option.append(input, image)
-      avatars.append(option)
-    }
-    ask(t(93), [avatars], async form => {
-      await api('/profiles/avatar', { profile: account.id, avatar: form.get('avatar') })
-      await refresh()
-    })
-    avatars.querySelector(':checked')?.focus()
-  } else if (action === 'rename') {
-    ask(t(77), [field('label', t(16), { required: true, limit: 64, value: account.label })], async form => {
-      await api('/profiles/rename', { profile: account.id, label: form.get('label') })
-      await refresh()
-    })
+  if (action === 'edit') {
+    accountForm(account)
   } else {
     ask(t(21, { name: account.label }), [element('p', '', t(79)),
       field('confirm', t(28, { name: account.label }), { required: true, limit: 64 })], async form => {
@@ -622,10 +641,10 @@ function connectTerminal() {
   choices.firstElementChild.focus()
 }
 
-function newProject() {
-  ask(t(9), [field('name', t(18), { required: true }), field('profile', t(19), { values: projectAccounts() })],
+function newProject(account) {
+  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true })],
     async form => {
-      await api('/projects', { name: form.get('name'), profile: form.get('profile') || null })
+      await api('/projects', { name: form.get('name'), profile: account?.id ?? null })
       expanded.add(form.get('name'))
       saveExpanded()
       await refresh()
@@ -705,10 +724,14 @@ function editChat(project, chat, action) {
 function renderSession(session, project) {
   const row = element('div', 'chat-row')
   if (session.id === active) row.classList.add('active')
-  const ownChat = project?.profile === session.profile && ['new', 'resume'].includes(session.mode)
+  const isChat = ['new', 'resume'].includes(session.mode)
+  const ownChat = project?.profile === session.profile && isChat
   const label = sessionLabel(session, !ownChat)
   const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
-  pick.append(activityDot(session.status), element('span', 'chat-row-title', label))
+  pick.append(activityDot(session.status))
+  const owner = profile(session.profile)
+  if (project && isChat && !ownChat && showAllChats && owner?.avatar) pick.append(avatar(owner))
+  pick.append(element('span', 'chat-row-title', label))
   row.append(pick)
   return row
 }
@@ -723,9 +746,11 @@ function renderChat(project, chat) {
     if (session) selectSession(session.id)
     else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
   }, 'chat-row-btn')
-  button.append(badge(owner), element('span', 'chat-row-title', title))
-  if (session && session.status !== 'idle') button.prepend(activityDot(session.status))
-  if (chat.profile !== project.profile) {
+  const foreign = chat.profile !== project.profile
+  if (session && session.status !== 'idle') button.append(activityDot(session.status))
+  if (foreign && showAllChats && owner?.avatar) button.append(avatar(owner))
+  button.append(element('span', 'chat-row-title', title))
+  if (foreign) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
   }
   const actions = element('div', 'chat-row-actions')
@@ -849,7 +874,10 @@ function renderProject(project) {
 function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
+  if (projects.length) group.dataset.hasProjects = ''
   if (account) {
+    group.classList.add('account-profile')
+    group.style.setProperty('--account-outline', account.accent ?? providerColors[account.provider])
     if (snapshot.profiles.length > 1) group.classList.add('account-sortable')
     if (snapshot.profiles.length > 1 && !account.deleting) {
       const handle = element('span', 'account-grip', '⠿')
@@ -889,11 +917,16 @@ function renderAccount(account, projects) {
   } else {
     header.append(avatar(null), element('h2', '', t(17)))
   }
+  if (!account?.deleting) {
+    const add = control('+', t(279, { name: account?.label ?? t(17) }), () => newProject(account), 'icon-btn account-add-project')
+    add.setAttribute('aria-haspopup', 'dialog')
+    header.append(add)
+  }
   group.append(header)
   const children = element('div', 'account-children')
   const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
   for (const session of accountSessions) children.append(renderSession(session))
-  if (!projects.length && !accountSessions.length) children.append(element('p', 'account-empty', t(38)))
+  if (!projects.length) children.append(element('p', 'account-empty', t(38)))
   for (const project of projects) children.append(renderProject(project))
   group.append(children)
   const assigned = account?.id ?? null
@@ -1351,11 +1384,9 @@ byId('sidebar-toggle-btn').onclick = () => {
   localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   updatePreferences({ sidebarOpen })
 }
-byId('new-account').onclick = newAccount
-byId('new-project').onclick = newProject
+byId('new-account').onclick = () => accountForm()
 byId('connect-terminal').onclick = connectTerminal
-byId('change-avatar').onclick = () => accountAction('avatar')
-byId('rename-account').onclick = () => accountAction('rename')
+byId('edit-account').onclick = () => accountAction('edit')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')

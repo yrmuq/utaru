@@ -327,7 +327,10 @@ try {
       '    *) exit 1 ;;',
       '  esac',
       'else',
-      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
+      '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
+      '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
+      '  sleep 45',
       'fi',
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
@@ -401,7 +404,14 @@ try {
   assert.equal(updatedChat.archived, false)
   await terminal(operator.id, 'one moved', 'resume', chats.antigravity, null, 'UTARU_RESUME_RO')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
-  await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME')
+  await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME', async (socket, id) => {
+    let output = ''
+    socket.on('message', (data, binary) => { if (binary) output += data.toString() })
+    socket.send(Buffer.from('Draft\nSecond line\r'))
+    await until(() => output.includes('UTARU_DRAFT_RECEIVED'), 'draft reaches the CLI')
+    const state = (await api('/api/state')).sessions.find(session => session.id === id)
+    assert.equal(state.status, 'idle', 'terminal input alone must not start chat activity')
+  })
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
@@ -455,7 +465,11 @@ try {
   assert.equal(login.session.profile, codex.id)
   await until(async () => (await api('/api/state')).profiles.find(profile => profile.id === codex.id).signedIn, 'signed-in account')
 
-  await api('/api/profiles/rename', { profile: reviewer.id, label: 'New display name' })
+  const editedAccount = await api('/api/profiles/edit', {
+    profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',
+  })
+  assert.equal(editedAccount.avatar, 'owl')
+  assert.equal(editedAccount.accent, '#123abc')
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: reviewer.label }, 400)
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: 'New display name' })
   const deleted = await api('/api/state')

@@ -343,7 +343,8 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
     else await state.serial(async () => {
       switch (path) {
-        case '/api/profiles': result = state.addProfile(payload.provider, payload.label); break
+        case '/api/profiles': result = state.addProfile(payload.provider, payload.label, payload); break
+        case '/api/profiles/edit': result = state.updateProfile(payload.profile, payload); break
         case '/api/profiles/rename': result = state.renameProfile(payload.profile, payload.label); break
         case '/api/profiles/reorder': state.reorderProfile(payload.profile, payload.before); break
         case '/api/profiles/avatar': result = state.changeAvatar(payload.profile, payload.avatar); break

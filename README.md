@@ -32,13 +32,13 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 | Input | Action |
 | --- | --- |
-| **Add account** | Add an Antigravity or Codex account. |
+| **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
 | **Sign in** | Choose code or browser OAuth sign-in, then open the account's authentication terminal. |
-| **+** beside **Projects** | Create a project folder and optionally assign it to an account. |
-| Account name | Open or close account actions. Pick a built-in avatar, rename the account, or delete it by typing its exact name. Deletion removes its local chats and credentials and moves its project folders to **Unassigned**. |
+| **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
+| Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
 | Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
 | Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
-| Filter icon below **Add account** | Show chats and archives from every account. By default, a project shows chats from its assigned account. |
+| Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Connect to terminal** | Pick an assigned project and open its terminal. |
 | Chat row | Resume the saved chat through its original account. |
