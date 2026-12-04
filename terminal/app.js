@@ -208,7 +208,8 @@ async function loadQuota(account, force = false) {
     quotas.set(account.id, await api('/usage/' + account.id + (force ? '?refresh=1' : ''),
       undefined, AbortSignal.timeout(35_000)))
   } catch (error) {
-    quotas.set(account.id, { at: Date.now(), windows: quotas.get(account.id)?.windows ?? [], unavailable: true })
+    const at = Date.now()
+    quotas.set(account.id, { at, windows: quotas.get(account.id)?.windows ?? [], unavailable: true, retryAt: at + 300_000 })
     if (force) report(error)
   } finally {
     quotaRequests.delete(account.id)
@@ -220,12 +221,16 @@ function refreshUsage(previous) {
   const now = Date.now()
   for (const profile of snapshot.profiles) {
     const quota = quotas.get(profile.id)
+    if (quota?.unavailable) {
+      const signedIn = profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
+      if (signedIn || now >= (quota.retryAt ?? quota.at + 300_000)) void loadQuota(profile)
+      continue
+    }
     const finished = previous !== snapshot && (previous.sessions.some(session => session.profile === profile.id &&
       ['working', 'waiting'].includes(session.status) && snapshot.sessions.find(next => next.id === session.id)?.status === 'idle') ||
       (previous.jobs?.some(job => job.profile === profile.id) && !snapshot.jobs.some(job => job.profile === profile.id)))
     const reset = quota?.windows.some(window => window.resetAt && quota.at < window.resetAt && window.resetAt <= now)
-    const retry = quota?.unavailable && profile.signedIn ? 30_000 : 300_000
-    if (finished || reset || !quota || now - quota.at >= retry) void loadQuota(profile, Boolean(finished))
+    if (finished || reset || !quota || now - quota.at >= 300_000) void loadQuota(profile, Boolean(finished))
   }
 }
 

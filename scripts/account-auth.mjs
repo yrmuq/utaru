@@ -1,16 +1,13 @@
 import { existsSync } from 'node:fs'
-
-function explicitlySignedOut(error) {
-  return /\bnot (?:logged in|signed in|authenticated)\b|\b(?:authentication|sign.in) required\b|\bplease (?:log|sign) in\b/i
-    .test(error.stderr || error.stdout || error.message)
-}
+import { explicitlySignedOut } from './usage.mjs'
 
 export class AccountAuth {
   #entries = new Map()
   #checks = new Map()
 
-  constructor(sandbox) {
+  constructor(sandbox, usage) {
     this.sandbox = sandbox
+    this.usage = usage
   }
 
   status(profile, signingIn) {
@@ -48,9 +45,7 @@ export class AccountAuth {
         return true
       }
       if (await this.sandbox.hasAntigravityKeyring(profile).catch(() => false)) return true
-      const { stdout } = await this.sandbox.runCli(profile, ['usage', '--json'])
-      const result = JSON.parse(stdout)
-      return Array.isArray(result?.command?.data?.groups) ? true : undefined
+      return (await this.usage.read(profile)).signedIn
     } catch (error) {
       return explicitlySignedOut(error) ? false : undefined
     }

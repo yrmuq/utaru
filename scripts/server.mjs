@@ -62,9 +62,14 @@ const usage = new Usage(sandbox)
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
-const accountAuth = new AccountAuth(sandbox)
+const accountAuth = new AccountAuth(sandbox, usage)
 const logins = new Map()
-sessions.onClosed = session => { if (session.mode === 'login') accountAuth.refresh(session.profile) }
+sessions.onClosed = session => {
+  if (session.mode === 'login') {
+    accountAuth.refresh(session.profile)
+    usage.refresh(session.profile)
+  }
+}
 state.remote = remote
 sessions.updating = releases.updating
 sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
