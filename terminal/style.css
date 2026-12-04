@@ -151,7 +151,7 @@
   --danger: var(--account-danger);
   --warn: var(--account-warn);
 }
-.brand { font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
+.brand { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
 #sidebar-header { gap: 8px; }
 #sidebar-header { flex-wrap: wrap; }
 #chat-filter[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--tab-active-bg); }
@@ -290,7 +290,7 @@ select, input, .action {
 .cli-version strong::before { content: ''; display: inline-block; vertical-align: 1px; border-radius: 8px; background: var(--provider); width: 6px; height: 6px; margin-right: 5px; }
 .app-version { --provider: var(--accent); border-top: 1px solid var(--border); }
 .version { color: var(--subtle); font-variant-numeric: tabular-nums; }
-.cli-update { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 3px 6px; font-size: 11px; font-variant-numeric: tabular-nums; background: #c4ee8f; color: #233510; border-color: #9dc56b; }
+.cli-update { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; background: #c4ee8f; color: #233510; border-color: #9dc56b; }
 .cli-update:not(:disabled):hover { background: #d3f6ad; border-color: #8eb659; }
 .cli-update-progress { flex: 1 1 64px; min-width: 32px; max-width: 108px; height: 8px; accent-color: var(--provider); }
 .activity-dot { width: 8px; height: 8px; border: 1px solid currentColor; flex: 0 0 8px; border-radius: 50%; color: var(--subtle); }

@@ -194,13 +194,15 @@ const types = {
   '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
-  '.webp': 'image/webp',
+  '.webp': 'image/webp', '.png': 'image/png', '.ico': 'image/x-icon',
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
+  ['/favicon.ico', 'assets/favicon.ico'],
+  ['/assets/sheep-logo.png', 'assets/sheep-logo.png'],
   ['/vendor/xterm.js', 'node_modules/@xterm/xterm/lib/xterm.js'],
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],

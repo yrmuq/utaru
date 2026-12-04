@@ -46,6 +46,7 @@ COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
 COPY terminal/ terminal/
+COPY assets/favicon.ico assets/sheep-logo.png assets/
 COPY languages/ languages/
 COPY tmux.conf /etc/tmux.conf
 COPY scripts/codex-hooks.json /etc/codex/hooks.json

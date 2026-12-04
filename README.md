@@ -1,4 +1,5 @@
 <div align="center">
+  <img src="assets/sheep-logo.png" alt="" width="144" height="144">
   <h1>Utaru</h1>
 </div>
 

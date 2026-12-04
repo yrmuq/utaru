@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import WebSocket from 'ws'
 
@@ -138,8 +139,20 @@ try {
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
-  assert.ok((await page.text()).includes('<title>Utaru</title>'))
+  const markup = await page.text()
+  assert.ok(markup.includes('<title>Utaru</title>'))
+  assert.ok(markup.includes('href="/favicon.ico"'))
+  assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  for (const [path, file, format] of [
+    ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
+    ['/assets/sheep-logo.png', 'sheep-logo.png', 'image/png'],
+  ]) {
+    const asset = await fetch(origin + path, { headers: { Authorization: authenticate } })
+    assert.equal(asset.status, 200)
+    assert.equal(asset.headers.get('content-type'), format)
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
+  }
   const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
