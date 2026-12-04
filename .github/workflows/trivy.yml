@@ -54,7 +54,7 @@ jobs:
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
           trivy fs --cache-dir "$RUNNER_TEMP/trivy" --scanners vuln --skip-db-update --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 .
 
   image:
     if: inputs.staged
@@ -119,4 +119,4 @@ jobs:
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
           trivy image --cache-dir "$RUNNER_TEMP/trivy" --platform "linux/$ARCH" --scanners vuln --skip-db-update --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$TARGET"
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 "$TARGET"
