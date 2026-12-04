@@ -35,6 +35,43 @@ test('preserves the existing account order during migration and persists reorder
   assert.deepEqual(order(reopened), ['three', 'two', 'one', added.id])
 })
 
+test('persists project order by account through migration, rename and reassignment', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-project-order-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec('CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id))')
+  legacy.close()
+  const sandbox = { metadata: async () => [] }
+  const sessions = { forProject: () => false, list: () => [] }
+  let state = new State(root, projects, sandbox, sessions)
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const first = state.addProfile('codex', 'Codex').id
+  const second = state.addProfile('antigravity', 'Antigravity').id
+  state.create('alpha', first)
+  state.create('beta', first)
+  state.create('gamma', first)
+  state.create('other', second)
+  const order = async profile => (await state.list()).projects.filter(project => project.profile === profile).map(project => project.name)
+  assert.deepEqual(await order(first), ['alpha', 'beta', 'gamma'])
+
+  state.reorderProject('gamma', first, 'alpha')
+  state.reorderProject('alpha', first, null)
+  assert.deepEqual(await order(first), ['gamma', 'beta', 'alpha'])
+  assert.throws(() => state.reorderProject('other', second, 'beta'), { code: 'UTR-119' })
+
+  await state.mutate('rename', 'gamma', 'renamed')
+  state.bind('alpha', second)
+  assert.throws(() => state.reorderProject('alpha', first, null), { code: 'UTR-119' })
+  state.db.close()
+  state = new State(root, projects, sandbox, sessions)
+  assert.deepEqual(await order(first), ['renamed', 'beta'])
+  assert.deepEqual(await order(second), ['alpha', 'other'])
+})
+
 test('assigns a project once and recovers a cross-account rename before deleting it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-state-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))

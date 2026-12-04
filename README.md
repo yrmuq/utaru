@@ -37,10 +37,12 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **+** beside **Projects** | Create a project folder and optionally assign it to an account. |
 | Account name | Open or close account actions. Pick a built-in avatar, rename the account, or delete it by typing its exact name. Deletion removes its local chats and credentials and moves its project folders to **Unassigned**. |
 | Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
-| Drag a project | Change its assignment, including **Unassigned**. Project settings provide the same action with the keyboard. |
+| Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
+| Filter icon below **Add account** | Show chats and archives from every account. By default, a project shows chats from its assigned account. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Connect to terminal** | Pick an assigned project and open its terminal. |
 | Chat row | Resume the saved chat through its original account. |
+| **Shift+Enter** in a chat | Insert a line break in the draft. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
 | **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |

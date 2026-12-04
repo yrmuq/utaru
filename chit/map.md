@@ -1,7 +1,7 @@
 # Map
 
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
-- `scripts/state.mjs` stores sidebar account order and project bindings in SQLite, assigns provider-specific home names under `/core`, and journals project moves and deletions of projects and accounts.
+- `scripts/state.mjs` stores sidebar account and project order and project bindings in SQLite, assigns provider-specific home names under `/core`, and journals project moves and deletions of projects and accounts.
 - `scripts/sandbox.mjs` launches each account as its own Linux user with Landlock restrictions from `scripts/landlock.c`. `scripts/project-access.mjs` applies project ACLs. `scripts/keyring.sh` runs each account's Linux Secret Service.
 - `scripts/history.mjs` reads provider storage and updates Antigravity workspace URIs and Codex SQLite and JSONL histories.
 - `scripts/webhook.mjs` handles automation authentication, project queues, saved aliases, idempotency and callbacks. `scripts/webhook-models.mjs` resolves model selectors and reasoning against the account's CLI catalog. `scripts/headless.mjs` invokes the providers in the account sandbox and reads their JSON streams.

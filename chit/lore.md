@@ -2,6 +2,7 @@
 
 - Run all account profiles within a single deployment container. Isolate their CLI homes and keyrings, and enforce workspace access outside the CLI process so a shell follows the same rules as an agent.
 - Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.
+- Filter project chat history by the assigned account in the sidebar. The all-accounts toggle reveals chat histories from previous assignments without changing ownership or webhook routing.
 - Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Prevent reassignment, rename and deletion while the affected project has live terminals so stale rules cannot be used.
 - A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
 - Deleting an account requires its exact display name. It removes the account's local home, credentials and automation history, and unassigns its projects while preserving their folders. Never reissue a deleted account's UID.
@@ -18,3 +19,4 @@
 
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal, with filesystem isolation inherited from Utaru and the approval policy enabled.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
+- Send LF for Shift+Enter in Codex and Antigravity chat terminals. The CLIs use it for draft newlines, while the browser terminal can otherwise send the same bytes as the submit key.

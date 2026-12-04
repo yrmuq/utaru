@@ -348,6 +348,7 @@ const server = createServer(async (request, response) => {
           break
         case '/api/projects': state.create(payload.name, payload.profile ?? null); break
         case '/api/projects/bind': state.bind(payload.name, payload.profile ?? null); break
+        case '/api/projects/reorder': state.reorderProject(payload.name, payload.profile ?? null, payload.before ?? null); break
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
         case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
         case '/api/projects/retry': await state.retry(payload.id); break

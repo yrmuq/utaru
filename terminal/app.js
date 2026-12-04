@@ -28,6 +28,8 @@ let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontS
 let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
 let loginAccount, accountDrag
+let projectDropTarget
+let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
 const accountThemes = new Map()
@@ -483,7 +485,7 @@ function terminalProjects() {
 }
 
 function connectTerminal() {
-  const projects = terminalProjects()
+  const projects = terminalProjects().sort((a, b) => a.name.localeCompare(b.name))
   if (!projects.length) return
   const choices = element('div', 'terminal-projects')
   for (const project of projects) {
@@ -619,19 +621,39 @@ function renderChat(project, chat) {
   return row
 }
 
+function markProjectDrop(block, after) {
+  if (projectDropTarget && block !== projectDropTarget) delete projectDropTarget.dataset.dropPosition
+  projectDropTarget = block
+  if (block) block.dataset.dropPosition = after ? 'after' : 'before'
+}
+
+function clearProjectDrag() {
+  drag = null
+  markProjectDrop(null)
+  layout.querySelectorAll('[data-drag-over]').forEach(node => delete node.dataset.dragOver)
+}
+
+function projectDrop(event, projects) {
+  const block = event.target.closest('.project-block')
+  if (!block || block.dataset.project === drag.name) return null
+  const index = projects.findIndex(project => project.name === block.dataset.project)
+  if (index < 0) return null
+  const bounds = block.firstElementChild.getBoundingClientRect()
+  const after = event.clientY >= bounds.top + bounds.height / 2
+  return { block, after, before: projects[index + Number(after)]?.name ?? null }
+}
+
 function renderProject(project) {
   const block = element('div', 'project-block')
+  block.dataset.project = project.name
   const row = element('div', 'project-row')
   row.draggable = true
   row.addEventListener('dragstart', event => {
-    drag = project.name
+    drag = project
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-utaru-project', project.name)
   })
-  row.addEventListener('dragend', () => {
-    drag = null
-    layout.querySelectorAll('[data-drag-over]').forEach(node => delete node.dataset.dragOver)
-  })
+  row.addEventListener('dragend', clearProjectDrag)
   const isOpen = expanded.has(project.name)
   const toggle = control((isOpen ? '▾ ' : '▸ ') + project.name, project.name, () => {
     if (!expanded.delete(project.name)) expanded.add(project.name)
@@ -684,13 +706,13 @@ function renderProject(project) {
   block.append(row)
   if (isOpen) {
     const children = element('div', 'project-children')
-    const chats = project.chats.filter(chat => !chat.archived)
-    for (const chat of chats) children.append(renderChat(project, chat))
-    const liveOnly = projectSessions.filter(session => !session.chat ||
-      !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile))
+    const chats = project.chats.filter(chat => showAllChats || chat.profile === project.profile)
+    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
+    const liveOnly = projectSessions.filter(session => (showAllChats || session.profile === project.profile || session.mode === 'shell') &&
+      (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
-    if (project.chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
-    const archived = project.chats.filter(chat => chat.archived)
+    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
+    const archived = chats.filter(chat => chat.archived)
     if (archived.length) {
       const archive = element('details', 'project-archive')
       archive.open = archives.has(project.name)
@@ -757,22 +779,38 @@ function renderAccount(account, projects) {
   if (!projects.length && !accountSessions.length) children.append(element('p', 'account-empty', t(38)))
   for (const project of projects) children.append(renderProject(project))
   group.append(children)
+  const assigned = account?.id ?? null
   group.addEventListener('dragover', event => {
     if (!drag) return
+    if (drag.profile === assigned) {
+      const position = projectDrop(event, projects)
+      markProjectDrop(position?.block, position?.after)
+      if (!position) return
+    } else {
+      markProjectDrop(null)
+      group.dataset.dragOver = 'true'
+    }
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
-    group.dataset.dragOver = 'true'
   })
   group.addEventListener('dragleave', event => {
-    if (!group.contains(event.relatedTarget)) delete group.dataset.dragOver
+    if (!group.contains(event.relatedTarget)) {
+      delete group.dataset.dragOver
+      if (group.contains(projectDropTarget)) markProjectDrop(null)
+    }
   })
-  group.addEventListener('drop', event => {
+  group.addEventListener('drop', async event => {
     if (!drag) return
     event.preventDefault()
-    delete group.dataset.dragOver
-    const name = drag
-    drag = null
-    void bind(name, account?.id).catch(report)
+    const { name, profile: current } = drag
+    const position = current === assigned ? projectDrop(event, projects) : null
+    clearProjectDrag()
+    try {
+      if (position) {
+        await api('/projects/reorder', { name, profile: assigned, before: position.before })
+        await refresh()
+      } else if (current !== assigned) await bind(name, assigned)
+    } catch (error) { report(error) }
   })
   return group
 }
@@ -957,6 +995,15 @@ function selectSession(id, skipRender = false) {
     terminal.onData(input => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(input))
     })
+    const session = snapshot.sessions.find(session => session.id === id)
+    if (session?.mode === 'new' || session?.mode === 'resume') {
+      terminal.attachCustomKeyEventHandler(event => {
+        if (event.key !== 'Enter' || !event.shiftKey || event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return true
+        event.preventDefault()
+        if (event.type === 'keydown') terminal.input('\n', true)
+        return false
+      })
+    }
     connect(id)
     resizeTerminal()
     terminal.focus()
@@ -1302,6 +1349,14 @@ if ([...interfaceScaleSelect.options].some(option => option.value === savedInter
   interfaceScaleSelect.value = savedInterfaceScale
 }
 applyInterfaceScale()
+const chatFilter = byId('chat-filter')
+chatFilter.setAttribute('aria-pressed', String(showAllChats))
+chatFilter.onclick = () => {
+  showAllChats = !showAllChats
+  localStorage.setItem('utaru.showAllChats', String(showAllChats))
+  chatFilter.setAttribute('aria-pressed', String(showAllChats))
+  render()
+}
 interfaceScaleSelect.onchange = () => {
   localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
   applyInterfaceScale()

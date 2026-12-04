@@ -189,6 +189,12 @@ try {
     await api('/api/projects', { name: folder, profile: account.id })
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
+  await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
+  await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
+  const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)
+  assert.deepEqual(ordered, ['reorder fixture', 'one'])
+  await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'two' }, 409)
+  await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
       "umask 022; test $(cat /skills/shared/SKILL.md) = shared && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
