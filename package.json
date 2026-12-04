@@ -1,0 +1,19 @@
+{
+  "name": "utaru",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "chrome-devtools-mcp": "1.14.0",
+    "playwright-core": "1.65.1",
+    "ws": "8.23.1"
+  }
+}

@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { test } from 'node:test'
+import { setImmediate } from 'node:timers/promises'
+import { quotaWindows, Usage } from '../scripts/usage.mjs'
+import { AccountAuth } from '../scripts/account-auth.mjs'
+
+test('normalizes each provider’s remaining usage and reset times', () => {
+  const agy = quotaWindows('antigravity', { command: { data: { groups: [
+    { buckets: [{ window: '5h', remaining_fraction: 0.5 }, { window: 'weekly', remaining_fraction: 0.25 }] },
+    { buckets: [{ window: '5h', remaining_fraction: 0.16, reset_time: '2026-12-03T22:00:00Z' }] },
+  ] } } })
+  assert.deepEqual(agy.map(window => [window.label, window.remaining]), [['5h', 16], ['1w', 25]])
+  assert.equal(agy[0].resetAt, Date.parse('2026-12-03T22:00:00Z'))
+  const codex = quotaWindows('codex', { rateLimitsByLimitId: { codex: {
+    primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 1796335200 },
+  } } })
+  assert.deepEqual(codex, [{ label: '5h', remaining: 58, resetAt: 1796335200000 }])
+  assert.deepEqual(quotaWindows('codex', {}), [])
+})
+
+test('makes five connection attempts, then requires a manual check and enforces its cooldown', async t => {
+  let now = 100_000
+  let attempts = 0
+  let failing = false
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(Math, 'random', () => 0.5)
+  const sandbox = {
+    binary: () => process.execPath,
+    bus: async () => {},
+    hasAntigravityKeyring: async () => false,
+    runCli: async () => {
+      attempts++
+      if (failing) throw new Error('connection reset by peer')
+      return { stdout: JSON.stringify({ command: { data: { groups: [
+        { buckets: [{ window: 'weekly', remaining_fraction: attempts === 1 ? 0.6 : 0.45 }] },
+      ] } } }) }
+    },
+  }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  const profile = { id: 'one', provider: 'antigravity' }
+  assert.equal((await usage.read(profile)).windows[0].remaining, 60)
+  now += 11_000
+  failing = true
+  const force = { force: true }
+  let failed = await usage.read(profile, force)
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    assert.equal(failed.unavailable, true)
+    assert.equal(failed.issue, 'network')
+    assert.equal(failed.windows[0].remaining, 60)
+    assert.equal(failed.attempts, attempt)
+    assert.equal(failed.manualOnly, attempt === 5)
+    assert.equal(failed.retryAt - failed.at, attempt === 5 ? 0 : 615_000)
+    if (attempt === 5) break
+
+    now = failed.retryAt - 1
+    const before = attempts
+    auth.status(profile, false)
+    assert.deepEqual(await Promise.all([usage.read(profile), usage.read(profile, force)]), [failed, failed])
+    await setImmediate()
+    assert.equal(attempts, before)
+    now++
+    const [automatic, manual] = await Promise.all([usage.read(profile), usage.read(profile, force)])
+    assert.equal(automatic, manual)
+    assert.equal(attempts, before + 1)
+    failed = automatic
+  }
+  now += 60 * 60_000
+  auth.status(profile, false)
+  assert.equal(await usage.read(profile), failed)
+  await setImmediate()
+  assert.equal(attempts, 6)
+  for (const wait of [600_000, 1_800_000, 1_800_000]) {
+    const cooldown = await usage.read(profile, force)
+    assert.equal(cooldown.retryAt, now + wait)
+    now = cooldown.retryAt - 1
+    const before = attempts
+    await Promise.all(Array.from({ length: 100 }, () => usage.read(profile, force)))
+    assert.equal(attempts, before)
+    now++
+    assert.equal(await usage.read(profile), cooldown)
+  }
+  failing = false
+  const fresh = await usage.read(profile, force)
+  assert.equal(fresh.windows[0].remaining, 45)
+  assert.equal(fresh.unavailable, false)
+  assert.equal(fresh.retryAt, null)
+  assert.equal(fresh.signedIn, true)
+
+  now += 11_000
+  failing = true
+  const restartedBackoff = await usage.read(profile, force)
+  assert.equal(restartedBackoff.attempts, 1)
+  assert.equal(restartedBackoff.retryAt - restartedBackoff.at, 615_000)
+})
+
+test('stops quota checks for incompatible CLI flags and other errors until the service restarts', async t => {
+  let now = 100_000
+  let codexStarts = 0
+  let agyStarts = 0
+  let failure = 'HTTP 429 Too Many Requests'
+  t.mock.method(Date, 'now', () => now)
+  const sandbox = {
+    binary: () => process.execPath,
+    bus: async () => {},
+    spawnCli(_profile, _args, options) {
+      codexStarts++
+      assert.equal(options.captureStderr, true)
+      return spawn(process.execPath, ['-e', `
+        process.stderr.write('error: the following required arguments were not provided:\\n  <--startup-oauth|--print-startup-config>\\n')
+        process.exitCode = 2
+      `], { stdio: ['pipe', 'pipe', 'pipe'] })
+    },
+    runCli: async () => { agyStarts++; throw new Error(failure) },
+  }
+  const usage = new Usage(sandbox)
+  const codex = { id: 'one', provider: 'codex' }
+  const agy = { id: 'two', provider: 'antigravity' }
+  assert.equal((await usage.read(codex)).issue, 'flags')
+  assert.equal((await usage.read(agy)).issue, 'rate-limit')
+  now += 3 * 60 * 60_000
+  usage.refresh(codex.id)
+  usage.refresh(agy.id)
+  assert.equal((await usage.read(codex, { force: true })).issue, 'flags')
+  assert.equal((await usage.read({ ...codex, id: 'three' })).issue, 'flags')
+  assert.equal((await usage.read(agy, { force: true })).issue, 'rate-limit')
+  assert.equal(codexStarts, 1)
+  assert.equal(agyStarts, 1)
+
+  failure = 'Please sign in to view account usage.'
+  const restarted = new Usage(sandbox)
+  assert.equal((await restarted.read(agy, { checkingSignIn: true })).issue, 'setup')
+  assert.equal(agyStarts, 2)
+  restarted.refresh(agy.id)
+  failure = 'HTTP 503 Service Unavailable'
+  assert.equal((await restarted.read(agy)).issue, 'service')
+})

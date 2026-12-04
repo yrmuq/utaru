@@ -1,0 +1,31 @@
+## Required Behavior
+
+- Run all account profiles within a single deployment container. Isolate their CLI homes and keyrings, and enforce workspace access outside the CLI process so a shell follows the same rules as an agent.
+- Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.
+- Filter project chat history by the assigned account in the sidebar. The all-accounts toggle reveals chat histories from previous assignments without changing ownership or webhook routing.
+- Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Prevent reassignment, rename and deletion while the affected project has live terminals so stale rules cannot be used.
+- A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
+- Deleting an account requires its exact display name. It removes the account's local home, credentials and automation history, and unassigns its projects while preserving their folders. Never reissue a deleted account's UID.
+- Download official provider executables at runtime. Keep executable packages outside published image layers.
+- Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
+- Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
+- Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
+- Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation, and other quota errors stay stopped until the container restarts.
+- Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
+- Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
+- Remember the resolved theme of the last chat in the browser so the inactive interface can restore it before fetching account data.
+- Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
+- Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
+- Resolve webhook model fallbacks against the selected account's catalog before sending a prompt. Keep model selection inside that account and preserve the requested reasoning level across candidates.
+- Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.
+- Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
+- Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator.
+- Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
+
+## Compatibility Workarounds
+
+- Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal, with filesystem isolation inherited from Utaru and the approval policy enabled.
+- Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
+- Send LF for Shift+Enter in Codex and Antigravity chat terminals. The CLIs use it for draft newlines, while the browser terminal can otherwise send the same bytes as the submit key.
+- Register clipboard shortcuts and Shift+Enter in the same xterm keyboard handler. Registering another handler replaces the previous one and can send raw Ctrl+V to Codex.
+- Identify Utaru in the Codex app-server `initialize` request. Codex 0.174 rejects `--startup-client-info` at ordinary app-server startup.

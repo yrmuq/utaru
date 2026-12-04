@@ -1,1 +1,145 @@
-# utaru
+<div align="center">
+  <img src="assets/sheep-logo.png" alt="" width="144" height="144">
+  <h1>Utaru</h1>
+</div>
+
+---
+
+> [!NOTE]
+> Utaru is in active development.
+
+> [!WARNING]
+> Utaru is an unofficial wrapper for Google Antigravity CLI and OpenAI Codex CLI.
+> The official CLI executables are distributed separately. Utaru downloads them from their providers into persistent storage at runtime.
+
+---
+
+Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docker container holds multiple accounts and shows their projects and chat histories in a single sidebar.
+
+## Features
+
+- Add multiple Antigravity and Codex accounts. Each account opens its own sign-in terminal after a shared CLI installation, with progress and download speed on first use.
+- Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
+- Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running.
+- Check account limits and reset times in the usage strip. Click an account to refresh its limits.
+- Rename, archive, restore, or delete saved chats through the sidebar.
+- Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
+- Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
+- Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
+- English and Russian, with light, dark and system themes.
+
+<details>
+<summary><h2>Controls &amp; Shortcuts</h2></summary>
+
+| Input | Action |
+| --- | --- |
+| **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
+| **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
+| **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
+| Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
+| Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
+| Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
+| Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
+| **+** next to a project | Open a new chat with its assigned account. |
+| **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
+| **Settings** | Set the terminal font, font size and width, theme, language, interface scale, header height, and logo size. |
+| Chat row | Resume the saved chat through its original account. |
+| **Shift+Enter** in a chat | Insert a line break in the draft. |
+| Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. |
+| Hold a supported Codex usage card for one second or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
+| Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
+| **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
+| Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
+| Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
+| Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
+| Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
+| Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
+| **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |
+
+Close live project terminals after their work finishes before moving, renaming or deleting the project.
+
+Utaru applies account palettes immediately and improves the contrast of low-contrast text in the browser. A running Codex CLI can keep its current syntax highlighting until its next launch. The built-in Codex presets follow [Codex CLI 0.173.0](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs/tui).
+
+</details>
+
+## Installation &amp; Usage
+
+### Docker / Self-Hosting
+
+On Ubuntu Server 24.04 or another Docker host with Landlock ABI 3 or newer, start with Docker Compose:
+
+```sh
+cp .env.example .env
+docker compose up -d --build
+```
+
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header.
+
+Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
+
+Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
+
+| Container Path | Purpose |
+| --- | --- |
+| `/core` | Account registry, CLI binaries, and separate account folders such as `agy-1`, `agy-2` and `codex-1`. |
+| `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
+| `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
+| `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
+| `/terminal/fonts` | Optional shared terminal fonts. |
+
+To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
+
+Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
+
+The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
+
+The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
+
+### Shared integrations
+
+Set `UTARU_SHARED_AUTH=true` in the Compose environment and recreate the container. Open **Integrations** in the sidebar and choose **Sign in to GitHub**. When the code appears, open the GitHub link and enter it there. The shared GitHub login is used by `gh` and Git over HTTPS on `github.com`. Shared MCP entries use an `utaru-` prefix in both CLIs.
+
+Every existing and future Utaru account can use these integrations with the permissions granted at sign-in. Credentials are stored in `/core/shared-auth`. Open a new CLI session or stop and resume the current session to load a changed MCP list. Local MCP commands run inside the calling account’s sandbox.
+
+For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
+
+### Automation webhook
+
+Set `UTARU_WEBHOOK_TOKEN` to enable the webhook. Send the token as `X-Webhook-Token` or `Authorization: Bearer <token>`. This token works independently of the web sign-in.
+
+Submit a JSON body to `POST /api/webhook` and fetch the response later from the returned `statusUrl` (`GET /api/webhook/jobs/<jobId>`). A new job returns `202`. An identical retry with the same `Idempotency-Key` header or `idempotencyKey` body field returns the existing job, even after a restart. Reusing the key with a different request returns `409`.
+
+| Field | Behavior |
+| --- | --- |
+| `project`, `message` | Required project folder name and prompt. The project assignment selects the CLI and account. |
+| `chat` | Omit it or use `new` for a new conversation. An alias continues a conversation for its account and project. A saved chat UUID resumes in the original account with read-only project access if ownership changed. |
+| `mode` | Antigravity supports `plan`, `accept-edits` and `auto`. Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `model` | A model ID, a family name such as `sol` or `neon`, or an array of either in priority order. Utaru chooses the first entry available to the job’s account at the requested reasoning level. A family name selects the highest available version in that family. |
+| `reasoning` | Optional reasoning level for the run. Both CLIs support `low`, `medium`, `high`, `xhigh` and `max` on compatible models. Codex also accepts `none`, `minimal` and `ultra` on compatible models. |
+| `jsonSchema` | Optional JSON schema for structured output. |
+| `callbackUrl` | Optional HTTP(S) URL. Utaru posts the finished job to it and reports the delivery status on the job endpoint. |
+
+A request with `"model": ["sol", "neon"], "reasoning": "high"` can follow a project between Codex and Antigravity. Utaru resolves the concrete model before sending the prompt. If no candidate supports the requested level, the job fails with `UTR-118`. When `model` is omitted and there is no configured override, the CLI selects its default model.
+
+Jobs for the same project run in order. Other projects can run in parallel. The result includes the conversation ID, selected `model` and `reasoning`, response, structured output, usage and any error. A restart preserves finished results and aliases and marks interrupted jobs as failed without running them again. The default CLI timeout is 30 minutes. Use `UTARU_WEBHOOK_TIMEOUT_MS` to override it, or set `UTARU_WEBHOOK_MODEL`, `UTARU_WEBHOOK_REASONING` and `UTARU_WEBHOOK_CALLBACK_URL` for request defaults.
+
+In existing automations, rename `effort` to `reasoning` in the request and when reading new results. In the Compose environment, rename `UTARU_WEBHOOK_EFFORT` to `UTARU_WEBHOOK_REASONING`.
+
+When moving an automation from a standalone Antigravity or Codex container, use Utaru’s host in the existing webhook URL and assign the project to the intended account. Set `UTARU_WEBHOOK_TOKEN` to the token already used by the client.
+
+---
+
+## License &amp; Attribution
+
+Utaru is licensed under [`GPL-3.0`](LICENSE).
+
+| Component | Upstream | License | Integration Details |
+| --- | --- | --- | --- |
+| Google Antigravity CLI | [Google Antigravity](https://antigravity.google/download) | [Google Antigravity terms](https://www.antigravity.google/terms) | Downloaded through Google's official installer. |
+| OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
+| xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
+| tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
+| ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
+| Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
+| Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
+| JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |

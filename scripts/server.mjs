@@ -1,0 +1,436 @@
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { networkInterfaces } from 'node:os'
+import { join, extname } from 'node:path'
+import { WebSocketServer } from 'ws'
+import { Fault } from './fault.mjs'
+import { prepareDirectory, Sandbox } from './sandbox.mjs'
+import { Sessions } from './sessions.mjs'
+import { State } from './state.mjs'
+import { AVATARS, PROVIDERS, UUID } from './paths.mjs'
+import { Webhook } from './webhook.mjs'
+import { Usage } from './usage.mjs'
+import { RemoteControl } from './remote-control.mjs'
+import { AppRelease, Releases } from './releases.mjs'
+import { AccountAuth } from './account-auth.mjs'
+import { SharedAuth } from './shared-auth.mjs'
+import themeCatalog from '../terminal/themes.json' with { type: 'json' }
+
+const root = new URL('../', import.meta.url).pathname
+const data = '/core'
+const runtime = '/run/utaru'
+const password = process.env.UTARU_WEB_PASSWORD
+const user = process.env.UTARU_WEB_USER || 'admin'
+let healthy = false
+
+function digest(value) {
+  return createHash('sha256').update(value).digest()
+}
+
+if (password && user.includes(':')) {
+  console.error('UTR-001: The web username cannot contain a colon.')
+  process.exit(1)
+}
+const auth = password ? digest(`Basic ${Buffer.from(user + ':' + password).toString('base64')}`) : null
+delete process.env.UTARU_WEB_PASSWORD
+delete process.env.UTARU_WEB_USER
+
+const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+process.umask(0o077)
+prepareDirectory(data, { owner: 0, mode: 0o711 })
+prepareDirectory(runtime, { owner: 0, mode: 0o711 })
+for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
+prepareDirectory(shared.cli, { mode: 0o755 })
+const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
+  ? new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth')) : null
+if (integrations) shared.auth = integrations.runtime
+delete process.env.UTARU_SHARED_AUTH
+const sandbox = new Sandbox(shared, data, runtime)
+const sessions = new Sessions(sandbox)
+const state = new State(data, shared.projects, sandbox, sessions)
+const webhookOptions = {}
+for (const [option, suffix] of Object.entries({
+  token: 'TOKEN', model: 'MODEL', reasoning: 'REASONING', callback: 'CALLBACK_URL', timeout: 'TIMEOUT_MS',
+})) {
+  const key = 'UTARU_WEBHOOK_' + suffix
+  webhookOptions[option] = process.env[key]?.trim()
+  delete process.env[key]
+}
+const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
+const usage = new Usage(sandbox)
+const usageGeneration = randomUUID()
+const remote = new RemoteControl(state, sandbox, sessions)
+const releases = new Releases(state, sandbox, sessions, remote)
+const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
+const accountAuth = new AccountAuth(sandbox, usage)
+const logins = new Map()
+sessions.onClosed = session => {
+  if (session.mode === 'login') {
+    accountAuth.refresh(session.profile)
+    usage.refresh(session.profile)
+  }
+}
+state.remote = remote
+sessions.updating = releases.updating
+sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
+
+function sameOrigin(request) {
+  const origin = request.headers.origin
+  if (!origin) return true
+  try {
+    const url = new URL(origin)
+    return ['http:', 'https:'].includes(url.protocol) && url.host === request.headers.host
+  } catch {
+    return false
+  }
+}
+
+function fromContainer(request) {
+  return Object.values(networkInterfaces()).flat().some(info => info.address === request.socket.remoteAddress)
+}
+
+function authenticated(request) {
+  return auth === null || timingSafeEqual(digest(request.headers.authorization || ''), auth)
+}
+
+function json(response, status, value) {
+  response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+  response.end(JSON.stringify(value))
+}
+
+async function body(request, webhookRequest = false) {
+  if (!webhookRequest && !(request.headers['content-type'] || '').startsWith('application/json')) {
+    throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
+  }
+  const maxBytes = webhookRequest ? 256 * 1024 : 16_384
+  const chunks = []
+  let bytes = 0
+  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+    bytes += chunk.length
+    if (bytes > maxBytes) {
+      request.resume()
+      throw new Fault('UTR-003', 'The request is too large.', 413)
+    }
+    chunks.push(chunk)
+  }
+  let result
+  try { result = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {
+    throw new Fault('UTR-004', 'The request contains invalid JSON.')
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Fault('UTR-004', 'The request contains invalid JSON.')
+  return result
+}
+
+async function startSession(payload, prepared) {
+  const { mode, chat } = payload
+  const { loginMethod } = payload
+  if (!['new', 'resume', 'shell', 'login'].includes(mode)) throw new Fault('UTR-035', 'Choose a terminal action.')
+  if (mode === 'login' && loginMethod !== undefined && !['code', 'oauth'].includes(loginMethod)) {
+    throw new Fault('UTR-098', 'Choose a sign-in method.')
+  }
+  if (mode === 'resume' && (typeof chat !== 'string' || !UUID.test(chat))) throw new Fault('UTR-036', 'The chat ID is invalid.')
+  const project = payload.project ?? null
+  const verify = () => {
+    const profile = state.profile(payload.profile)
+    if (project !== null) {
+      state.project(project)
+      state.ensureAvailable(project)
+    }
+    if ((mode === 'new' || mode === 'resume') && project === null) throw new Fault('UTR-037', 'Choose a project for this chat.')
+    const writable = project !== null && state.binding(project) === profile.id
+    if (mode === 'new' && !writable) throw new Fault('UTR-038', 'Assign the project to this account to start a new chat.', 409)
+    return { profile, writable }
+  }
+  const { profile } = await state.serial(verify)
+  await sessions.prepare(profile, mode)
+  prepared?.()
+  return state.serial(async () => {
+    const { writable } = verify()
+    if (mode === 'resume') {
+      const rows = await sandbox.metadata(profile, 'list')
+      if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
+    }
+    return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null,
+      loginMethod: loginMethod ?? (profile.provider === 'antigravity' ? 'oauth' : 'code') })
+  })
+}
+
+function beginLogin(id, method) {
+  const profile = state.profile(id)
+  const loginMethod = method === undefined ? (profile.provider === 'antigravity' ? 'oauth' : 'code') : method
+  if (!['code', 'oauth'].includes(loginMethod)) throw new Fault('UTR-098', 'Choose a sign-in method.')
+  const previous = logins.get(id)
+  if (['preparing', 'starting'].includes(previous?.stage)) {
+    if (previous.loginMethod !== loginMethod) {
+      throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+    }
+  } else {
+    const login = { stage: 'preparing', loginMethod }
+    logins.set(id, login)
+    void startSession({ profile: id, mode: 'login', loginMethod }, () => { login.stage = 'starting' }).then(session => {
+      accountAuth.forget(id)
+      Object.assign(login, { stage: 'ready', percent: 100, session })
+    }).catch(error => {
+      if (!(error instanceof Fault)) console.error('UTR-077', error.message)
+      Object.assign(login, { stage: 'failed', code: error instanceof Fault ? error.code : 'UTR-077' })
+    })
+  }
+  return { ok: true }
+}
+
+function loginProgress(id) {
+  const profile = state.profile(id)
+  const login = logins.get(id)
+  if (!login) throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+  if (login.stage === 'starting') return { ...login, percent: 98 }
+  if (login.stage !== 'preparing') return login
+  return sandbox.installProgress(profile.provider) ?? (existsSync(sandbox.binary(profile.provider))
+    ? { stage: 'starting', percent: 95 } : { stage: 'checking', percent: 5 })
+}
+
+const types = {
+  '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.webp': 'image/webp', '.png': 'image/png', '.ico': 'image/x-icon',
+}
+const assets = new Map([
+  ['/', 'terminal/index.html'],
+  ['/app.js', 'terminal/app.js'],
+  ['/themes.json', 'terminal/themes.json'],
+  ['/style.css', 'terminal/style.css'],
+  ['/favicon.ico', 'assets/favicon.ico'],
+  ['/assets/favicon-large.ico', 'assets/favicon-large.ico'],
+  ['/assets/sheep-logo.png', 'assets/sheep-logo.png'],
+  ['/vendor/xterm.js', 'node_modules/@xterm/xterm/lib/xterm.js'],
+  ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
+  ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
+])
+for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
+for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
+const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
+
+function fonts() {
+  return [...new Set([shared.fonts, join(root, 'terminal/fonts')].flatMap(directory =>
+    readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile() && fontName.test(entry.name))
+      .map(entry => entry.name)))].sort((a, b) => a.localeCompare(b))
+}
+
+function staticFile(path, response) {
+  const file = assets.has(path) ? join(root, assets.get(path)) : null
+  let candidates = file ? [file] : []
+  if (path.startsWith('/fonts/') && fontName.test(path.slice('/fonts/'.length))) {
+    const name = path.slice('/fonts/'.length)
+    candidates = [join(shared.fonts, name), join(root, 'terminal/fonts', name)]
+  }
+  for (const candidate of candidates) {
+    try {
+      if (!lstatSync(candidate).isFile()) continue
+      response.writeHead(200, {
+        'Content-Type': types[extname(candidate)] || 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      })
+      const stream = createReadStream(candidate)
+      stream.on('error', () => response.destroy())
+      stream.pipe(response)
+      return
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+  throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+}
+
+async function integrationRequest(path, request, response) {
+  if (!integrations) throw new Fault('UTR-082', 'Shared integrations are disabled.', 404)
+  if (request.method === 'GET') {
+    if (path === '/api/integrations') return json(response, 200, await integrations.status())
+    if (path === '/api/integrations/oauth/callback') {
+      const { searchParams } = new URL(request.url, 'http://localhost')
+      let outcome = 'connected'
+      try { await integrations.finish(searchParams.get('state'), searchParams.get('code')) } catch {
+        outcome = 'failed'
+      }
+      response.writeHead(303, { Location: '/?integrations=' + outcome, 'Cache-Control': 'no-store' }).end()
+      return
+    }
+  }
+  if (request.method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
+  const payload = await body(request)
+  switch (path) {
+    case '/api/integrations/github/login': integrations.github.login(); break
+    case '/api/integrations/github/logout': await integrations.github.logout(); break
+    case '/api/integrations/mcp/add': {
+      const origin = request.headers.origin
+      if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+      const entry = integrations.add(payload, new URL(origin).origin)
+      return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
+    }
+    case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
+    case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
+    default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+  }
+  return json(response, 200, { ok: true })
+}
+
+const server = createServer(async (request, response) => {
+  response.setHeader('X-Content-Type-Options', 'nosniff')
+  response.setHeader('X-Frame-Options', 'DENY')
+  response.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+  response.setHeader('Referrer-Policy', 'no-referrer')
+  let webhookRequest = false
+  try {
+    const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+    const method = request.method
+    webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
+    if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
+    if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
+    if (webhookRequest) {
+      webhook.authorize(request.headers)
+      if (method === 'POST' && path === '/api/webhook') {
+        const accepted = await webhook.accept(request.headers, await body(request, true))
+        return json(response, accepted.status, accepted.body)
+      }
+      const id = path.slice('/api/webhook/jobs/'.length)
+      if (method === 'GET' && UUID.test(id)) return json(response, 200, webhook.get(id))
+      throw new Fault('UTR-043', 'Webhook route or job was not found.', 404)
+    }
+    if (!authenticated(request)) {
+      response.setHeader('WWW-Authenticate', 'Basic realm="Utaru", charset="UTF-8"')
+      throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    }
+    if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+    if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
+      return await integrationRequest(path, request, response)
+    }
+    if (method === 'GET' && path === '/api/state') {
+      const snapshot = await state.list()
+      const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
+      const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
+      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
+        appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
+    }
+    if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
+    const themePath = /^\/api\/profiles\/([a-f0-9-]+)\/theme$/i.exec(path)
+    if (themePath && UUID.test(themePath[1]) && (method === 'GET' || method === 'POST')) {
+      const id = themePath[1]
+      const save = method === 'POST'
+      const value = save ? (await body(request)).theme : undefined
+      const update = async () => {
+        const owner = state.profile(id)
+        if (save && value !== null && (typeof value !== 'string' || !Object.hasOwn(themeCatalog[owner.provider], value))) {
+          throw new Fault('UTR-080', 'Choose a theme supported by this account.')
+        }
+        try { return await sandbox.theme(owner, value) }
+        catch { throw new Fault('UTR-079', 'Could not read or save the account theme.', 503) }
+      }
+      return json(response, 200, await (save ? state.serial(update) : update()))
+    }
+    const loginPath = /^\/api\/profiles\/([a-f0-9-]+)\/login$/i.exec(path)
+    if (method === 'GET' && loginPath && UUID.test(loginPath[1])) return json(response, 200, loginProgress(loginPath[1]))
+    const usagePath = /^\/api\/usage\/([a-f0-9-]+)$/i.exec(path)
+    if (method === 'GET' && usagePath && UUID.test(usagePath[1])) {
+      const force = new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1'
+      const owner = state.profile(usagePath[1])
+      return json(response, 200, await usage.read(owner, { force, checkingSignIn: !accountAuth.status(owner) }))
+    }
+    if (method === 'GET') return staticFile(path, response)
+    if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
+    const payload = await body(request)
+    const resetPath = /^\/api\/usage\/([a-f0-9-]+)\/reset$/i.exec(path)
+    if (resetPath && UUID.test(resetPath[1])) {
+      const { idempotencyKey } = payload
+      if (typeof idempotencyKey !== 'string' || !UUID.test(idempotencyKey)) {
+        throw new Fault('UTR-181', 'The reset confirmation ID is invalid.')
+      }
+      return json(response, 200, await state.serial(() =>
+        usage.redeemReset(state.profile(resetPath[1]), idempotencyKey)))
+    }
+    let result = { ok: true }
+    if (path === '/api/sessions/start') result = await startSession(payload)
+    else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod)
+    else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
+    else await state.serial(async () => {
+      switch (path) {
+        case '/api/profiles': result = state.addProfile(payload.provider, payload.label, payload); break
+        case '/api/profiles/edit': result = state.updateProfile(payload.profile, payload); break
+        case '/api/profiles/rename': result = state.renameProfile(payload.profile, payload.label); break
+        case '/api/profiles/reorder': state.reorderProfile(payload.profile, payload.before); break
+        case '/api/profiles/avatar': result = state.changeAvatar(payload.profile, payload.avatar); break
+        case '/api/profiles/delete':
+          await state.deleteProfile(payload.profile, payload.confirm)
+          accountAuth.forget(payload.profile)
+          usage.forget(payload.profile)
+          logins.delete(payload.profile)
+          break
+        case '/api/projects': state.create(payload.name, payload.profile ?? null); break
+        case '/api/projects/bind': state.bind(payload.name, payload.profile ?? null); break
+        case '/api/projects/reorder': state.reorderProject(payload.name, payload.profile ?? null, payload.before ?? null); break
+        case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
+        case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
+        case '/api/projects/retry': await state.retry(payload.id); break
+        case '/api/projects/remote': result = await remote.toggle(payload.project, payload.enabled); break
+        case '/api/chats/title': await state.editChat('chat-title', payload); break
+        case '/api/chats/archive': await state.editChat('chat-archive', payload); break
+        case '/api/chats/delete': await state.editChat('chat-delete', payload); break
+        case '/api/preferences': result = state.savePreferences(payload); break
+        case '/api/cli/update': releases.update(payload.provider); break
+        case '/api/sessions/stop': sessions.stop(payload.id); break
+        default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+      }
+    })
+    json(response, 200, result)
+  } catch (error) {
+    if (!(error instanceof Fault)) console.error('UTR-009', error.stderr || error.stack || error.message)
+    if (webhookRequest && !response.headersSent) {
+      if (error.status === 401) response.setHeader('WWW-Authenticate', 'Bearer')
+      return json(response, error.status || 500, {
+        error: error instanceof Fault ? `${error.code}: ${error.message}` : 'UTR-009: Utaru could not complete the request.',
+      })
+    }
+    if (!response.headersSent) json(response, error.status || 500, {
+      code: error.code && error instanceof Fault ? error.code : 'UTR-009',
+      message: error instanceof Fault ? error.message : 'Utaru could not complete the request.',
+    })
+    else response.destroy()
+  }
+})
+
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
+server.on('upgrade', (request, socket, head) => {
+  const match = /^\/ws\/([a-f0-9-]+)$/i.exec(request.url)
+  if (!match || !UUID.test(match[1]) || fromContainer(request) || !authenticated(request) || !request.headers.origin || !sameOrigin(request)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    return
+  }
+  sockets.handleUpgrade(request, socket, head, client => sessions.attach(match[1], client))
+})
+
+try {
+  await sandbox.probe()
+  await sandbox.refreshSkillsAccess()
+  await state.initializeAccounts()
+  await integrations?.listen()
+  healthy = true
+} catch (error) {
+  console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
+  process.exit(1)
+}
+server.listen(7681, '0.0.0.0')
+for (const provider of PROVIDERS) void releases.check(provider)
+void appRelease.check()
+setInterval(() => void appRelease.check(), 60_000).unref()
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => {
+    sessions.close()
+    remote.close()
+    webhook.close()
+    sandbox.close()
+    integrations?.close()
+    for (const client of sockets.clients) client.terminate()
+    server.close(() => process.exit(0))
+  })
+}

@@ -1,0 +1,1852 @@
+'use strict'
+
+const byId = id => document.getElementById(id)
+const layout = byId('sidebar-scroll')
+const workspace = byId('terminal-view')
+const terminalPane = byId('terminal-pane')
+const terminalAuth = byId('terminal-auth')
+const sidebar = byId('sidebar')
+const interfaceScaleSelect = byId('interface-scale')
+const topbar = byId('topbar')
+const headerHeightInput = byId('header-height')
+const logoSizeInput = byId('brand-logo-size')
+const dialog = byId('dialog')
+const dialogClose = byId('dialog-close')
+const dialogCancel = byId('dialog-cancel')
+const dialogSave = byId('dialog-save')
+const accountMenu = byId('account-menu')
+const settingsButton = byId('open-settings')
+const settingsPopover = byId('settings-popover')
+const loginDialog = byId('login-dialog')
+const statusText = byId('status-text')
+const copyStatusButton = byId('copy-status')
+const usageStrip = byId('usage-strip')
+const usageIssuePopover = byId('usage-issue-popover')
+const usagePolicy = import('/ui/usage-policy.js')
+const dark = matchMedia('(prefers-color-scheme: dark)')
+const narrow = matchMedia('(max-width: 680px)')
+const expanded = new Set(JSON.parse(localStorage.getItem('utaru.expanded') || '[]'))
+const archives = new Set()
+const quotas = new Map()
+const quotaRequests = new Map()
+let openUsageIssue, usageIssueTimer, usageReadyTimer
+const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
+let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
+let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
+let disposeTerminalAuth, authPositionFrame, terminalScreen
+let pollRequested = false
+let loading = false
+let statePollTimer
+let statusCopyTimer
+let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
+let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
+const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
+let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
+  (previousHeaderInset >= 1 && previousHeaderInset <= 18 ? 54 + 2 * (previousHeaderInset - 7) : headerHeightInput.defaultValue)
+let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
+let font = localStorage.getItem('utaru.font') || ''
+let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
+let fontFace, fontRequest = 0
+let selectedAccount, loginAttempt
+let loginAccount, accountDrag
+let projectDropTarget
+let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
+const themeButton = byId('theme')
+const themeMenu = byId('theme-menu')
+const accountThemes = new Map()
+const themeReads = new Map()
+const themeWrites = new Set()
+let themeCatalog = {}, themeOptionsKey, previewTheme = null
+let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
+const lastChatThemeKey = 'utaru.lastChatTheme'
+let lastChatTheme = readLastChatTheme()
+
+function readLastChatTheme() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(lastChatThemeKey))
+    if (!saved || !['dark', 'light'].includes(saved.mode)) return null
+    const { palette } = saved
+    if (palette === null || (Array.isArray(palette) && palette.length === 3 &&
+        palette.every(color => typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)))) return saved
+  } catch { /* Ignore a malformed browser preference. */ }
+  return null
+}
+
+function t(id, vars) {
+  const language = catalog?.entries[id] ? catalog : english
+  return window.TerminalI18n.translate(language, id, vars)
+}
+window.terminalText = t
+
+function element(tag, className = '', label = '') {
+  const node = document.createElement(tag)
+  node.className = className
+  node.textContent = label
+  return node
+}
+
+function control(symbol, title, action, className = 'icon-btn', label = title) {
+  const node = element('button', className, symbol)
+  node.type = 'button'
+  node.title = title
+  node.setAttribute('aria-label', label)
+  node.addEventListener('click', action)
+  return node
+}
+
+function interfaceScale() {
+  return Number(interfaceScaleSelect.value) / 100
+}
+
+function applyInterfaceScale() {
+  document.documentElement.style.setProperty('--interface-scale', interfaceScale())
+  applyHeaderHeight()
+  positionSettingsPopovers()
+}
+
+function settingNumber(input, value) {
+  const parsed = Number(value)
+  const number = value !== '' && Number.isFinite(parsed) ? parsed : Number(input.defaultValue)
+  return Math.round(Math.max(Number(input.min), Math.min(Number(input.max), number)))
+}
+
+function applyHeaderHeight() {
+  // Measure the natural height with the preferred minimum lifted.
+  topbar.style.setProperty('--header-height', '0px')
+  headerHeightInput.min = Math.ceil(topbar.getBoundingClientRect().height / interfaceScale())
+  const height = settingNumber(headerHeightInput, preferredHeaderHeight)
+  topbar.style.setProperty('--header-height', height + 'px')
+  if (document.activeElement !== headerHeightInput) headerHeightInput.value = height
+  return height
+}
+
+function applyLogoSize(value) {
+  const size = settingNumber(logoSizeInput, value)
+  logoSizeInput.value = size
+  topbar.style.setProperty('--brand-logo-size', size + 'px')
+  applyHeaderHeight()
+}
+
+function setSidebarWidth(width) {
+  sidebarWidth = Math.max(200, Math.min(560, Math.round(width)))
+  document.documentElement.style.setProperty('--sidebar-w', sidebarWidth + 'px')
+}
+
+function status(text, error = false) {
+  statusText.textContent = text
+  byId('status').dataset.error = String(error)
+  byId('status').hidden = !text
+  copyStatusButton.hidden = !error || !text
+  delete copyStatusButton.dataset.copied
+}
+
+function errorText(error) {
+  return error.code ? `${error.code} · ${t(100 + Number(error.code.slice(-3))) || error.message}` : t(13)
+}
+
+function report(error) {
+  if (error.code === 'UTR-020') void refresh()
+  status(errorText(error), true)
+}
+
+async function api(path, body, signal) {
+  const response = await fetch('/api' + path, body === undefined ? { signal } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+  })
+  const value = await response.json()
+  if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code })
+  return value
+}
+
+const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+
+async function refresh() {
+  if (loading) {
+    pollRequested = true
+    return
+  }
+  clearTimeout(statePollTimer)
+  loading = true
+  try {
+    const next = await api('/state')
+    const key = JSON.stringify(next)
+    if (key !== snapshotKey) {
+      snapshotKey = key
+      const previous = snapshot
+      snapshot = next
+      if (previous.usageGeneration !== next.usageGeneration) {
+        quotas.clear()
+        quotaRequests.clear()
+        closeUsageIssue()
+      }
+      applyPreferences(next.preferences)
+      refreshUsage(previous)
+      render()
+    } else {
+      refreshUsage(snapshot)
+    }
+  } catch (error) {
+    if (error instanceof TypeError) refreshUsage(snapshot)
+    report(error)
+  } finally {
+    loading = false
+    if (pollRequested) {
+      pollRequested = false
+      void refresh()
+    } else {
+      statePollTimer = setTimeout(refresh, snapshot.releases.some(release => release.updating) ? 1000 : 4500)
+    }
+  }
+}
+
+function providerLabel(provider) {
+  return provider === 'antigravity' ? 'Antigravity' : 'Codex'
+}
+
+function profile(id) {
+  return snapshot.profiles.find(item => item.id === id)
+}
+
+function badge(account) {
+  const node = element('span', 'badge', account ? providerLabel(account.provider)[0] : '·')
+  if (account) {
+    node.dataset.provider = account.provider
+    node.title = `${providerLabel(account.provider)} · ${account.label}`
+  }
+  node.setAttribute('aria-hidden', 'true')
+  return node
+}
+
+function avatar(account) {
+  if (!account?.avatar) return badge(account)
+  const image = element('img', 'avatar')
+  image.src = '/avatars/' + encodeURIComponent(account.avatar) + '.webp'
+  image.alt = ''
+  return image
+}
+
+function updatePreferences(patch) {
+  Object.assign(preferenceDraft, patch)
+  clearTimeout(preferenceTimer)
+  preferenceTimer = setTimeout(async () => {
+    preferenceTimer = null
+    if (savingPreferences) {
+      updatePreferences({})
+      return
+    }
+    const sent = preferenceDraft
+    preferenceDraft = {}
+    savingPreferences = true
+    try { await api('/preferences', sent) } catch (error) { report(error) }
+    finally { savingPreferences = false }
+  }, 240)
+}
+
+function applyPreferences(prefs = {}) {
+  if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
+  if (Array.isArray(prefs.expanded)) {
+    expanded.clear()
+    for (const project of prefs.expanded) expanded.add(project)
+    localStorage.setItem('utaru.expanded', JSON.stringify([...expanded]))
+  }
+  if (Number.isFinite(prefs.sidebarWidth)) {
+    setSidebarWidth(prefs.sidebarWidth)
+    localStorage.setItem('utaru.sidebarWidth', String(sidebarWidth))
+  }
+  if (typeof prefs.sidebarOpen === 'boolean' && !narrow.matches) {
+    setSidebar(prefs.sidebarOpen)
+    localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
+  }
+  if (!preferenceLoaded) {
+    preferenceLoaded = true
+    const saved = {}
+    if (prefs.expanded === undefined && localStorage.getItem('utaru.expanded')) saved.expanded = [...expanded]
+    if (prefs.sidebarWidth === undefined && localStorage.getItem('utaru.sidebarWidth')) saved.sidebarWidth = sidebarWidth
+    if (prefs.sidebarOpen === undefined && localStorage.getItem('utaru.sidebarOpen')) saved.sidebarOpen = sidebarOpen
+    if (Object.keys(saved).length) updatePreferences(saved)
+  }
+}
+
+async function loadQuota(account, force = false) {
+  if (quotaRequests.has(account.id)) return
+  const request = Symbol()
+  quotaRequests.set(account.id, request)
+  const old = quotas.get(account.id)
+  try {
+    const data = await api('/usage/' + account.id + (force ? '?refresh=1' : ''), undefined, AbortSignal.timeout(35_000))
+    if (quotaRequests.get(account.id) === request) quotas.set(account.id, data)
+  } catch (error) {
+    const { usageFailure } = await usagePolicy
+    const issue = error instanceof TypeError || ['TimeoutError', 'NetworkError'].includes(error.name) ? 'network' :
+      error instanceof SyntaxError ? 'invalid-response' : 'unknown'
+    if (quotaRequests.get(account.id) === request) quotas.set(account.id, { ...usageFailure(old, issue), windows: old?.windows ?? [] })
+  } finally {
+    if (quotaRequests.get(account.id) === request) {
+      quotaRequests.delete(account.id)
+      renderUsage()
+    }
+  }
+}
+
+function refreshUsage(previous) {
+  const now = Date.now()
+  for (const profile of snapshot.profiles) {
+    const quota = quotas.get(profile.id)
+    if (quota?.unavailable) {
+      const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
+      if (signedIn || (quota.issue === 'network' && !quota.manualOnly && now >= quota.retryAt)) void loadQuota(profile)
+      continue
+    }
+    const finished = previous !== snapshot && (previous.sessions.some(session => session.profile === profile.id &&
+      ['working', 'waiting'].includes(session.status) && snapshot.sessions.find(next => next.id === session.id)?.status === 'idle') ||
+      (previous.jobs?.some(job => job.profile === profile.id) && !snapshot.jobs.some(job => job.profile === profile.id)))
+    const reset = quota?.windows.some(window => window.resetAt && quota.at < window.resetAt && window.resetAt <= now)
+    if (finished || reset || !quota || now - quota.at >= 300_000) void loadQuota(profile, Boolean(finished))
+  }
+}
+
+function recoverQuota(account) {
+  const quota = quotas.get(account.id)
+  if (quota?.issue === 'network' && quota.manualOnly && Date.now() >= quota.retryAt) void loadQuota(account, true)
+}
+
+function recoverVisibleQuotas() {
+  if (document.visibilityState === 'visible') snapshot.profiles.forEach(recoverQuota)
+}
+
+const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272 }
+
+function positionUsageIssue() {
+  const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
+  if (!anchor) return closeUsageIssue()
+  const scale = interfaceScale()
+  const bounds = anchor.getBoundingClientRect()
+  usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
+  const width = usageIssuePopover.getBoundingClientRect().width
+  const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
+  usageIssuePopover.style.left = `${left / scale}px`
+  usageIssuePopover.style.top = `${(bounds.bottom + 5) / scale}px`
+}
+
+function closeUsageIssue() {
+  clearTimeout(usageIssueTimer)
+  usageStrip.querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false')
+  usageIssuePopover.hidePopover()
+  openUsageIssue = null
+}
+
+function hideUsageIssueSoon() {
+  clearTimeout(usageIssueTimer)
+  if (!openUsageIssue?.pinned) usageIssueTimer = setTimeout(closeUsageIssue, 190)
+}
+
+function usageIssueButton(account, issue) {
+  const text = t(usageIssueLabels[issue] ?? 267)
+  const show = pinned => {
+    if (openUsageIssue?.pinned && !pinned) return
+    closeUsageIssue()
+    openUsageIssue = { id: account.id, pinned }
+    byId('usage-issue-text').textContent = text
+    byId('usage-issue-link').hidden = issue !== 'flags'
+    usageIssuePopover.setAttribute('aria-label', text)
+    button.setAttribute('aria-expanded', 'true')
+    usageIssuePopover.showPopover()
+    positionUsageIssue()
+  }
+  const button = control(issue === 'flags' ? '!' : '?', text, () => {
+    if (openUsageIssue?.id === account.id && openUsageIssue.pinned) closeUsageIssue()
+    else show(true)
+  }, 'icon-btn usage-action usage-issue')
+  button.removeAttribute('title')
+  button.dataset.usageIssue = account.id
+  button.dataset.severity = issue === 'flags' ? 'error' : 'warning'
+  button.setAttribute('aria-controls', usageIssuePopover.id)
+  button.setAttribute('aria-expanded', String(openUsageIssue?.id === account.id))
+  button.addEventListener('pointerenter', () => {
+    clearTimeout(usageIssueTimer)
+    show(false)
+  })
+  button.addEventListener('pointerleave', hideUsageIssueSoon)
+  button.addEventListener('blur', event => {
+    if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
+  })
+  return button
+}
+
+function resetTime(value) {
+  const minutes = Math.max(0, Math.ceil((value - Date.now()) / 60_000))
+  if (minutes >= 1440) return t(71, { days: Math.floor(minutes / 1440), hours: Math.floor(minutes / 60) % 24 })
+  if (minutes >= 60) return t(72, { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+  return t(73, { minutes })
+}
+
+function renderUsage() {
+  clearTimeout(usageReadyTimer)
+  const now = Date.now()
+  let nextReady = Infinity
+  usageStrip.hidden = !snapshot.profiles.length
+  const cards = snapshot.profiles.map(account => {
+    const data = quotas.get(account.id)
+    const card = data?.unavailable ? element('div', 'usage-card') :
+      control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
+    card.dataset.usageAccount = account.id
+    card.style.setProperty('--provider', account.accent ?? providerColors[account.provider])
+    if (account.provider === 'codex' && !data?.unavailable && Number.isSafeInteger(data?.availableResets)) {
+      attachUsageReset(card, account)
+    }
+    const identity = element('span', 'usage-identity')
+    identity.append(avatar(account), element('span', 'usage-name', account.label))
+    card.append(identity)
+    if (data?.issue === 'network' && data.manualOnly) {
+      const ready = now >= data.retryAt
+      const label = ready ? t(54) : t(273, { time: resetTime(data.retryAt) })
+      const reload = control('⟳', label, () => recoverQuota(account), 'icon-btn usage-action usage-reload')
+      reload.setAttribute('aria-disabled', String(!ready))
+      if (!ready) nextReady = Math.min(nextReady, data.retryAt)
+      card.append(reload)
+      return card
+    }
+    if (data?.issue && data.retryAt === null) {
+      card.append(usageIssueButton(account, data.issue))
+      return card
+    }
+    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
+    const meters = element('span', 'usage-meters')
+    for (const window of data?.windows ?? []) {
+      const meter = element('span', 'usage-meter')
+      const head = element('span', 'usage-meter-label')
+      head.append(element('span', '', window.label || t(53)), element('strong', '', window.remaining + '%'))
+      const track = element('span', 'usage-track')
+      const level = element('span', 'usage-level')
+      level.style.width = window.remaining + '%'
+      track.append(level)
+      meter.append(head, track)
+      if (window.resetAt) meter.append(element('span', 'usage-reset', resetTime(window.resetAt)))
+      meters.append(meter)
+    }
+    if (!meters.childElementCount) meters.append(element('span', 'usage-unavailable', data ? t(52) : '…'))
+    card.append(meters)
+    return card
+  })
+  const activeCard = document.activeElement?.closest('[data-usage-account]')?.dataset.usageAccount
+  usageStrip.replaceChildren(...cards)
+  applyHeaderHeight()
+  const target = cards.find(card => card.dataset.usageAccount === activeCard)
+  const focus = target?.querySelector('button') ?? target
+  focus?.focus({ preventScroll: true })
+  if (openUsageIssue) positionUsageIssue()
+  if (Number.isFinite(nextReady)) usageReadyTimer = setTimeout(renderUsage, Math.max(0, nextReady - Date.now()))
+}
+
+function attachUsageReset(card, account) {
+  let hold, x, y, opened = false
+  const stop = () => clearTimeout(hold)
+  const open = () => {
+    const data = quotas.get(account.id)
+    if (!card.isConnected || dialog.open || data?.unavailable || !Number.isSafeInteger(data?.availableResets)) return
+    opened = true
+    showUsageReset(account, data.availableResets)
+  }
+  card.setAttribute('aria-keyshortcuts', 'Shift+Enter')
+  card.title += ' · ' + t(289)
+  card.addEventListener('pointerdown', event => {
+    if (event.pointerType !== 'mouse' || event.button !== 0) return
+    opened = false
+    x = event.clientX
+    y = event.clientY
+    hold = setTimeout(open, 1000)
+  })
+  card.addEventListener('pointermove', event => {
+    if (Math.hypot(event.clientX - x, event.clientY - y) > 8) stop()
+  })
+  for (const event of ['pointerup', 'pointerleave', 'pointercancel']) card.addEventListener(event, stop)
+  card.addEventListener('click', event => {
+    if (!opened || !event.detail) return
+    opened = false
+    event.stopImmediatePropagation()
+  }, true)
+  card.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+    event.preventDefault()
+    open()
+  })
+}
+
+function resetRequestId() {
+  if (crypto.randomUUID) return crypto.randomUUID()
+  const numbers = crypto.getRandomValues(new Uint16Array(8))
+  numbers[3] = (numbers[3] & 0x0fff) | 0x4000
+  numbers[4] = (numbers[4] & 0x3fff) | 0x8000
+  const [a, b, c, d, e, f, g, h] = Array.from(numbers, part => part.toString(16).padStart(4, '0'))
+  return `${a}${b}-${c}-${d}-${e}-${f}${g}${h}`
+}
+
+function showUsageReset(account, count) {
+  const use = control(t(285), t(285), () => {
+    ask(t(285), [element('p', '', t(286, { name: account.label }))],
+      () => redeemUsageReset(account), { main: t(287), danger: true })
+    byId('dialog-cancel').focus()
+  }, 'action primary')
+  use.disabled = count === 0
+  const remaining = new Intl.NumberFormat(document.documentElement.lang).format(count)
+  ask(t(283, { name: account.label }), [element('p', '', t(284, { count: remaining })), use], null, { main: null })
+}
+
+async function redeemUsageReset(account) {
+  const storageKey = 'utaru.usageReset.' + account.id
+  const idempotencyKey = sessionStorage.getItem(storageKey) ?? resetRequestId()
+  sessionStorage.setItem(storageKey, idempotencyKey)
+  const cancel = byId('dialog-cancel')
+  const keepOpen = event => event.preventDefault()
+  cancel.disabled = true
+  dialog.addEventListener('cancel', keepOpen)
+  try {
+    let response
+    try { response = await api('/usage/' + account.id + '/reset', { idempotencyKey }) }
+    catch (error) {
+      if (error.code) throw error
+      throw Object.assign(error, { code: 'UTR-182' })
+    }
+    sessionStorage.removeItem(storageKey)
+    quotaRequests.delete(account.id)
+    quotas.set(account.id, response.usage)
+    renderUsage()
+    if (response.outcome === 'noCredit' || response.outcome === 'nothingToReset') {
+      status(t(response.outcome === 'noCredit' ? 290 : 291), true)
+    } else {
+      status(t(288))
+    }
+  } finally {
+    cancel.disabled = false
+    dialog.removeEventListener('cancel', keepOpen)
+  }
+}
+
+function field(name, label, options = {}) {
+  const container = element('label', '', label)
+  const input = element(options.values ? 'select' : 'input')
+  input.name = name
+  input.required = Boolean(options.required)
+  if (options.values) {
+    for (const [value, text] of options.values) {
+      const option = element('option', '', text)
+      option.value = value
+      input.append(option)
+    }
+  } else {
+    input.type = 'text'
+    input.autocomplete = 'off'
+    input.maxLength = options.limit || 160
+  }
+  if (options.value !== undefined) input.value = options.value
+  container.append(input)
+  return container
+}
+
+function ask(title, fields, action, { main = t(14), danger = false, accountForm = false } = {}) {
+  byId('dialog-title').textContent = title
+  byId('dialog-fields').replaceChildren(...fields)
+  byId('dialog-error').hidden = true
+  dialogSave.textContent = main
+  dialogSave.hidden = main === null
+  dialogSave.classList.toggle('danger', danger)
+  dialog.toggleAttribute('data-account-form', accountForm)
+  dialogCancel.hidden = accountForm
+  dialogClose.hidden = !accountForm
+  dialogAction = action
+  dialog.showModal()
+  dialog.querySelector('input, select')?.focus()
+}
+
+function accountForm(account) {
+  const providerField = account ? null : field('provider', t(15), {
+    values: [['antigravity', 'Antigravity'], ['codex', 'Codex']],
+  })
+  const provider = providerField?.querySelector('select')
+  const avatars = element('fieldset', 'account-form-group')
+  const choices = element('div', 'avatar-grid')
+  const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
+  for (const name of snapshot.avatars ?? []) {
+    const option = element('label', 'avatar-choice')
+    const input = element('input')
+    const image = avatar({ avatar: name })
+    image.alt = t(labels[name]) || name
+    input.type = 'radio'
+    input.name = 'avatar'
+    input.value = name
+    input.checked = name === account?.avatar
+    option.append(input, image)
+    choices.append(option)
+  }
+  avatars.append(element('legend', '', t(276)), choices)
+
+  const accent = element('fieldset', 'account-form-group')
+  const color = element('input')
+  color.type = 'color'
+  color.name = 'accent'
+  color.setAttribute('aria-label', t(277))
+  const useDefault = element('input')
+  useDefault.type = 'checkbox'
+  useDefault.checked = !account?.accent
+  const defaultLabel = element('label', 'default-accent')
+  defaultLabel.append(useDefault, element('span', '', t(278)))
+  const syncColor = () => {
+    color.disabled = useDefault.checked
+    if (useDefault.checked) color.value = providerColors[account?.provider ?? provider.value]
+  }
+  if (account?.accent) color.value = account.accent
+  useDefault.onchange = syncColor
+  if (provider) provider.onchange = syncColor
+  syncColor()
+  accent.append(element('legend', '', t(277)), color, defaultLabel)
+
+  const fields = [field('label', t(16), { required: true, limit: 64, value: account?.label }), avatars, accent]
+  if (providerField) fields.unshift(providerField)
+  ask(t(account ? 275 : 10), fields, async form => {
+    const details = {
+      label: form.get('label'),
+      avatar: form.get('avatar') ?? account?.avatar ?? null,
+      accent: form.get('accent'),
+    }
+    if (account) await api('/profiles/edit', { profile: account.id, ...details })
+    else await api('/profiles', { provider: form.get('provider'), ...details })
+    await refresh()
+  }, { main: t(account ? 14 : 299), accountForm: true })
+}
+
+function showAccountMenu(account, button) {
+  if (accountMenu.matches(':popover-open')) {
+    accountMenu.hidePopover()
+    if (selectedAccount === account.id) return
+  }
+  selectedAccount = account.id
+  byId('edit-account').disabled = Boolean(account.deleting)
+  const index = snapshot.profiles.indexOf(account)
+  byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
+  byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
+    index === snapshot.profiles.length - 1 || snapshot.profiles[index + 1].deleting)
+  const anchor = button.getBoundingClientRect()
+  accountMenu.showPopover()
+  const { width, height } = accountMenu.getBoundingClientRect()
+  const scale = interfaceScale()
+  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
+  const below = anchor.bottom + 5
+  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
+  accountMenu.style.left = `${left / scale}px`
+  accountMenu.style.top = `${top / scale}px`
+  accountMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function accountAction(action) {
+  const account = profile(selectedAccount)
+  accountMenu.hidePopover()
+  if (!account) return
+  if (action === 'edit') {
+    accountForm(account)
+  } else {
+    ask(t(21, { name: account.label }), [element('p', '', t(79)),
+      field('confirm', t(28, { name: account.label }), { required: true, limit: 64 })], async form => {
+      await api('/profiles/delete', { profile: account.id, confirm: form.get('confirm') })
+      quotas.delete(account.id)
+      await refresh()
+    }, { main: t(29), danger: true })
+  }
+}
+
+const loginStages = { checking: 80, bootstrap: 81, download: 82, installing: 83, starting: 84, ready: 85 }
+
+function displayLogin(progress) {
+  byId('login-progress').value = progress.percent ?? 0
+  let text = t(loginStages[progress.stage] ?? 84)
+  if (progress.speed) {
+    const bytes = progress.speed
+    const large = bytes >= 1024 * 1024
+    const value = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })
+      .format(bytes / (large ? 1024 * 1024 : 1024))
+    text += ' · ' + t(large ? 86 : 87, { value })
+  }
+  byId('login-stage').textContent = text
+}
+
+function chooseLogin(account) {
+  loginAccount = account
+  byId('login-title').textContent = t(88, { name: providerLabel(account.provider) })
+  byId('login-methods').hidden = false
+  byId('login-progress').hidden = true
+  byId('login-stage').hidden = true
+  loginDialog.showModal()
+  byId('login-code').focus()
+}
+
+async function signIn(loginMethod) {
+  const account = loginAccount
+  if (!account || byId('login-methods').hidden) return
+  const attempt = Symbol()
+  loginAttempt = attempt
+  byId('login-methods').hidden = true
+  byId('login-progress').hidden = false
+  byId('login-stage').hidden = false
+  displayLogin({ stage: 'checking', percent: 5 })
+  const stillOpen = () => loginAttempt === attempt && loginDialog.open
+  try {
+    await api('/profiles/login', { profile: account.id, loginMethod })
+    while (stillOpen()) {
+      const progress = await api('/profiles/' + account.id + '/login')
+      if (!stillOpen()) return
+      if (progress.stage === 'failed') throw Object.assign(new Error(t(13)), { code: progress.code })
+      displayLogin(progress)
+      if (progress.stage === 'ready') {
+        await new Promise(resolve => setTimeout(resolve, 200))
+        if (!stillOpen()) return
+        loginDialog.close()
+        showSession(progress.session)
+        await refresh()
+        return
+      }
+      await new Promise(resolve => setTimeout(resolve, 350))
+    }
+  } catch (error) {
+    if (stillOpen()) {
+      byId('login-progress').hidden = true
+      byId('login-methods').hidden = false
+      byId('login-stage').textContent = errorText(error)
+    }
+  }
+}
+
+async function reorderAccount(id, before) {
+  try {
+    await api('/profiles/reorder', { profile: id, before })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
+function moveSelectedAccount(offset) {
+  const index = snapshot.profiles.findIndex(account => account.id === selectedAccount)
+  const neighbor = snapshot.profiles[index + offset]
+  accountMenu.hidePopover()
+  if (index < 0 || !neighbor || neighbor.deleting) return
+  const before = offset < 0 ? neighbor : snapshot.profiles[index + 2]
+  void reorderAccount(selectedAccount, before?.id ?? null)
+}
+
+function clearAccountDrag() {
+  accountDrag = null
+  layout.querySelectorAll('.account-drop.active').forEach(slot => slot.classList.remove('active'))
+  layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
+}
+
+function accountDrop(before) {
+  const slot = element('div', 'account-drop')
+  slot.setAttribute('aria-hidden', 'true')
+  slot.addEventListener('dragover', event => {
+    if (!accountDrag) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    slot.classList.add('active')
+  })
+  slot.addEventListener('dragleave', () => slot.classList.remove('active'))
+  slot.addEventListener('drop', event => {
+    if (!accountDrag) return
+    event.preventDefault()
+    const id = accountDrag
+    clearAccountDrag()
+    if (id !== before) void reorderAccount(id, before)
+  })
+  return slot
+}
+
+function projectAccounts() {
+  return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+}
+
+function terminalProjects() {
+  return snapshot.projects.filter(project => {
+    const account = profile(project.profile)
+    return account && !account.deleting
+  })
+}
+
+function connectTerminal() {
+  const projects = terminalProjects().sort((a, b) => a.name.localeCompare(b.name))
+  if (!projects.length) return
+  settingsPopover.hidePopover()
+  const choices = element('div', 'terminal-projects')
+  for (const project of projects) {
+    const option = element('button', 'action', project.name)
+    option.type = 'submit'
+    option.name = 'project'
+    option.value = project.name
+    choices.append(option)
+  }
+  ask(t(94), [choices],
+    async form => {
+      const project = terminalProjects().find(item => item.name === form.get('project'))
+      if (!project) throw Object.assign(new Error(t(114)), { code: 'UTR-014' })
+      showSession(await api('/sessions/start', { profile: project.profile, project: project.name, mode: 'shell' }))
+      await refresh()
+    }, { main: null })
+  choices.firstElementChild.focus()
+}
+
+function newProject(account) {
+  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true })],
+    async form => {
+      await api('/projects', { name: form.get('name'), profile: account?.id ?? null })
+      expanded.add(form.get('name'))
+      saveExpanded()
+      await refresh()
+    })
+}
+
+async function bind(name, assignedProfile) {
+  await api('/projects/bind', { name, profile: assignedProfile || null })
+  await refresh()
+}
+
+function projectOptions(project) {
+  ask(t(20, { name: project.name }), [
+    field('name', t(18), { required: true, value: project.name }),
+    field('profile', t(19), { values: projectAccounts(), value: project.profile || '' }),
+  ], async form => {
+    const name = form.get('name')
+    if (name !== project.name) {
+      await api('/projects/rename', { name: project.name, newName: name })
+      if (expanded.delete(project.name)) expanded.add(name)
+      saveExpanded()
+    }
+    const owner = form.get('profile') || null
+    if (owner !== project.profile) await bind(name, owner)
+    await refresh()
+  })
+}
+
+function deleteProject(project) {
+  ask(t(21, { name: project.name }), [
+    element('p', '', t(22, { count: project.chats.length })),
+    field('confirm', t(28, { name: project.name }), { required: true }),
+  ], async form => {
+    await api('/projects/delete', { name: project.name, confirm: form.get('confirm') })
+    expanded.delete(project.name)
+    saveExpanded()
+    await refresh()
+  }, { main: t(29), danger: true })
+}
+
+function saveExpanded() {
+  localStorage.setItem('utaru.expanded', JSON.stringify([...expanded]))
+  updatePreferences({ expanded: [...expanded] })
+}
+
+const activityLabels = { working: 44, waiting: 45, idle: 46 }
+
+function activityDot(activity) {
+  const dot = element('span', 'activity-dot')
+  dot.dataset.activity = activity
+  if (activity === 'working') dot.append(element('span'), element('span'), element('span'), element('span'))
+  dot.setAttribute('role', 'img')
+  dot.title = t(activityLabels[activity])
+  dot.setAttribute('aria-label', dot.title)
+  return dot
+}
+
+function editChat(project, chat, action) {
+  const title = chat.title || t(30)
+  const payload = { project: project.name, profile: chat.profile, id: chat.id }
+  const change = async (endpoint, patch) => {
+    await api('/chats/' + endpoint, { ...payload, ...patch })
+    await refresh()
+  }
+  if (action === 'title') {
+    ask(t(47), [field('title', t(48), { required: true, limit: 120, value: chat.title })],
+      async form => change('title', { title: form.get('title') }))
+  } else if (action === 'archive') {
+    archives.add(project.name)
+    void change('archive', { archived: !chat.archived }).catch(report)
+  } else {
+    ask(t(21, { name: title }), [element('p', '', t(51))], async () => change('delete', { confirm: true }),
+      { main: t(29), danger: true })
+  }
+}
+
+function renderSession(session, project) {
+  const row = element('div', 'chat-row')
+  if (session.id === active) row.classList.add('active')
+  const isChat = ['new', 'resume'].includes(session.mode)
+  const ownChat = project?.profile === session.profile && isChat
+  const label = sessionLabel(session, !ownChat)
+  const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
+  pick.append(activityDot(session.status))
+  const owner = profile(session.profile)
+  if (project && isChat && !ownChat && showAllChats && owner?.avatar) pick.append(avatar(owner))
+  pick.append(element('span', 'chat-row-title', label))
+  row.append(pick)
+  return row
+}
+
+function renderChat(project, chat) {
+  const owner = profile(chat.profile)
+  const row = element('div', 'chat-row')
+  const session = snapshot.sessions.find(item => item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
+  if (session?.id && session.id === active) row.classList.add('active')
+  const title = chat.title || t(30)
+  const button = control('', title, () => {
+    if (session) selectSession(session.id)
+    else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
+  }, 'chat-row-btn')
+  const foreign = chat.profile !== project.profile
+  if (session && session.status !== 'idle') button.append(activityDot(session.status))
+  if (foreign && showAllChats && owner?.avatar) button.append(avatar(owner))
+  button.append(element('span', 'chat-row-title', title))
+  if (foreign) {
+    button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
+  }
+  const actions = element('div', 'chat-row-actions')
+  actions.append(
+    control('✎', t(47), () => editChat(project, chat, 'title')),
+    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => editChat(project, chat, 'archive')),
+    control('×', t(292), () => editChat(project, chat, 'delete'), 'icon-btn danger', t(21, { name: title })),
+  )
+  row.append(button, actions)
+  return row
+}
+
+function markProjectDrop(block, after) {
+  if (projectDropTarget && block !== projectDropTarget) delete projectDropTarget.dataset.dropPosition
+  projectDropTarget = block
+  if (block) block.dataset.dropPosition = after ? 'after' : 'before'
+}
+
+function clearProjectDrag() {
+  drag = null
+  markProjectDrop(null)
+  layout.querySelectorAll('[data-drag-over]').forEach(node => delete node.dataset.dragOver)
+}
+
+function projectDrop(event, projects) {
+  const block = event.target.closest('.project-block')
+  if (!block || block.dataset.project === drag.name) return null
+  const index = projects.findIndex(project => project.name === block.dataset.project)
+  if (index < 0) return null
+  const bounds = block.firstElementChild.getBoundingClientRect()
+  const after = event.clientY >= bounds.top + bounds.height / 2
+  return { block, after, before: projects[index + Number(after)]?.name ?? null }
+}
+
+function renderProject(project) {
+  const block = element('div', 'project-block')
+  block.dataset.project = project.name
+  const row = element('div', 'project-row')
+  row.draggable = true
+  row.addEventListener('dragstart', event => {
+    drag = project
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('application/x-utaru-project', project.name)
+  })
+  row.addEventListener('dragend', clearProjectDrag)
+  const isOpen = expanded.has(project.name)
+  const toggle = control((isOpen ? '▾ ' : '▸ ') + project.name, project.name, () => {
+    if (!expanded.delete(project.name)) expanded.add(project.name)
+    saveExpanded()
+    render()
+  }, 'project-name')
+  toggle.setAttribute('aria-expanded', String(isOpen))
+  const projectSessions = snapshot.sessions.filter(session => session.project === project.name)
+  const remote = snapshot.remote.find(entry => entry.project === project.name)
+  const provider = profile(project.profile)?.provider
+  const ownStatus = projectSessions.filter(session => session.profile === project.profile).map(session => session.status)
+  if (snapshot.jobs.some(job => job.project === project.name && job.profile === project.profile) || remote?.activity === 'working') ownStatus.push('working')
+  const activity = ownStatus.includes('waiting') ? 'waiting' : ownStatus.includes('working') ? 'working' : null
+  row.append(toggle)
+  if (!isOpen && activity && provider) row.append(activityDot(activity))
+  const actions = element('div', 'project-actions')
+  let globe
+  if (project.profile) {
+    const enabled = remote?.status === 'enabled' || remote?.status === 'starting'
+    const toggling = { starting: 63, stopping: 76 }
+    const remoteLabel = t(toggling[remote?.status] ?? (enabled ? 62 : 61))
+    globe = control('', remote?.displayName ? `${remoteLabel} · ${remote.displayName}` : remoteLabel, async () => {
+      globe.disabled = true
+      try {
+        await api('/projects/remote', { project: project.name, enabled: !enabled })
+        await refresh()
+      } catch (error) { report(error) } finally { globe.disabled = false }
+    }, 'icon-btn remote-toggle')
+    globe.append(element('span', 'globe'))
+    globe.dataset.state = remote?.status || 'disabled'
+    globe.setAttribute('aria-pressed', String(enabled))
+    globe.disabled = remote?.status === 'stopping'
+    if (enabled && remote?.url) {
+      const link = element('a', 'icon-btn', '↗')
+      link.href = remote.url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.title = t(75)
+      link.setAttribute('aria-label', link.title)
+      actions.append(link)
+    }
+    actions.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' })))
+  }
+  actions.append(
+    control('✎', t(293), () => projectOptions(project), 'icon-btn', t(20, { name: project.name })),
+    control('×', t(294), () => deleteProject(project), 'icon-btn danger', t(21, { name: project.name })),
+  )
+  if (globe) actions.append(globe)
+  row.append(actions)
+  block.append(row)
+  if (isOpen) {
+    const children = element('div', 'project-children')
+    const chats = project.chats.filter(chat => showAllChats || chat.profile === project.profile)
+    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
+    const liveOnly = projectSessions.filter(session => (showAllChats || session.profile === project.profile || session.mode === 'shell') &&
+      (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
+    for (const session of liveOnly) children.append(renderSession(session, project))
+    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
+    const archived = chats.filter(chat => chat.archived)
+    if (archived.length) {
+      const archive = element('details', 'project-archive')
+      archive.open = archives.has(project.name)
+      archive.addEventListener('toggle', () => {
+        if (archive.open) archives.add(project.name)
+        else archives.delete(project.name)
+      })
+      archive.append(element('summary', 'project-no-chats', t(35, { count: archived.length })))
+      for (const chat of archived) archive.append(renderChat(project, chat))
+      children.append(archive)
+    }
+    block.append(children)
+  }
+  return block
+}
+
+function renderAccount(account, projects) {
+  const group = element('section', 'account')
+  const header = element('div', 'account-header')
+  const needsSignIn = account && !account.signedIn && !account.deleting
+  if (projects.length) group.dataset.hasProjects = ''
+  if (account) {
+    group.classList.add('account-profile')
+    group.style.setProperty('--account-outline', account.accent ?? providerColors[account.provider])
+    if (snapshot.profiles.length > 1) group.classList.add('account-sortable')
+    if (snapshot.profiles.length > 1 && !account.deleting) {
+      const handle = element('span', 'account-grip', '⠿')
+      handle.draggable = true
+      handle.title = t(256, { name: account.label })
+      handle.setAttribute('aria-hidden', 'true')
+      handle.addEventListener('dragstart', event => {
+        accountDrag = account.id
+        accountMenu.hidePopover()
+        group.classList.add('account-dragging')
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-utaru-account', account.id)
+        event.dataTransfer.setDragImage(header, 12, 12)
+      })
+      handle.addEventListener('dragend', () => {
+        clearAccountDrag()
+        render()
+      })
+      header.append(handle)
+    }
+    const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
+    identity.dataset.account = account.id
+    identity.setAttribute('aria-controls', 'account-menu')
+    identity.setAttribute('aria-expanded', String(selectedAccount === account.id && accountMenu.matches(':popover-open')))
+    identity.append(avatar(account), element('span', 'account-name', account.label))
+    header.append(identity)
+    if (account.deleting) {
+      header.append(element('span', 'account-deleting', t(89)))
+    } else if (snapshot.unavailable.includes(account.id)) {
+      header.append(control('!', t(36), () => status('UTR-018 · ' + t(36), true)))
+    }
+    if (needsSignIn) {
+      const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
+      signInButton.setAttribute('aria-haspopup', 'dialog')
+      header.append(signInButton)
+    }
+  } else {
+    header.append(avatar(null), element('h2', '', t(17)))
+  }
+  if (!account?.deleting && !needsSignIn) {
+    const add = control('+', t(279, { name: account?.label ?? t(17) }), () => newProject(account), 'icon-btn account-add-project')
+    add.setAttribute('aria-haspopup', 'dialog')
+    header.append(add)
+  }
+  group.append(header)
+  const children = element('div', 'account-children')
+  const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
+  for (const session of accountSessions) children.append(renderSession(session))
+  if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
+  for (const project of projects) children.append(renderProject(project))
+  group.append(children)
+  const assigned = account?.id ?? null
+  group.addEventListener('dragover', event => {
+    if (!drag) return
+    if (drag.profile === assigned) {
+      const position = projectDrop(event, projects)
+      markProjectDrop(position?.block, position?.after)
+      if (!position) return
+    } else {
+      markProjectDrop(null)
+      group.dataset.dragOver = 'true'
+    }
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+  })
+  group.addEventListener('dragleave', event => {
+    if (!group.contains(event.relatedTarget)) {
+      delete group.dataset.dragOver
+      if (group.contains(projectDropTarget)) markProjectDrop(null)
+    }
+  })
+  group.addEventListener('drop', async event => {
+    if (!drag) return
+    event.preventDefault()
+    const { name, profile: current } = drag
+    const position = current === assigned ? projectDrop(event, projects) : null
+    clearProjectDrag()
+    try {
+      if (position) {
+        await api('/projects/reorder', { name, profile: assigned, before: position.before })
+        await refresh()
+      } else if (current !== assigned) await bind(name, assigned)
+    } catch (error) { report(error) }
+  })
+  return group
+}
+
+function sessionLabel(session, withContext = true) {
+  const owner = profile(session.profile)
+  let action = session.mode === 'login' ? t(37) : session.mode === 'shell' ? t(33) : t(39)
+  if (session.chat) {
+    action = snapshot.projects.find(project => project.name === session.project)?.chats
+      .find(chat => chat.id === session.chat && chat.profile === session.profile)?.title || action
+  }
+  return withContext ? [session.project, action, owner?.label].filter(Boolean).join(' · ') : action
+}
+
+function renderReleases() {
+  const footer = byId('cli-versions')
+  const installed = snapshot.releases.filter(release => release.current)
+  footer.hidden = installed.length === 0
+  footer.replaceChildren(...installed.map(release => {
+    const row = element('div', 'cli-version')
+    row.style.setProperty('--provider', providerColors[release.provider])
+    const actions = element('div', 'cli-version-actions')
+    row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current), actions)
+    if (release.updating) {
+      const progress = element('progress', 'cli-update-progress')
+      progress.max = 100
+      progress.value = release.updatePercent ?? 0
+      progress.setAttribute('aria-label', t(60))
+      actions.append(progress)
+    } else if (release.available) {
+      const update = control('', t(59, { version: release.latest }), async () => {
+        try { await api('/cli/update', { provider: release.provider }); await refresh() } catch (error) { report(error) }
+      }, 'action cli-update')
+      const arrow = element('span', '', '↑')
+      arrow.setAttribute('aria-hidden', 'true')
+      update.append(arrow, element('span', '', release.latest))
+      update.disabled = release.busy
+      if (release.busy) update.title = t(170)
+      actions.append(update)
+    }
+    if (release.error) {
+      const text = t(100 + Number(release.error.slice(-3)))
+      actions.append(control('!', text, () => status(release.error + ' · ' + text, true)))
+    }
+    return row
+  }))
+  byId('connect-terminal').disabled = terminalProjects().length === 0
+  const app = byId('app-version')
+  const release = snapshot.appRelease
+  app.replaceChildren()
+  if (release) {
+    const row = element('div', 'cli-version app-version')
+    row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
+    if (release.update) {
+      const link = element('a', 'icon-btn', '↑')
+      link.href = release.update.url
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.title = t(97, { version: release.update.version })
+      link.setAttribute('aria-label', link.title)
+      row.append(link)
+    }
+    app.append(row)
+  }
+}
+
+function render() {
+  setIntegrationsEnabled(snapshot.sharedAuth)
+  if (active && !snapshot.sessions.some(session => session.id === active)) selectSession(snapshot.sessions[0]?.id || null, true)
+  if (!drag && !accountDrag) {
+    const scroll = layout.scrollTop
+    const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
+    const actions = []
+    const reorderable = snapshot.profiles.length > 1
+    for (const account of snapshot.profiles) {
+      if (reorderable) actions.push(accountDrop(account.id))
+      actions.push(renderAccount(account, snapshot.projects.filter(project => project.profile === account.id)))
+    }
+    if (reorderable) actions.push(accountDrop(null))
+    actions.push(renderAccount(null, snapshot.projects.filter(project => !project.profile)))
+    for (const operation of snapshot.pending) {
+      actions.push(control(t(40, { name: operation.oldName }), t(40, { name: operation.oldName }), async () => {
+        try {
+          await api('/projects/retry', { id: operation.id })
+          await refresh()
+        } catch (error) {
+          report(error)
+        }
+      }, 'action'))
+    }
+    layout.replaceChildren(...actions)
+    layout.scrollTop = scroll
+    if (priorFocus) [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus()
+  }
+  const session = snapshot.sessions.find(item => item.id === active)
+  const callback = byId('oauth-callback')
+  callback.hidden = !(session?.loginMethod === 'oauth' && profile(session.profile)?.provider === 'codex')
+  const link = byId('oauth-link')
+  link.hidden = !session?.authUrl
+  if (session?.authUrl) link.href = session.authUrl
+  else link.removeAttribute('href')
+  updateTerminalAuth()
+  const header = byId('active-session-bar')
+  header.hidden = !session
+  header.replaceChildren()
+  if (session) {
+    const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
+    header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label),
+      activityDot(session.status),
+      control('×', t(41), async () => {
+        try {
+          await api('/sessions/stop', { id: session.id })
+          await refresh()
+        } catch (error) { report(error) }
+      }),
+    )
+  }
+  renderUsage()
+  renderReleases()
+  applyTheme()
+}
+
+function resizeTerminal() {
+  fit?.fit()
+  if (terminal && socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }))
+  }
+  scheduleAuthPosition()
+}
+
+function updateTerminalAuth() {
+  terminalAuth.hidden = !Array.from(terminalAuth.children).some(child => !child.hidden)
+  scheduleAuthPosition()
+}
+
+function scheduleAuthPosition() {
+  if (terminalAuth.hidden || authPositionFrame) return
+  authPositionFrame = requestAnimationFrame(() => {
+    authPositionFrame = null
+    positionTerminalAuth()
+  })
+}
+
+function positionTerminalAuth() {
+  const screen = terminalScreen?.getBoundingClientRect()
+  if (!screen?.height || terminalAuth.hidden) return
+  const buffer = terminal.buffer.active
+  const cursorRow = buffer.baseY + buffer.cursorY - buffer.viewportY
+  let visibleRows = cursorRow >= 0 && cursorRow < terminal.rows ? cursorRow + 1 : 0
+  for (let row = terminal.rows - 1; row >= visibleRows; row--) {
+    if (buffer.getLine(buffer.viewportY + row)?.translateToString(true)) {
+      visibleRows = row + 1
+      break
+    }
+  }
+  const outputBottom = screen.top + visibleRows * screen.height / terminal.rows
+  // The panel keeps its space below xterm and moves upward only over blank rows.
+  const offset = Math.min(0, outputBottom - terminalPane.getBoundingClientRect().bottom)
+  terminalAuth.style.top = `${offset}px`
+}
+
+function connect(id) {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const connection = new WebSocket(`${scheme}//${location.host}/ws/${id}`)
+  socket = connection
+  connection.binaryType = 'arraybuffer'
+  connection.onopen = () => {
+    if (socket !== connection) return
+    terminal.reset()
+    resizeTerminal()
+  }
+  connection.onmessage = event => {
+    if (socket !== connection) return
+    if (typeof event.data !== 'string') terminal.write(new Uint8Array(event.data))
+    else {
+      const exit = JSON.parse(event.data).exit
+      if (exit) status('UTR-033 · ' + t(133), true)
+      void refresh()
+    }
+  }
+  connection.onclose = () => {
+    if (active !== id || socket !== connection) return
+    void refresh()
+    reconnect = setTimeout(() => {
+      if (active === id && socket === connection) connect(id)
+    }, 1400)
+  }
+}
+
+function selectSession(id, skipRender = false) {
+  if (id === active) return
+  themeMenu.hidePopover()
+  active = id
+  const callback = byId('oauth-callback')
+  callback.reset()
+  callback.hidden = true
+  clearTimeout(reconnect)
+  socket?.close()
+  socket = null
+  disposeTerminalAuth?.()
+  disposeTerminalAuth = null
+  if (terminalScreen) terminalSizeObserver.unobserve(terminalScreen)
+  terminalScreen = null
+  terminal?.dispose()
+  terminal = null
+  fit = null
+  terminalPane.replaceChildren()
+  terminalAuth.style.top = ''
+  updateTerminalAuth()
+  workspace.hidden = !id
+  byId('empty').hidden = Boolean(id)
+  if (id) {
+    terminal = new window.Terminal({
+      fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace',
+      fontSize, scrollback: 10000, scrollSensitivity: 2,
+      minimumContrastRatio: 6, // xterm halves the minimum for dim text.
+    })
+    fit = new window.FitAddon.FitAddon()
+    terminal.loadAddon(fit)
+    terminal.open(terminalPane)
+    applyTheme()
+    const encoder = new TextEncoder()
+    terminal.onData(input => {
+      if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(input))
+    })
+    const session = snapshot.sessions.find(session => session.id === id)
+    if (session?.mode === 'login') {
+      terminalScreen = terminal.element.querySelector('.xterm-screen')
+      terminalSizeObserver.observe(terminalScreen)
+      disposeTerminalAuth = window.TerminalAuth.attach(terminal, terminalAuth, updateTerminalAuth)
+      terminal.onRender(scheduleAuthPosition)
+      terminal.onScroll(scheduleAuthPosition)
+    } else {
+      disposeTerminalAuth = window.TerminalAuth.attach(terminal, terminalPane)
+    }
+    window.TerminalClipboard.attach(terminal, session?.mode === 'new' || session?.mode === 'resume')
+    connect(id)
+    resizeTerminal()
+    terminal.focus()
+  }
+  void syncAccountTheme()
+  if (!skipRender) render()
+}
+
+async function start(payload) {
+  status(t(42))
+  try {
+    const result = await api('/sessions/start', payload)
+    showSession(result)
+    status('')
+    await refresh()
+  } catch (error) {
+    report(error)
+  }
+}
+
+function showSession(session) {
+  snapshot.sessions = snapshot.sessions.filter(item => item.id !== session.id).concat(session)
+  if (narrow.matches) setSidebar(false)
+  selectSession(session.id)
+}
+
+function themeAccount() {
+  return profile(snapshot.sessions.find(session => session.id === active)?.profile)
+}
+
+function themeName(name) {
+  return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
+}
+
+function themeOption(value, name) {
+  const option = element('button', '', name)
+  option.type = 'button'
+  option.dataset.value = value
+  option.setAttribute('role', 'menuitemradio')
+  option.onpointerenter = event => {
+    if (event.pointerType === 'mouse') {
+      previewTheme = value
+      applyTheme()
+    }
+  }
+  option.onclick = () => {
+    themeMenu.hidePopover()
+    void changeTheme(value)
+  }
+  return option
+}
+
+function renderThemeOptions(account, choices, unknown) {
+  if (!account) {
+    themeMenu.replaceChildren(themeOption('dark', t(5)), themeOption('light', t(6)), themeOption('auto', t(4)))
+    return
+  }
+  const groups = { dark: [], light: [], adaptive: [] }
+  if (account.provider === 'codex') groups.adaptive.push(themeOption('', t(4)))
+  for (const [value, palette] of Object.entries(choices)) {
+    const group = palette ? (window.UtaruTheme.isDark(palette[0]) ? 'dark' : 'light') : 'adaptive'
+    groups[group].push(themeOption(value, value === 'terminal' ? t(91) : themeName(value)))
+  }
+  if (unknown) groups.adaptive.push(themeOption(unknown, unknown))
+  themeMenu.replaceChildren()
+  for (const [group, label] of [['dark', t(259)], ['light', t(260)], ['adaptive', '']]) {
+    if (!groups[group].length) continue
+    const section = element('div', 'theme-group')
+    if (label) {
+      section.setAttribute('role', 'group')
+      section.setAttribute('aria-label', label)
+      const heading = element('div', 'theme-group-title', label)
+      heading.setAttribute('aria-hidden', 'true')
+      section.append(heading)
+    }
+    section.append(...groups[group])
+    themeMenu.append(section)
+  }
+}
+
+function applyTheme() {
+  const session = snapshot.sessions.find(item => item.id === active)
+  const account = profile(session?.profile)
+  const isChat = ['new', 'resume'].includes(session?.mode)
+  const accountTheme = accountThemes.get(account?.id)
+  const themeReady = account && accountTheme !== undefined && Object.hasOwn(themeCatalog, account.provider)
+  const choices = themeCatalog[account?.provider] ?? {}
+  const selected = account ? accountTheme ?? (account.provider === 'codex' ? '' : 'terminal') : lastChatTheme?.mode ?? globalTheme
+  const unknown = account && selected && !Object.hasOwn(choices, selected) && selected !== 'terminal' ? selected : ''
+  const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
+  if (themeOptionsKey !== key) {
+    themeOptionsKey = key
+    renderThemeOptions(account, choices, unknown)
+    themeButton.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
+    themeButton.title = themeButton.getAttribute('aria-label')
+  }
+  for (const option of themeMenu.querySelectorAll('button[data-value]')) {
+    const checked = option.dataset.value === selected
+    option.setAttribute('aria-checked', String(checked))
+    if (checked) themeButton.textContent = option.textContent
+  }
+  themeButton.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
+
+  const displayed = previewTheme ?? selected
+  const remembered = previewTheme === null && (!account || (isChat && !themeReady)) ? lastChatTheme : null
+  const palette = remembered ? remembered.palette : (Object.hasOwn(choices, displayed) ? choices[displayed] : null)
+  const baseTheme = remembered?.mode ?? (account ? globalTheme : displayed)
+  const defaultDark = baseTheme === 'dark' || (baseTheme === 'auto' && dark.matches)
+  const [background, foreground, accent] = palette ?? (defaultDark
+    ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
+  const isDark = palette ? window.UtaruTheme.isDark(background) : defaultDark
+  const mode = isDark ? 'dark' : 'light'
+  const root = document.documentElement
+  root.dataset.theme = mode
+  root.toggleAttribute('data-account-palette', Boolean(palette))
+  if (palette) {
+    for (const [name, color] of Object.entries(window.UtaruTheme.interfaceColors(palette))) {
+      root.style.setProperty('--account-' + name, color)
+    }
+  }
+  if (isChat && themeReady && previewTheme === null && !themeWrites.has(account.id) &&
+      (lastChatTheme?.mode !== mode || lastChatTheme.palette !== palette)) {
+    lastChatTheme = { mode, palette }
+    localStorage.setItem(lastChatThemeKey, JSON.stringify(lastChatTheme))
+  }
+  const selectionBackground = palette ? accent + '45' : (isDark ? '#374365' : '#cad8f7')
+  const current = terminal?.options.theme
+  if (terminal && (current?.background !== background || current.foreground !== foreground || current.cursor !== accent ||
+      current.selectionBackground !== selectionBackground)) {
+    terminal.options.theme = { background, foreground, cursor: accent, selectionBackground }
+  }
+}
+
+async function syncAccountTheme() {
+  const account = themeAccount()
+  if (!account || document.hidden || themeReads.has(account.id) || themeWrites.has(account.id)) return
+  const request = Symbol()
+  themeReads.set(account.id, request)
+  try {
+    const { theme } = await api('/profiles/' + account.id + '/theme')
+    if (themeReads.get(account.id) !== request) return
+    if (accountThemes.get(account.id) !== theme) {
+      accountThemes.set(account.id, theme)
+      if (themeAccount()?.id === account.id) applyTheme()
+    }
+  } catch { /* Retry on the next poll and retain the displayed theme. */ }
+  finally {
+    if (themeReads.get(account.id) === request) themeReads.delete(account.id)
+  }
+}
+
+async function changeTheme(selected) {
+  const account = themeAccount()
+  if (!account) {
+    globalTheme = selected
+    localStorage.setItem('utaru.theme', globalTheme)
+    lastChatTheme = null
+    localStorage.removeItem(lastChatThemeKey)
+    applyTheme()
+    return
+  }
+  const previous = accountThemes.get(account.id)
+  themeReads.delete(account.id)
+  themeWrites.add(account.id)
+  accountThemes.set(account.id, selected || null)
+  applyTheme()
+  try {
+    const { theme } = await api('/profiles/' + account.id + '/theme', { theme: selected || null })
+    accountThemes.set(account.id, theme)
+  } catch (error) {
+    accountThemes.set(account.id, previous)
+    report(error)
+  } finally {
+    themeWrites.delete(account.id)
+    if (themeAccount()?.id === account.id) applyTheme()
+  }
+}
+
+async function loadThemeCatalog() {
+  const response = await fetch('/themes.json')
+  if (!response.ok) throw new Error('Could not load themes.')
+  themeCatalog = await response.json()
+  applyTheme()
+}
+
+async function applyLanguage() {
+  const selected = byId('language').value
+  const russian = selected === 'ru' || (selected === 'auto' && navigator.language.toLowerCase().startsWith('ru'))
+  english ??= window.TerminalI18n.parseCatalog(await fetch('/languages/English.ini').then(response => response.text()))
+  catalog = russian
+    ? window.TerminalI18n.parseCatalog(await fetch('/languages/Russian.ini').then(response => response.text())) : english
+  document.documentElement.lang = catalog.code
+  document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
+  document.querySelectorAll('[data-title]').forEach(node => {
+    node.title = t(node.dataset.title)
+    node.setAttribute('aria-label', node.title)
+  })
+  document.querySelectorAll('[data-label]').forEach(node => node.setAttribute('aria-label', t(node.dataset.label)))
+  window.TerminalAuth?.refresh()
+  const defaultFont = byId('font').querySelector('option[value=""]')
+  if (defaultFont) defaultFont.textContent = t(74)
+  render()
+}
+
+function setSidebar(open) {
+  sidebarOpen = open
+  sidebar.classList.toggle('collapsed', !open)
+  byId('sidebar-resizer').classList.toggle('hidden', !open)
+  byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
+  if (!open) settingsPopover.hidePopover()
+  resizeTerminal()
+}
+
+async function applyFont() {
+  const request = ++fontRequest
+  const face = font ? new FontFace('Utaru Selected Font', `url("/fonts/${encodeURIComponent(font)}")`) : null
+  if (face) await face.load()
+  if (request !== fontRequest) return
+  if (fontFace) document.fonts.delete(fontFace)
+  fontFace = face
+  if (face) document.fonts.add(face)
+  if (terminal) terminal.options.fontFamily = face ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace'
+  resizeTerminal()
+}
+
+async function loadFonts() {
+  const files = await api('/fonts')
+  const choices = [['', t(74)], ...files.map(name => [name, name.replace(/\.(woff2?|otf|ttf)$/i, '')])]
+  const select = byId('font')
+  select.replaceChildren(...choices.map(([value, name]) => {
+    const option = element('option', '', name)
+    option.value = value
+    return option
+  }))
+  if (!files.includes(font)) font = ''
+  select.value = font
+  await applyFont()
+}
+
+byId('sidebar-toggle-btn').onclick = () => {
+  setSidebar(!sidebarOpen)
+  localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
+  updatePreferences({ sidebarOpen })
+}
+byId('new-account').onclick = () => accountForm()
+byId('connect-terminal').onclick = connectTerminal
+byId('edit-account').onclick = () => accountAction('edit')
+byId('move-account-up').onclick = () => moveSelectedAccount(-1)
+byId('move-account-down').onclick = () => moveSelectedAccount(1)
+byId('delete-account').onclick = () => accountAction('delete')
+byId('login-code').onclick = () => void signIn('code')
+byId('login-oauth').onclick = () => void signIn('oauth')
+byId('login-dismiss').onclick = () => loginDialog.close()
+loginDialog.addEventListener('close', () => {
+  if (!loginDialog.open) loginAttempt = loginAccount = null
+})
+byId('oauth-callback').onsubmit = async event => {
+  event.preventDefault()
+  const submit = event.currentTarget.querySelector('button')
+  if (submit.disabled) return
+  const address = byId('oauth-address')
+  const id = active
+  submit.disabled = true
+  try {
+    await api('/sessions/oauth', { id, callback: address.value.trim() })
+    if (active === id) address.value = ''
+    await refresh()
+  } catch (error) { report(error) } finally { submit.disabled = false }
+}
+copyStatusButton.onclick = async () => {
+  const text = statusText.textContent
+  if (!text || !(await window.TerminalClipboard.copy(text, copyStatusButton))) return
+  if (statusText.textContent !== text || copyStatusButton.hidden) return
+  clearTimeout(statusCopyTimer)
+  copyStatusButton.dataset.copied = 'true'
+  statusCopyTimer = setTimeout(() => delete copyStatusButton.dataset.copied, 1500)
+}
+byId('dismiss-status').onclick = () => status('')
+dialogCancel.onclick = () => dialog.close()
+dialogClose.onclick = () => dialog.close()
+function closeOnBackdrop(modal, canClose = () => true) {
+  let pressed = false
+  const outside = event => {
+    if (event.target !== modal) return false
+    const { top, right, bottom, left } = modal.getBoundingClientRect()
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
+  }
+  modal.addEventListener('pointerdown', event => { pressed = event.button === 0 && outside(event) })
+  modal.addEventListener('click', event => {
+    if (pressed && outside(event) && canClose()) modal.close()
+    pressed = false
+  })
+  modal.addEventListener('close', () => { pressed = false })
+}
+closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogSave.disabled)
+closeOnBackdrop(loginDialog)
+dialog.addEventListener('cancel', event => {
+  if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
+})
+byId('dialog-form').onsubmit = async event => {
+  event.preventDefault()
+  if (dialogSave.disabled) return
+  const message = byId('dialog-error')
+  const form = new FormData(event.currentTarget, event.submitter)
+  dialogSave.disabled = true
+  dialogClose.disabled = true
+  message.hidden = true
+  try {
+    await dialogAction(form)
+    dialog.close()
+  } catch (error) {
+    message.textContent = errorText(error)
+    message.hidden = false
+    if (['UTR-020', 'UTR-076'].includes(error.code)) void refresh()
+  } finally {
+    dialogSave.disabled = false
+    dialogClose.disabled = false
+  }
+}
+byId('sidebar-resizer').onpointerdown = event => {
+  if (event.button !== 0) return
+  event.preventDefault()
+  const handle = event.currentTarget
+  handle.setPointerCapture(event.pointerId)
+  handle.classList.add('dragging')
+  handle.onpointermove = move => {
+    setSidebarWidth(move.clientX / interfaceScale())
+    resizeTerminal()
+  }
+  handle.onlostpointercapture = () => {
+    handle.onpointermove = null
+    handle.classList.remove('dragging')
+    localStorage.setItem('utaru.sidebarWidth', String(sidebarWidth))
+    updatePreferences({ sidebarWidth })
+  }
+}
+setSidebarWidth(sidebarWidth)
+byId('language').value = localStorage.getItem('utaru.language') || 'auto'
+accountMenu.addEventListener('toggle', event => {
+  for (const identity of layout.querySelectorAll('.account-identity')) {
+    identity.setAttribute('aria-expanded', String(event.newState === 'open' && identity.dataset.account === selectedAccount))
+  }
+})
+document.addEventListener('pointerdown', event => {
+  if (!accountMenu.contains(event.target) && !event.target.closest('.account-identity')) accountMenu.hidePopover()
+})
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !accountMenu.matches(':popover-open')) return
+  accountMenu.hidePopover()
+  const trigger = [...layout.querySelectorAll('.account-identity')].find(button => button.dataset.account === selectedAccount)
+  trigger?.focus()
+})
+function positionPopover(popover, button, { beside = false, maxHeight = Infinity } = {}) {
+  const scale = interfaceScale()
+  const margin = 8
+  const gap = 6
+  const anchor = button.getBoundingClientRect()
+  popover.style.maxHeight = `${Math.min(maxHeight, (innerHeight - margin * 2) / scale)}px`
+  const { width, height } = popover.getBoundingClientRect()
+  const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
+  const left = opensBeside ? anchor.right + gap : Math.min(anchor.left, innerWidth - width - margin)
+  let top = Math.min(anchor.top, innerHeight - height - margin)
+  if (!opensBeside) {
+    const above = Math.max(0, anchor.top - gap - margin)
+    const below = Math.max(0, innerHeight - anchor.bottom - gap - margin)
+    const opensBelow = below >= height || below >= above
+    const available = opensBelow ? below : above
+    popover.style.maxHeight = `${Math.min(maxHeight, available / scale)}px`
+    top = opensBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, available)
+  }
+  popover.style.left = `${Math.max(margin, left) / scale}px`
+  popover.style.top = `${Math.max(margin, top) / scale}px`
+}
+
+function positionSettingsPopovers() {
+  if (settingsPopover.matches(':popover-open')) {
+    positionPopover(settingsPopover, settingsButton, { beside: true })
+  }
+  if (themeMenu.matches(':popover-open')) {
+    positionPopover(themeMenu, themeButton, { maxHeight: 380 })
+  }
+}
+
+settingsPopover.addEventListener('toggle', event => {
+  if (event.newState === 'open') {
+    positionSettingsPopovers()
+    byId('font').focus({ preventScroll: true })
+  }
+})
+themeMenu.addEventListener('beforetoggle', event => {
+  if (event.newState === 'closed') {
+    previewTheme = null
+    applyTheme()
+  }
+})
+themeMenu.addEventListener('toggle', event => {
+  if (event.newState === 'open') {
+    positionSettingsPopovers()
+    const option = themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.querySelector('button')
+    option?.focus()
+  }
+})
+themeMenu.addEventListener('keydown', event => {
+  const options = [...themeMenu.querySelectorAll('button[data-value]')]
+  const current = options.indexOf(document.activeElement)
+  if (current < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+    : (current + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
+  options[next].focus()
+  previewTheme = options[next].dataset.value
+  applyTheme()
+})
+byId('language').onchange = event => {
+  localStorage.setItem('utaru.language', event.target.value)
+  void applyLanguage().catch(report)
+}
+const savedInterfaceScale = localStorage.getItem('utaru.interfaceScale')
+if ([...interfaceScaleSelect.options].some(option => option.value === savedInterfaceScale)) {
+  interfaceScaleSelect.value = savedInterfaceScale
+}
+applyInterfaceScale()
+const chatFilter = byId('chat-filter')
+chatFilter.setAttribute('aria-pressed', String(showAllChats))
+chatFilter.onclick = () => {
+  showAllChats = !showAllChats
+  localStorage.setItem('utaru.showAllChats', String(showAllChats))
+  chatFilter.setAttribute('aria-pressed', String(showAllChats))
+  render()
+}
+interfaceScaleSelect.onchange = () => {
+  localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
+  applyInterfaceScale()
+}
+headerHeightInput.onchange = () => {
+  preferredHeaderHeight = headerHeightInput.value
+  preferredHeaderHeight = applyHeaderHeight()
+  headerHeightInput.value = preferredHeaderHeight
+  localStorage.setItem('utaru.headerHeightPx', headerHeightInput.value)
+}
+applyLogoSize(localStorage.getItem('utaru.brandLogoSize') ?? logoSizeInput.defaultValue)
+logoSizeInput.onchange = () => {
+  applyLogoSize(logoSizeInput.value)
+  localStorage.setItem('utaru.brandLogoSize', logoSizeInput.value)
+}
+byId('font').onchange = event => {
+  font = event.target.value
+  localStorage.setItem('utaru.font', font)
+  void applyFont().catch(report)
+}
+byId('font-size').value = fontSize
+byId('font-size').onchange = event => {
+  const size = Number(event.target.value)
+  fontSize = Math.round(Math.max(8, Math.min(32, size || 13)))
+  event.target.value = fontSize
+  localStorage.setItem('utaru.fontSize', String(fontSize))
+  if (terminal) terminal.options.fontSize = fontSize
+  resizeTerminal()
+}
+const widthInput = byId('terminal-width')
+function setTerminalWidth(value) {
+  const width = settingNumber(widthInput, value)
+  widthInput.value = value === '' ? '' : width
+  byId('workspace').style.setProperty('--terminal-max-width', widthInput.value ? `${width}px` : 'none')
+  resizeTerminal()
+}
+setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth') ?? widthInput.defaultValue)
+widthInput.onchange = () => {
+  setTerminalWidth(widthInput.value)
+  localStorage.setItem('utaru.terminalMaxWidth', widthInput.value)
+}
+dark.addEventListener('change', applyTheme)
+document.addEventListener('visibilitychange', syncAccountTheme)
+document.addEventListener('visibilitychange', recoverVisibleQuotas)
+window.addEventListener('focus', recoverVisibleQuotas)
+window.addEventListener('resize', () => {
+  applyHeaderHeight()
+  if (openUsageIssue) positionUsageIssue()
+  positionSettingsPopovers()
+})
+usageStrip.addEventListener('scroll', () => { if (openUsageIssue) positionUsageIssue() })
+usageIssuePopover.addEventListener('pointerenter', () => clearTimeout(usageIssueTimer))
+usageIssuePopover.addEventListener('pointerleave', hideUsageIssueSoon)
+usageIssuePopover.addEventListener('focusin', () => clearTimeout(usageIssueTimer))
+usageIssuePopover.addEventListener('focusout', event => {
+  if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
+})
+document.addEventListener('click', event => {
+  if (openUsageIssue && !usageIssuePopover.contains(event.target) && !event.target.closest('[data-usage-issue]')) closeUsageIssue()
+})
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
+// Font loading can change xterm's cell height without resizing its pane.
+const terminalSizeObserver = new ResizeObserver(() => requestAnimationFrame(resizeTerminal))
+terminalSizeObserver.observe(terminalPane)
+new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(usageStrip)
+const settingsObserver = new ResizeObserver(positionSettingsPopovers)
+settingsObserver.observe(sidebar)
+settingsObserver.observe(byId('sidebar-footer'))
+setSidebar(sidebarOpen)
+applyTheme()
+void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
+statePollTimer = setTimeout(refresh, 4500)
+setInterval(syncAccountTheme, 3000)
+setInterval(renderUsage, 60_000)

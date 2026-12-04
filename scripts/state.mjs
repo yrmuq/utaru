@@ -1,0 +1,529 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomInt, randomUUID } from 'node:crypto'
+import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { Fault } from './fault.mjs'
+import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
+
+function exists(path) {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    if (error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
+export class State {
+  #tail = Promise.resolve()
+
+  constructor(data, projects, sandbox, sessions) {
+    this.data = data
+    this.projects = projects
+    this.sandbox = sandbox
+    this.sessions = sessions
+    this.db = new DatabaseSync(join(data, 'utaru.sqlite'))
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS profiles(
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER);
+      CREATE TABLE IF NOT EXISTS operations(
+        id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
+      );
+      CREATE TABLE IF NOT EXISTS webhook_jobs(
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, status TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE, request_hash TEXT, result TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS webhook_project_status ON webhook_jobs(project, status);
+      CREATE TABLE IF NOT EXISTS webhook_chats(
+        profile TEXT REFERENCES profiles(id), project TEXT NOT NULL, alias TEXT NOT NULL,
+        conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
+      );
+      CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
+      CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
+    `)
+    this.#migrateProfiles()
+    if (!this.db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'position')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
+    }
+  }
+
+  #migrateProfiles() {
+    const columns = this.db.prepare('PRAGMA table_info(profiles)').all().map(column => column.name)
+    if (!columns.includes('folder')) {
+      this.db.exec('ALTER TABLE profiles ADD COLUMN folder TEXT')
+    }
+    if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
+    if (!columns.includes('avatar')) this.db.exec('ALTER TABLE profiles ADD COLUMN avatar TEXT')
+    if (!columns.includes('accent')) this.db.exec('ALTER TABLE profiles ADD COLUMN accent TEXT')
+    if (!columns.includes('position')) {
+      this.db.exec(`
+        BEGIN;
+        ALTER TABLE profiles ADD COLUMN position INTEGER;
+        WITH ordered AS (SELECT id, row_number() OVER (ORDER BY label, id) AS position FROM profiles)
+        UPDATE profiles SET position = (SELECT position FROM ordered WHERE ordered.id = profiles.id);
+        COMMIT;
+      `)
+    }
+    this.db.exec('UPDATE profiles SET uid = 20000 + rowid WHERE uid IS NULL')
+    this.db.exec('INSERT OR IGNORE INTO profile_uid_sequence SELECT 1, COALESCE(MAX(uid), 20000) FROM profiles')
+    const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
+    const setFolder = this.db.prepare('UPDATE profiles SET folder = ? WHERE id = ?')
+    for (const profile of rows) {
+      const folder = this.#nextFolder(profile.provider)
+      setFolder.run(folder, profile.id)
+    }
+    for (const { id } of this.db.prepare('SELECT id FROM profiles WHERE avatar IS NULL ORDER BY rowid').all()) {
+      this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(this.#chooseAvatar(), id)
+    }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_folders ON profiles(folder)')
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_uids ON profiles(uid)')
+    for (const profile of this.profiles()) {
+      const legacy = join(this.data, 'accounts', profile.id)
+      const target = join(this.data, profile.folder)
+      if (!realDirectory(legacy)) continue
+      if (exists(target)) throw new Fault('UTR-025', 'The legacy and numbered account directories both exist.', 500)
+      renameSync(legacy, target)
+    }
+  }
+
+  #nextFolder(provider) {
+    const prefix = provider === 'antigravity' ? 'agy' : 'codex'
+    const assigned = new Set(this.db.prepare('SELECT folder FROM profiles').all().map(row => row.folder))
+    let number = 1
+    while (assigned.has(`${prefix}-${number}`) || exists(join(this.data, `${prefix}-${number}`))) number++
+    return `${prefix}-${number}`
+  }
+
+  #chooseAvatar() {
+    const counts = new Map(this.db.prepare('SELECT avatar, count(*) AS count FROM profiles GROUP BY avatar').all()
+      .map(row => [row.avatar, row.count]))
+    const minimum = Math.min(...AVATARS.map(avatar => counts.get(avatar) ?? 0))
+    const available = AVATARS.filter(avatar => (counts.get(avatar) ?? 0) === minimum)
+    return available[randomInt(available.length)]
+  }
+
+  serial(callback) {
+    const result = this.#tail.then(callback)
+    this.#tail = result.catch(() => {})
+    return result
+  }
+
+  profiles() {
+    return this.db.prepare(`SELECT id, label, provider, folder, uid, avatar, accent,
+      EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
+      FROM profiles ORDER BY position, id`).all()
+  }
+
+  #accountLabel(rawLabel, id) {
+    const label = typeof rawLabel === 'string' && rawLabel.trim()
+    if (!label || label.length > 64 || /\p{Cc}/u.test(label)) {
+      throw new Fault('UTR-072', 'Enter an account name of up to 64 characters.')
+    }
+    if (this.profiles().some(profile => profile.label === label && profile.id !== id)) {
+      throw new Fault('UTR-011', 'That account name is already in use.', 409)
+    }
+    return label
+  }
+
+  #accountAvatar(avatar) {
+    if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
+    return avatar
+  }
+
+  #accountAccent(accent) {
+    if (accent === null) return null
+    if (typeof accent !== 'string' || !/^#[0-9a-f]{6}$/i.test(accent)) {
+      throw new Fault('UTR-174', 'Choose a valid accent color.')
+    }
+    return accent.toLowerCase()
+  }
+
+  addProfile(provider, rawLabel, { avatar = null, accent = null } = {}) {
+    if (!PROVIDERS.has(provider)) throw new Fault('UTR-010', 'Choose a supported CLI.')
+    const label = this.#accountLabel(rawLabel)
+    if (avatar !== null) this.#accountAvatar(avatar)
+    accent = this.#accountAccent(accent)
+    const id = randomUUID()
+    const folder = this.#nextFolder(provider)
+    const allocation = this.db.prepare('UPDATE profile_uid_sequence SET last_uid = last_uid + 1 WHERE slot = 1 AND last_uid < 59999 RETURNING last_uid AS uid').get()
+    if (!allocation) throw new Fault('UTR-023', 'The account limit was reached.', 409)
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar, accent, position) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM profiles))')
+      .run(id, label, provider, folder, allocation.uid, avatar ?? this.#chooseAvatar(), accent)
+    const profile = this.profile(id)
+    try {
+      this.sandbox.createProfile?.(profile)
+    } catch (error) {
+      this.db.prepare('DELETE FROM profiles WHERE id = ?').run(id)
+      throw error
+    }
+    return profile
+  }
+
+  profile(id, allowDeleting = false) {
+    const profile = this.db.prepare(`SELECT id, label, provider, folder, uid, avatar, accent,
+      EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
+      FROM profiles WHERE id = ?`).get(String(id ?? ''))
+    if (!profile) throw new Fault('UTR-012', 'The account could not be found.', 404)
+    if (profile.deleting && !allowDeleting) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
+    return profile
+  }
+
+  renameProfile(id, label) {
+    return this.updateProfile(id, { label })
+  }
+
+  changeAvatar(id, avatar) {
+    return this.updateProfile(id, { avatar })
+  }
+
+  updateProfile(id, patch) {
+    const profile = this.profile(id)
+    const label = Object.hasOwn(patch, 'label') ? this.#accountLabel(patch.label, id) : profile.label
+    const avatar = Object.hasOwn(patch, 'avatar') ? this.#accountAvatar(patch.avatar) : profile.avatar
+    const accent = Object.hasOwn(patch, 'accent') ? this.#accountAccent(patch.accent) : profile.accent
+    this.db.prepare('UPDATE profiles SET label = ?, avatar = ?, accent = ? WHERE id = ?').run(label, avatar, accent, profile.id)
+    return this.profile(profile.id)
+  }
+
+  reorderProfile(id, before) {
+    const profile = this.profile(id)
+    const target = before === null ? null : this.profile(before, true)
+    const order = this.profiles().map(account => account.id)
+    const from = order.indexOf(profile.id)
+    const to = target ? order.indexOf(target.id) : order.length
+    if (to === from || to === from + 1) return
+    order.splice(from, 1)
+    order.splice(to > from ? to - 1 : to, 0, profile.id)
+    const save = this.db.prepare('UPDATE profiles SET position = ? WHERE id = ?')
+    this.db.exec('BEGIN')
+    try {
+      order.forEach((profileId, index) => save.run(index + 1, profileId))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  async deleteProfile(id, confirm) {
+    const profile = this.profile(id, true)
+    if (confirm !== profile.label) throw new Fault('UTR-073', 'Type the account’s exact name to confirm deletion.')
+    const terminals = this.sessions.list().filter(session => session.profile === id)
+    const remotes = this.remote?.list().filter(entry => entry.profile === id) ?? []
+    const jobs = this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?
+      AND (status IN ('queued', 'running') OR json_extract(result, '$.callbackStatus') = 'pending')`).get(id)
+    if (jobs || terminals.some(session => session.status !== 'idle') || remotes.some(entry => entry.activity !== 'idle')) {
+      throw new Fault('UTR-074', 'Wait for this account’s tasks before deleting it.', 409)
+    }
+    const projects = this.db.prepare('SELECT name FROM projects WHERE profile = ?').all(id)
+    for (const { name } of projects) this.ensureAvailable(name)
+    for (const entry of remotes) {
+      await this.remote.toggle(entry.project, false)
+      if (this.remote.forProject(entry.project)) throw new Fault('UTR-074', 'Wait for this account’s tasks before deleting it.', 409)
+    }
+    this.db.prepare('INSERT OR IGNORE INTO profile_deletions VALUES (?)').run(id)
+    this.sandbox.retireProfile?.(profile)
+    await Promise.all(terminals.map(session => this.sessions.stopAndWait(session.id)))
+    await this.#finishProfileDeletion(profile, projects)
+  }
+
+  async #finishProfileDeletion(profile, projects) {
+    const { id } = profile
+    try {
+      for (const { name } of projects) {
+        const path = join(this.projects, name)
+        if (realDirectory(path)) this.sandbox.assignAccess?.(path, profile, null)
+      }
+      await this.sandbox.deleteProfile(profile)
+      this.db.exec('BEGIN')
+      try {
+        this.db.prepare('UPDATE projects SET profile = NULL, position = NULL WHERE profile = ?').run(id)
+        this.db.prepare('DELETE FROM webhook_chats WHERE profile = ?').run(id)
+        this.db.prepare(`DELETE FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?`).run(id)
+        this.db.prepare('DELETE FROM profiles WHERE id = ?').run(id)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    } catch (error) {
+      console.error('UTR-076', id, error.message)
+      throw new Fault('UTR-076', 'Account deletion is incomplete. Retry it from the account menu.', 503)
+    }
+  }
+
+  binding(name) {
+    return this.db.prepare('SELECT profile FROM projects WHERE name = ?').get(name)?.profile ?? null
+  }
+
+  project(name) {
+    if (!validProject(name)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
+    if (!realDirectory(join(this.projects, name))) throw new Fault('UTR-014', 'The project folder could not be found.', 404)
+    return name
+  }
+
+  preferences() {
+    return Object.fromEntries(this.db.prepare('SELECT key, value FROM preferences').all().map(row => [row.key, JSON.parse(row.value)]))
+  }
+
+  savePreferences(patch) {
+    const values = {}
+    if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
+    if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
+    const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
+    return this.preferences()
+  }
+
+  async editChat(action, { project, profile, id, title, archived, confirm }) {
+    this.project(project)
+    this.ensureAvailable(project)
+    if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    const owner = this.profile(profile)
+    const value = typeof title === 'string' ? title.trim() : ''
+    if (action === 'chat-title' && (!value || value.length > 120 || /\p{Cc}/u.test(value))) {
+      throw new Fault('UTR-055', 'Enter a single-line chat title of up to 120 characters.')
+    }
+    if (action === 'chat-archive' && typeof archived !== 'boolean') throw new Fault('UTR-056', 'Invalid archive setting.')
+    if (action === 'chat-delete' && confirm !== true) throw new Fault('UTR-057', 'Confirm permanent deletion of the chat.')
+    if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(project)) {
+      throw new Fault('UTR-058', 'Wait for the project’s jobs before editing its chats.', 409)
+    }
+    if (this.remote?.forProject(project)) throw new Fault('UTR-058', 'Disable project Remote Control before editing its chats.', 409)
+    const sessions = this.sessions.list().filter(session => session.profile === owner.id && session.chat === id)
+    if (sessions.some(session => session.status !== 'idle')) throw new Fault('UTR-058', 'Wait for the chat to finish its work.', 409)
+    await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
+    const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived })
+    if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
+    if (action === 'chat-delete') this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+  }
+
+  #ensureFree(name) {
+    if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
+      throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
+    }
+    if (this.sessions.forProject(name)) {
+      throw new Fault('UTR-015', 'Close the project’s active terminals after their work finishes.', 409)
+    }
+    if (this.remote?.forProject(name)) throw new Fault('UTR-059', 'Disable Remote Control for this project first.', 409)
+  }
+
+  #operations() {
+    return this.db.prepare('SELECT id, action, oldName, newName FROM operations ORDER BY rowid').all()
+  }
+
+  ensureAvailable(name) {
+    if (this.#operations().some(op => op.oldName === name || op.newName === name)) {
+      throw new Fault('UTR-016', 'This project has an unfinished operation.', 409)
+    }
+  }
+
+  bind(name, profile) {
+    this.project(name)
+    this.ensureAvailable(name)
+    const next = profile === null ? null : this.profile(profile)
+    const current = this.binding(name)
+    if (current === profile) return
+    this.#ensureFree(name)
+    const previous = current === null ? null : this.profile(current)
+    const path = join(this.projects, name)
+    try {
+      this.sandbox.assignAccess?.(path, previous, next)
+    } catch (error) {
+      try { this.sandbox.assignAccess?.(path, next, previous) } catch (rollback) {
+        console.error('UTR-022', 'Could not restore project ACLs:', rollback.message)
+      }
+      throw error
+    }
+    this.db.prepare(`INSERT INTO projects(name, profile) VALUES (?, ?)
+      ON CONFLICT(name) DO UPDATE SET profile = excluded.profile, position = NULL`).run(name, profile)
+  }
+
+  reorderProject(name, profile, before) {
+    this.project(name)
+    this.ensureAvailable(name)
+    if (before !== null) {
+      this.project(before)
+      this.ensureAvailable(before)
+    }
+    if (this.binding(name) !== profile || (before !== null && this.binding(before) !== profile)) {
+      throw new Fault('UTR-119', 'The projects are no longer in the same account.', 409)
+    }
+    if (profile !== null) this.profile(profile)
+    const order = this.#workspaceProjects(this.#operations()).filter(project => project.profile === profile).map(project => project.name)
+    const from = order.indexOf(name)
+    const to = before === null ? order.length : order.indexOf(before)
+    if (from < 0 || to < 0) throw new Fault('UTR-014', 'The project folder could not be found.', 404)
+    if (to === from || to === from + 1) return
+    order.splice(from, 1)
+    order.splice(to > from ? to - 1 : to, 0, name)
+
+    const save = this.db.prepare(`INSERT INTO projects(name, profile, position) VALUES (?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET position = excluded.position`)
+    this.db.exec('BEGIN')
+    try {
+      order.forEach((project, index) => save.run(project, profile, index + 1))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  create(name, profile) {
+    if (!validProject(name)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
+    this.ensureAvailable(name)
+    if (profile !== null) this.profile(profile)
+    const target = join(this.projects, name)
+    if (exists(target)) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+    mkdirSync(target, { mode: 0o755 })
+    if (process.getuid() === 0) chownSync(target, 1000, 1000)
+    try {
+      if (profile === null) this.sandbox.assignAccess?.(target, null, null)
+      else this.bind(name, profile)
+    } catch (error) {
+      rmdirSync(target)
+      throw error
+    }
+  }
+
+  async initializeAccounts() {
+    for (const profile of this.profiles()) {
+      if (!profile.deleting) this.sandbox.createProfile?.(profile)
+      else {
+        this.sandbox.retireProfile?.(profile)
+        try {
+          const projects = this.db.prepare('SELECT name FROM projects WHERE profile = ?').all(profile.id)
+          await this.#finishProfileDeletion(profile, projects)
+        } catch { /* Leave the account visible so deletion can be retried. */ }
+      }
+    }
+    const version = this.db.prepare('PRAGMA user_version').get().user_version
+    if (version < 1) this.#initializeProjectAccess()
+    if (version < 2) {
+      for (const profile of this.profiles().filter(profile => profile.provider === 'codex' && !profile.deleting)) {
+        await this.sandbox.metadata(profile, 'relocate-home')
+      }
+      this.db.exec('PRAGMA user_version = 2')
+    }
+  }
+
+  #initializeProjectAccess() {
+    const operations = this.#operations()
+    for (const { name, profile } of this.db.prepare('SELECT name, profile FROM projects WHERE profile IS NOT NULL').all()) {
+      const current = join(this.projects, name)
+      const pending = operations.find(entry => entry.oldName === name)
+      const target = pending ? join(this.projects, pending.newName ?? `.utaru-deleting-${pending.id}`) : current
+      const path = realDirectory(current) ? current : target
+      const owner = this.profile(profile, true)
+      if (!owner.deleting && realDirectory(path)) this.sandbox.assignAccess?.(path, null, owner)
+    }
+    this.db.exec('PRAGMA user_version = 1')
+  }
+
+  #workspaceProjects(operations) {
+    const rows = this.db.prepare('SELECT name, profile, position FROM projects').all()
+    const bindings = new Map(rows.map(row => [row.name, row]))
+    const pending = new Set(operations.flatMap(operation => [operation.oldName, operation.newName]))
+    return readdirSync(this.projects, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && validProject(entry.name) && !pending.has(entry.name))
+      .map(({ name }) => ({ name, profile: bindings.get(name)?.profile ?? null }))
+      .sort((a, b) => (bindings.get(a.name)?.position ?? Number.MAX_SAFE_INTEGER) -
+        (bindings.get(b.name)?.position ?? Number.MAX_SAFE_INTEGER) ||
+        a.name.localeCompare(b.name))
+  }
+
+  async list() {
+    const profiles = this.profiles()
+    const readable = profiles.filter(profile => !profile.deleting)
+    const operations = this.#operations()
+    const projects = this.#workspaceProjects(operations).map(project => ({ ...project, chats: [] }))
+    const byName = new Map(projects.map(project => [project.name, project]))
+    const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list')))
+    const unavailable = []
+    results.forEach((result, index) => {
+      const profile = readable[index]
+      if (result.status === 'rejected') {
+        console.error('UTR-018', profile.id, result.reason.stderr || result.reason.message)
+        unavailable.push(profile.id)
+        return
+      }
+      for (const chat of result.value) byName.get(chat.project)?.chats.push({ ...chat, profile: profile.id })
+    })
+    for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
+    const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
+    return { profiles, projects, pending: operations, unavailable, sessions: this.sessions.list(), jobs,
+      remote: this.remote?.list() ?? [], preferences: this.preferences() }
+  }
+
+  async mutate(action, oldName, newName) {
+    this.project(oldName)
+    this.ensureAvailable(oldName)
+    this.#ensureFree(oldName)
+    if (action === 'rename') {
+      if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
+      if (newName === oldName) return
+      this.ensureAvailable(newName)
+      if (exists(join(this.projects, newName))) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+    } else {
+      if (oldName !== newName) throw new Fault('UTR-019', 'Type the project’s exact name to confirm deletion.')
+      newName = null
+    }
+    try {
+      await Promise.all(this.profiles().filter(profile => !profile.deleting).map(profile => this.sandbox.metadata(profile, 'list')))
+    } catch (error) {
+      console.error('UTR-018', error.stderr || error.message)
+      throw new Fault('UTR-018', 'Account history could not be loaded.', 503)
+    }
+    const operation = { id: randomUUID(), action, oldName, newName }
+    this.db.prepare('INSERT INTO operations VALUES (?, ?, ?, ?)').run(operation.id, action, oldName, newName)
+    await this.finish(operation)
+  }
+
+  async finish(operation) {
+    const { id, action, oldName, newName } = operation
+    const source = join(this.projects, oldName)
+    const target = join(this.projects, newName || `.utaru-deleting-${id}`)
+    try {
+      if (realDirectory(source) && !exists(target)) renameSync(source, target)
+      else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
+      for (const profile of this.profiles().filter(profile => !profile.deleting)) {
+        await this.sandbox.metadata(profile, action, { oldName, newName })
+      }
+      if (action === 'delete') rmSync(target, { recursive: true, force: true })
+      this.db.exec('BEGIN')
+      try {
+        if (newName) {
+          const previous = this.db.prepare('SELECT profile, position FROM projects WHERE name = ?').get(oldName)
+          this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
+            .run(newName, previous?.profile ?? null, previous?.position ?? null)
+          this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+        } else {
+          this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+        }
+        this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)
+        this.db.prepare('DELETE FROM operations WHERE id = ?').run(id)
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+    } catch (error) {
+      console.error('UTR-020', id, error.stderr || error.message)
+      throw new Fault('UTR-020', 'The project operation is incomplete. Retry it from the sidebar.', 503)
+    }
+  }
+
+  async retry(id) {
+    const operation = this.#operations().find(entry => entry.id === id)
+    if (!operation) throw new Fault('UTR-021', 'The requested operation is already complete.', 404)
+    await this.finish(operation)
+  }
+}

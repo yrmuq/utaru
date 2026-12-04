@@ -1,0 +1,593 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { setTimeout as sleep } from 'node:timers/promises'
+import WebSocket from 'ws'
+
+const image = process.argv[2] || 'utaru:local'
+const password = randomBytes(24).toString('hex')
+const name = 'utaru-test-' + password.slice(0, 10)
+const authenticate = 'Basic ' + Buffer.from('admin:' + password).toString('base64')
+const webhookToken = randomBytes(24).toString('hex')
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim()
+const chats = {
+  antigravity: '010f3c6f-c8cf-4bbf-a304-4889c509f8a8',
+  codex: '79f0455a-f924-4373-bc58-a494e36d3579',
+}
+
+async function until(callback, label, timeout = 25_000) {
+  const end = Date.now() + timeout
+  let last
+  do {
+    try {
+      const result = await callback()
+      if (result) return result
+    } catch (error) {
+      last = error.message
+    }
+    await sleep(250)
+  } while (Date.now() < end)
+  throw new Error(`${label}: ${last || 'timed out'}`)
+}
+
+const openContainer = name + '-open'
+let origin
+
+function startContainer(container, ...environment) {
+  docker('run', '-d', '--name', container, '--init', '--security-opt', 'no-new-privileges:true',
+    ...environment, '-p', '127.0.0.1::7681', image)
+  return 'http://' + docker('port', container, '7681/tcp')
+}
+
+async function api(path, payload, expected = 200) {
+  const res = await fetch(origin + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers: { Authorization: authenticate, 'Content-Type': 'application/json', Origin: origin },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const data = await res.json()
+  assert.equal(res.status, expected, JSON.stringify(data))
+  return data
+}
+
+async function webhook(path, payload, expected = 200, token = webhookToken) {
+  const res = await fetch(origin + '/api/webhook' + path, {
+    method: payload === undefined ? 'GET' : 'POST',
+    headers: { 'X-Webhook-Token': token, 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal: AbortSignal.timeout(10_000),
+  })
+  const data = await res.json()
+  assert.equal(res.status, expected, JSON.stringify(data))
+  return data
+}
+
+async function webhookResult(payload) {
+  const accepted = await webhook('', payload, 202)
+  return until(async () => {
+    const job = await webhook('/jobs/' + accepted.jobId)
+    return ['succeeded', 'failed'].includes(job.status) && job
+  }, 'webhook result')
+}
+
+async function terminal(profile, project, mode, chat, input, marker, interact, loginMethod) {
+  const active = await api('/api/sessions/start', { profile, project, mode, chat, loginMethod })
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
+    headers: { Authorization: authenticate, Origin: origin },
+  })
+  let tty = ''
+  let inputSent = false
+  const received = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Missing ${marker} in terminal: ${tty}`)), 15_000)
+    socket.on('message', (data, binary) => {
+      if (!binary) return
+      tty += data.toString()
+      if (input && !inputSent && tty.includes('%')) {
+        inputSent = true
+        socket.send(Buffer.from(input + '\r'))
+      }
+      if (tty.includes(marker)) {
+        clearTimeout(timer)
+        resolve(tty)
+      }
+    })
+    socket.once('error', error => {
+      clearTimeout(timer)
+      reject(error)
+    })
+    socket.once('close', () => {
+      clearTimeout(timer)
+      if (!tty.includes(marker)) reject(new Error(`Terminal closed before ${marker}: ${tty}`))
+    })
+    socket.once('open', () => {
+      socket.send(JSON.stringify({ cols: 120, rows: 30 }))
+    })
+  })
+  try {
+    const output = await received
+    await interact?.(socket, active.id)
+    return output
+  } finally {
+    socket.close()
+    await api('/api/sessions/stop', { id: active.id })
+    await until(async () => !(await api('/api/state')).sessions.some(session => session.id === active.id), 'terminal stop')
+  }
+}
+
+try {
+  const openOrigin = startContainer(openContainer)
+  await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
+  assert.equal((await fetch(openOrigin + '/')).status, 200)
+  assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
+  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 404)
+  assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
+  docker('exec', openContainer, 'sh', '-ec', `
+    install -d -o 1000 -g 1000 -m 2700 /skills/imported
+    install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
+    install -o 1000 -g 1000 -m 0600 /dev/null /tmp/unshared
+    ln -s /tmp/unshared /skills/imported/unshared
+  `)
+  docker('restart', openContainer)
+  const restartedOrigin = 'http://' + docker('port', openContainer, '7681/tcp')
+  await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
+  assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
+  assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
+  docker('rm', '-f', openContainer)
+  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
+  await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
+  assert.equal((await fetch(origin + '/')).status, 401)
+  const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
+  const markup = await page.text()
+  assert.ok(markup.includes('<title>Utaru</title>'))
+  assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
+  assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
+  assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  for (const [path, file, format] of [
+    ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
+    ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],
+    ['/assets/sheep-logo.png', 'sheep-logo.png', 'image/png'],
+  ]) {
+    const asset = await fetch(origin + path, { headers: { Authorization: authenticate } })
+    assert.equal(asset.status, 200)
+    assert.equal(asset.headers.get('content-type'), format)
+    assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
+  }
+  const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
+  const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
+  const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
+  await webhook('', { project: 'one', message: 'test' }, 401, 'wrong')
+  assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
+  assert.equal(new Set([operator.avatar, reviewer.avatar, codex.avatar]).size, 3)
+  assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
+  const version = (await api('/api/state')).appRelease.current
+  assert.equal(version, docker('exec', name, 'cat', '/opt/utaru/VERSION'))
+  const pickedAvatar = operator.avatar === 'fox' ? 'owl' : 'fox'
+  await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
+  await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
+  assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
+  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
+  assert.equal(image.headers.get('content-type'), 'image/webp')
+  assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
+  const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
+  await api('/api/preferences', preferences)
+  assert.deepEqual((await api('/api/state')).preferences, preferences)
+  const catalog = await api('/themes.json')
+  assert.equal(Object.keys(catalog.antigravity).length, 8)
+  assert.equal(Object.keys(catalog.codex).length, 38)
+  const operatorTheme = '/api/profiles/' + operator.id + '/theme'
+  assert.deepEqual(await api(operatorTheme, { theme: 'tokyo night' }), { theme: 'tokyo night' })
+  assert.deepEqual(await api('/api/profiles/' + reviewer.id + '/theme'), { theme: null })
+  docker('exec', '--user', operator.uid + ':1000', name, 'sh', '-ec',
+    'printf \'%s\' \'{"colorScheme":"solarized light","verbosity":"high"}\' > "$1"', 'sh',
+    '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')
+  assert.deepEqual(await api(operatorTheme), { theme: 'solarized light' })
+  assert.deepEqual(await api(operatorTheme, { theme: 'terminal' }), { theme: null })
+  assert.deepEqual(JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')),
+    { verbosity: 'high' })
+  docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf ss lsof shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
+  for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
+  docker('exec', name, 'sh', '-ec', `
+    mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
+    install -d -o 1000 -g 1000 -m 2700 /skills/shared
+    install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
+    printf 'shared' > /skills/shared/SKILL.md
+    printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
+    printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
+    ln -s /skills /core/${codex.folder}/.codex/skills
+    chown -R ${operator.uid}:1000 /core/${operator.folder}/.gemini
+    chown -R ${codex.uid}:1000 /core/${codex.folder}/.codex
+  `)
+  for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
+    await api('/api/projects', { name: folder, profile: account.id })
+    docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
+  }
+  await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
+  await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
+  const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)
+  assert.deepEqual(ordered, ['reorder fixture', 'one'])
+  await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'two' }, 409)
+  await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
+  await Promise.all([
+    terminal(operator.id, 'one', 'shell', null,
+      "umask 022; test $(cat /skills/shared/SKILL.md) = shared && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      'UTARU_WRITE_OK'),
+    terminal(reviewer.id, 'two', 'shell', null,
+      "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
+      'UTARU_PEER_OK'),
+  ])
+  const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
+  assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
+    { path: '/personal-skills' }, { path: '/skills' },
+  ])
+  assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
+  assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
+  docker('exec', name, 'test', '!', '-e', '/projects/one/foreign')
+  docker('exec', name, 'test', '!', '-e', '/projects/two/foreign')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    'zsh -fc $\'test "$TMPPREFIX" = "${TMPDIR%/}/zsh" && grep -qx heredoc <<EOF\\nheredoc\\nEOF\\n\' && printf \'\\nUTARU_HEREDOC_%s\\n\' OK',
+    'UTARU_HEREDOC_OK')
+
+  const links = await terminal(operator.id, 'one', 'shell', null,
+    '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
+    'UTARU_LINKS_OK')
+  assert.match(links, /https:\/\/example\.com\/browser/)
+  assert.match(links, /\x1b\]8;[^;]*;https:\/\/example\.com\/label/)
+
+  await terminal(operator.id, 'one', 'shell', null,
+    "seq 120; stty raw -echo; printf '\\r\\nUTARU_SCROLL_%s\\r\\n' READY; head -c 6 | od -An -tx1 > ./arrow-input; stty sane",
+    'UTARU_SCROLL_READY', async (socket, id) => {
+      const state = () => docker('exec', '--user', `${operator.uid}:1000`, name, 'tmux', '-S',
+        `/run/utaru/${operator.id}/${id}`, 'display-message', '-p', '#{pane_in_mode}:#{scroll_position}:#{history_size}')
+      socket.send(Buffer.from('\x1b[<64;10;5M'))
+      await until(() => {
+        assert.match(state(), /^1:12:/)
+        return true
+      }, 'mouse scrollback')
+      socket.send(Buffer.from('\x1b[<64;10;5M'))
+      await until(() => {
+        assert.match(state(), /^1:24:/)
+        return true
+      }, 'mouse scrollback in copy mode')
+      socket.send(Buffer.from('\x1b[A\x1b[B'))
+      await until(() => docker('exec', name, 'cat', '/projects/one/arrow-input').length > 0, 'prompt arrow keys')
+      assert.match(state(), /^0:/)
+      assert.match(docker('exec', name, 'cat', '/projects/one/arrow-input'), /^1b (?:5b|4f) 41 1b (?:5b|4f) 42$/)
+    })
+
+  await api('/api/projects/bind', { name: 'one', profile: codex.id })
+  await terminal(operator.id, 'one', 'shell', null,
+    "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
+  docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
+  await terminal(codex.id, 'one', 'shell', null,
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+  await terminal(codex.id, 'one', 'shell', null,
+    "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
+    'UTARU_DETACH_OK')
+  const detached = docker('exec', name, 'cat', '/projects/one/detached-pid')
+  assert.match(detached, /^\d+$/)
+  docker('exec', name, 'test', '!', '-e', `/proc/${detached}`)
+
+  const seed = String.raw`
+    import { mkdirSync, writeFileSync } from 'node:fs'
+    import { DatabaseSync } from 'node:sqlite'
+    const agyHome = '/core/${operator.folder}/.gemini/antigravity-cli'
+    const codexHome = '/core/${codex.folder}/.codex'
+    mkdirSync(agyHome, { recursive: true })
+    mkdirSync(codexHome, { recursive: true })
+    const agyDb = new DatabaseSync(agyHome + '/conversation_summaries.db')
+    agyDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+    agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('${chats.antigravity}', 'Old chat', '["file:///projects/one"]', '2026-01-01')
+    agyDb.close()
+    const cdxDb = new DatabaseSync(codexHome + '/state_5.sqlite')
+    cdxDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
+    cdxDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run('${chats.codex}', '/projects/one', 'Current chat', 1)
+    cdxDb.close()
+    const fixture = (provider, name, lines) => {
+      const dir = '/core/cli/' + provider + '/.local/bin'
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(dir + '/' + name, ['#!/bin/sh', ...lines, ''].join('\n'), { mode: 0o755 })
+    }
+    const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
+    fixture('antigravity', 'agy', [
+      'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
+      'if test "$1" = --output-format; then',
+      '  set -e',
+      '  case " $* " in *" --model gemini-4-neon-high "*) ;; *) exit 1 ;; esac',
+      '  case " $* " in *" --effort "*) exit 1 ;; esac',
+      '  jq -e \' .message.content == "callback sample" \' > /dev/null',
+      '  test -z "$UTARU_WEBHOOK_TOKEN"',
+      '  if test -f ./codex-edit; then ! touch ./unexpected 2>/dev/null; else echo agy > ./agy-edit; fi',
+      emit({ event: 'result', result: {
+        conversation_id: '${chats.antigravity}', status: 'SUCCESS', response: 'agy', structured_output: { ok: true },
+      } }),
+      'elif test "$1" = --remote-control; then',
+      '  test -w . && ! touch /projects/one\\ moved/blocked-by-remote 2>/dev/null || exit 1',
+      '  printf "%s\\n" "Remote control on for this session."',
+      '  sleep 45',
+      'elif test "$1" = usage; then',
+      emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
+      'elif test "$1" = models; then',
+      '  echo "gemini-4-neon-high      Gemini 4 Neon (High)"',
+      '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
+      'elif test "$*" = "acp --login"; then',
+      '  echo UTARU_AGY_CODE && sleep 45',
+      'elif test "$#" = 0; then',
+      '  echo UTARU_AGY_OAUTH && sleep 45',
+      'else',
+      '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
+      'fi',
+    ])
+    fixture('codex', 'codex', [
+      'if test "$1" = exec; then',
+      '  set -e',
+      '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
+      '  test "$(cat)" = "callback sample"',
+      '  test -z "$UTARU_WEBHOOK_TOKEN"',
+      '  echo codex > ./codex-webhook-edit',
+      emit({ type: 'thread.started', thread_id: '${chats.codex}' }),
+      emit({ type: 'item.completed', item: { type: 'agent_message', text: '{"ok":true}' } }),
+      emit({ type: 'turn.completed', usage: { input_tokens: 8 } }),
+      'elif test "$1" = app-server; then',
+      '  case " $* " in *" --startup-client-info "*) exit 1 ;; esac',
+      '  exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-rpc.mjs',
+      'elif test "$1" = login; then',
+      '  case "$2" in',
+      '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
+      '    --device-auth) touch "$CODEX_HOME/.mock-login" ;;',
+      '    "") exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-oauth.mjs ;;',
+      '    *) exit 1 ;;',
+      '  esac',
+      'else',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
+      '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
+      '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
+      '  sleep 45',
+      'fi',
+    ])
+    writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
+      'import { execFileSync } from "node:child_process"',
+      'import { createServer } from "node:http"',
+      'const server = createServer((request, response) => {',
+      '  if (request.url === "/auth/callback?code=fixture&state=login") {',
+      '    response.writeHead(302, { Location: "/success" }).end()',
+      '  } else if (request.url === "/success") {',
+      '    response.end("Signed in")',
+      '    server.close()',
+      '  } else response.writeHead(400).end()',
+      '})',
+      'server.listen(1455, "127.0.0.1", () => {',
+      '  const url = "https://auth.openai.com/oauth/authorize?state=login&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"',
+      '  execFileSync(process.env.BROWSER, [url], { stdio: "inherit" })',
+      '})',
+    ].join('\n'))
+    writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
+      'import { existsSync, readFileSync, writeFileSync } from "node:fs"',
+      'import { createInterface } from "node:readline"',
+      'const redeemedPath = process.env.CODEX_HOME + "/.mock-redeemed-reset"',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const { id, method, params } = JSON.parse(line)',
+      '  if (id === undefined) continue',
+      '  if (method === "config/value/write") {',
+      '    if (params.keyPath !== "tui.theme" || params.mergeStrategy !== "replace") process.exit(1)',
+      '    const theme = params.value === null ? "" : "theme = " + JSON.stringify(params.value) + "\\n"',
+      '    writeFileSync(process.env.CODEX_HOME + "/config.toml", "[tui]\\n" + theme)',
+      '  }',
+      '  if (method === "remoteControl/enable" && !process.cwd().startsWith("/projects/")) process.exit(1)',
+      '  const redeemed = existsSync(redeemedPath) ? readFileSync(redeemedPath, "utf8") : null',
+      '  if (method === "account/rateLimitResetCredit/consume") {',
+      '    if (!params?.idempotencyKey || params.creditId) process.exit(1)',
+      '    const outcome = redeemed === params.idempotencyKey ? "alreadyRedeemed" : redeemed ? "noCredit" : "reset"',
+      '    if (outcome === "reset") writeFileSync(redeemedPath, params.idempotencyKey)',
+      '    console.log(JSON.stringify({ id, result: { outcome } }))',
+      '    continue',
+      '  }',
+      '  const result = method === "account/rateLimits/read" ? {',
+      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 } },',
+      '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
+      '  }',
+      '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
+      '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
+      '  console.log(JSON.stringify({ id, result }))',
+      '}',
+    ].join('\n'))
+  `
+  docker('exec', name, 'node', '--input-type=module', '-e', seed)
+  for (const profile of [operator, codex]) {
+    docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
+  }
+  docker('exec', name, 'chown', '-R', '1000:1000', '/core/cli/antigravity')
+  const codexTheme = '/api/profiles/' + codex.id + '/theme'
+  await api(codexTheme, { theme: 'tokyo night' }, 400)
+  assert.deepEqual(await api(codexTheme, { theme: 'dracula' }), { theme: 'dracula' })
+  assert.deepEqual(await api(codexTheme), { theme: 'dracula' })
+  assert.deepEqual(await api(codexTheme, { theme: null }), { theme: null })
+  const before = (await api('/api/state')).projects.find(project => project.name === 'one')
+  assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
+  assert.equal(before.profile, codex.id)
+  await api('/api/projects/rename', { name: 'one', newName: 'one moved' })
+  const after = (await api('/api/state')).projects.find(project => project.name === 'one moved')
+  assert.equal(after.chats.length, 2)
+  assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
+  assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
+  const agyUsage = await api('/api/usage/' + reviewer.id)
+  assert.equal(agyUsage.windows[0].remaining, 62)
+  assert.equal(agyUsage.availableResets, undefined)
+  const codexUsage = '/api/usage/' + codex.id
+  const quota = await api(codexUsage)
+  assert.equal(quota.windows[0].remaining, 77)
+  assert.equal(quota.availableResets, 1)
+  const reset = codexUsage + '/reset'
+  assert.equal((await api(reset, {}, 400)).code, 'UTR-181')
+  const attempt = { idempotencyKey: randomUUID() }
+  assert.equal((await api('/api/usage/' + reviewer.id + '/reset', attempt, 409)).code, 'UTR-180')
+  const redeemed = await api(reset, attempt)
+  assert.equal(redeemed.outcome, 'reset')
+  assert.equal(redeemed.usage.availableResets, 0)
+  assert.equal(redeemed.usage.windows[0].remaining, 100)
+  assert.equal((await api(codexUsage)).availableResets, 0)
+  assert.equal((await api(reset, attempt)).outcome, 'alreadyRedeemed')
+  assert.equal((await api(reset, { idempotencyKey: randomUUID() })).outcome, 'noCredit')
+  await api('/api/projects/remote', { project: 'two', enabled: true })
+  await api('/api/projects/remote', { project: 'one moved', enabled: true })
+  const enabled = await api('/api/state')
+  assert.equal(enabled.sessions.length, 0)
+  assert.deepEqual(enabled.remote.map(project => project.status), ['enabled', 'enabled'])
+  await api('/api/projects/remote', { project: 'two', enabled: false })
+  assert.deepEqual((await api('/api/state')).remote.map(project => project.project), ['one moved'])
+  await api('/api/projects/remote', { project: 'one moved', enabled: false })
+  const chatEdit = { project: 'one moved', profile: codex.id, id: chats.codex }
+  await api('/api/chats/title', { ...chatEdit, title: 'Renamed in Utaru' })
+  await api('/api/chats/archive', { ...chatEdit, archived: false })
+  const updatedChat = (await api('/api/state')).projects.find(project => project.name === 'one moved').chats.find(chat => chat.id === chats.codex)
+  assert.equal(updatedChat.title, 'Renamed in Utaru')
+  assert.equal(updatedChat.archived, false)
+  await terminal(operator.id, 'one moved', 'resume', chats.antigravity, null, 'UTARU_RESUME_RO')
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME', async (socket, id) => {
+    let output = ''
+    socket.on('message', (data, binary) => { if (binary) output += data.toString() })
+    socket.send(Buffer.from('Draft\nSecond line\r'))
+    await until(() => output.includes('UTARU_DRAFT_RECEIVED'), 'draft reaches the CLI')
+    const state = (await api('/api/state')).sessions.find(session => session.id === id)
+    assert.equal(state.status, 'idle', 'terminal input alone must not start chat activity')
+  })
+  docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
+  const jsonSchema = { type: 'object' }
+  const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
+  const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })
+  assert.equal(agyJob.status, 'succeeded', agyJob.error)
+  assert.equal(agyJob.profile, reviewer.id)
+  assert.equal(agyJob.model, 'gemini-4-neon-high')
+  assert.equal(agyJob.reasoning, 'high')
+  assert.deepEqual(agyJob.structuredOutput, { ok: true })
+  docker('exec', name, 'test', '-f', '/projects/two/agy-edit')
+  const codexJob = await webhookResult({ project: 'one moved', message: 'callback sample', jsonSchema, ...modelOptions })
+  assert.equal(codexJob.status, 'succeeded', codexJob.error)
+  assert.equal(codexJob.profile, codex.id)
+  assert.equal(codexJob.model, 'gpt-6.2-sol')
+  assert.equal(codexJob.reasoning, 'high')
+  assert.deepEqual(codexJob.structuredOutput, { ok: true })
+  const unavailable = await webhookResult({ project: 'two', message: 'callback sample', ...modelOptions, reasoning: 'max' })
+  assert.equal(unavailable.status, 'failed')
+  assert.match(unavailable.error, /^UTR-118: /)
+  const oldChat = await webhookResult({ project: 'one moved', message: 'callback sample', chat: chats.antigravity, ...modelOptions })
+  assert.equal(oldChat.status, 'succeeded', oldChat.error)
+  assert.equal(oldChat.profile, operator.id)
+  assert.equal(oldChat.model, 'gemini-4-neon-high')
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
+  docker('exec', name, 'test', '!', '-e', '/projects/one moved')
+  for (const database of [
+    `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
+    `/core/${codex.folder}/.codex/state_5.sqlite`,
+  ]) {
+    const table = database.endsWith('state_5.sqlite') ? 'threads' : 'conversation_summaries'
+    assert.equal(docker('exec', name, 'sqlite3', database, `SELECT count(*) FROM ${table}`), '0')
+  }
+  const oauth = await api('/api/profiles/login', { profile: codex.id, loginMethod: 'oauth' })
+  assert.equal(oauth.ok, true)
+  const browserSession = await until(async () => (await api('/api/state')).sessions.find(session =>
+    session.profile === codex.id && session.loginMethod === 'oauth' && session.authUrl), 'Codex browser sign-in')
+  await api('/api/sessions/oauth', { id: browserSession.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=wrong' }, 400)
+  await api('/api/sessions/oauth', { id: browserSession.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' })
+  await until(async () => !(await api('/api/state')).sessions.some(session => session.id === browserSession.id), 'browser sign-in exit')
+  for (const [loginMethod, marker] of [['code', 'UTARU_AGY_CODE'], ['oauth', 'UTARU_AGY_OAUTH']]) {
+    await terminal(operator.id, null, 'login', null, null, marker, undefined, loginMethod)
+  }
+  const startLogin = await api('/api/profiles/login', { profile: codex.id })
+  assert.equal(startLogin.ok, true)
+  const login = await until(async () => {
+    const progress = await api('/api/profiles/' + codex.id + '/login')
+    return progress.stage === 'ready' && progress
+  }, 'sign-in preparation')
+  assert.equal(login.percent, 100)
+  assert.equal(login.session.profile, codex.id)
+  await until(async () => (await api('/api/state')).profiles.find(profile => profile.id === codex.id).signedIn, 'signed-in account')
+
+  const editedAccount = await api('/api/profiles/edit', {
+    profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',
+  })
+  assert.equal(editedAccount.avatar, 'owl')
+  assert.equal(editedAccount.accent, '#123abc')
+  await api('/api/profiles/delete', { profile: reviewer.id, confirm: reviewer.label }, 400)
+  await api('/api/profiles/delete', { profile: reviewer.id, confirm: 'New display name' })
+  const deleted = await api('/api/state')
+  assert.ok(!deleted.profiles.some(profile => profile.id === reviewer.id))
+  assert.equal(deleted.projects.find(project => project.name === 'two').profile, null)
+  docker('exec', name, 'test', '!', '-e', '/core/' + reviewer.folder)
+  docker('exec', name, 'test', '-f', '/projects/two/seed')
+  await webhook('/jobs/' + agyJob.jobId, undefined, 404)
+
+  const sharedToken = 'fixture-gh-token'
+  docker('exec', name, 'sh', '-ec', `
+    umask 077
+    printf 'github.com:\\n    user: fixture\\n    oauth_token: %s\\n    git_protocol: https\\n' "$1" > /core/shared-auth/github/hosts.yml
+  `, 'sh', sharedToken)
+  assert.equal((await api('/api/integrations')).github.connected, true)
+  await api('/api/integrations/mcp/add', {
+    name: 'local-fixture', kind: 'local', command: '/usr/bin/printenv', args: ['MCP_FIXTURE'], env: { MCP_FIXTURE: 'fixture' },
+  })
+  docker('exec', '-d', name, 'node', '--input-type=module', '-e', `
+    import { createServer } from 'node:http'
+    createServer(async (req, res) => {
+      if (req.method === 'GET') return res.writeHead(405).end()
+      if (req.headers.authorization !== 'Bearer remote-fixture') return res.writeHead(401).end()
+      const chunks = []
+      for await (const chunk of req) chunks.push(chunk)
+      const { id, method, params } = JSON.parse(Buffer.concat(chunks).toString())
+      if (id === undefined) return res.writeHead(202).end()
+      const result = method === 'initialize'
+        ? { protocolVersion: params.protocolVersion, serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
+        : { tools: [{ name: 'shared_fixture', inputSchema: { type: 'object' } }] }
+      res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    }).listen(37681, '127.0.0.1')
+  `)
+  await until(() => docker('exec', name, 'curl', '-sS', '-o', '/dev/null', '-w', '%{http_code}', 'http://127.0.0.1:37681/mcp') === '405',
+    'shared MCP test server')
+  await api('/api/integrations/mcp/add', {
+    name: 'remote-fixture', kind: 'remote', url: 'http://127.0.0.1:37681/mcp', bearer: 'remote-fixture',
+  })
+  docker('exec', name, 'node', '-e', 'require("node:fs").writeFileSync("/opt/utaru/probe-shared-mcp.mjs", process.argv[1])', `
+    import assert from 'node:assert/strict'
+    import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+    import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+    const client = new Client({ name: 'fixture', version: '1' })
+    try {
+      await client.connect(new StdioClientTransport({ command: process.execPath,
+        args: ['/opt/utaru/scripts/shared-cli.mjs', 'remote', 'remote-fixture'] }))
+      assert.equal((await client.listTools()).tools[0].name, 'shared_fixture')
+      console.log('UTARU_INTEGRATIONS_OK')
+    } finally { await client.close() }
+  `)
+  const afterSetup = await api('/api/profiles', { label: 'Codex added after setup', provider: 'codex' })
+  for (const profile of [operator, afterSetup]) {
+    await terminal(profile.id, 'two', 'shell', null,
+      'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && node /opt/utaru/probe-shared-mcp.mjs',
+      'UTARU_INTEGRATIONS_OK')
+  }
+  const agyMcp = JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/config/mcp_config.json'))
+  assert.deepEqual(agyMcp.mcpServers['utaru-local-fixture'].args, ['/opt/utaru/scripts/shared-cli.mjs', 'local', 'local-fixture'])
+  docker('exec', name, 'sh', '-ec', `cat > /core/cli/codex/.local/bin/codex <<'EOF'
+#!/bin/sh
+test "$1" = -c && case "$2" in
+  mcp_servers.utaru-local-fixture=*) echo UTARU_CODEX_INTEGRATION_OK ;;
+esac
+EOF`)
+  await terminal(afterSetup.id, 'two', 'shell', null, 'codex --version', 'UTARU_CODEX_INTEGRATION_OK')
+  assert.equal((await api('/api/integrations')).mcp[0].name, 'local-fixture')
+  await api('/api/integrations/mcp/remove', { name: 'local-fixture' })
+  await api('/api/integrations/github/logout', {})
+  assert.equal((await api('/api/integrations')).github.connected, false)
+  console.log('Verified account isolation, WebSocket terminals, reassignment, resume, rename, and deletion.')
+} catch (error) {
+  console.error(error)
+  try { console.error(docker('logs', openContainer)) } catch {}
+  try { console.error(docker('logs', name)) } catch {}
+  process.exitCode = 1
+} finally {
+  try { docker('rm', '-f', name) } catch {}
+  try { docker('rm', '-f', openContainer) } catch {}
+}

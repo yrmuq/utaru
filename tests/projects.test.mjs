@@ -1,0 +1,251 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { State } from '../scripts/state.mjs'
+import { filesystemArgs } from '../scripts/sandbox.mjs'
+
+test('preserves the existing account order during migration and persists reordered accounts', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-order-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec(`
+    CREATE TABLE profiles(id TEXT PRIMARY KEY, label TEXT, provider TEXT, folder TEXT, uid INTEGER, avatar TEXT);
+    INSERT INTO profiles VALUES
+      ('one', 'Zeta', 'codex', 'codex-1', 20001, 'fox'),
+      ('two', 'Alpha', 'antigravity', 'agy-1', 20002, 'bear'),
+      ('three', 'Delta', 'codex', 'codex-2', 20003, 'deer');
+  `)
+  legacy.close()
+  const state = new State(root, root, {}, {})
+  const order = current => current.profiles().map(profile => profile.id)
+  assert.deepEqual(order(state), ['two', 'three', 'one'])
+  state.reorderProfile('one', 'two')
+  state.reorderProfile('one', null)
+  state.reorderProfile('three', 'two')
+  assert.deepEqual(order(state), ['three', 'two', 'one'])
+  assert.throws(() => state.reorderProfile('three', 'missing'), { code: 'UTR-012' })
+  state.renameProfile('one', 'Aardvark')
+  assert.equal(state.profile('one').accent, null)
+  const added = state.addProfile('codex', 'New', { avatar: 'owl', accent: '#A8396E' })
+  assert.equal(added.avatar, 'owl')
+  assert.equal(added.accent, '#a8396e')
+  assert.throws(() => state.updateProfile(added.id, { label: 'Invalid edit', accent: 'red' }), { code: 'UTR-174' })
+  assert.equal(state.profile(added.id).label, 'New')
+  const edited = state.updateProfile(added.id, { label: 'Updated', avatar: 'fox', accent: '#2468ac' })
+  state.db.close()
+  const reopened = new State(root, root, {}, {})
+  t.after(() => reopened.db.close())
+  assert.deepEqual(order(reopened), ['three', 'two', 'one', added.id])
+  assert.deepEqual(reopened.profile(added.id), edited)
+  assert.equal(reopened.updateProfile(added.id, { accent: null }).accent, null)
+})
+
+test('persists project order by account through migration, rename and reassignment', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-project-order-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec('CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id))')
+  legacy.close()
+  const sandbox = { metadata: async () => [] }
+  const sessions = { forProject: () => false, list: () => [] }
+  let state = new State(root, projects, sandbox, sessions)
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const first = state.addProfile('codex', 'Codex').id
+  const second = state.addProfile('antigravity', 'Antigravity').id
+  state.create('alpha', first)
+  state.create('beta', first)
+  state.create('gamma', first)
+  state.create('other', second)
+  const order = async profile => (await state.list()).projects.filter(project => project.profile === profile).map(project => project.name)
+  assert.deepEqual(await order(first), ['alpha', 'beta', 'gamma'])
+
+  state.reorderProject('gamma', first, 'alpha')
+  state.reorderProject('alpha', first, null)
+  assert.deepEqual(await order(first), ['gamma', 'beta', 'alpha'])
+  assert.throws(() => state.reorderProject('other', second, 'beta'), { code: 'UTR-119' })
+
+  await state.mutate('rename', 'gamma', 'renamed')
+  state.bind('alpha', second)
+  assert.throws(() => state.reorderProject('alpha', first, null), { code: 'UTR-119' })
+  state.db.close()
+  state = new State(root, projects, sandbox, sessions)
+  assert.deepEqual(await order(first), ['renamed', 'beta'])
+  assert.deepEqual(await order(second), ['alpha', 'other'])
+})
+
+test('assigns a project once and recovers a cross-account rename before deleting it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-state-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const chats = new Map()
+  let locked = true
+  let offlineOnce = true
+  const sandbox = { async metadata(profile, action, { oldName, newName } = {}) {
+    const rows = chats.get(profile.id)
+    if (action === 'list') return rows
+    if (action === 'rename' && profile.provider === 'codex' && offlineOnce) {
+      offlineOnce = false
+      throw new Error('test failure while updating the second account')
+    }
+    const next = action === 'rename' ? rows.map(chat => chat.project === oldName ? { ...chat, project: newName } : chat)
+      : rows.filter(chat => chat.project !== oldName)
+    chats.set(profile.id, next)
+  } }
+  const state = new State(root, projects, sandbox, { forProject: () => locked, list: () => [] })
+  t.after(() => state.db.close())
+  const agy = state.addProfile('antigravity', 'A')
+  const codex = state.addProfile('codex', 'B')
+  chats.set(agy.id, [{ project: 'mako', id: 'agy', archived: true }])
+  chats.set(codex.id, [{ project: 'mako', id: 'codex', archived: false }])
+  mkdirSync(join(projects, 'mako'))
+
+  assert.equal((await state.list()).projects[0].profile, null)
+  assert.throws(() => state.bind('mako', agy.id), { code: 'UTR-015' })
+  locked = false
+  state.bind('mako', agy.id)
+  state.bind('mako', codex.id)
+  const assigned = (await state.list()).projects
+  assert.equal(assigned.length, 1)
+  assert.equal(assigned[0].profile, codex.id)
+  assert.deepEqual(assigned[0].chats.map(chat => chat.profile), [agy.id, codex.id])
+
+  await assert.rejects(state.mutate('rename', 'mako', 'new name'), { code: 'UTR-020' })
+  const pending = (await state.list()).pending
+  assert.equal(pending.length, 1)
+  assert.deepEqual(readdirSync(projects), ['new name'])
+  await state.retry(pending[0].id)
+  const renamed = (await state.list()).projects
+  assert.deepEqual(renamed[0].chats.map(chat => chat.project), ['new name', 'new name'])
+  assert.equal(renamed[0].profile, codex.id)
+  await assert.rejects(state.mutate('delete', 'new name', 'wrong'), { code: 'UTR-019' })
+  await state.mutate('delete', 'new name', 'new name')
+  assert.deepEqual(readdirSync(projects), [])
+  assert.deepEqual(Array.from(chats.values()), [[], []])
+})
+
+test('only the assigned current project has a writable Landlock rule', () => {
+  const shared = { projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
+  const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
+  const readOnly = filesystemArgs(args)
+  const owned = filesystemArgs({ ...args, writable: true })
+  assert.deepEqual(readOnly.slice(readOnly.indexOf('/source/projects') - 1, readOnly.indexOf('/source/projects') + 1), ['--exec', '/source/projects'])
+  assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
+  assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
+  assert.ok(!owned.includes('/source'))
+})
+
+test('moves existing account homes into provider-numbered folders without changing project links', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-core-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec(`
+    CREATE TABLE profiles(id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL);
+    CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
+    INSERT INTO profiles VALUES ('old-google', 'Zebra', 'antigravity');
+    INSERT INTO profiles VALUES ('old-codex', 'Apples', 'codex');
+    INSERT INTO profiles VALUES ('other-google', 'First', 'antigravity');
+    INSERT INTO projects VALUES ('yucha', 'old-google');
+  `)
+  legacy.close()
+  mkdirSync(join(root, 'accounts', 'old-google'), { recursive: true })
+  writeFileSync(join(root, 'accounts', 'old-google', 'example'), 'saved account')
+  const sandbox = { createProfile: profile => mkdirSync(join(root, profile.folder)) }
+  const state = new State(root, root, sandbox, {})
+  assert.equal(state.profile('old-google').folder, 'agy-1')
+  assert.equal(state.profile('other-google').folder, 'agy-2')
+  assert.equal(state.profile('old-codex').folder, 'codex-1')
+  assert.equal(state.binding('yucha'), 'old-google')
+  assert.equal(readFileSync(join(root, 'agy-1', 'example'), 'utf8'), 'saved account')
+  assert.equal(state.addProfile('antigravity', 'Third Google').folder, 'agy-3')
+  assert.equal(state.addProfile('codex', 'Second OpenAI').folder, 'codex-2')
+  state.db.close()
+  const restarted = new State(root, root, sandbox, {})
+  assert.equal(restarted.profile('old-google').folder, 'agy-1')
+  restarted.db.close()
+})
+
+test('requires the current account name, preserves projects and removes account data on deletion', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const access = []
+  let sessions = []
+  const sandbox = {
+    createProfile: profile => mkdirSync(join(root, profile.folder)),
+    assignAccess: (path, previous, next) => access.push([path, previous?.id, next?.id]),
+    deleteProfile: async profile => rmSync(join(root, profile.folder), { recursive: true }),
+    metadata: async () => [],
+  }
+  const state = new State(root, projects, sandbox, {
+    forProject: () => false,
+    list: () => sessions,
+    stopAndWait: async id => { sessions = sessions.filter(session => session.id !== id) },
+  })
+  t.after(() => state.db.close())
+  const agy = state.addProfile('antigravity', 'First account')
+  const codex = state.addProfile('codex', 'Other account')
+  const renamed = state.renameProfile(agy.id, 'Рабочий аккаунт')
+  assert.equal(renamed.folder, agy.folder)
+  assert.equal(renamed.uid, agy.uid)
+  assert.throws(() => state.renameProfile(agy.id, codex.label), { code: 'UTR-011' })
+  state.create('keep', agy.id)
+  const projectFile = join(projects, 'keep', 'source')
+  writeFileSync(projectFile, 'preserved')
+  writeFileSync(join(root, codex.folder, 'other-chat'), 'unrelated')
+  state.db.prepare('INSERT INTO webhook_chats VALUES (?, ?, ?, ?)').run(agy.id, 'keep', 'chat', 'conversation')
+  const save = state.db.prepare('INSERT INTO webhook_jobs (id, project, status, result) VALUES (?, ?, ?, ?)')
+  save.run('account-job', 'keep', 'succeeded', JSON.stringify({ profile: agy.id }))
+  save.run('other-job', 'keep', 'succeeded', JSON.stringify({ profile: codex.id }))
+  sessions = [{ id: 'terminal', profile: agy.id, status: 'working' }]
+
+  await assert.rejects(state.deleteProfile(agy.id, 'First account'), { code: 'UTR-073' })
+  await assert.rejects(state.deleteProfile(agy.id, 'Рабочий аккаунт '), { code: 'UTR-073' })
+  await assert.rejects(state.deleteProfile(agy.id, renamed.label), { code: 'UTR-074' })
+  sessions[0].status = 'idle'
+  await state.deleteProfile(agy.id, renamed.label)
+  assert.deepEqual(sessions, [])
+  assert.equal(state.binding('keep'), null)
+  assert.equal(readFileSync(projectFile, 'utf8'), 'preserved')
+  assert.deepEqual(access.at(-1), [join(projects, 'keep'), agy.id, undefined])
+  assert.equal(readFileSync(join(root, codex.folder, 'other-chat'), 'utf8'), 'unrelated')
+  assert.ok(!readdirSync(root).includes(agy.folder))
+  assert.throws(() => state.profile(agy.id), { code: 'UTR-012' })
+  assert.equal(state.db.prepare('SELECT count(*) AS count FROM webhook_chats').get().count, 0)
+  assert.deepEqual(state.db.prepare('SELECT id FROM webhook_jobs').all().map(row => row.id), ['other-job'])
+  assert.ok(state.addProfile('antigravity', 'New account').uid > codex.uid)
+})
+
+test('resumes incomplete account deletion during startup', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-retry-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  let unavailable = true
+  const sandbox = { async deleteProfile() {
+    if (unavailable) throw new Error('test failure while removing account data')
+  } }
+  const state = new State(root, projects, sandbox, { list: () => [], forProject: () => false })
+  const account = state.addProfile('antigravity', 'Account to remove')
+  state.create('keep', account.id)
+  try {
+    await assert.rejects(state.deleteProfile(account.id, account.label), { code: 'UTR-076' })
+    assert.throws(() => state.profile(account.id), { code: 'UTR-075' })
+  } finally { state.db.close() }
+
+  unavailable = false
+  const restarted = new State(root, projects, sandbox, {})
+  t.after(() => restarted.db.close())
+  await restarted.initializeAccounts()
+  assert.equal(restarted.binding('keep'), null)
+  assert.deepEqual(restarted.profiles(), [])
+  assert.deepEqual(readdirSync(projects), ['keep'])
+})

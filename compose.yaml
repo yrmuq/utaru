@@ -1,0 +1,33 @@
+services:
+  utaru:
+    build: .
+    image: ${UTARU_IMAGE:-utaru:local}
+    init: true
+    ports:
+      - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
+    environment:
+      TZ: "${UTARU_TZ:-UTC}"
+      UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
+      UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
+      UTARU_SHARED_AUTH: "${UTARU_SHARED_AUTH:-false}"
+      UTARU_WEBHOOK_TOKEN: "${UTARU_WEBHOOK_TOKEN:-}"
+      UTARU_WEBHOOK_CALLBACK_URL: "${UTARU_WEBHOOK_CALLBACK_URL:-}"
+      UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
+      UTARU_WEBHOOK_REASONING: "${UTARU_WEBHOOK_REASONING:-}"
+      UTARU_WEBHOOK_TIMEOUT_MS: "${UTARU_WEBHOOK_TIMEOUT_MS:-1800000}"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - core:/core
+      - "${UTARU_PROJECTS_PATH:-projects}:/projects"
+      - utilities:/utilities
+      - skills:/skills
+      - fonts:/terminal/fonts
+    restart: unless-stopped
+
+volumes:
+  core:
+  projects:
+  utilities:
+  skills:
+  fonts:

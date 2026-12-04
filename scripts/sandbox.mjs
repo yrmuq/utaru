@@ -1,0 +1,349 @@
+import { execFile, execFileSync, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
+import { createInterface } from 'node:readline'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import { Fault } from './fault.mjs'
+import { CodexRPC } from './codex-rpc.mjs'
+import { assignAccess } from './project-access.mjs'
+
+const run = promisify(execFile)
+const installerUid = 1000
+const rootPath = '/opt/utaru'
+const isolation = '/usr/local/libexec/utaru-landlock'
+
+export function installationEvent(line) {
+  if (!line.startsWith('UTARU_INSTALL ')) return null
+  try {
+    const event = JSON.parse(line.slice('UTARU_INSTALL '.length))
+    if (!['checking', 'bootstrap', 'download', 'installing'].includes(event.stage) ||
+        !Number.isFinite(event.percent) || event.percent < 0 || event.percent > 98) return null
+    return { stage: event.stage, percent: event.percent,
+      speed: Number.isFinite(event.speed) && event.speed > 0 ? event.speed : undefined }
+  } catch { return null }
+}
+
+export function filesystemArgs({ shared, home, runtime, project, writable, installer = false }) {
+  const args = [
+    '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
+    '--exec', rootPath, '--read', '/dev',
+    '--write', '/dev/null', '--write', '/dev/zero', '--write', '/dev/full',
+    '--write', '/dev/tty', '--write', '/dev/ptmx', '--write', '/dev/pts',
+  ]
+  if (installer) return [...args, '--write', home, '--write', runtime, '--cwd', home]
+
+  args.push(
+    '--exec', shared.projects,
+    '--exec', shared.skills,
+    '--exec', shared.utilities,
+    '--read', shared.fonts,
+    '--exec', shared.cli,
+    '--write', home,
+    '--write', runtime,
+  )
+  if (shared.auth) args.push('--read', shared.auth)
+  if (project && writable) args.push('--write', join(shared.projects, project))
+  args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
+  return args
+}
+
+export function prepareDirectory(path, { mode = 0o700, owner = installerUid, group = owner } = {}) {
+  mkdirSync(path, { recursive: true, mode })
+  const info = lstatSync(path)
+  if (!info.isDirectory()) throw new Fault('UTR-030', 'An isolation directory is invalid.', 500)
+  if (info.uid !== owner || info.gid !== group) chownSync(path, owner, group)
+  chmodSync(path, mode)
+}
+
+export class Sandbox {
+  assignAccess = assignAccess
+
+  #buses = new Map()
+  #installing = new Map()
+  #installProgress = new Map()
+  #retired = new Set()
+  #skillsAccess
+
+  constructor(shared, accountsPath, runtimePath) {
+    this.shared = shared
+    this.accountsPath = accountsPath
+    this.runtimePath = runtimePath
+  }
+
+  createProfile(profile) {
+    const home = join(this.accountsPath, profile.folder)
+    const account = execFileSync('/usr/bin/getent', ['passwd'], { encoding: 'utf8' })
+      .split('\n').map(line => line.split(':')).find(row => row[0] === profile.folder)
+    if (account && (Number(account[2]) !== profile.uid || account[5] !== home)) {
+      throw new Fault('UTR-030', 'A Linux user conflicts with this account.', 500)
+    }
+    if (!account) {
+      execFileSync('/usr/sbin/useradd', ['--no-create-home', '--no-log-init',
+        '--uid', String(profile.uid), '--gid', String(installerUid), '--home-dir', home,
+        '--shell', '/usr/bin/zsh', profile.folder])
+    }
+    try {
+      const info = lstatSync(home)
+      if (info.isDirectory() && info.uid === installerUid) {
+        // Keep the directory's old owner until its contents have been migrated.
+        execFileSync('/usr/bin/find', [home, '-mindepth', '1', '-user', String(installerUid),
+          '-exec', '/usr/bin/chown', '-h', String(profile.uid), '--', '{}', '+'])
+      }
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    prepareDirectory(home, { owner: profile.uid, group: installerUid })
+  }
+
+  retireProfile(profile) {
+    this.#retired.add(profile.id)
+  }
+
+  async deleteProfile(profile) {
+    this.retireProfile(profile)
+    if (!/^(?:agy|codex)-[1-9]\d*$/.test(profile.folder) ||
+        !/^[a-z0-9_-]+$/i.test(profile.id) ||
+        !Number.isInteger(profile.uid) || profile.uid < 20001 || profile.uid > 59999) throw new Error('Invalid account identity.')
+    const home = join(this.accountsPath, profile.folder)
+    const account = execFileSync('/usr/bin/getent', ['passwd'], { encoding: 'utf8' })
+      .split('\n').map(line => line.split(':')).find(row => row[0] === profile.folder)
+    if (account && (Number(account[2]) !== profile.uid || account[5] !== home)) throw new Error('The system account does not match.')
+    const bus = this.#buses.get(profile.id)
+    bus?.process.kill()
+    try { await run('/usr/bin/pkill', ['-KILL', '-u', String(profile.uid)]) } catch (error) {
+      if (error.code !== 1) throw error
+    }
+    await bus?.closed
+    if (account) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await run('/usr/sbin/userdel', [profile.folder])
+          break
+        } catch (error) {
+          if (error.code !== 8 || attempt >= 20) throw error
+          await delay(100)
+        }
+      }
+    }
+    rmSync(home, { recursive: true, force: true })
+    rmSync(join(this.runtimePath, profile.id), { recursive: true, force: true })
+  }
+
+  #profileOptions(profile, options) {
+    if (this.#retired.has(profile.id)) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
+    const home = join(this.accountsPath, profile.folder)
+    const runtime = join(this.runtimePath, profile.id)
+    prepareDirectory(runtime, { owner: profile.uid, group: installerUid })
+    return { shared: this.shared, home, runtime, uid: profile.uid, user: profile.folder, ...options }
+  }
+
+  #arguments(options, command) {
+    const { home, runtime, uid, user } = options
+    const sharedAuth = !options.installer && this.shared.auth
+    const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
+    const environment = [
+      `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
+      'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
+      `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
+      `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
+      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
+      'TERM=xterm-256color', 'skip_global_compinit=1',
+      'AGY_CLI_DISABLE_AUTO_UPDATE=true',
+      'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
+      'NPM_CONFIG_PREFIX=/utilities/npm', 'UV_TOOL_DIR=/utilities/uv/tools',
+      `TZ=${process.env.TZ || 'UTC'}`,
+      'PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright',
+      'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
+      'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
+    ]
+    const gitConfig = []
+    if (options.project) {
+      gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
+    }
+    if (sharedAuth) {
+      environment.push(`UTARU_SHARED_AUTH_DIR=${sharedAuth}`)
+      const key = 'credential.https://github.com.helper'
+      gitConfig.push([key, ''], [key, '!/opt/utaru/scripts/shared-bin/gh auth git-credential'])
+    }
+    if (gitConfig.length) environment.push(`GIT_CONFIG_COUNT=${gitConfig.length}`,
+      ...gitConfig.flatMap(([key, value], index) => [`GIT_CONFIG_KEY_${index}=${key}`, `GIT_CONFIG_VALUE_${index}=${value}`]))
+    return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
+      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs(options), '--', ...command]
+  }
+
+  #installerOptions() {
+    const home = this.shared.cli
+    const runtime = join(this.runtimePath, 'installer')
+    prepareDirectory(runtime)
+    return { home, runtime, uid: installerUid, user: 'coder', installer: true }
+  }
+
+  async probe() {
+    await run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), ['/usr/bin/true']))
+    const codexPackage = join(this.shared.cli, 'codex/.local/share/codex-package')
+    try { chmodSync(codexPackage, 0o755) } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+  }
+
+  terminalArguments(profile, options, command) {
+    return this.#arguments(this.#profileOptions(profile, options), command)
+  }
+
+  binary(provider) {
+    return join(this.shared.cli, provider, '.local', 'bin', provider === 'codex' ? 'codex' : 'agy')
+  }
+
+  sessionBinary(provider) {
+    if (!this.shared.auth) return this.binary(provider)
+    return rootPath + '/scripts/shared-bin/' + (provider === 'codex' ? 'codex' : 'agy')
+  }
+
+  runCli(profile, args, options = {}) {
+    return run('/usr/bin/setpriv', this.terminalArguments(profile, options, [this.binary(profile.provider), ...args]),
+      { timeout: 15_000, maxBuffer: 1024 * 1024 })
+  }
+
+  refreshSkillsAccess() {
+    this.#skillsAccess ??= run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', this.shared.skills],
+      { timeout: 10_000 }).catch(error => {
+      console.warn('Could not refresh shared skills permissions:', error.stderr || error.message)
+    }).finally(() => { this.#skillsAccess = undefined })
+    return this.#skillsAccess
+  }
+
+  async prepareSkills(profile) {
+    await this.refreshSkillsAccess()
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'skills', profile.provider]
+    try {
+      await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    } catch (error) {
+      console.error('UTR-060', profile.folder, error.stderr || error.message)
+    }
+  }
+
+  async theme(profile, value) {
+    if (profile.provider === 'codex' && value !== undefined) {
+      const server = new CodexRPC(this, profile)
+      try {
+        await server.ready
+        await server.request('config/value/write', { keyPath: 'tui.theme', value, mergeStrategy: 'replace' })
+      } finally {
+        await server.close()
+      }
+    }
+    const args = profile.provider === 'antigravity' && value !== undefined ? [JSON.stringify(value)] : []
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'theme', profile.provider, ...args]
+    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    return JSON.parse(stdout)
+  }
+
+  async hasAntigravityKeyring(profile) {
+    for (const service of ['antigravity-acp', 'antigravity-cli']) {
+      const command = ['/usr/bin/dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
+        '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets',
+        'org.freedesktop.Secret.Service.SearchItems', `dict:string:string:service,${service}`]
+      const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 3000 })
+      if (/object path "\/org\/freedesktop\/secrets\/[^"]+"/.test(stdout)) return true
+    }
+    return false
+  }
+
+  spawnCli(profile, args, options = {}) {
+    const { captureStderr = false, ...launchOptions } = options
+    const launch = this.terminalArguments(profile, launchOptions, [this.sessionBinary(profile.provider), ...args])
+    return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
+      { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+  }
+
+  async metadata(profile, action, payload = {}) {
+    const command = ['/usr/local/bin/node', '/opt/utaru/scripts/history.mjs', profile.provider, action, JSON.stringify(payload)]
+    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command),
+      { maxBuffer: 16 * 1024 * 1024, timeout: 45_000 })
+    return JSON.parse(stdout)
+  }
+
+  async bus(profile) {
+    if (this.#retired.has(profile.id)) throw new Fault('UTR-075', 'Account deletion is in progress. Retry it from the account menu.', 409)
+    if (!this.#buses.has(profile.id)) {
+      const command = ['/usr/bin/bash', '/opt/utaru/scripts/keyring.sh']
+      const args = this.terminalArguments(profile, {}, command)
+      const socket = join(this.runtimePath, profile.id, 'bus')
+      rmSync(socket, { force: true })
+      const process = spawn('/usr/bin/setpriv', args, { stdio: ['ignore', 'pipe', 'inherit'] })
+      const ready = new Promise((resolve, reject) => {
+        let output = ''
+        const timer = setTimeout(() => {
+          process.kill()
+          reject(new Fault('UTR-031', 'The account keyring did not start.', 503))
+        }, 12_000)
+        timer.unref()
+        process.stdout.on('data', bytes => {
+          output += bytes
+          if (output.includes('UTARU_KEYRING_READY\n')) {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        process.once('error', () => {
+          clearTimeout(timer)
+          reject(new Fault('UTR-031', 'The account keyring did not start.', 503))
+        })
+        process.once('exit', () => {
+          clearTimeout(timer)
+          reject(new Fault('UTR-031', 'The account keyring did not start.', 503))
+        })
+      })
+      const record = { process, ready, closed: new Promise(resolve => process.once('close', resolve)) }
+      this.#buses.set(profile.id, record)
+      process.once('close', () => {
+        if (this.#buses.get(profile.id) === record) this.#buses.delete(profile.id)
+      })
+    }
+    await this.#buses.get(profile.id).ready
+  }
+
+  installProgress(provider) {
+    return this.#installProgress.get(provider)
+  }
+
+  async install(provider, { update = false } = {}) {
+    if (this.#installing.has(provider)) return this.#installing.get(provider)
+    const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider, update ? 'update' : 'install']
+    this.#installProgress.set(provider, { stage: 'checking', percent: 5 })
+    const execution = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
+      { timeout: 600_000, maxBuffer: 1024 * 1024 })
+    const lines = createInterface({ input: execution.child.stderr })
+    lines.on('line', line => {
+      const step = installationEvent(line)
+      if (step) {
+        step.percent = Math.max(this.#installProgress.get(provider).percent, step.percent)
+        this.#installProgress.set(provider, step)
+      }
+    })
+    const work = execution.then(result => {
+      this.onInstall?.(provider)
+      return result
+    }).catch(error => {
+      console.error('UTR-032', provider, error.stderr || error.message)
+      throw new Fault('UTR-032', 'The official CLI could not be installed.', 503)
+    }).finally(() => {
+      lines.close()
+      this.#installing.delete(provider)
+      this.#installProgress.delete(provider)
+    })
+    this.#installing.set(provider, work)
+    return work
+  }
+
+  async versions(provider) {
+    const command = ['/usr/bin/bash', rootPath + '/scripts/install-cli.sh', provider, 'versions']
+    const { stdout } = await run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command), { timeout: 100_000 })
+    return JSON.parse(stdout)
+  }
+
+  close() {
+    for (const { process } of this.#buses.values()) process.kill()
+  }
+}

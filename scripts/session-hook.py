@@ -1,0 +1,178 @@
+import fcntl
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import tomllib
+from pathlib import Path
+
+SCRIPT = "/opt/utaru/scripts/session-hook.py"
+SESSION = re.compile(r"[a-f0-9-]{36}")
+CONVERSATION = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
+SHARED_MCP_SCRIPT = "/opt/utaru/scripts/shared-cli.mjs"
+
+
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+        json.dump(value, pending, ensure_ascii=False)
+    try:
+        os.replace(pending.name, path)
+    finally:
+        if os.path.exists(pending.name):
+            os.unlink(pending.name)
+
+
+def prepare_skills(provider):
+    shared = Path("/skills")
+    home = Path.home()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with (runtime / "utaru-config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if provider == "antigravity":
+            config = home / ".gemini" / "config"
+            sync_shared_mcp(config)
+            manifest = config / "skills.json"
+            settings = json.loads(manifest.read_text()) if manifest.exists() else {}
+            entries = settings.setdefault("entries", [])
+            if not any(Path(entry["path"]) == shared for entry in entries):
+                entries.append({"path": str(shared)})
+                write_json(manifest, settings)
+            old_links = [config / "skills"]
+        else:
+            # The image exposes /skills through the admin discovery path.
+            old_links = [home / ".agents" / "skills", Path(os.environ["CODEX_HOME"]) / "skills"]
+        for path in old_links:
+            if path.is_symlink() and path.readlink() == shared:
+                path.unlink()
+
+
+def account_theme(provider, values):
+    if provider == "codex":
+        path = Path(os.environ["CODEX_HOME"]) / "config.toml"
+        settings = tomllib.loads(path.read_text()) if path.exists() else {}
+        theme = settings.get("tui", {}).get("theme")
+    else:
+        path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+        lock_path = Path(os.environ["XDG_RUNTIME_DIR"]) / "agy-settings.lock"
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            settings = json.loads(path.read_text()) if path.exists() else {}
+            previous = settings.get("colorScheme")
+            if values:
+                theme = json.loads(values[0])
+                if theme is None or theme == "terminal":
+                    settings.pop("colorScheme", None)
+                else:
+                    settings["colorScheme"] = theme
+                if settings.get("colorScheme") != previous:
+                    write_json(path, settings)
+            theme = settings.get("colorScheme")
+    return theme if isinstance(theme, str) and 0 < len(theme) <= 128 else None
+
+
+def sync_shared_mcp(config):
+    path = config / "mcp_config.json"
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    entries = settings.get("mcpServers", {})
+    updated = {
+        key: value for key, value in entries.items()
+        if not (key.startswith("utaru-") and isinstance(value, dict)
+                and (value.get("args") or [None])[0] == SHARED_MCP_SCRIPT)
+    }
+    runtime = os.environ.get("UTARU_SHARED_AUTH_DIR")
+    if runtime:
+        for item in json.loads((Path(runtime) / "mcp.json").read_text()):
+            updated.setdefault("utaru-" + item["name"], {
+                "command": "/usr/local/bin/node",
+                "args": [SHARED_MCP_SCRIPT, item["kind"], item["name"]],
+            })
+    if entries != updated:
+        settings["mcpServers"] = updated
+        write_json(path, settings)
+
+
+def prepare(provider):
+    home = Path.home()
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    with (runtime / "utaru-config.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if provider == "antigravity":
+            config = home / ".gemini" / "config"
+            hooks_path = config / "hooks.json"
+            hooks = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
+            status_hooks = {
+                event: [{"command": f"/usr/bin/python3 {SCRIPT} event {event}", "timeout": 3}]
+                for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
+            }
+            if hooks.get("utaru-session-status") != status_hooks:
+                hooks["utaru-session-status"] = status_hooks
+                write_json(hooks_path, hooks)
+            mcp_path = config / "mcp_config.json"
+            mcp = json.loads(mcp_path.read_text()) if mcp_path.exists() else {}
+            servers = mcp.setdefault("mcpServers", {})
+            if "chrome-devtools" not in servers:
+                servers["chrome-devtools"] = {
+                    "command": "/usr/local/bin/utaru-chrome-mcp",
+                    "args": [],
+                }
+                write_json(mcp_path, mcp)
+        else:
+            config = Path(os.environ["CODEX_HOME"]) / "config.toml"
+            text = config.read_text() if config.exists() else ""
+            settings = tomllib.loads(text)
+            if "chrome-devtools" not in settings.get("mcp_servers", {}):
+                config.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as pending:
+                    pending.write(text.rstrip() + '\n\n[mcp_servers.chrome-devtools]\ncommand = "/usr/local/bin/utaru-chrome-mcp"\n')
+                os.replace(pending.name, config)
+
+
+def publish(event):
+    session = os.environ.get("UTARU_SESSION_ID", "")
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime or not SESSION.fullmatch(session):
+        return
+    path = Path(runtime) / f"{session}.status"
+    if event in ("shell-idle", "shell-working"):
+        payload = {}
+    else:
+        payload = json.load(sys.stdin)
+    identifier = payload.get("conversationId") or payload.get("session_id")
+    state = {
+        "SessionStart": "ready", "UserPromptSubmit": "working", "PreInvocation": "working",
+        "PermissionRequest": "waiting", "PreToolUse": "working", "PostToolUse": "working",
+        "Stop": "working" if payload.get("fullyIdle") is False else "idle",
+        "Interrupt": "idle", "shell-idle": "idle", "shell-working": "working",
+    }[event]
+    write_json(path, {"state": state, "at": time.time_ns() // 1_000_000,
+                      "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None})
+    if "hookEventName" in payload:
+        print("{}")
+
+
+try:
+    if sys.argv[1] == "prepare":
+        prepare(sys.argv[2])
+    elif sys.argv[1] == "skills":
+        prepare_skills(sys.argv[2])
+    elif sys.argv[1] == "mcp":
+        runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+        with (runtime / "utaru-config.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sync_shared_mcp(Path.home() / ".gemini" / "config")
+    elif sys.argv[1] == "theme":
+        print(json.dumps({"theme": account_theme(sys.argv[2], sys.argv[3:])}))
+    else:
+        publish(sys.argv[2])
+except (KeyError, OSError, TypeError, ValueError):
+    if sys.argv[1] == "skills":
+        sys.exit("UTR-060: Could not configure shared skills.")
+    if sys.argv[1] == "theme":
+        sys.exit("UTR-079: Could not read or save the account theme.")
+    if sys.argv[1] == "prepare":
+        print("UTR-060: Could not configure account integrations.", file=sys.stderr)
+    if sys.argv[1] == "mcp":
+        print("UTR-096: Could not configure shared MCP for Antigravity.", file=sys.stderr)

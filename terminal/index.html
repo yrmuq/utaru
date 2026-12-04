@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Utaru</title>
+  <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/vendor/xterm.js"></script>
+  <script defer src="/vendor/fit.js"></script>
+  <script defer src="/ui/i18n.js"></script>
+  <script defer src="/ui/theme-colors.js"></script>
+  <script defer src="/ui/auth-text.js"></script>
+  <script defer src="/ui/copy-selection.js"></script>
+  <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/ui/integrations.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header id="topbar">
+      <div id="top-left">
+        <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
+        <span class="brand"><img src="/assets/sheep-logo.png" alt="" width="39" height="39">Utaru</span>
+      </div>
+      <section id="usage-strip" data-label="53" hidden></section>
+    </header>
+    <div id="usage-issue-popover" popover="manual" role="region">
+      <p id="usage-issue-text"></p>
+      <a id="usage-issue-link" href="https://github.com/yrmuq/utaru/issues" target="_blank" rel="noopener noreferrer" data-text="266" hidden></a>
+    </div>
+    <div id="main">
+      <aside id="sidebar">
+        <div id="sidebar-header">
+          <div class="project-heading">
+            <h1 id="sidebar-title" data-text="8"></h1>
+            <button type="button" class="icon-btn" id="chat-filter" data-title="263" aria-pressed="false">
+              <span class="filter-icon" aria-hidden="true"></span>
+            </button>
+          </div>
+          <button type="button" class="action" id="new-account" data-text="10" aria-haspopup="dialog"></button>
+        </div>
+        <div id="sidebar-scroll"></div>
+        <footer id="sidebar-footer">
+          <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
+          <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+          <div id="cli-versions" data-label="57" hidden></div>
+          <div id="app-version"></div>
+        </footer>
+      </aside>
+      <div id="sidebar-resizer"></div>
+      <main id="workspace">
+        <div id="session-controls">
+          <header id="active-session-bar" hidden></header>
+        </div>
+        <div id="empty" data-text="11"></div>
+        <div id="terminal-view" hidden>
+          <div id="terminal-pane"></div>
+          <div id="terminal-auth" hidden>
+            <form id="oauth-callback" hidden>
+              <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+              <p data-text="253"></p>
+              <div class="oauth-input-row">
+                <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
+                <button type="submit" class="action" data-text="251"></button>
+              </div>
+            </form>
+          </div>
+        </div>
+        <div id="status" role="status" hidden>
+          <span id="status-text"></span>
+          <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
+            <span class="copy-status-icon" aria-hidden="true"></span><span class="copy-status-check" aria-hidden="true">✓</span>
+          </button>
+          <button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button>
+        </div>
+      </main>
+    </div>
+  </div>
+  <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
+    <label class="settings-row">
+      <span data-text="55"></span>
+      <select id="font"></select>
+    </label>
+    <label class="settings-row">
+      <span data-text="56"></span>
+      <input id="font-size" type="number" min="8" max="32" value="13">
+    </label>
+    <label class="settings-row">
+      <span data-text="296"></span>
+      <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90" data-label="296">
+    </label>
+    <div class="settings-row">
+      <span data-text="3"></span>
+      <button id="theme" class="action" type="button" popovertarget="theme-menu" aria-haspopup="menu" aria-label="Theme"></button>
+    </div>
+    <label class="settings-row">
+      <span data-text="7"></span>
+      <select id="language">
+        <option value="auto" data-text="4"></option>
+        <option value="en">English</option>
+        <option value="ru">Русский</option>
+      </select>
+    </label>
+    <label class="settings-row">
+      <span data-text="262"></span>
+      <select id="interface-scale">
+        <option value="80">80%</option>
+        <option value="90">90%</option>
+        <option value="100" selected>100%</option>
+        <option value="110">110%</option>
+        <option value="120">120%</option>
+        <option value="130">130%</option>
+        <option value="150">150%</option>
+      </select>
+    </label>
+    <label class="settings-row">
+      <span data-text="297"></span>
+      <input id="header-height" type="number" min="34" max="160" step="1" value="46">
+    </label>
+    <label class="settings-row">
+      <span data-text="298"></span>
+      <input id="brand-logo-size" type="number" min="16" max="64" step="1" value="39">
+    </label>
+    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+  </div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <button type="button" class="icon-btn" id="dialog-close" data-title="27" hidden>×</button>
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <div id="dialog-fields"></div>
+      <p id="dialog-error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="action" id="dialog-cancel" data-text="12"></button>
+        <button type="submit" class="action primary" id="dialog-save"></button>
+      </footer>
+    </form>
+  </dialog>
+  <div id="account-menu" class="account-menu" popover="manual">
+    <button id="edit-account" type="button" data-text="275"></button>
+    <button id="move-account-up" type="button" data-text="257"></button>
+    <button id="move-account-down" type="button" data-text="258"></button>
+    <button id="delete-account" class="danger" type="button" data-text="78"></button>
+  </div>
+  <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
+  <dialog id="login-dialog" aria-labelledby="login-title">
+    <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
+    <h2 id="login-title"></h2>
+    <div id="login-methods">
+      <button id="login-code" type="button" class="action" data-text="250"></button>
+      <button id="login-oauth" type="button" class="action" data-text="252"></button>
+    </div>
+    <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
+    <p id="login-stage" role="status"></p>
+  </dialog>
+  <dialog id="integrations-dialog" aria-labelledby="integrations-title">
+    <h2 id="integrations-title" data-text="220"></h2>
+    <div class="integration-row">
+      <strong>GitHub</strong>
+      <span id="github-status" role="status"></span>
+      <button type="button" class="action" id="github-action"></button>
+    </div>
+    <div id="github-device" hidden>
+      <code id="github-device-code"></code>
+      <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
+    </div>
+    <h3>MCP</h3>
+    <div id="integration-servers"></div>
+    <form id="integration-form" autocomplete="off">
+      <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
+      <label><span data-text="228"></span>
+        <select name="kind">
+          <option value="remote" data-text="229"></option>
+          <option value="local" data-text="230"></option>
+        </select>
+      </label>
+      <fieldset id="integration-remote">
+        <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
+        <label><span data-text="232"></span><input name="bearer" type="password"></label>
+        <details>
+          <summary data-text="233"></summary>
+          <label><span data-text="234"></span><input name="clientId"></label>
+          <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
+          <label><span data-text="236"></span><input id="integration-callback" readonly></label>
+        </details>
+      </fieldset>
+      <fieldset id="integration-local" disabled hidden>
+        <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
+        <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
+        <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
+      </fieldset>
+      <button type="submit" class="action primary" data-text="240"></button>
+    </form>
+    <p id="integration-error" role="alert" hidden></p>
+    <footer><button type="button" class="action" id="close-integrations" data-text="27"></button></footer>
+  </dialog>
+</body>
+</html>
