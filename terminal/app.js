@@ -88,9 +88,9 @@ function report(error) {
   status(errorText(error), true)
 }
 
-async function api(path, body) {
-  const response = await fetch('/api' + path, body === undefined ? undefined : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+async function api(path, body, signal) {
+  const response = await fetch('/api' + path, body === undefined ? { signal } : {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   })
   const value = await response.json()
   if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code })
@@ -205,9 +205,10 @@ async function loadQuota(account, force = false) {
   if (quotaRequests.has(account.id)) return
   quotaRequests.add(account.id)
   try {
-    quotas.set(account.id, await api('/usage/' + account.id + (force ? '?refresh=1' : '')))
+    quotas.set(account.id, await api('/usage/' + account.id + (force ? '?refresh=1' : ''),
+      undefined, AbortSignal.timeout(35_000)))
   } catch (error) {
-    quotas.set(account.id, { at: Date.now(), windows: [], unavailable: true })
+    quotas.set(account.id, { at: Date.now(), windows: quotas.get(account.id)?.windows ?? [], unavailable: true })
     if (force) report(error)
   } finally {
     quotaRequests.delete(account.id)
@@ -223,7 +224,8 @@ function refreshUsage(previous) {
       ['working', 'waiting'].includes(session.status) && snapshot.sessions.find(next => next.id === session.id)?.status === 'idle') ||
       (previous.jobs?.some(job => job.profile === profile.id) && !snapshot.jobs.some(job => job.profile === profile.id)))
     const reset = quota?.windows.some(window => window.resetAt && quota.at < window.resetAt && window.resetAt <= now)
-    if (finished || reset || !quota || now - quota.at >= 300_000) void loadQuota(profile, Boolean(finished))
+    const retry = quota?.unavailable && profile.signedIn ? 30_000 : 300_000
+    if (finished || reset || !quota || now - quota.at >= retry) void loadQuota(profile, Boolean(finished))
   }
 }
 
@@ -239,9 +241,11 @@ function renderUsage() {
   strip.hidden = !snapshot.profiles.length
   const cards = snapshot.profiles.map(account => {
     const data = quotas.get(account.id)
-    const card = control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`,
+    const tooltip = [providerLabel(account.provider), account.label, data?.unavailable ? t(52) : '', t(54)].filter(Boolean).join(' · ')
+    const card = control('', tooltip,
       () => void loadQuota(account, true), 'usage-card')
     card.style.setProperty('--provider', providerColors[account.provider])
+    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
     const meters = element('span', 'usage-meters')
@@ -561,10 +565,10 @@ function saveExpanded() {
 
 const activityLabels = { working: 44, waiting: 45, idle: 46 }
 
-function activityDot(activity, provider) {
+function activityDot(activity) {
   const dot = element('span', 'activity-dot')
   dot.dataset.activity = activity
-  dot.style.setProperty('--provider', providerColors[provider] || 'var(--accent)')
+  if (activity === 'working') dot.append(element('span'), element('span'), element('span'), element('span'))
   dot.setAttribute('role', 'img')
   dot.title = t(activityLabels[activity])
   dot.setAttribute('aria-label', dot.title)
@@ -596,7 +600,7 @@ function renderSession(session, project) {
   const ownChat = project?.profile === session.profile && ['new', 'resume'].includes(session.mode)
   const label = sessionLabel(session, !ownChat)
   const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
-  pick.append(activityDot(session.status, profile(session.profile)?.provider), element('span', 'chat-row-title', label))
+  pick.append(activityDot(session.status), element('span', 'chat-row-title', label))
   row.append(pick)
   return row
 }
@@ -612,7 +616,7 @@ function renderChat(project, chat) {
     else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
   }, 'chat-row-btn')
   button.append(badge(owner), element('span', 'chat-row-title', title))
-  if (session && session.status !== 'idle') button.prepend(activityDot(session.status, owner?.provider))
+  if (session && session.status !== 'idle') button.prepend(activityDot(session.status))
   if (chat.profile !== project.profile) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
   }
@@ -673,7 +677,7 @@ function renderProject(project) {
   if (snapshot.jobs.some(job => job.project === project.name && job.profile === project.profile) || remote?.activity === 'working') ownStatus.push('working')
   const activity = ownStatus.includes('waiting') ? 'waiting' : ownStatus.includes('working') ? 'working' : null
   row.append(toggle)
-  if (!isOpen && activity && provider) row.append(activityDot(activity, provider))
+  if (!isOpen && activity && provider) row.append(activityDot(activity))
   const actions = element('div', 'project-actions')
   let globe
   if (project.profile) {
@@ -923,7 +927,7 @@ function render() {
   if (session) {
     const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
     header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label),
-      activityDot(session.status, profile(session.profile)?.provider),
+      activityDot(session.status),
       control('×', t(41), async () => {
         try {
           await api('/sessions/stop', { id: session.id })

@@ -278,6 +278,7 @@ try {
     }
     const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
     fixture('antigravity', 'agy', [
+      'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
       'if test "$1" = --output-format; then',
       '  set -e',
       '  case " $* " in *" --model gemini-4-neon-high "*) ;; *) exit 1 ;; esac',
@@ -326,7 +327,7 @@ try {
       '    *) exit 1 ;;',
       '  esac',
       'else',
-      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c tui.mouse_scroll_speed=4 resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
       'fi',
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { quotaWindows } from '../scripts/usage.mjs'
+import { quotaWindows, Usage } from '../scripts/usage.mjs'
 
 test('normalizes each provider’s remaining usage and reset times', () => {
   const agy = quotaWindows('antigravity', { command: { data: { groups: [
@@ -14,4 +14,34 @@ test('normalizes each provider’s remaining usage and reset times', () => {
   } } })
   assert.deepEqual(codex, [{ label: '5h', remaining: 58, resetAt: 1796335200000 }])
   assert.deepEqual(quotaWindows('codex', {}), [])
+})
+
+test('keeps the last quota after a failure and retries unavailable usage before the normal cache expires', async t => {
+  let now = 100_000
+  let attempts = 0
+  t.mock.method(Date, 'now', () => now)
+  const usage = new Usage({
+    binary: () => process.execPath,
+    bus: async () => {},
+    runCli: async () => {
+      attempts++
+      if (attempts === 2) throw new Error('Temporary provider error')
+      return { stdout: JSON.stringify({ command: { data: { groups: [
+        { buckets: [{ window: 'weekly', remaining_fraction: attempts === 1 ? 0.6 : 0.45 }] },
+      ] } } }) }
+    },
+  })
+  const profile = { id: 'one', provider: 'antigravity' }
+  assert.equal((await usage.read(profile)).windows[0].remaining, 60)
+  now += 11_000
+  const failed = await usage.read(profile, true)
+  assert.equal(failed.unavailable, true)
+  assert.equal(failed.windows[0].remaining, 60)
+  now += 29_000
+  assert.equal(await usage.read(profile), failed)
+  now += 1000
+  const fresh = await usage.read(profile)
+  assert.equal(fresh.windows[0].remaining, 45)
+  assert.equal(fresh.unavailable, false)
+  assert.equal(attempts, 3)
 })

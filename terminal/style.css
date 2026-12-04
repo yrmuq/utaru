@@ -261,6 +261,7 @@ select, input, .action {
 .usage-meter { display: grid; gap: 3px; min-width: 48px; }
 .usage-meter-label { display: flex; gap: 6px; justify-content: space-between; }
 .usage-meter-label > span, .usage-reset, .usage-unavailable { color: var(--subtle); }
+.usage-card[data-stale] { border-block-style: dashed; }
 .usage-track { height: 4px; border-radius: 2px; background: var(--tab-active-bg); border-inline: 1px solid var(--provider); overflow: hidden; }
 .usage-level { display: block; height: 100%; background: var(--provider); }
 #sidebar-footer { flex: 0 0 auto; display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 6px 9px; }
@@ -272,7 +273,18 @@ select, input, .action {
 .version { color: var(--subtle); font-variant-numeric: tabular-nums; }
 .cli-update-progress { flex: 1 1 64px; min-width: 32px; max-width: 108px; height: 8px; accent-color: var(--provider); }
 .activity-dot { width: 8px; height: 8px; border: 1px solid currentColor; flex: 0 0 8px; border-radius: 50%; color: var(--subtle); }
-.activity-dot[data-activity="working"] { color: var(--provider); background: currentColor; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 22%, transparent); }
+.activity-dot[data-activity="working"] {
+  display: grid; grid-template: repeat(2, 4px) / repeat(2, 4px); place-content: center; gap: 2px;
+  width: 12px; height: 12px; flex-basis: 12px; border: 0; color: var(--bar-fg);
+}
+.activity-dot[data-activity="working"] > span { border-radius: 50%; background: currentColor; animation: activity-snake 1.2s infinite; }
+.activity-dot[data-activity="working"] > :nth-child(1) { animation-delay: -.9s; }
+.activity-dot[data-activity="working"] > :nth-child(3) { animation-delay: -.6s; }
+.activity-dot[data-activity="working"] > :nth-child(4) { animation-delay: -.3s; }
+@keyframes activity-snake { 0%, 14% { opacity: 1; } 25%, 100% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) {
+  .activity-dot[data-activity="working"] > span { animation: none; }
+}
 .activity-dot[data-activity="waiting"] { color: var(--warn); background: currentColor; }
 .project-name { flex: 1; }
 .project-actions { margin-left: 0; }

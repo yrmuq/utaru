@@ -86,7 +86,7 @@ To upgrade an existing Utaru deployment, mount its existing storage at `/core`. 
 
 Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
 
-The sidebar lists the installed CLI versions. Updates are checked in the background after startup and can be installed from the sidebar after the provider's work finishes. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
+The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 

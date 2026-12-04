@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { CodexRPC } from './codex-rpc.mjs'
 
 const cacheTime = 5 * 60 * 1000
+const retryTime = 30_000
 
 function resetAt(value) {
   if (typeof value === 'string') return Date.parse(value) || null
@@ -58,15 +59,11 @@ export class Usage {
     const cached = this.#entries.get(profile.id)
     const now = Date.now()
     const resets = cached?.windows?.some(window => window.resetAt && cached.at < window.resetAt && window.resetAt <= now)
-    if (cached && !force && !resets && now - cached.at < cacheTime) return cached
+    if (cached && !force && !resets && now - cached.at < (cached.unavailable ? retryTime : cacheTime)) return cached
     if (cached && force && now - cached.at < 10_000) return cached
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
-    const pending = this.#query(profile).then(windows => {
-      const result = { at: Date.now(), windows, unavailable: !windows.length }
-      if (this.#inFlight.get(profile.id) === pending) this.#entries.set(profile.id, result)
-      return result
-    }).catch(() => {
-      const result = { at: Date.now(), windows: cached?.windows ?? [], unavailable: true }
+    const pending = this.#query(profile).catch(() => []).then(windows => {
+      const result = { at: Date.now(), windows: windows.length ? windows : cached?.windows ?? [], unavailable: !windows.length }
       if (this.#inFlight.get(profile.id) === pending) this.#entries.set(profile.id, result)
       return result
     }).finally(() => {

@@ -149,6 +149,7 @@ export class Sandbox {
       `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
       `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
       'TERM=xterm-256color', 'skip_global_compinit=1',
+      'AGY_CLI_DISABLE_AUTO_UPDATE=true',
       'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
       'NPM_CONFIG_PREFIX=/utilities/npm', 'UV_TOOL_DIR=/utilities/uv/tools',
       `TZ=${process.env.TZ || 'UTC'}`,
@@ -306,9 +307,9 @@ export class Sandbox {
     return this.#installProgress.get(provider)
   }
 
-  async install(provider) {
+  async install(provider, { update = false } = {}) {
     if (this.#installing.has(provider)) return this.#installing.get(provider)
-    const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider]
+    const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider, update ? 'update' : 'install']
     this.#installProgress.set(provider, { stage: 'checking', percent: 5 })
     const execution = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
       { timeout: 600_000, maxBuffer: 1024 * 1024 })

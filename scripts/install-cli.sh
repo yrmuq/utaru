@@ -2,6 +2,8 @@
 set -euo pipefail
 umask 022
 case "${1:-}" in antigravity|codex) ;; *) exit 2 ;; esac
+operation=${2:-install}
+case "$operation" in install|versions|update) ;; *) exit 2 ;; esac
 export HOME="$HOME/$1"
 mkdir -p "$HOME/.local/bin"
 extract_semver() {
@@ -23,7 +25,7 @@ codex_tag() {
     printf '%s\n' "$tag"
 }
 
-if [[ ${2:-} == versions ]]; then
+if [[ $operation == versions ]]; then
     bin=agy
     if [[ $1 == codex ]]; then bin=codex; fi
     current=$("$HOME/.local/bin/$bin" --version 2>/dev/null | extract_semver) || current=""
@@ -52,6 +54,7 @@ curl() {
 install_agy() (
     local target="$HOME/.local/bin/agy" staging remote="" current="" installed
     flock 9 || return
+    if [[ $operation == install && -x $target ]]; then return 0; fi
     remote=$(agy_version) || remote=""
     if [[ -x $target ]]; then
         current=$("$target" --version 2>/dev/null | head -n 1 | tr -d '[:space:]') || current=""
@@ -88,6 +91,7 @@ install_codex() (
     local pkg_dir="$HOME/.local/share/codex-package"
     local staging="" backup="" tag="" remote="" current="" arch installed pkg_name
     flock 9 || return
+    if [[ $operation == install && -x $target ]]; then return 0; fi
     case "$(uname -m)" in
         x86_64|amd64) arch=x86_64 ;;
         aarch64|arm64) arch=aarch64 ;;

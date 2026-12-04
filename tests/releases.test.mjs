@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { AppRelease, Releases } from '../scripts/releases.mjs'
 
 test('shares the stable release check across restarts and compares versions numerically', async () => {
@@ -36,7 +41,11 @@ test('reports installer progress through version verification and clears it when
   let installed = false
   const sandbox = {
     versions: () => installed ? verification.promise : initialVersion,
-    install: () => installation.promise,
+    install: (provider, options) => {
+      assert.equal(provider, 'codex')
+      assert.deepEqual(options, { update: true })
+      return installation.promise
+    },
     installProgress: () => installed ? undefined : { percent: downloadPercent },
   }
   const state = { db: { prepare: () => ({ get: () => undefined }) } }
@@ -62,4 +71,20 @@ test('reports installer progress through version verification and clears it when
   assert.equal(codex().updating, false)
   assert.equal(codex().updatePercent, null)
   assert.equal(codex().current, '1.1.0')
+})
+
+test('the first-use installer leaves an installed CLI alone before checking upstream', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'utaru-install-only-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const installer = fileURLToPath(new URL('../scripts/install-cli.sh', import.meta.url))
+  for (const [provider, bin] of [['antigravity', 'agy'], ['codex', 'codex']]) {
+    const target = join(directory, provider, '.local', 'bin')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, bin), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
+    const result = spawnSync('/usr/bin/bash', ['-x', installer, provider, 'install'], {
+      env: { HOME: directory, PATH: '/usr/bin:/bin' }, timeout: 5000, encoding: 'utf8',
+    })
+    assert.equal(result.status, 0, result.stderr)
+    assert.doesNotMatch(result.stderr, /\+\s+(agy_version|codex_tag)\b/)
+  }
 })

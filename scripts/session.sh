@@ -34,7 +34,8 @@ else
     fi
     if [[ $mode == new || $mode == resume ]]; then
         # Utaru has already confined this session. Keep Codex's approvals enabled.
-        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c tui.mouse_scroll_speed=4)
+        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request
+            -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4)
         if [[ $mode == resume ]]; then args+=(resume "$chat"); fi
     fi
 fi

@@ -97,13 +97,14 @@ export class Releases {
     if (this.busy(provider) || this.updating.has(provider)) throw new Fault('UTR-070', 'Close the provider terminals and wait for its jobs before updating.', 409)
     this.updating.set(provider, 0)
     const idle = this.sessions.list().filter(item => item.mode !== 'shell' && this.state.profile(item.profile).provider === provider)
-    void Promise.all(idle.map(item => this.sessions.stopAndWait(item.id))).then(() => this.sandbox.install(provider)).then(async () => {
-      this.updating.set(provider, 98)
-      await this.check(provider)
-      if (this.#status.get(provider)?.current === row.current) {
-        this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-071' })
-      }
-    }).catch(() => this.#status.set(provider, { ...row, error: 'UTR-071' }))
+    void Promise.all(idle.map(item => this.sessions.stopAndWait(item.id)))
+      .then(() => this.sandbox.install(provider, { update: true })).then(async () => {
+        this.updating.set(provider, 98)
+        await this.check(provider)
+        if (this.#status.get(provider)?.current === row.current) {
+          this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-071' })
+        }
+      }).catch(() => this.#status.set(provider, { ...row, error: 'UTR-071' }))
       .finally(() => this.updating.delete(provider))
   }
 }
