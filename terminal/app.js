@@ -33,7 +33,7 @@ let openUsageIssue, usageIssueTimer, usageReadyTimer
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
-let disposeTerminalAuth, authPositionFrame
+let disposeTerminalAuth, authPositionFrame, terminalScreen
 let pollRequested = false
 let loading = false
 let statePollTimer
@@ -1254,7 +1254,7 @@ function scheduleAuthPosition() {
 }
 
 function positionTerminalAuth() {
-  const screen = terminal?.element?.querySelector('.xterm-screen')?.getBoundingClientRect()
+  const screen = terminalScreen?.getBoundingClientRect()
   if (!screen?.height || terminalAuth.hidden) return
   const buffer = terminal.buffer.active
   const cursorRow = buffer.baseY + buffer.cursorY - buffer.viewportY
@@ -1311,6 +1311,8 @@ function selectSession(id, skipRender = false) {
   socket = null
   disposeTerminalAuth?.()
   disposeTerminalAuth = null
+  if (terminalScreen) terminalSizeObserver.unobserve(terminalScreen)
+  terminalScreen = null
   terminal?.dispose()
   terminal = null
   fit = null
@@ -1335,6 +1337,8 @@ function selectSession(id, skipRender = false) {
     })
     const session = snapshot.sessions.find(session => session.id === id)
     if (session?.mode === 'login') {
+      terminalScreen = terminal.element.querySelector('.xterm-screen')
+      terminalSizeObserver.observe(terminalScreen)
       disposeTerminalAuth = window.TerminalAuth.attach(terminal, terminalAuth, updateTerminalAuth)
       terminal.onRender(scheduleAuthPosition)
       terminal.onScroll(scheduleAuthPosition)
@@ -1833,7 +1837,9 @@ document.addEventListener('click', event => {
   if (openUsageIssue && !usageIssuePopover.contains(event.target) && !event.target.closest('[data-usage-issue]')) closeUsageIssue()
 })
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
-new ResizeObserver(resizeTerminal).observe(terminalPane)
+// Font loading can change xterm's cell height without resizing its pane.
+const terminalSizeObserver = new ResizeObserver(() => requestAnimationFrame(resizeTerminal))
+terminalSizeObserver.observe(terminalPane)
 new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(usageStrip)
 const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)
