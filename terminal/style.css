@@ -11,7 +11,8 @@
       --border: #383838;
       --sidebar-w: 300px;
       --sidebar-width: clamp(200px, var(--sidebar-w), min(560px, calc((100vw - 200px) / var(--interface-scale))));
-      --header-inset: 7px;
+      --header-height: 54px;
+      --brand-logo-size: 34px;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: var(--tab-bg); font-family: system-ui, -apple-system, sans-serif; color: var(--bar-fg); }
@@ -24,10 +25,10 @@
 
     #topbar {
       display: grid; grid-template-columns: var(--sidebar-width) minmax(0, 1fr); align-items: center;
-      min-height: calc(30px + 2 * var(--header-inset)); padding-block: 1px;
+      min-height: var(--header-height); padding-block: 1px;
       background: var(--bar-bg); color: var(--bar-fg); border-bottom: 1px solid var(--border);
     }
-    #top-left { display: flex; align-items: center; gap: 10px; min-width: 0; padding-inline: 10px; }
+    #top-left { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 2px 10px; }
 
     #sidebar-toggle-btn {
       display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
@@ -152,6 +153,7 @@
   --warn: var(--account-warn);
 }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
+.brand img { width: var(--brand-logo-size); height: var(--brand-logo-size); }
 #sidebar-header { gap: 8px; }
 #sidebar-header { flex-wrap: wrap; }
 #chat-filter[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: var(--tab-active-bg); }
@@ -251,11 +253,11 @@ select, input, .action {
 .active-session-label { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .avatar { width: 22px; height: 22px; flex: 0 0 auto; object-fit: contain; }
 #usage-strip {
-  display: flex; gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
+  display: flex; align-self: stretch; gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
   padding: 1px 6px 1px 0;
 }
 .usage-card {
-  display: flex; align-items: center; gap: 14px; min-width: 180px; padding: var(--header-inset) 10px;
+  display: flex; align-items: center; gap: 14px; min-width: 180px; padding: 1px 10px;
   flex: 0 0 auto; color: var(--bar-fg); text-align: left; background: var(--bar-bg);
   border: 1px solid var(--border); border-inline: 2px solid var(--provider); border-radius: 8px;
 }
@@ -288,11 +290,16 @@ select, input, .action {
 .cli-version { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-height: 26px; font-size: 11px; }
 .cli-version strong { width: 75px; font-weight: 650; }
 .cli-version strong::before { content: ''; display: inline-block; vertical-align: 1px; border-radius: 8px; background: var(--provider); width: 6px; height: 6px; margin-right: 5px; }
+#cli-versions { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 7px; }
+#cli-versions > .cli-version { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+#cli-versions strong { width: auto; }
+.cli-version-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .app-version { --provider: var(--accent); border-top: 1px solid var(--border); }
 .version { color: var(--subtle); font-variant-numeric: tabular-nums; }
-.cli-update { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; background: #c4ee8f; color: #233510; border-color: #9dc56b; }
+.cli-update { display: inline-flex; align-items: center; gap: 4px; min-width: 0; min-height: 20px; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; background: #c4ee8f; color: #233510; border-color: #9dc56b; }
+.cli-update span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cli-update:not(:disabled):hover { background: #d3f6ad; border-color: #8eb659; }
-.cli-update-progress { flex: 1 1 64px; min-width: 32px; max-width: 108px; height: 8px; accent-color: var(--provider); }
+.cli-update-progress { flex: 1 1 64px; min-width: 0; max-width: 108px; height: 8px; accent-color: var(--provider); }
 .activity-dot { width: 8px; height: 8px; border: 1px solid currentColor; flex: 0 0 8px; border-radius: 50%; color: var(--subtle); }
 .activity-dot[data-activity="working"] {
   display: grid; grid-template: repeat(2, 4px) / repeat(2, 4px); place-content: center; gap: 2px;

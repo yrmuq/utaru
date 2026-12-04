@@ -141,11 +141,12 @@ try {
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
   const markup = await page.text()
   assert.ok(markup.includes('<title>Utaru</title>'))
-  assert.ok(markup.includes('href="/favicon.ico"'))
+  assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const [path, file, format] of [
     ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
+    ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],
     ['/assets/sheep-logo.png', 'sheep-logo.png', 'image/png'],
   ]) {
     const asset = await fetch(origin + path, { headers: { Authorization: authenticate } })

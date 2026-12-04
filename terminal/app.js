@@ -5,7 +5,9 @@ const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
+const topbar = byId('topbar')
 const headerHeightInput = byId('header-height')
+const logoSizeInput = byId('brand-logo-size')
 const dialog = byId('dialog')
 const accountMenu = byId('account-menu')
 const settingsButton = byId('open-settings')
@@ -32,6 +34,9 @@ let statePollTimer
 let statusCopyTimer
 let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
+const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
+let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
+  (previousHeaderInset >= 1 && previousHeaderInset <= 18 ? Number(headerHeightInput.defaultValue) + 2 * (previousHeaderInset - 7) : headerHeightInput.defaultValue)
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
 let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
@@ -76,11 +81,31 @@ function interfaceScale() {
 
 function applyInterfaceScale() {
   document.documentElement.style.setProperty('--interface-scale', interfaceScale())
+  applyHeaderHeight()
   positionSettingsPopovers()
 }
 
+function settingNumber(input, value) {
+  const parsed = Number(value)
+  const number = value !== '' && Number.isFinite(parsed) ? parsed : Number(input.defaultValue)
+  return Math.round(Math.max(Number(input.min), Math.min(Number(input.max), number)))
+}
+
 function applyHeaderHeight() {
-  document.documentElement.style.setProperty('--header-inset', headerHeightInput.value + 'px')
+  // Measure the natural height with the preferred minimum lifted.
+  topbar.style.setProperty('--header-height', '0px')
+  headerHeightInput.min = Math.ceil(topbar.getBoundingClientRect().height / interfaceScale())
+  const height = settingNumber(headerHeightInput, preferredHeaderHeight)
+  topbar.style.setProperty('--header-height', height + 'px')
+  if (document.activeElement !== headerHeightInput) headerHeightInput.value = height
+  return height
+}
+
+function applyLogoSize(value) {
+  const size = settingNumber(logoSizeInput, value)
+  logoSizeInput.value = size
+  topbar.style.setProperty('--brand-logo-size', size + 'px')
+  applyHeaderHeight()
 }
 
 function setSidebarWidth(width) {
@@ -386,6 +411,7 @@ function renderUsage() {
   })
   const activeCard = document.activeElement?.closest('[data-usage-account]')?.dataset.usageAccount
   usageStrip.replaceChildren(...cards)
+  applyHeaderHeight()
   const target = cards.find(card => card.dataset.usageAccount === activeCard)
   const focus = target?.querySelector('button') ?? target
   focus?.focus({ preventScroll: true })
@@ -1082,13 +1108,14 @@ function renderReleases() {
   footer.replaceChildren(...installed.map(release => {
     const row = element('div', 'cli-version')
     row.style.setProperty('--provider', providerColors[release.provider])
-    row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current))
+    const actions = element('div', 'cli-version-actions')
+    row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current), actions)
     if (release.updating) {
       const progress = element('progress', 'cli-update-progress')
       progress.max = 100
       progress.value = release.updatePercent ?? 0
       progress.setAttribute('aria-label', t(60))
-      row.append(progress)
+      actions.append(progress)
     } else if (release.available) {
       const update = control('', t(59, { version: release.latest }), async () => {
         try { await api('/cli/update', { provider: release.provider }); await refresh() } catch (error) { report(error) }
@@ -1098,11 +1125,11 @@ function renderReleases() {
       update.append(arrow, element('span', '', release.latest))
       update.disabled = release.busy
       if (release.busy) update.title = t(170)
-      row.append(update)
+      actions.append(update)
     }
     if (release.error) {
       const text = t(100 + Number(release.error.slice(-3)))
-      row.append(control('!', text, () => status(release.error + ' · ' + text, true)))
+      actions.append(control('!', text, () => status(release.error + ' · ' + text, true)))
     }
     return row
   }))
@@ -1650,10 +1677,17 @@ interfaceScaleSelect.onchange = () => {
   localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
   applyInterfaceScale()
 }
-headerHeightInput.value = localStorage.getItem('utaru.headerHeight') ?? headerHeightInput.value
-applyHeaderHeight()
-headerHeightInput.oninput = applyHeaderHeight
-headerHeightInput.onchange = () => localStorage.setItem('utaru.headerHeight', headerHeightInput.value)
+headerHeightInput.onchange = () => {
+  preferredHeaderHeight = headerHeightInput.value
+  preferredHeaderHeight = applyHeaderHeight()
+  headerHeightInput.value = preferredHeaderHeight
+  localStorage.setItem('utaru.headerHeightPx', headerHeightInput.value)
+}
+applyLogoSize(localStorage.getItem('utaru.brandLogoSize') ?? logoSizeInput.defaultValue)
+logoSizeInput.onchange = () => {
+  applyLogoSize(logoSizeInput.value)
+  localStorage.setItem('utaru.brandLogoSize', logoSizeInput.value)
+}
 byId('font').onchange = event => {
   font = event.target.value
   localStorage.setItem('utaru.font', font)
@@ -1670,13 +1704,12 @@ byId('font-size').onchange = event => {
 }
 const widthInput = byId('terminal-width')
 function setTerminalWidth(value) {
-  const width = Math.round(Math.max(Number(widthInput.min), Math.min(Number(widthInput.max), Number(value))))
-  if (!Number.isFinite(width)) return
+  const width = settingNumber(widthInput, value)
   widthInput.value = value === '' ? '' : width
   byId('workspace').style.setProperty('--terminal-max-width', widthInput.value ? `${width}px` : 'none')
   resizeTerminal()
 }
-setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth') ?? widthInput.value)
+setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth') ?? widthInput.defaultValue)
 widthInput.onchange = () => {
   setTerminalWidth(widthInput.value)
   localStorage.setItem('utaru.terminalMaxWidth', widthInput.value)
@@ -1686,6 +1719,7 @@ document.addEventListener('visibilitychange', syncAccountTheme)
 document.addEventListener('visibilitychange', recoverVisibleQuotas)
 window.addEventListener('focus', recoverVisibleQuotas)
 window.addEventListener('resize', () => {
+  applyHeaderHeight()
   if (openUsageIssue) positionUsageIssue()
   positionSettingsPopovers()
 })

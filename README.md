@@ -42,7 +42,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
-| **Settings** | Set the terminal font, font size and width, theme, language, interface scale, and header height. |
+| **Settings** | Set the terminal font, font size and width, theme, language, interface scale, header height, and logo size. |
 | Chat row | Resume the saved chat through its original account. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
 | Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. |
@@ -51,7 +51,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
-| Terminal width | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
+| Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
 | Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |

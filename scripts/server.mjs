@@ -202,6 +202,7 @@ const assets = new Map([
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
   ['/favicon.ico', 'assets/favicon.ico'],
+  ['/assets/favicon-large.ico', 'assets/favicon-large.ico'],
   ['/assets/sheep-logo.png', 'assets/sheep-logo.png'],
   ['/vendor/xterm.js', 'node_modules/@xterm/xterm/lib/xterm.js'],
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
