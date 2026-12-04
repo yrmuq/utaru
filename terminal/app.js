@@ -5,6 +5,7 @@ const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
+const headerHeightInput = byId('header-height')
 const dialog = byId('dialog')
 const accountMenu = byId('account-menu')
 const settingsButton = byId('open-settings')
@@ -76,6 +77,15 @@ function interfaceScale() {
 function applyInterfaceScale() {
   document.documentElement.style.setProperty('--interface-scale', interfaceScale())
   positionSettingsPopovers()
+}
+
+function applyHeaderHeight() {
+  document.documentElement.style.setProperty('--header-inset', headerHeightInput.value + 'px')
+}
+
+function setSidebarWidth(width) {
+  sidebarWidth = Math.max(200, Math.min(560, Math.round(width)))
+  document.documentElement.style.setProperty('--sidebar-w', sidebarWidth + 'px')
 }
 
 function status(text, error = false) {
@@ -196,8 +206,7 @@ function applyPreferences(prefs = {}) {
     localStorage.setItem('utaru.expanded', JSON.stringify([...expanded]))
   }
   if (Number.isFinite(prefs.sidebarWidth)) {
-    sidebarWidth = prefs.sidebarWidth
-    sidebar.style.width = sidebarWidth + 'px'
+    setSidebarWidth(prefs.sidebarWidth)
     localStorage.setItem('utaru.sidebarWidth', String(sidebarWidth))
   }
   if (typeof prefs.sidebarOpen === 'boolean' && !narrow.matches) {
@@ -400,7 +409,7 @@ function attachUsageReset(card, account) {
     opened = false
     x = event.clientX
     y = event.clientY
-    hold = setTimeout(open, 500)
+    hold = setTimeout(open, 1000)
   })
   card.addEventListener('pointermove', event => {
     if (Math.hypot(event.clientX - x, event.clientY - y) > 8) stop()
@@ -713,6 +722,7 @@ function terminalProjects() {
 function connectTerminal() {
   const projects = terminalProjects().sort((a, b) => a.name.localeCompare(b.name))
   if (!projects.length) return
+  settingsPopover.hidePopover()
   const choices = element('div', 'terminal-projects')
   for (const project of projects) {
     const option = element('button', 'action', project.name)
@@ -1526,12 +1536,13 @@ byId('dialog-form').onsubmit = async event => {
   }
 }
 byId('sidebar-resizer').onpointerdown = event => {
+  if (event.button !== 0) return
+  event.preventDefault()
   const handle = event.currentTarget
   handle.setPointerCapture(event.pointerId)
   handle.classList.add('dragging')
   handle.onpointermove = move => {
-    sidebarWidth = Math.max(200, Math.min(560, Math.round(move.clientX / interfaceScale())))
-    sidebar.style.width = sidebarWidth + 'px'
+    setSidebarWidth(move.clientX / interfaceScale())
     resizeTerminal()
   }
   handle.onlostpointercapture = () => {
@@ -1541,7 +1552,7 @@ byId('sidebar-resizer').onpointerdown = event => {
     updatePreferences({ sidebarWidth })
   }
 }
-sidebar.style.width = sidebarWidth + 'px'
+setSidebarWidth(sidebarWidth)
 byId('language').value = localStorage.getItem('utaru.language') || 'auto'
 accountMenu.addEventListener('toggle', event => {
   for (const identity of layout.querySelectorAll('.account-identity')) {
@@ -1639,6 +1650,10 @@ interfaceScaleSelect.onchange = () => {
   localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
   applyInterfaceScale()
 }
+headerHeightInput.value = localStorage.getItem('utaru.headerHeight') ?? headerHeightInput.value
+applyHeaderHeight()
+headerHeightInput.oninput = applyHeaderHeight
+headerHeightInput.onchange = () => localStorage.setItem('utaru.headerHeight', headerHeightInput.value)
 byId('font').onchange = event => {
   font = event.target.value
   localStorage.setItem('utaru.font', font)
@@ -1686,6 +1701,7 @@ document.addEventListener('click', event => {
 })
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
 new ResizeObserver(resizeTerminal).observe(workspace)
+new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(usageStrip)
 const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)
 settingsObserver.observe(byId('sidebar-footer'))

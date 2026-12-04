@@ -9,6 +9,7 @@
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
 - Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
 - Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
+- Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
 - Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation, and other quota errors stay stopped until the container restarts.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
 - Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.

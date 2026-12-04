@@ -43,7 +43,6 @@
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
           <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
-          <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
           <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
@@ -111,6 +110,11 @@
         <option value="150">150%</option>
       </select>
     </label>
+    <label class="settings-row">
+      <span data-text="297"></span>
+      <input id="header-height" type="range" min="1" max="18" step="1" value="7">
+    </label>
+    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <form id="dialog-form">
