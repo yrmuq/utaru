@@ -316,6 +316,7 @@ try {
       emit({ type: 'item.completed', item: { type: 'agent_message', text: '{"ok":true}' } }),
       emit({ type: 'turn.completed', usage: { input_tokens: 8 } }),
       'elif test "$1" = app-server; then',
+      '  case " $* " in *" --startup-client-info "*) exit 1 ;; esac',
       '  exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-rpc.mjs',
       'elif test "$1" = login; then',
       '  case "$2" in',

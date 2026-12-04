@@ -8,6 +8,8 @@ const interfaceScaleSelect = byId('interface-scale')
 const dialog = byId('dialog')
 const accountMenu = byId('account-menu')
 const loginDialog = byId('login-dialog')
+const statusText = byId('status-text')
+const copyStatusButton = byId('copy-status')
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
 const expanded = new Set(JSON.parse(localStorage.getItem('utaru.expanded') || '[]'))
@@ -20,6 +22,7 @@ let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKe
 let pollRequested = false
 let loading = false
 let statePollTimer
+let statusCopyTimer
 let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
@@ -69,9 +72,11 @@ function applyInterfaceScale() {
 }
 
 function status(text, error = false) {
-  byId('status-text').textContent = text
+  statusText.textContent = text
   byId('status').dataset.error = String(error)
   byId('status').hidden = !text
+  copyStatusButton.hidden = !error || !text
+  delete copyStatusButton.dataset.copied
 }
 
 function errorText(error) {
@@ -1260,6 +1265,14 @@ byId('oauth-callback').onsubmit = async event => {
     if (active === id) address.value = ''
     await refresh()
   } catch (error) { report(error) } finally { submit.disabled = false }
+}
+copyStatusButton.onclick = async () => {
+  const text = statusText.textContent
+  if (!text || !(await window.TerminalClipboard.copy(text, copyStatusButton))) return
+  if (statusText.textContent !== text || copyStatusButton.hidden) return
+  clearTimeout(statusCopyTimer)
+  copyStatusButton.dataset.copied = 'true'
+  statusCopyTimer = setTimeout(() => delete copyStatusButton.dataset.copied, 1500)
 }
 byId('dismiss-status').onclick = () => status('')
 byId('dialog-cancel').onclick = () => dialog.close()
