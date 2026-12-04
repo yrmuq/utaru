@@ -36,6 +36,15 @@
           <option value="en">English</option>
           <option value="ru">Русский</option>
         </select>
+        <select id="interface-scale" data-title="262">
+          <option value="80">80%</option>
+          <option value="90">90%</option>
+          <option value="100" selected>100%</option>
+          <option value="110">110%</option>
+          <option value="125">125%</option>
+          <option value="140">140%</option>
+          <option value="150">150%</option>
+        </select>
       </div>
     </header>
     <section id="usage-strip" data-label="53" hidden></section>
@@ -58,15 +67,17 @@
       </aside>
       <div id="sidebar-resizer"></div>
       <main id="workspace">
-        <header id="active-session-bar" hidden></header>
-        <form id="oauth-callback" hidden>
-          <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
-          <p data-text="253"></p>
-          <div class="oauth-input-row">
-            <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
-            <button type="submit" class="action" data-text="251"></button>
-          </div>
-        </form>
+        <div id="session-controls">
+          <header id="active-session-bar" hidden></header>
+          <form id="oauth-callback" hidden>
+            <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+            <p data-text="253"></p>
+            <div class="oauth-input-row">
+              <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
+              <button type="submit" class="action" data-text="251"></button>
+            </div>
+          </form>
+        </div>
         <div id="empty" data-text="11"></div>
         <div id="terminal-view" hidden></div>
         <div id="status" role="status" hidden><span id="status-text"></span><button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button></div>

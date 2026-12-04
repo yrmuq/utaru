@@ -46,6 +46,7 @@
     const foreground = theme.foreground || '#e1e1e1';
     if (!banner) {
       banner = document.createElement('div');
+      banner.className = 'clipboard-notice';
       document.body.appendChild(banner);
     }
     banner.textContent = (window.terminalText && window.terminalText(16)) || 'copied';

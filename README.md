@@ -46,6 +46,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | **↔** next to font size | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
+| Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
 | Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.

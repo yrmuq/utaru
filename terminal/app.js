@@ -4,6 +4,7 @@ const byId = id => document.getElementById(id)
 const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const sidebar = byId('sidebar')
+const interfaceScaleSelect = byId('interface-scale')
 const dialog = byId('dialog')
 const accountMenu = byId('account-menu')
 const loginDialog = byId('login-dialog')
@@ -54,6 +55,14 @@ function control(symbol, title, action, className = 'icon-btn') {
   node.setAttribute('aria-label', title)
   node.addEventListener('click', action)
   return node
+}
+
+function interfaceScale() {
+  return Number(interfaceScaleSelect.value) / 100
+}
+
+function applyInterfaceScale() {
+  document.documentElement.style.setProperty('--interface-scale', interfaceScale())
 }
 
 function status(text, error = false) {
@@ -303,9 +312,13 @@ function showAccountMenu(account, button) {
     index === snapshot.profiles.length - 1 || snapshot.profiles[index + 1].deleting)
   const anchor = button.getBoundingClientRect()
   accountMenu.showPopover()
-  accountMenu.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - accountMenu.offsetWidth - 8))}px`
+  const { width, height } = accountMenu.getBoundingClientRect()
+  const scale = interfaceScale()
+  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
   const below = anchor.bottom + 5
-  accountMenu.style.top = `${below + accountMenu.offsetHeight < innerHeight ? below : anchor.top - accountMenu.offsetHeight - 5}px`
+  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
+  accountMenu.style.left = `${left / scale}px`
+  accountMenu.style.top = `${top / scale}px`
   accountMenu.querySelector('button:not(:disabled)')?.focus()
 }
 
@@ -1218,7 +1231,7 @@ byId('sidebar-resizer').onpointerdown = event => {
   handle.setPointerCapture(event.pointerId)
   handle.classList.add('dragging')
   handle.onpointermove = move => {
-    sidebarWidth = Math.max(200, Math.min(560, move.clientX))
+    sidebarWidth = Math.max(200, Math.min(560, Math.round(move.clientX / interfaceScale())))
     sidebar.style.width = sidebarWidth + 'px'
     resizeTerminal()
   }
@@ -1248,9 +1261,10 @@ document.addEventListener('keydown', event => {
 themeMenu.addEventListener('beforetoggle', event => {
   if (event.newState === 'open') {
     const box = themeButton.getBoundingClientRect()
-    themeMenu.style.top = `${box.bottom + 5}px`
-    themeMenu.style.right = `${Math.max(8, innerWidth - box.right)}px`
-    themeMenu.style.maxHeight = `${Math.min(380, innerHeight - box.bottom - 13)}px`
+    const scale = interfaceScale()
+    themeMenu.style.top = `${(box.bottom + 5) / scale}px`
+    themeMenu.style.right = `${Math.max(8, innerWidth - box.right) / scale}px`
+    themeMenu.style.maxHeight = `${Math.min(380, (innerHeight - box.bottom - 13) / scale)}px`
   } else {
     previewTheme = null
     applyTheme()
@@ -1273,6 +1287,15 @@ themeMenu.addEventListener('keydown', event => {
 byId('language').onchange = event => {
   localStorage.setItem('utaru.language', event.target.value)
   void applyLanguage().catch(report)
+}
+const savedInterfaceScale = localStorage.getItem('utaru.interfaceScale')
+if ([...interfaceScaleSelect.options].some(option => option.value === savedInterfaceScale)) {
+  interfaceScaleSelect.value = savedInterfaceScale
+}
+applyInterfaceScale()
+interfaceScaleSelect.onchange = () => {
+  localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
+  applyInterfaceScale()
 }
 byId('font').onchange = event => {
   font = event.target.value
@@ -1303,7 +1326,7 @@ widthInput.onchange = () => {
 }
 dark.addEventListener('change', applyTheme)
 document.addEventListener('visibilitychange', syncAccountTheme)
-new ResizeObserver(resizeTerminal).observe(byId('workspace'))
+new ResizeObserver(resizeTerminal).observe(workspace)
 setSidebar(sidebarOpen)
 applyTheme()
 void applyLanguage().then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
