@@ -6,83 +6,24 @@ on:
   pull_request:
     branches: [main, dev, deps]
   workflow_dispatch:
+    inputs:
+      pre_release:
+        description: Check if this revision can be released
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    concurrency:
-      group: utaru-checks-${{ github.ref }}-${{ matrix.arch }}
-      cancel-in-progress: true
+    uses: ./.github/workflows/build.yml
     permissions:
       contents: read
       packages: write
-    env:
-      ARCH: ${{ matrix.arch }}
-      IMAGE: ghcr.io/${{ github.repository }}
-      STAGE: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-      - name: Check sources
-        run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
-          for script in scripts/*.sh; do bash -n "$script" || exit; done
-          node --check terminal/app.js
-          UTARU_WEB_PASSWORD=compose-validation-only docker compose --env-file .env.example config --quiet
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/${{ matrix.arch }}
-          load: true
-          provenance: false
-          tags: utaru:check
-          build-args: UTARU_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=utaru-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=utaru-${{ matrix.arch }}
-      - name: Verify the built image
-        run: |
-          test "$(docker image inspect utaru:check -f '{{.Architecture}}')" = "$ARCH"
-          test "$(docker image inspect utaru:check -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
-          node tests/smoke-container.mjs utaru:check
-      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        if: env.STAGE == 'true'
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-      - name: Stage the tested image by digest
-        if: env.STAGE == 'true'
-        run: |
-          ref="$IMAGE:ci-$GITHUB_SHA-$ARCH"
-          docker tag utaru:check "$ref"
-          docker push "$ref"
-          mkdir digests
-          docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' |
-            jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' > "digests/$ARCH"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: env.STAGE == 'true'
-        with:
-          name: digest-${{ matrix.arch }}
-          path: digests/
-          if-no-files-found: error
+    with:
+      revision: ${{ github.sha }}
+      stage: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' }}
 
   scan:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
@@ -93,11 +34,12 @@ jobs:
     uses: ./.github/workflows/trivy.yml
     with:
       staged: true
+      gate: ${{ inputs.pre_release == true }}
 
   publish:
     needs: [build, scan]
     runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && inputs.pre_release != true
     concurrency:
       group: utaru-dev-publish
       cancel-in-progress: false
@@ -129,6 +71,7 @@ jobs:
           manifest=$(docker buildx imagetools inspect "$IMAGE:dev" --format '{{json .Manifest}}')
           jq -e '[.manifests[].platform.architecture] | sort == ["amd64","arm64"]' <<< "$manifest"
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$manifest")
+          # shellcheck disable=SC2016
           printf 'Source commit: `%s`\n\nImage: `%s:dev`\n\nManifest: `%s`\n' "$GITHUB_SHA" "$IMAGE" "$digest" > notes.md
           if gh release view dev >/dev/null 2>&1; then
             gh release edit dev --draft --prerelease --target "$GITHUB_SHA" --notes-file notes.md

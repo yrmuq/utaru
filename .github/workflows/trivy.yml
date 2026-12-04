@@ -9,6 +9,11 @@ on:
       staged:
         type: boolean
         default: false
+      revision:
+        type: string
+      gate:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,6 +24,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -29,7 +35,10 @@ jobs:
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           scanners: vuln,secret,misconfig
           cache: false
+          cache-dir: ${{ runner.temp }}/trivy
           output: trivy-repo.txt
+        env:
+          TRIVY_IGNOREFILE: /dev/null
       - name: Report repository results
         run: |
           cat trivy-repo.txt
@@ -39,6 +48,13 @@ jobs:
             cat trivy-repo.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate release on fixed high and critical vulnerabilities
+        if: inputs.gate
+        run: |
+          ignore=/dev/null
+          if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
+          trivy fs --cache-dir "$RUNNER_TEMP/trivy" --scanners vuln --skip-db-update --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 .
 
   image:
     if: inputs.staged
@@ -54,6 +70,11 @@ jobs:
       ARCH: ${{ matrix.arch }}
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: inputs.gate
+        with:
+          ref: ${{ inputs.revision || github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: digest-${{ matrix.arch }}
@@ -77,7 +98,10 @@ jobs:
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           scanners: vuln
           cache: false
+          cache-dir: ${{ runner.temp }}/trivy
           output: trivy-image.txt
+        env:
+          TRIVY_IGNOREFILE: /dev/null
       - name: Report image results
         run: |
           cat trivy-image.txt
@@ -87,3 +111,12 @@ jobs:
             cat trivy-image.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Gate release on fixed high and critical vulnerabilities
+        if: inputs.gate
+        env:
+          TARGET: ${{ steps.target.outputs.ref }}
+        run: |
+          ignore=/dev/null
+          if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
+          trivy image --cache-dir "$RUNNER_TEMP/trivy" --platform "linux/$ARCH" --scanners vuln --skip-db-update --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$TARGET"

@@ -1,0 +1,161 @@
+name: Stable release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: utaru-stable-release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.event.head_commit.message == 'Merge branch ''dev'''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      revision: ${{ steps.bump.outputs.revision }}
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Record the next stable version
+        id: bump
+        run: |
+          set -euo pipefail
+          read -r merge before dev extra < <(git rev-list --parents -n 1 "$GITHUB_SHA")
+          [[ "$merge" == "$GITHUB_SHA" && -n "$before" && -n "$dev" && -z "$extra" ]]
+          git merge-base --is-ancestor "$dev" origin/dev
+          previous_version=$(git show "$merge:VERSION")
+          [[ "$previous_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          version="${BASH_REMATCH[1]}.$(( BASH_REMATCH[2] + 1 )).0"
+          trailer="Utaru-Release-Merge: $merge"
+          if [[ $(git rev-parse HEAD) == "$merge" ]]; then
+            printf '%s\n' "$version" > VERSION
+            sed -i "s/^ARG UTARU_VERSION=.*/ARG UTARU_VERSION=$version/" Dockerfile
+            grep -Fx "ARG UTARU_VERSION=$version" Dockerfile
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -- VERSION Dockerfile
+            git commit -m "Release v$version" -m "$trailer"
+            git push origin HEAD:refs/heads/main
+          else
+            test "$(git rev-parse HEAD^)" = "$merge"
+            git log -1 --format=%B | grep -Fx "$trailer"
+            test "$(cat VERSION)" = "$version"
+            grep -Fx "ARG UTARU_VERSION=$version" Dockerfile
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      revision: ${{ needs.version.outputs.revision }}
+      stage: true
+
+  scan:
+    needs: [version, build]
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      revision: ${{ needs.version.outputs.revision }}
+      staged: true
+      gate: true
+
+  publish:
+    needs: [version, build, scan]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      IMAGE: ghcr.io/${{ github.repository }}
+      REVISION: ${{ needs.version.outputs.revision }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested digests
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$REVISION"
+          tag="v$VERSION"
+          amd64=$(cat digests/amd64)
+          arm64=$(cat digests/arm64)
+          [[ "$amd64" =~ ^sha256:[0-9a-f]{64}$ && "$arm64" =~ ^sha256:[0-9a-f]{64}$ ]]
+          for ref in "$IMAGE:$tag" "$IMAGE:stable-sha-$REVISION"; do
+            if ! docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' > index.json; then
+              docker buildx imagetools create --tag "$ref" "$IMAGE@$amd64" "$IMAGE@$arm64"
+              docker buildx imagetools inspect "$ref" --format '{{json .Manifest}}' > index.json
+            fi
+            jq -e --arg amd64 "$amd64" --arg arm64 "$arm64" '
+              [.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort ==
+              [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]' index.json
+            digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' index.json)
+            test "${index_digest:-$digest}" = "$digest"
+            index_digest=$digest
+          done
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            gh release create "$tag" --target "$REVISION" --title "$tag" --latest --generate-notes
+          fi
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$REVISION"
+          gh release view "$tag" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
+          docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$index_digest"
+          test "$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest}}' | jq -er .digest)" = "$index_digest"
+
+  sync:
+    needs: [version, publish]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      REVISION: ${{ needs.version.outputs.revision }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.revision }}
+          fetch-depth: 0
+          persist-credentials: true
+      - name: Merge the released commit back into dev and deps
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin dev deps
+          git switch --detach origin/dev
+          git merge --no-edit "$REVISION"
+          dev=$(git rev-parse HEAD)
+          git switch --detach origin/deps
+          git merge --no-edit "$REVISION"
+          deps=$(git rev-parse HEAD)
+          git push --atomic origin "$dev:refs/heads/dev" "$deps:refs/heads/deps"
+          gh workflow run dev.yml --ref dev
