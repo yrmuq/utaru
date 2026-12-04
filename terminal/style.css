@@ -263,6 +263,7 @@ select, input, .action {
 .cli-version strong::before { content: ''; display: inline-block; vertical-align: 1px; border-radius: 8px; background: var(--provider); width: 6px; height: 6px; margin-right: 5px; }
 .app-version { --provider: var(--accent); border-top: 1px solid var(--border); }
 .version { color: var(--subtle); font-variant-numeric: tabular-nums; }
+.cli-update-progress { flex: 1 1 64px; min-width: 32px; max-width: 108px; height: 8px; accent-color: var(--provider); }
 .activity-dot { width: 8px; height: 8px; border: 1px solid currentColor; flex: 0 0 8px; border-radius: 50%; color: var(--subtle); }
 .activity-dot[data-activity="working"] { color: var(--provider); background: currentColor; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 22%, transparent); }
 .activity-dot[data-activity="waiting"] { color: var(--warn); background: currentColor; }

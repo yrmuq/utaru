@@ -52,7 +52,7 @@ export class AppRelease {
 }
 
 export class Releases {
-  updating = new Set()
+  updating = new Map()
   #status = new Map()
 
   constructor(state, sandbox, sessions, remote) {
@@ -73,8 +73,10 @@ export class Releases {
   list() {
     return Array.from(PROVIDERS, provider => {
       const row = this.#status.get(provider) ?? {}
+      const progress = this.updating.get(provider)
       return { provider, ...row, available: isNewer(row.latest, row.current), busy: this.busy(provider),
-        updating: this.updating.has(provider) }
+        updating: progress !== undefined,
+        updatePercent: progress === undefined ? null : Math.max(progress, this.sandbox.installProgress(provider)?.percent ?? 0) }
     })
   }
 
@@ -93,9 +95,10 @@ export class Releases {
     const row = this.#status.get(provider)
     if (!isNewer(row?.latest, row?.current)) throw new Fault('UTR-069', 'No update is available for this CLI.', 409)
     if (this.busy(provider) || this.updating.has(provider)) throw new Fault('UTR-070', 'Close the provider terminals and wait for its jobs before updating.', 409)
-    this.updating.add(provider)
+    this.updating.set(provider, 0)
     const idle = this.sessions.list().filter(item => item.mode !== 'shell' && this.state.profile(item.profile).provider === provider)
     void Promise.all(idle.map(item => this.sessions.stopAndWait(item.id))).then(() => this.sandbox.install(provider)).then(async () => {
+      this.updating.set(provider, 98)
       await this.check(provider)
       if (this.#status.get(provider)?.current === row.current) {
         this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-071' })

@@ -19,6 +19,7 @@ let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessi
 let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let pollRequested = false
 let loading = false
+let statePollTimer
 let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
@@ -96,6 +97,7 @@ async function refresh() {
     pollRequested = true
     return
   }
+  clearTimeout(statePollTimer)
   loading = true
   try {
     const next = await api('/state')
@@ -117,6 +119,8 @@ async function refresh() {
     if (pollRequested) {
       pollRequested = false
       void refresh()
+    } else {
+      statePollTimer = setTimeout(refresh, snapshot.releases.some(release => release.updating) ? 1000 : 4500)
     }
   }
 }
@@ -791,8 +795,13 @@ function renderReleases() {
     const row = element('div', 'cli-version')
     row.style.setProperty('--provider', providerColors[release.provider])
     row.append(element('strong', '', providerLabel(release.provider)), element('span', 'version', release.current))
-    if (release.updating) row.append(element('span', 'version', t(60)))
-    else if (release.available) {
+    if (release.updating) {
+      const progress = element('progress', 'cli-update-progress')
+      progress.max = 100
+      progress.value = release.updatePercent ?? 0
+      progress.setAttribute('aria-label', t(60))
+      row.append(progress)
+    } else if (release.available) {
       const update = control('↑', t(59, { version: release.latest }), async () => {
         try { await api('/cli/update', { provider: release.provider }); await refresh() } catch (error) { report(error) }
       })
@@ -1330,6 +1339,6 @@ new ResizeObserver(resizeTerminal).observe(workspace)
 setSidebar(sidebarOpen)
 applyTheme()
 void applyLanguage().then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
-setInterval(refresh, 4500)
+statePollTimer = setTimeout(refresh, 4500)
 setInterval(syncAccountTheme, 3000)
 setInterval(renderUsage, 60_000)
