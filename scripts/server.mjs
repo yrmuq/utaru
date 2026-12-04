@@ -199,7 +199,7 @@ const assets = new Map([
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
 ])
-for (const name of ['i18n', 'auth-text', 'auth-assist', 'copy-selection', 'integrations']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu

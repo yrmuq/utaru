@@ -922,7 +922,11 @@ function selectSession(id, skipRender = false) {
   workspace.hidden = !id
   byId('empty').hidden = Boolean(id)
   if (id) {
-    terminal = new window.Terminal({ fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace', fontSize, scrollback: 10000, scrollSensitivity: 2 })
+    terminal = new window.Terminal({
+      fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace',
+      fontSize, scrollback: 10000, scrollSensitivity: 2,
+      minimumContrastRatio: 6, // xterm halves the minimum for dim text.
+    })
     fit = new window.FitAddon.FitAddon()
     terminal.loadAddon(fit)
     terminal.open(workspace)
@@ -965,6 +969,52 @@ function themeName(name) {
   return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
 }
 
+function themeOption(value, name) {
+  const option = element('button', '', name)
+  option.type = 'button'
+  option.dataset.value = value
+  option.setAttribute('role', 'menuitemradio')
+  option.onpointerenter = event => {
+    if (event.pointerType === 'mouse') {
+      previewTheme = value
+      applyTheme()
+    }
+  }
+  option.onclick = () => {
+    themeMenu.hidePopover()
+    void changeTheme(value)
+  }
+  return option
+}
+
+function renderThemeOptions(account, choices, unknown) {
+  if (!account) {
+    themeMenu.replaceChildren(themeOption('dark', t(5)), themeOption('light', t(6)), themeOption('auto', t(4)))
+    return
+  }
+  const groups = { dark: [], light: [], adaptive: [] }
+  if (account.provider === 'codex') groups.adaptive.push(themeOption('', t(4)))
+  for (const [value, palette] of Object.entries(choices)) {
+    const group = palette ? (window.UtaruTheme.isDark(palette[0]) ? 'dark' : 'light') : 'adaptive'
+    groups[group].push(themeOption(value, value === 'terminal' ? t(91) : themeName(value)))
+  }
+  if (unknown) groups.adaptive.push(themeOption(unknown, unknown))
+  themeMenu.replaceChildren()
+  for (const [group, label] of [['dark', t(259)], ['light', t(260)], ['adaptive', '']]) {
+    if (!groups[group].length) continue
+    const section = element('div', 'theme-group')
+    if (label) {
+      section.setAttribute('role', 'group')
+      section.setAttribute('aria-label', label)
+      const heading = element('div', 'theme-group-title', label)
+      heading.setAttribute('aria-hidden', 'true')
+      section.append(heading)
+    }
+    section.append(...groups[group])
+    themeMenu.append(section)
+  }
+}
+
 function applyTheme() {
   const account = themeAccount()
   const choices = themeCatalog[account?.provider] ?? {}
@@ -973,31 +1023,11 @@ function applyTheme() {
   const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
   if (themeOptionsKey !== key) {
     themeOptionsKey = key
-    const options = account ? Object.keys(choices).map(name => [name, name === 'terminal' ? t(91) : themeName(name)])
-      : [['auto', t(4)], ['dark', t(5)], ['light', t(6)]]
-    if (account?.provider === 'codex') options.unshift(['', t(4)])
-    if (unknown) options.push([unknown, unknown])
-    themeMenu.replaceChildren(...options.map(([value, name]) => {
-      const option = element('button', '', name)
-      option.type = 'button'
-      option.dataset.value = value
-      option.setAttribute('role', 'menuitemradio')
-      option.onpointerenter = event => {
-        if (event.pointerType === 'mouse') {
-          previewTheme = value
-          applyTheme()
-        }
-      }
-      option.onclick = () => {
-        themeMenu.hidePopover()
-        void changeTheme(value)
-      }
-      return option
-    }))
+    renderThemeOptions(account, choices, unknown)
     themeButton.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
     themeButton.title = themeButton.getAttribute('aria-label')
   }
-  for (const option of themeMenu.children) {
+  for (const option of themeMenu.querySelectorAll('button[data-value]')) {
     const checked = option.dataset.value === selected
     option.setAttribute('aria-checked', String(checked))
     if (checked) themeButton.textContent = option.textContent
@@ -1010,13 +1040,15 @@ function applyTheme() {
   const defaultDark = baseTheme === 'dark' || (baseTheme === 'auto' && dark.matches)
   const [background, foreground, accent] = palette ?? (defaultDark
     ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
-  const isDark = palette ? parseInt(background.slice(3, 5), 16) < 140 : defaultDark
+  const isDark = palette ? window.UtaruTheme.isDark(background) : defaultDark
   const root = document.documentElement
   root.dataset.theme = isDark ? 'dark' : 'light'
   root.toggleAttribute('data-account-palette', Boolean(palette))
-  root.style.setProperty('--account-background', background)
-  root.style.setProperty('--account-foreground', foreground)
-  root.style.setProperty('--account-accent', accent)
+  if (palette) {
+    for (const [name, color] of Object.entries(window.UtaruTheme.interfaceColors(palette))) {
+      root.style.setProperty('--account-' + name, color)
+    }
+  }
   const selectionBackground = palette ? accent + '45' : (isDark ? '#374365' : '#cad8f7')
   const current = terminal?.options.theme
   if (terminal && (current?.background !== background || current.foreground !== foreground || current.cursor !== accent ||
@@ -1225,10 +1257,10 @@ themeMenu.addEventListener('beforetoggle', event => {
   }
 })
 themeMenu.addEventListener('toggle', event => {
-  if (event.newState === 'open') (themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.firstElementChild)?.focus()
+  if (event.newState === 'open') (themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.querySelector('button'))?.focus()
 })
 themeMenu.addEventListener('keydown', event => {
-  const options = [...themeMenu.children]
+  const options = [...themeMenu.querySelectorAll('button[data-value]')]
   const current = options.indexOf(document.activeElement)
   if (current < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
   event.preventDefault()

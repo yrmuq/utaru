@@ -31,7 +31,7 @@ window.UtaruIntegrations = function ({ api, t, errorText }) {
     if (key === previousKey) return
     previousKey = key
     const signingIn = github.state === 'pending'
-    id('github-status').textContent = t(signingIn ? 224 : github.connected ? 221 : 222)
+    id('github-status').textContent = t(signingIn ? (github.code ? 224 : 261) : github.connected ? 221 : 222)
     const gh = id('github-action')
     gh.textContent = t(github.connected ? 223 : 225)
     gh.disabled = signingIn
@@ -40,7 +40,9 @@ window.UtaruIntegrations = function ({ api, t, errorText }) {
     })
     id('github-device').hidden = !github.code
     id('github-device-code').textContent = github.code ?? ''
-    if (github.state === 'failed' && !github.connected) showError(t(243))
+    if (github.state === 'failed' && !github.connected) {
+      showError(github.error ? errorText({ code: github.error }) : t(243))
+    }
 
     list.replaceChildren(...mcp.map(item => {
       const row = document.createElement('div')

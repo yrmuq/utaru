@@ -10,5 +10,5 @@
 - `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account. `scripts/releases.mjs` checks and updates shared CLI installations.
 - `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
 - `scripts/shared-auth.mjs` exposes opt-in shared integrations over a local Unix socket. `scripts/shared-mcp.mjs` manages upstream MCP OAuth and HTTP transport, `scripts/shared-github.mjs` owns the native GitHub device login, and `scripts/shared-cli.mjs` connects sandboxed CLI processes.
-- `terminal/` contains the xterm.js frontend and the account/project tree. `languages/` holds English and Russian catalogs.
+- `terminal/` contains the xterm.js frontend and the account/project tree. `terminal/ui/theme-colors.js` classifies account palettes and derives readable browser interface colors. `languages/` holds English and Russian catalogs.
 - `Dockerfile` and `compose.yaml` build and run the Linux container. `tests/` covers history, project state and the Docker integration.

@@ -46,11 +46,11 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | **↔** next to font size | Set the centered chat's maximum width in pixels. Clear the field to use all available width. |
-| Theme | Hover over a theme to preview it. Select it to save it to the active account's CLI settings. |
+| Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
 
-Utaru applies account palettes immediately. A running Codex CLI can keep its current syntax highlighting until its next launch. The built-in Codex presets follow [Codex CLI 0.173.0](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs/tui).
+Utaru applies account palettes immediately and improves the contrast of low-contrast text in the browser. A running Codex CLI can keep its current syntax highlighting until its next launch. The built-in Codex presets follow [Codex CLI 0.173.0](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs/tui).
 
 </details>
 
@@ -89,7 +89,7 @@ The bottom row shows the installed Utaru version. Utaru checks GitHub's latest s
 
 ### Shared integrations
 
-Set `UTARU_SHARED_AUTH=true` in the Compose environment and recreate the container. Open **Integrations** in the sidebar, sign in to GitHub with the device code, and add your MCP servers. The shared GitHub login is used by `gh` and Git over HTTPS on `github.com`. Shared MCP entries use an `utaru-` prefix in both CLIs.
+Set `UTARU_SHARED_AUTH=true` in the Compose environment and recreate the container. Open **Integrations** in the sidebar and choose **Sign in to GitHub**. When the code appears, open the GitHub link and enter it there. The shared GitHub login is used by `gh` and Git over HTTPS on `github.com`. Shared MCP entries use an `utaru-` prefix in both CLIs.
 
 Every existing and future Utaru account can use these integrations with the permissions granted at sign-in. Credentials are stored in `/core/shared-auth`. Open a new CLI session or stop and resume the current session to load a changed MCP list. Local MCP commands run inside the calling account’s sandbox.
 

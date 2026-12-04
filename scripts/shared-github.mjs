@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { promisify } from 'node:util'
+import { promisify, stripVTControlCharacters } from 'node:util'
 import { Fault } from './fault.mjs'
 
 const run = promisify(execFile)
@@ -16,7 +16,7 @@ export class SharedGitHub {
     this.env = {
       PATH: '/usr/bin:/bin', HOME: directory, GH_CONFIG_DIR: directory,
       GH_HOST: githubHost, LANG: 'C.UTF-8', TERM: 'dumb',
-      BROWSER: '/bin/true', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
+      BROWSER: '/bin/true', NO_COLOR: '1', GH_PROMPT_DISABLED: '1', GH_NO_UPDATE_NOTIFIER: '1',
     }
   }
 
@@ -29,8 +29,9 @@ export class SharedGitHub {
 
   async status() {
     const connected = Boolean(await this.token())
-    const { state, code } = this.#login ?? {}
-    return { connected, state: state ?? 'idle', ...(state === 'pending' && code ? { code, url: deviceUrl } : {}) }
+    const { state, code, error } = this.#login ?? {}
+    return { connected, state: state ?? 'idle', ...(state === 'pending' && code ? { code, url: deviceUrl } : {}),
+      ...(state === 'failed' && error ? { error } : {}) }
   }
 
   login() {
@@ -43,20 +44,30 @@ export class SharedGitHub {
     this.#login = login
     let output = ''
     let continued = false
+    const codeTimeout = setTimeout(() => {
+      login.error = 'UTR-116'
+      process.kill()
+    }, 30_000)
     const timeout = setTimeout(() => process.kill(), 15 * 60_000)
+    codeTimeout.unref()
     timeout.unref()
     process.stdin.on('error', () => {})
     process.stdout.setEncoding('utf8').on('data', chunk => {
       output = (output + chunk).slice(-4096)
-      const code = /(?:one-time code|code):\s*([A-Z0-9]{4}-[A-Z0-9]{4})/i.exec(output)?.[1]
-      if (code) login.code = code
-      if (!continued && /press enter/i.test(output)) {
+      const plain = stripVTControlCharacters(output)
+      const code = /(?:one-time code|code)\s*[:(]\s*([A-Z0-9]{4}-[A-Z0-9]{4})\b/i.exec(plain)?.[1]
+      if (code) {
+        login.code = code
+        clearTimeout(codeTimeout)
+      }
+      if (!continued && /press enter/i.test(plain)) {
         continued = true
         process.stdin.write(JSON.stringify({ input: 'DQ==' }) + '\n')
       }
     })
     process.once('error', () => { login.state = 'failed' })
     process.once('close', async code => {
+      clearTimeout(codeTimeout)
       clearTimeout(timeout)
       login.state = code === 0 && await this.token() ? 'idle' : 'failed'
     })
