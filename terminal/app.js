@@ -3,6 +3,8 @@
 const byId = id => document.getElementById(id)
 const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
+const terminalPane = byId('terminal-pane')
+const terminalAuth = byId('terminal-auth')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -31,6 +33,7 @@ let openUsageIssue, usageIssueTimer, usageReadyTimer
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
+let disposeTerminalAuth, authPositionFrame
 let pollRequested = false
 let loading = false
 let statePollTimer
@@ -47,7 +50,6 @@ let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
 let loginAccount, accountDrag
 let projectDropTarget
-let pressedDialogBackdrop = false
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
@@ -551,7 +553,6 @@ function ask(title, fields, action, { main = t(14), danger = false, accountForm 
   dialog.toggleAttribute('data-account-form', accountForm)
   dialogCancel.hidden = accountForm
   dialogClose.hidden = !accountForm
-  pressedDialogBackdrop = false
   dialogAction = action
   dialog.showModal()
   dialog.querySelector('input, select')?.focus()
@@ -1021,6 +1022,7 @@ function renderProject(project) {
 function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
+  const needsSignIn = account && !account.signedIn && !account.deleting
   if (projects.length) group.dataset.hasProjects = ''
   if (account) {
     group.classList.add('account-profile')
@@ -1056,7 +1058,7 @@ function renderAccount(account, projects) {
     } else if (snapshot.unavailable.includes(account.id)) {
       header.append(control('!', t(36), () => status('UTR-018 · ' + t(36), true)))
     }
-    if (!account.signedIn && !account.deleting) {
+    if (needsSignIn) {
       const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
       signInButton.setAttribute('aria-haspopup', 'dialog')
       header.append(signInButton)
@@ -1064,7 +1066,7 @@ function renderAccount(account, projects) {
   } else {
     header.append(avatar(null), element('h2', '', t(17)))
   }
-  if (!account?.deleting) {
+  if (!account?.deleting && !needsSignIn) {
     const add = control('+', t(279, { name: account?.label ?? t(17) }), () => newProject(account), 'icon-btn account-add-project')
     add.setAttribute('aria-haspopup', 'dialog')
     header.append(add)
@@ -1073,7 +1075,7 @@ function renderAccount(account, projects) {
   const children = element('div', 'account-children')
   const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
   for (const session of accountSessions) children.append(renderSession(session))
-  if (!projects.length) children.append(element('p', 'account-empty', t(38)))
+  if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
   for (const project of projects) children.append(renderProject(project))
   group.append(children)
   const assigned = account?.id ?? null
@@ -1204,15 +1206,12 @@ function render() {
   }
   const session = snapshot.sessions.find(item => item.id === active)
   const callback = byId('oauth-callback')
-  const showCallback = session?.loginMethod === 'oauth' && profile(session.profile)?.provider === 'codex'
-  if (callback.hidden === showCallback) {
-    callback.hidden = !showCallback
-    requestAnimationFrame(resizeTerminal)
-  }
+  callback.hidden = !(session?.loginMethod === 'oauth' && profile(session.profile)?.provider === 'codex')
   const link = byId('oauth-link')
   link.hidden = !session?.authUrl
   if (session?.authUrl) link.href = session.authUrl
   else link.removeAttribute('href')
+  updateTerminalAuth()
   const header = byId('active-session-bar')
   header.hidden = !session
   header.replaceChildren()
@@ -1238,6 +1237,38 @@ function resizeTerminal() {
   if (terminal && socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }))
   }
+  scheduleAuthPosition()
+}
+
+function updateTerminalAuth() {
+  terminalAuth.hidden = !Array.from(terminalAuth.children).some(child => !child.hidden)
+  scheduleAuthPosition()
+}
+
+function scheduleAuthPosition() {
+  if (terminalAuth.hidden || authPositionFrame) return
+  authPositionFrame = requestAnimationFrame(() => {
+    authPositionFrame = null
+    positionTerminalAuth()
+  })
+}
+
+function positionTerminalAuth() {
+  const screen = terminal?.element?.querySelector('.xterm-screen')?.getBoundingClientRect()
+  if (!screen?.height || terminalAuth.hidden) return
+  const buffer = terminal.buffer.active
+  const cursorRow = buffer.baseY + buffer.cursorY - buffer.viewportY
+  let visibleRows = cursorRow >= 0 && cursorRow < terminal.rows ? cursorRow + 1 : 0
+  for (let row = terminal.rows - 1; row >= visibleRows; row--) {
+    if (buffer.getLine(buffer.viewportY + row)?.translateToString(true)) {
+      visibleRows = row + 1
+      break
+    }
+  }
+  const outputBottom = screen.top + visibleRows * screen.height / terminal.rows
+  // The panel keeps its space below xterm and moves upward only over blank rows.
+  const offset = Math.min(0, outputBottom - terminalPane.getBoundingClientRect().bottom)
+  terminalAuth.style.top = `${offset}px`
 }
 
 function connect(id) {
@@ -1272,14 +1303,20 @@ function selectSession(id, skipRender = false) {
   if (id === active) return
   themeMenu.hidePopover()
   active = id
-  byId('oauth-callback').reset()
+  const callback = byId('oauth-callback')
+  callback.reset()
+  callback.hidden = true
   clearTimeout(reconnect)
   socket?.close()
   socket = null
+  disposeTerminalAuth?.()
+  disposeTerminalAuth = null
   terminal?.dispose()
   terminal = null
   fit = null
-  workspace.replaceChildren()
+  terminalPane.replaceChildren()
+  terminalAuth.style.top = ''
+  updateTerminalAuth()
   workspace.hidden = !id
   byId('empty').hidden = Boolean(id)
   if (id) {
@@ -1290,13 +1327,20 @@ function selectSession(id, skipRender = false) {
     })
     fit = new window.FitAddon.FitAddon()
     terminal.loadAddon(fit)
-    terminal.open(workspace)
+    terminal.open(terminalPane)
     applyTheme()
     const encoder = new TextEncoder()
     terminal.onData(input => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(input))
     })
     const session = snapshot.sessions.find(session => session.id === id)
+    if (session?.mode === 'login') {
+      disposeTerminalAuth = window.TerminalAuth.attach(terminal, terminalAuth, updateTerminalAuth)
+      terminal.onRender(scheduleAuthPosition)
+      terminal.onScroll(scheduleAuthPosition)
+    } else {
+      disposeTerminalAuth = window.TerminalAuth.attach(terminal, terminalPane)
+    }
     window.TerminalClipboard.attach(terminal, session?.mode === 'new' || session?.mode === 'resume')
     connect(id)
     resizeTerminal()
@@ -1578,20 +1622,22 @@ copyStatusButton.onclick = async () => {
 byId('dismiss-status').onclick = () => status('')
 dialogCancel.onclick = () => dialog.close()
 dialogClose.onclick = () => dialog.close()
-function isDialogBackdrop(event) {
-  if (event.target !== dialog) return false
-  const { top, right, bottom, left } = dialog.getBoundingClientRect()
-  return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
-}
-dialog.addEventListener('pointerdown', event => {
-  pressedDialogBackdrop = event.button === 0 && isDialogBackdrop(event)
-})
-dialog.addEventListener('click', event => {
-  if (pressedDialogBackdrop && isDialogBackdrop(event) && dialog.hasAttribute('data-account-form') && !dialogSave.disabled) {
-    dialog.close()
+function closeOnBackdrop(modal, canClose = () => true) {
+  let pressed = false
+  const outside = event => {
+    if (event.target !== modal) return false
+    const { top, right, bottom, left } = modal.getBoundingClientRect()
+    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom
   }
-  pressedDialogBackdrop = false
-})
+  modal.addEventListener('pointerdown', event => { pressed = event.button === 0 && outside(event) })
+  modal.addEventListener('click', event => {
+    if (pressed && outside(event) && canClose()) modal.close()
+    pressed = false
+  })
+  modal.addEventListener('close', () => { pressed = false })
+}
+closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogSave.disabled)
+closeOnBackdrop(loginDialog)
 dialog.addEventListener('cancel', event => {
   if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
 })
@@ -1787,7 +1833,7 @@ document.addEventListener('click', event => {
   if (openUsageIssue && !usageIssuePopover.contains(event.target) && !event.target.closest('[data-usage-issue]')) closeUsageIssue()
 })
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && openUsageIssue) closeUsageIssue() })
-new ResizeObserver(resizeTerminal).observe(workspace)
+new ResizeObserver(resizeTerminal).observe(terminalPane)
 new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(usageStrip)
 const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)

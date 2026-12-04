@@ -241,15 +241,21 @@ select, input, .action {
 #empty { display: grid; place-items: center; flex: 1; text-align: center; color: var(--subtle); padding: 24px; font-size: 14px; }
 #terminal-view, #session-controls { width: 100%; max-width: var(--terminal-max-width, 830px); margin-inline: auto; }
 #session-controls { flex-shrink: 0; }
-#terminal-view { flex: 1; min-height: 0; position: relative; padding-block: 8px 4px; }
+#terminal-view { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; padding-block: 8px 4px; }
+#terminal-pane { position: relative; flex: 1; min-height: 0; }
+#terminal-auth {
+  position: relative; z-index: 5; display: grid; flex-shrink: 0; justify-items: center; gap: 6px;
+  padding: 6px; min-width: 0; max-height: 50%; overflow: auto;
+}
 #active-session-bar { min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); }
 #oauth-callback {
-  display: grid; gap: 6px; padding: 8px 12px; font-size: 13px; border-bottom: 1px solid var(--border);
+  display: grid; gap: 6px; max-width: 100%; padding: 8px 12px; font-size: 13px;
+  background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px;
 }
 #oauth-callback p { margin: 0; }
-#oauth-link { justify-self: start; }
-.oauth-input-row { display: flex; gap: 6px; }
-.oauth-input-row input { flex: 1; min-width: 0; }
+#oauth-link { justify-self: center; }
+.oauth-input-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.oauth-input-row input { flex: 1 1 140px; min-width: 0; }
 .active-session-label { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .avatar { width: 22px; height: 22px; flex: 0 0 auto; object-fit: contain; }
 #usage-strip {
@@ -350,7 +356,7 @@ dialog .default-accent { display: flex; align-items: center; gap: 5px; }
 dialog p { font-size: 13px; color: var(--subtle); overflow-wrap: anywhere; }
 #dialog-error { color: var(--danger); margin: 0; }
 dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
-#dialog-close { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
+#dialog-close, #login-dismiss { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
 #dialog[data-account-form] h2 { padding-inline-end: 32px; }
 #dialog[data-account-form] footer { justify-content: center; }
 #integrations-dialog { width: min(520px, calc((100vw - 28px) / var(--interface-scale))); }
@@ -369,10 +375,15 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 #login-progress::-webkit-progress-bar { background: var(--tab-active-bg); }
 #login-progress::-webkit-progress-value { background: #22c55e; transition: width 180ms ease-out; }
 #login-progress::-moz-progress-bar { background: #22c55e; }
-#login-stage { margin-bottom: 14px; min-height: 18px; font-variant-numeric: tabular-nums; }
-#login-methods { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+#login-dialog { width: min(300px, calc((100vw - 28px) / var(--interface-scale))); }
+#login-title { padding-inline-end: 32px; }
+#login-stage { min-height: 18px; font-variant-numeric: tabular-nums; }
+#login-methods { display: flex; flex-wrap: wrap; gap: 6px; }
+#login-methods:not([hidden]) ~ #login-stage:not([hidden]) { margin-top: 8px; }
 .auth-bar { position: absolute; right: 12px; top: 12px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 6px; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 4px 18px #0006; }
 .auth-bar button { background: var(--tab-bg); color: inherit; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
+#terminal-auth .auth-bar { position: static; flex-wrap: wrap; justify-content: center; max-width: 100%; }
+#terminal-auth .auth-bar input { min-width: 0; max-width: 100%; }
 @media (max-width: 680px) {
   :root { --sidebar-width: min(max(var(--sidebar-w), 200px), calc(88vw / var(--interface-scale))); }
   #sidebar {

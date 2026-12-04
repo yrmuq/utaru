@@ -78,11 +78,10 @@
     });
   }
 
-  function attach(term) {
+  function attach(term, wrap, onVisibilityChange) {
     register(term);
     var root = term.element;
-    var wrap = root && root.parentElement;
-    if (!wrap || wrap.querySelector('.auth-bar')) return;
+    if (!root || !wrap) return;
     var bar = document.createElement('form');
     bar.className = 'auth-bar';
     bar.hidden = true;
@@ -104,6 +103,12 @@
     var copying = false;
     var copiedTimer;
 
+    function show(visible) {
+      if (bar.hidden === !visible) return;
+      bar.hidden = !visible;
+      if (onVisibilityChange) onVisibilityChange();
+    }
+
     function paint() {
       if (!copying) copyBtn.textContent = label(23, 'Copy link');
       openBtn.textContent = label(24, 'Open link');
@@ -115,7 +120,7 @@
 
     function dismiss() {
       dismissedUrl = currentUrl;
-      bar.hidden = true;
+      show(false);
       term.focus();
     }
 
@@ -125,15 +130,15 @@
       currentUrl = api ? api.authorizationUrl(tailRows(term)) : '';
       if (!currentUrl) {
         dismissedUrl = '';
-        bar.hidden = true;
+        show(false);
         return;
       }
       if (currentUrl === dismissedUrl) {
-        bar.hidden = true;
+        show(false);
         return;
       }
-      bar.hidden = false;
       paint();
+      show(true);
     }
 
     var timer;
@@ -146,7 +151,7 @@
       if (!currentUrl) return;
       var targetUrl = currentUrl;
       copyText(targetUrl, term).then(function (ok) {
-        if (!ok || currentUrl !== targetUrl) return;
+        if (!ok || !bar.isConnected || currentUrl !== targetUrl) return;
         copying = true;
         copyBtn.textContent = label(43, 'Copied');
         clearTimeout(copiedTimer);
@@ -182,10 +187,19 @@
       dismiss();
     }, true);
 
-    if (term.onWriteParsed) term.onWriteParsed(schedule);
+    var observer = term.onWriteParsed(schedule);
     term.__authScan = scan;
-    if (terms.indexOf(term) === -1) terms.push(term);
+    terms.push(term);
     schedule();
+    return function () {
+      clearTimeout(timer);
+      clearTimeout(copiedTimer);
+      observer.dispose();
+      var index = terms.indexOf(term);
+      if (index !== -1) terms.splice(index, 1);
+      bar.remove();
+      if (onVisibilityChange) onVisibilityChange();
+    };
   }
 
   function refresh() {
@@ -194,30 +208,5 @@
     });
   }
 
-  function install() {
-    if (typeof Terminal === 'undefined' || !Terminal.prototype) return false;
-    var original = Terminal.prototype.open;
-    if (original.__authBar) return true;
-    function wrappedOpen() {
-      var result = original.apply(this, arguments);
-      attach(this);
-      return result;
-    }
-    wrappedOpen.__authBar = true;
-    Terminal.prototype.open = wrappedOpen;
-    var dispose = Terminal.prototype.dispose;
-    Terminal.prototype.dispose = function () {
-      var index = terms.indexOf(this);
-      if (index !== -1) terms.splice(index, 1);
-      return dispose.apply(this, arguments);
-    };
-    return true;
-  }
-
-  window.TerminalAuth = { register: register, refresh: refresh };
-  if (!install()) {
-    var timer = setInterval(function () {
-      if (install()) clearInterval(timer);
-    }, 20);
-  }
+  window.TerminalAuth = { attach: attach, refresh: refresh };
 })();

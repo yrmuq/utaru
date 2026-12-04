@@ -53,17 +53,21 @@
       <main id="workspace">
         <div id="session-controls">
           <header id="active-session-bar" hidden></header>
-          <form id="oauth-callback" hidden>
-            <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
-            <p data-text="253"></p>
-            <div class="oauth-input-row">
-              <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
-              <button type="submit" class="action" data-text="251"></button>
-            </div>
-          </form>
         </div>
         <div id="empty" data-text="11"></div>
-        <div id="terminal-view" hidden></div>
+        <div id="terminal-view" hidden>
+          <div id="terminal-pane"></div>
+          <div id="terminal-auth" hidden>
+            <form id="oauth-callback" hidden>
+              <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+              <p data-text="253"></p>
+              <div class="oauth-input-row">
+                <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
+                <button type="submit" class="action" data-text="251"></button>
+              </div>
+            </form>
+          </div>
+        </div>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
@@ -141,6 +145,7 @@
   </div>
   <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
   <dialog id="login-dialog" aria-labelledby="login-title">
+    <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
     <h2 id="login-title"></h2>
     <div id="login-methods">
       <button id="login-code" type="button" class="action" data-text="250"></button>
@@ -148,7 +153,6 @@
     </div>
     <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
     <p id="login-stage" role="status"></p>
-    <footer><button type="button" id="login-dismiss" class="action" data-text="27"></button></footer>
   </dialog>
   <dialog id="integrations-dialog" aria-labelledby="integrations-title">
     <h2 id="integrations-title" data-text="220"></h2>

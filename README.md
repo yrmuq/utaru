@@ -34,7 +34,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Input | Action |
 | --- | --- |
 | **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
-| **Sign in** | Choose code or browser OAuth sign-in, then open the account's authentication terminal. |
+| **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
 | Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
