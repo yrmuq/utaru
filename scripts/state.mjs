@@ -28,7 +28,7 @@ export class State {
       PRAGMA journal_mode = WAL;
       PRAGMA foreign_keys = ON;
       CREATE TABLE IF NOT EXISTS profiles(
-        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT
+        id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, position INTEGER
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id));
       CREATE TABLE IF NOT EXISTS operations(
@@ -57,6 +57,15 @@ export class State {
     }
     if (!columns.includes('uid')) this.db.exec('ALTER TABLE profiles ADD COLUMN uid INTEGER')
     if (!columns.includes('avatar')) this.db.exec('ALTER TABLE profiles ADD COLUMN avatar TEXT')
+    if (!columns.includes('position')) {
+      this.db.exec(`
+        BEGIN;
+        ALTER TABLE profiles ADD COLUMN position INTEGER;
+        WITH ordered AS (SELECT id, row_number() OVER (ORDER BY label, id) AS position FROM profiles)
+        UPDATE profiles SET position = (SELECT position FROM ordered WHERE ordered.id = profiles.id);
+        COMMIT;
+      `)
+    }
     this.db.exec('UPDATE profiles SET uid = 20000 + rowid WHERE uid IS NULL')
     this.db.exec('INSERT OR IGNORE INTO profile_uid_sequence SELECT 1, COALESCE(MAX(uid), 20000) FROM profiles')
     const rows = this.db.prepare('SELECT id, provider FROM profiles WHERE folder IS NULL ORDER BY rowid').all()
@@ -104,7 +113,7 @@ export class State {
   profiles() {
     return this.db.prepare(`SELECT id, label, provider, folder, uid, avatar,
       EXISTS (SELECT 1 FROM profile_deletions WHERE profile = profiles.id) AS deleting
-      FROM profiles ORDER BY label, id`).all()
+      FROM profiles ORDER BY position, id`).all()
   }
 
   #accountLabel(rawLabel, id) {
@@ -125,7 +134,7 @@ export class State {
     const folder = this.#nextFolder(provider)
     const allocation = this.db.prepare('UPDATE profile_uid_sequence SET last_uid = last_uid + 1 WHERE slot = 1 AND last_uid < 59999 RETURNING last_uid AS uid').get()
     if (!allocation) throw new Fault('UTR-023', 'The account limit was reached.', 409)
-    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar) VALUES (?, ?, ?, ?, ?, ?)')
+    this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar, position) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM profiles))')
       .run(id, label, provider, folder, allocation.uid, this.#chooseAvatar())
     const profile = this.profile(id)
     try {
@@ -157,6 +166,26 @@ export class State {
     if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
     this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(avatar, profile.id)
     return this.profile(id)
+  }
+
+  reorderProfile(id, before) {
+    const profile = this.profile(id)
+    const target = before === null ? null : this.profile(before, true)
+    const order = this.profiles().map(account => account.id)
+    const from = order.indexOf(profile.id)
+    const to = target ? order.indexOf(target.id) : order.length
+    if (to === from || to === from + 1) return
+    order.splice(from, 1)
+    order.splice(to > from ? to - 1 : to, 0, profile.id)
+    const save = this.db.prepare('UPDATE profiles SET position = ? WHERE id = ?')
+    this.db.exec('BEGIN')
+    try {
+      order.forEach((profileId, index) => save.run(index + 1, profileId))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   async deleteProfile(id, confirm) {

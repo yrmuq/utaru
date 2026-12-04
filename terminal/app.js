@@ -25,6 +25,7 @@ let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
+let loginAccount, accountDrag
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
 const accountThemes = new Map()
@@ -296,6 +297,10 @@ function showAccountMenu(account, button) {
   selectedAccount = account.id
   byId('change-avatar').disabled = Boolean(account.deleting)
   byId('rename-account').disabled = Boolean(account.deleting)
+  const index = snapshot.profiles.indexOf(account)
+  byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
+  byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
+    index === snapshot.profiles.length - 1 || snapshot.profiles[index + 1].deleting)
   const anchor = button.getBoundingClientRect()
   accountMenu.showPopover()
   accountMenu.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - accountMenu.offsetWidth - 8))}px`
@@ -361,15 +366,28 @@ function displayLogin(progress) {
   byId('login-stage').textContent = text
 }
 
-async function signIn(account) {
+function chooseLogin(account) {
+  loginAccount = account
+  byId('login-title').textContent = t(88, { name: providerLabel(account.provider) })
+  byId('login-methods').hidden = false
+  byId('login-progress').hidden = true
+  byId('login-stage').hidden = true
+  loginDialog.showModal()
+  byId('login-code').focus()
+}
+
+async function signIn(loginMethod) {
+  const account = loginAccount
+  if (!account || byId('login-methods').hidden) return
   const attempt = Symbol()
   loginAttempt = attempt
-  byId('login-title').textContent = t(88, { name: providerLabel(account.provider) })
+  byId('login-methods').hidden = true
+  byId('login-progress').hidden = false
+  byId('login-stage').hidden = false
   displayLogin({ stage: 'checking', percent: 5 })
-  loginDialog.showModal()
   const stillOpen = () => loginAttempt === attempt && loginDialog.open
   try {
-    await api('/profiles/login', { profile: account.id })
+    await api('/profiles/login', { profile: account.id, loginMethod })
     while (stillOpen()) {
       const progress = await api('/profiles/' + account.id + '/login')
       if (!stillOpen()) return
@@ -386,8 +404,54 @@ async function signIn(account) {
       await new Promise(resolve => setTimeout(resolve, 350))
     }
   } catch (error) {
-    if (stillOpen()) byId('login-stage').textContent = errorText(error)
+    if (stillOpen()) {
+      byId('login-progress').hidden = true
+      byId('login-methods').hidden = false
+      byId('login-stage').textContent = errorText(error)
+    }
   }
+}
+
+async function reorderAccount(id, before) {
+  try {
+    await api('/profiles/reorder', { profile: id, before })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
+function moveSelectedAccount(offset) {
+  const index = snapshot.profiles.findIndex(account => account.id === selectedAccount)
+  const neighbor = snapshot.profiles[index + offset]
+  accountMenu.hidePopover()
+  if (index < 0 || !neighbor || neighbor.deleting) return
+  const before = offset < 0 ? neighbor : snapshot.profiles[index + 2]
+  void reorderAccount(selectedAccount, before?.id ?? null)
+}
+
+function clearAccountDrag() {
+  accountDrag = null
+  layout.querySelectorAll('.account-drop.active').forEach(slot => slot.classList.remove('active'))
+  layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
+}
+
+function accountDrop(before) {
+  const slot = element('div', 'account-drop')
+  slot.setAttribute('aria-hidden', 'true')
+  slot.addEventListener('dragover', event => {
+    if (!accountDrag) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    slot.classList.add('active')
+  })
+  slot.addEventListener('dragleave', () => slot.classList.remove('active'))
+  slot.addEventListener('drop', event => {
+    if (!accountDrag) return
+    event.preventDefault()
+    const id = accountDrag
+    clearAccountDrag()
+    if (id !== before) void reorderAccount(id, before)
+  })
+  return slot
 }
 
 function projectAccounts() {
@@ -630,6 +694,26 @@ function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
   if (account) {
+    if (snapshot.profiles.length > 1) group.classList.add('account-sortable')
+    if (snapshot.profiles.length > 1 && !account.deleting) {
+      const handle = element('span', 'account-grip', '⠿')
+      handle.draggable = true
+      handle.title = t(256, { name: account.label })
+      handle.setAttribute('aria-hidden', 'true')
+      handle.addEventListener('dragstart', event => {
+        accountDrag = account.id
+        accountMenu.hidePopover()
+        group.classList.add('account-dragging')
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData('application/x-utaru-account', account.id)
+        event.dataTransfer.setDragImage(header, 12, 12)
+      })
+      handle.addEventListener('dragend', () => {
+        clearAccountDrag()
+        render()
+      })
+      header.append(handle)
+    }
     const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
     identity.dataset.account = account.id
     identity.setAttribute('aria-controls', 'account-menu')
@@ -642,7 +726,7 @@ function renderAccount(account, projects) {
       header.append(control('!', t(36), () => status('UTR-018 · ' + t(36), true)))
     }
     if (!account.signedIn && !account.deleting) {
-      const signInButton = control(t(37), t(37), () => void signIn(account), 'action account-login')
+      const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
       signInButton.setAttribute('aria-haspopup', 'dialog')
       header.append(signInButton)
     }
@@ -666,11 +750,12 @@ function renderAccount(account, projects) {
     if (!group.contains(event.relatedTarget)) delete group.dataset.dragOver
   })
   group.addEventListener('drop', event => {
+    if (!drag) return
     event.preventDefault()
     delete group.dataset.dragOver
     const name = drag
     drag = null
-    if (name) void bind(name, account?.id).catch(report)
+    void bind(name, account?.id).catch(report)
   })
   return group
 }
@@ -731,10 +816,16 @@ function renderReleases() {
 function render() {
   setIntegrationsEnabled(snapshot.sharedAuth)
   if (active && !snapshot.sessions.some(session => session.id === active)) selectSession(snapshot.sessions[0]?.id || null, true)
-  if (!drag) {
+  if (!drag && !accountDrag) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
-    const actions = snapshot.profiles.map(account => renderAccount(account, snapshot.projects.filter(project => project.profile === account.id)))
+    const actions = []
+    const reorderable = snapshot.profiles.length > 1
+    for (const account of snapshot.profiles) {
+      if (reorderable) actions.push(accountDrop(account.id))
+      actions.push(renderAccount(account, snapshot.projects.filter(project => project.profile === account.id)))
+    }
+    if (reorderable) actions.push(accountDrop(null))
     actions.push(renderAccount(null, snapshot.projects.filter(project => !project.profile)))
     for (const operation of snapshot.pending) {
       actions.push(control(t(40, { name: operation.oldName }), t(40, { name: operation.oldName }), async () => {
@@ -751,6 +842,16 @@ function render() {
     if (priorFocus) [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus()
   }
   const session = snapshot.sessions.find(item => item.id === active)
+  const callback = byId('oauth-callback')
+  const showCallback = session?.loginMethod === 'oauth' && profile(session.profile)?.provider === 'codex'
+  if (callback.hidden === showCallback) {
+    callback.hidden = !showCallback
+    requestAnimationFrame(resizeTerminal)
+  }
+  const link = byId('oauth-link')
+  link.hidden = !session?.authUrl
+  if (session?.authUrl) link.href = session.authUrl
+  else link.removeAttribute('href')
   const header = byId('active-session-bar')
   header.hidden = !session
   header.replaceChildren()
@@ -810,6 +911,7 @@ function selectSession(id, skipRender = false) {
   if (id === active) return
   themeMenu.hidePopover()
   active = id
+  byId('oauth-callback').reset()
   clearTimeout(reconnect)
   socket?.close()
   socket = null
@@ -820,7 +922,7 @@ function selectSession(id, skipRender = false) {
   workspace.hidden = !id
   byId('empty').hidden = Boolean(id)
   if (id) {
-    terminal = new window.Terminal({ fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace', fontSize, scrollback: 10000 })
+    terminal = new window.Terminal({ fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace', fontSize, scrollback: 10000, scrollSensitivity: 2 })
     fit = new window.FitAddon.FitAddon()
     terminal.loadAddon(fit)
     terminal.open(workspace)
@@ -1036,8 +1138,28 @@ byId('new-project').onclick = newProject
 byId('connect-terminal').onclick = connectTerminal
 byId('change-avatar').onclick = () => accountAction('avatar')
 byId('rename-account').onclick = () => accountAction('rename')
+byId('move-account-up').onclick = () => moveSelectedAccount(-1)
+byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')
+byId('login-code').onclick = () => void signIn('code')
+byId('login-oauth').onclick = () => void signIn('oauth')
 byId('login-dismiss').onclick = () => loginDialog.close()
+loginDialog.addEventListener('close', () => {
+  if (!loginDialog.open) loginAttempt = loginAccount = null
+})
+byId('oauth-callback').onsubmit = async event => {
+  event.preventDefault()
+  const submit = event.currentTarget.querySelector('button')
+  if (submit.disabled) return
+  const address = byId('oauth-address')
+  const id = active
+  submit.disabled = true
+  try {
+    await api('/sessions/oauth', { id, callback: address.value.trim() })
+    if (active === id) address.value = ''
+    await refresh()
+  } catch (error) { report(error) } finally { submit.disabled = false }
+}
 byId('dismiss-status').onclick = () => status('')
 byId('dialog-cancel').onclick = () => dialog.close()
 byId('dialog-form').onsubmit = async event => {

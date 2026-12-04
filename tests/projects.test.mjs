@@ -7,6 +7,34 @@ import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
 
+test('preserves the existing account order during migration and persists reordered accounts', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-account-order-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec(`
+    CREATE TABLE profiles(id TEXT PRIMARY KEY, label TEXT, provider TEXT, folder TEXT, uid INTEGER, avatar TEXT);
+    INSERT INTO profiles VALUES
+      ('one', 'Zeta', 'codex', 'codex-1', 20001, 'fox'),
+      ('two', 'Alpha', 'antigravity', 'agy-1', 20002, 'bear'),
+      ('three', 'Delta', 'codex', 'codex-2', 20003, 'deer');
+  `)
+  legacy.close()
+  const state = new State(root, root, {}, {})
+  const order = current => current.profiles().map(profile => profile.id)
+  assert.deepEqual(order(state), ['two', 'three', 'one'])
+  state.reorderProfile('one', 'two')
+  state.reorderProfile('one', null)
+  state.reorderProfile('three', 'two')
+  assert.deepEqual(order(state), ['three', 'two', 'one'])
+  assert.throws(() => state.reorderProfile('three', 'missing'), { code: 'UTR-012' })
+  state.renameProfile('one', 'Aardvark')
+  const added = state.addProfile('codex', 'New')
+  state.db.close()
+  const reopened = new State(root, root, {}, {})
+  t.after(() => reopened.db.close())
+  assert.deepEqual(order(reopened), ['three', 'two', 'one', added.id])
+})
+
 test('assigns a project once and recovers a cross-account rename before deleting it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-state-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))

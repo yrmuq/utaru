@@ -4,20 +4,21 @@ import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
+import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 
 const bufferLimit = 1024 * 1024
 const idleTimeout = 24 * 60 * 60 * 1000
 const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
 const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
 
-function readStatus(path, uid) {
+function readSessionFile(path, uid, limit) {
   let fd
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     const stat = fstatSync(fd)
-    if (!stat.isFile() || stat.uid !== uid || stat.size > 1024) return null
+    if (!stat.isFile() || stat.uid !== uid || stat.size > limit) return null
     const buffer = Buffer.alloc(stat.size)
-    return JSON.parse(buffer.toString('utf8', 0, readSync(fd, buffer)))
+    return buffer.toString('utf8', 0, readSync(fd, buffer))
   } catch {
     return null
   } finally {
@@ -46,7 +47,12 @@ export class Sessions {
   }
 
   #refresh(session) {
-    const event = readStatus(session.statusPath, session.uid)
+    if (session.oauthPath && !session.info.authUrl) {
+      const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
+      if (url) session.info.authUrl = url.href
+    }
+    let event
+    try { event = JSON.parse(readSessionFile(session.statusPath, session.uid, 1024)) } catch { return }
     if (!event || !['ready', 'idle', 'working', 'waiting'].includes(event.state) ||
         !Number.isSafeInteger(event.at) || event.at <= session.reportedAt || event.at > Date.now()) return
     session.reportedAt = event.at
@@ -77,21 +83,32 @@ export class Sessions {
     await this.sandbox.bus(profile)
   }
 
-  start(profile, { project, writable, mode, chat }) {
+  start(profile, { project, writable, mode, chat, loginMethod = 'code' }) {
     if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
     const active = this.list().find(session => session.profile === profile.id &&
       ((mode === 'resume' && session.chat === chat && session.project === project) ||
         (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
         (mode === 'login' && session.mode === 'login')))
-    if (active) return active
+    if (active) {
+      if (mode === 'login' && active.loginMethod !== loginMethod) {
+        throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+      }
+      return active
+    }
+    const codexOAuth = mode === 'login' && profile.provider === 'codex' && loginMethod === 'oauth'
+    if (codexOAuth && [...this.#running.values()].some(session => session.oauthPath)) {
+      throw new Fault('UTR-111', 'Finish the other Codex browser sign-in first.', 409)
+    }
     const id = randomUUID()
     const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
-    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id]
+    if (mode === 'login') info.loginMethod = loginMethod
+    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
     const session = { process, info, clients: new Set(), buffer: Buffer.alloc(0), activity: Date.now(), reportedAt: 0,
       uid: profile.uid, provider: profile.provider, statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
+    if (codexOAuth) session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
     process.stdout.on('data', data => {
@@ -115,6 +132,9 @@ export class Sessions {
       this.#running.delete(id)
       this.onClosed?.(info)
       try { rmSync(session.statusPath, { force: true }) } catch {}
+      if (session.oauthPath) {
+        try { rmSync(session.oauthPath, { force: true }) } catch {}
+      }
       for (const client of session.clients) {
         if (client.readyState !== 1) continue
         client.send(JSON.stringify({ exit: code }))
@@ -123,6 +143,21 @@ export class Sessions {
       resolve()
     }))
     return info
+  }
+
+  async completeOAuth(id, callback) {
+    const session = this.#running.get(id)
+    if (!session?.oauthPath) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
+    this.#refresh(session)
+    if (!session.info.authUrl || session.oauthPending) {
+      throw new Fault('UTR-113', 'Wait for Codex to get ready for the browser sign-in.', 409)
+    }
+    session.oauthPending = true
+    try {
+      await forwardOAuthCallback(session.info.authUrl, callback)
+    } finally {
+      session.oauthPending = false
+    }
   }
 
   remoteStatus(id) {

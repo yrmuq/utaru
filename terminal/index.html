@@ -58,6 +58,14 @@
       <div id="sidebar-resizer"></div>
       <main id="workspace">
         <header id="active-session-bar" hidden></header>
+        <form id="oauth-callback" hidden>
+          <a id="oauth-link" class="action" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+          <p data-text="253"></p>
+          <div class="oauth-input-row">
+            <input id="oauth-address" type="password" maxlength="8192" autocomplete="off" required data-label="254">
+            <button type="submit" class="action" data-text="251"></button>
+          </div>
+        </form>
         <div id="empty" data-text="11"></div>
         <div id="terminal-view" hidden></div>
         <div id="status" role="status" hidden><span id="status-text"></span><button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button></div>
@@ -78,11 +86,17 @@
   <div id="account-menu" class="account-menu" popover="manual">
     <button id="change-avatar" type="button" data-text="93"></button>
     <button id="rename-account" type="button" data-text="77"></button>
+    <button id="move-account-up" type="button" data-text="257"></button>
+    <button id="move-account-down" type="button" data-text="258"></button>
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
   <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
   <dialog id="login-dialog" aria-labelledby="login-title">
     <h2 id="login-title"></h2>
+    <div id="login-methods">
+      <button id="login-code" type="button" class="action" data-text="250"></button>
+      <button id="login-oauth" type="button" class="action" data-text="252"></button>
+    </div>
     <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
     <p id="login-stage" role="status"></p>
     <footer><button type="button" id="login-dismiss" class="action" data-text="27"></button></footer>

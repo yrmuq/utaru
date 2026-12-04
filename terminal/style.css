@@ -154,6 +154,12 @@
 #sidebar-scroll { padding: 8px; }
 .account { margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; min-height: 48px; }
 .account[data-drag-over="true"] { border-color: var(--accent); background: var(--tab-active-bg); }
+.account-sortable { margin-bottom: 0; }
+.account-dragging { opacity: .55; }
+.account-grip { color: var(--subtle); cursor: grab; padding-inline: 3px; user-select: none; }
+.account-grip:active { cursor: grabbing; }
+.account-drop { height: 12px; border-block: 4px solid transparent; }
+.account-drop.active { background: var(--accent) padding-box; border-radius: 6px; }
 .account-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 7px; }
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
@@ -204,6 +210,14 @@ select, input, .action {
 #terminal-view, #active-session-bar { width: 100%; max-width: var(--terminal-max-width, 830px); margin-inline: auto; }
 #terminal-view { flex: 1; min-height: 0; position: relative; padding-block: 8px 4px; }
 #active-session-bar { flex: 0 0 40px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); }
+#oauth-callback {
+  display: grid; gap: 6px; padding: 8px 12px; width: 100%; max-width: var(--terminal-max-width, 830px);
+  margin-inline: auto; font-size: 13px; border-bottom: 1px solid var(--border);
+}
+#oauth-callback p { margin: 0; }
+#oauth-link { justify-self: start; }
+.oauth-input-row { display: flex; gap: 6px; }
+.oauth-input-row input { flex: 1; min-width: 0; }
 .active-session-label { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .avatar { width: 22px; height: 22px; flex: 0 0 auto; object-fit: contain; }
 #top-right #font { max-width: 148px; }
@@ -277,6 +291,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 #login-progress::-webkit-progress-value { background: #22c55e; transition: width 180ms ease-out; }
 #login-progress::-moz-progress-bar { background: #22c55e; }
 #login-stage { margin-bottom: 14px; min-height: 18px; font-variant-numeric: tabular-nums; }
+#login-methods { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
 .auth-bar { position: absolute; right: 12px; top: 12px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 6px; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 4px 18px #0006; }
 .auth-bar button { background: var(--tab-bg); color: inherit; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
 @media (max-width: 680px) {

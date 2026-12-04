@@ -17,16 +17,24 @@ fi
 if [[ $provider == antigravity ]]; then
     bin="$cli/agy"
     args=()
+    if [[ $mode == login && $5 == code ]]; then args=(acp --login); fi
     if [[ $mode == resume ]]; then args=(--conversation "$chat"); fi
     if [[ $mode == remote ]]; then args=(--remote-control); fi
 else
     bin="$cli/codex"
     mkdir -p "$CODEX_HOME" "$HOME/.agents"
     args=()
-    if [[ $mode == login ]]; then args=(login --device-auth); fi
+    if [[ $mode == login ]]; then
+        args=(login)
+        if [[ $5 == code ]]; then
+            args+=(--device-auth)
+        else
+            export UTARU_OAUTH_FILE="$XDG_RUNTIME_DIR/$UTARU_SESSION_ID.oauth"
+        fi
+    fi
     if [[ $mode == new || $mode == resume ]]; then
         # Utaru has already confined this session. Keep Codex's approvals enabled.
-        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request)
+        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c tui.mouse_scroll_speed=4)
         if [[ $mode == resume ]]; then args+=(resume "$chat"); fi
     fi
 fi
@@ -70,8 +78,5 @@ if [[ $mode == headless ]]; then
 fi
 if [[ $mode == shell ]]; then
     exec tmux -S "$socket" -f /etc/tmux.conf new-session /usr/bin/zsh -il
-fi
-if [[ $provider == antigravity && $mode == login ]]; then
-    exec tmux -S "$socket" -f /etc/tmux.conf new-session "$bin"
 fi
 exec tmux -S "$socket" -f /etc/tmux.conf new-session "$bin" "${args[@]}"

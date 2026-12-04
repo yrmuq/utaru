@@ -71,8 +71,8 @@ async function webhookResult(payload) {
   }, 'webhook result')
 }
 
-async function terminal(profile, project, mode, chat, input, marker, interact) {
-  const active = await api('/api/sessions/start', { profile, project, mode, chat })
+async function terminal(profile, project, mode, chat, input, marker, interact, loginMethod) {
+  const active = await api('/api/sessions/start', { profile, project, mode, chat, loginMethod })
   const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
     headers: { Authorization: authenticate, Origin: origin },
   })
@@ -219,9 +219,14 @@ try {
         `/run/utaru/${operator.id}/${id}`, 'display-message', '-p', '#{pane_in_mode}:#{scroll_position}:#{history_size}')
       socket.send(Buffer.from('\x1b[<64;10;5M'))
       await until(() => {
-        assert.match(state(), /^1:[1-9]/)
+        assert.match(state(), /^1:12:/)
         return true
       }, 'mouse scrollback')
+      socket.send(Buffer.from('\x1b[<64;10;5M'))
+      await until(() => {
+        assert.match(state(), /^1:24:/)
+        return true
+      }, 'mouse scrollback in copy mode')
       socket.send(Buffer.from('\x1b[A\x1b[B'))
       await until(() => docker('exec', name, 'cat', '/projects/one/arrow-input').length > 0, 'prompt arrow keys')
       assert.match(state(), /^0:/)
@@ -277,6 +282,10 @@ try {
       '  sleep 45',
       'elif test "$1" = usage; then',
       emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
+      'elif test "$*" = "acp --login"; then',
+      '  echo UTARU_AGY_CODE && sleep 45',
+      'elif test "$#" = 0; then',
+      '  echo UTARU_AGY_OAUTH && sleep 45',
       'else',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
@@ -296,12 +305,29 @@ try {
       '  case "$2" in',
       '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
       '    --device-auth) touch "$CODEX_HOME/.mock-login" ;;',
+      '    "") exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-oauth.mjs ;;',
       '    *) exit 1 ;;',
       '  esac',
       'else',
-      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c tui.mouse_scroll_speed=4 resume ${chats.codex}" && touch ./codex-edit && echo UTARU_CODEX_RESUME && sleep 45',
       'fi',
     ])
+    writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
+      'import { execFileSync } from "node:child_process"',
+      'import { createServer } from "node:http"',
+      'const server = createServer((request, response) => {',
+      '  if (request.url === "/auth/callback?code=fixture&state=login") {',
+      '    response.writeHead(302, { Location: "/success" }).end()',
+      '  } else if (request.url === "/success") {',
+      '    response.end("Signed in")',
+      '    server.close()',
+      '  } else response.writeHead(400).end()',
+      '})',
+      'server.listen(1455, "127.0.0.1", () => {',
+      '  const url = "https://auth.openai.com/oauth/authorize?state=login&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"',
+      '  execFileSync(process.env.BROWSER, [url], { stdio: "inherit" })',
+      '})',
+    ].join('\n'))
     writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
       'import { writeFileSync } from "node:fs"',
       'import { createInterface } from "node:readline"',
@@ -380,6 +406,16 @@ try {
   ]) {
     const table = database.endsWith('state_5.sqlite') ? 'threads' : 'conversation_summaries'
     assert.equal(docker('exec', name, 'sqlite3', database, `SELECT count(*) FROM ${table}`), '0')
+  }
+  const oauth = await api('/api/profiles/login', { profile: codex.id, loginMethod: 'oauth' })
+  assert.equal(oauth.ok, true)
+  const browserSession = await until(async () => (await api('/api/state')).sessions.find(session =>
+    session.profile === codex.id && session.loginMethod === 'oauth' && session.authUrl), 'Codex browser sign-in')
+  await api('/api/sessions/oauth', { id: browserSession.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=wrong' }, 400)
+  await api('/api/sessions/oauth', { id: browserSession.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' })
+  await until(async () => !(await api('/api/state')).sessions.some(session => session.id === browserSession.id), 'browser sign-in exit')
+  for (const [loginMethod, marker] of [['code', 'UTARU_AGY_CODE'], ['oauth', 'UTARU_AGY_OAUTH']]) {
+    await terminal(operator.id, null, 'login', null, null, marker, undefined, loginMethod)
   }
   const startLogin = await api('/api/profiles/login', { profile: codex.id })
   assert.equal(startLogin.ok, true)

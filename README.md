@@ -33,9 +33,10 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Input | Action |
 | --- | --- |
 | **Add account** | Add an Antigravity or Codex account. |
-| **Sign in** | Prepare the CLI and open the account's authentication terminal. The button disappears after sign-in. |
+| **Sign in** | Choose code or browser OAuth sign-in, then open the account's authentication terminal. |
 | **+** beside **Projects** | Create a project folder and optionally assign it to an account. |
 | Account name | Open or close account actions. Pick a built-in avatar, rename the account, or delete it by typing its exact name. Deletion removes its local chats and credentials and moves its project folders to **Unassigned**. |
+| Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
 | Drag a project | Change its assignment, including **Unassigned**. Project settings provide the same action with the keyboard. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Connect to terminal** | Pick an assigned project and open its terminal. |
@@ -80,7 +81,7 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 
 To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
 
-Install or update the official CLIs at runtime. Use **Sign in** for Antigravity's OAuth or Codex's device-code flow. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
+Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
 
 The sidebar lists the installed CLI versions. Updates are checked in the background after startup and can be installed from the sidebar after the provider's work finishes. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
 

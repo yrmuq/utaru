@@ -118,7 +118,11 @@ async function body(request, webhookRequest = false) {
 
 async function startSession(payload, prepared) {
   const { mode, chat } = payload
+  const { loginMethod } = payload
   if (!['new', 'resume', 'shell', 'login'].includes(mode)) throw new Fault('UTR-035', 'Choose a terminal action.')
+  if (mode === 'login' && loginMethod !== undefined && !['code', 'oauth'].includes(loginMethod)) {
+    throw new Fault('UTR-098', 'Choose a sign-in method.')
+  }
   if (mode === 'resume' && (typeof chat !== 'string' || !UUID.test(chat))) throw new Fault('UTR-036', 'The chat ID is invalid.')
   const project = payload.project ?? null
   const verify = () => {
@@ -141,16 +145,24 @@ async function startSession(payload, prepared) {
       const rows = await sandbox.metadata(profile, 'list')
       if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     }
-    return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null })
+    return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null,
+      loginMethod: loginMethod ?? (profile.provider === 'antigravity' ? 'oauth' : 'code') })
   })
 }
 
-function beginLogin(id) {
-  state.profile(id)
-  if (logins.get(id)?.stage !== 'preparing' && logins.get(id)?.stage !== 'starting') {
-    const login = { stage: 'preparing' }
+function beginLogin(id, method) {
+  const profile = state.profile(id)
+  const loginMethod = method === undefined ? (profile.provider === 'antigravity' ? 'oauth' : 'code') : method
+  if (!['code', 'oauth'].includes(loginMethod)) throw new Fault('UTR-098', 'Choose a sign-in method.')
+  const previous = logins.get(id)
+  if (['preparing', 'starting'].includes(previous?.stage)) {
+    if (previous.loginMethod !== loginMethod) {
+      throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+    }
+  } else {
+    const login = { stage: 'preparing', loginMethod }
     logins.set(id, login)
-    void startSession({ profile: id, mode: 'login' }, () => { login.stage = 'starting' }).then(session => {
+    void startSession({ profile: id, mode: 'login', loginMethod }, () => { login.stage = 'starting' }).then(session => {
       accountAuth.forget(id)
       Object.assign(login, { stage: 'ready', percent: 100, session })
     }).catch(error => {
@@ -320,11 +332,13 @@ const server = createServer(async (request, response) => {
     const payload = await body(request)
     let result = { ok: true }
     if (path === '/api/sessions/start') result = await startSession(payload)
-    else if (path === '/api/profiles/login') result = beginLogin(payload.profile)
+    else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod)
+    else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
     else await state.serial(async () => {
       switch (path) {
         case '/api/profiles': result = state.addProfile(payload.provider, payload.label); break
         case '/api/profiles/rename': result = state.renameProfile(payload.profile, payload.label); break
+        case '/api/profiles/reorder': state.reorderProfile(payload.profile, payload.before); break
         case '/api/profiles/avatar': result = state.changeAvatar(payload.profile, payload.avatar); break
         case '/api/profiles/delete':
           await state.deleteProfile(payload.profile, payload.confirm)
