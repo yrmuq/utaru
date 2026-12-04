@@ -51,7 +51,7 @@ const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const webhookOptions = {}
 for (const [option, suffix] of Object.entries({
-  token: 'TOKEN', model: 'MODEL', effort: 'EFFORT', callback: 'CALLBACK_URL', timeout: 'TIMEOUT_MS',
+  token: 'TOKEN', model: 'MODEL', reasoning: 'REASONING', callback: 'CALLBACK_URL', timeout: 'TIMEOUT_MS',
 })) {
   const key = 'UTARU_WEBHOOK_' + suffix
   webhookOptions[option] = process.env[key]?.trim()

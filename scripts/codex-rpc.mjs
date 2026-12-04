@@ -7,7 +7,7 @@ export class CodexRPC {
   constructor(sandbox, profile, options = {}, notify = () => {}) {
     const { name = 'utaru', title = 'Utaru', project, experimental = false } = options
     const clientInfo = { name, title, version: '1' }
-    const args = ['app-server', '--listen', 'stdio://', '--startup-client-info', JSON.stringify(clientInfo)]
+    const args = ['app-server', '--listen', 'stdio://']
     if (project) args.push('-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="on-request"')
     this.child = sandbox.spawnCli(profile, args, options)
     this.closed = new Promise(resolve => this.child.once('close', resolve))

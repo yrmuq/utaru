@@ -3,14 +3,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { Fault } from './fault.mjs'
 import { readOnlyMode, runHeadless } from './headless.mjs'
 import { UUID, validProject } from './paths.mjs'
+import { modelPattern, resolveWebhookModel, supportsReasoning } from './webhook-models.mjs'
 
 const aliasPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
 const modes = {
   antigravity: new Set(['plan', 'accept-edits', 'auto']),
   codex: new Set(['plan', 'read-only', 'accept-edits', 'workspace-write', 'auto', 'danger-full-access']),
 }
-const efforts = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 const retention = 200
 
 function digest(value) {
@@ -62,10 +61,14 @@ function readOptions(body, defaults) {
   }
   const mode = optional(body.mode)
   const model = optional(body.model, defaults.model)
-  const effort = optional(body.effort, defaults.effort)
-  if (model !== null && (typeof model !== 'string' || !modelPattern.test(model))) {
-    throw new Fault('UTR-048', 'Invalid model identifier.')
+  const effort = optional(body.reasoning, defaults.reasoning)
+  if (model !== null) {
+    const candidates = Array.isArray(model) ? model : [model]
+    if (!candidates.length || !candidates.every(value => typeof value === 'string' && modelPattern.test(value))) {
+      throw new Fault('UTR-048', 'Provide a model identifier or a non-empty array of model identifiers.')
+    }
   }
+  if (Object.hasOwn(body, 'effort')) throw new Fault('UTR-052', 'Use the reasoning field for the reasoning level.')
   return {
     project, message, chat, mode, model, effort,
     schema: jsonSchema == null ? null : JSON.stringify(jsonSchema),
@@ -103,12 +106,12 @@ export class Webhook {
   #queues = new Map()
   #controller = new AbortController()
 
-  constructor(state, sandbox, sessions, { token, model, effort, callback, timeout, runner = runHeadless } = {}) {
+  constructor(state, sandbox, sessions, { token, model, reasoning, callback, timeout, runner = runHeadless } = {}) {
     this.state = state
     this.sandbox = sandbox
     this.sessions = sessions
     this.token = token ? digest(token.trim()) : null
-    this.defaults = { model: model || null, effort: effort || null, callback: callback || null }
+    this.defaults = { model: model || null, reasoning: reasoning || null, callback: callback || null }
     this.timeout = Number.isSafeInteger(Number(timeout)) && Number(timeout) > 0 && Number(timeout) <= 0x7fffffff
       ? Number(timeout) : 1_800_000
     this.runner = runner
@@ -165,16 +168,16 @@ export class Webhook {
         return { status: 200, body: this.#acknowledgment(JSON.parse(existing.result), true) }
       }
 
-      const { project, chat, mode, model, effort, callback } = options
+      const { project, chat, mode, effort, callback } = options
       this.state.project(project)
       this.state.ensureAvailable(project)
       const profile = await this.#profile(project, chat)
       if (mode !== null && !modes[profile.provider].has(mode)) throw new Fault('UTR-051', 'Invalid mode for the project’s CLI.')
-      if (effort !== null && !efforts.has(effort) && !(profile.provider === 'codex' && effort === 'minimal')) {
-        throw new Fault('UTR-052', 'Invalid effort for the project’s CLI.')
+      if (effort !== null && !supportsReasoning(profile.provider, effort)) {
+        throw new Fault('UTR-052', 'Invalid reasoning level for the project’s CLI.')
       }
       const job = {
-        jobId: randomUUID(), status: 'queued', project, chat, mode, model, effort,
+        jobId: randomUUID(), status: 'queued', project, chat, mode, model: null, reasoning: effort,
         profile: profile.id, provider: profile.provider,
         conversationId: UUID.test(chat) ? chat : null,
         response: null, structuredOutput: null, error: null, durationSeconds: null,
@@ -225,6 +228,13 @@ export class Webhook {
       signal.throwIfAborted()
       await this.sessions.prepare(profile, 'headless')
       signal.throwIfAborted()
+      const selection = await resolveWebhookModel(this.sandbox, profile, options)
+      signal.throwIfAborted()
+      if (selection.model !== null) {
+        job.model = selection.model
+        job.reasoning = selection.reasoning
+        this.#save(job)
+      }
       const writable = !readOnlyMode(job.mode) && this.state.binding(job.project) === profile.id
       const onConversation = id => {
         job.conversationId = id
@@ -234,12 +244,13 @@ export class Webhook {
         }
         this.#save(job)
       }
-      Object.assign(job, await this.runner(this.sandbox, profile, { ...options, writable, conversation },
-        { signal, timeout: this.timeout, onConversation }))
+      Object.assign(job, await this.runner(this.sandbox, profile, {
+        ...options, model: selection.model, effort: selection.effort, writable, conversation,
+      }, { signal, timeout: this.timeout, onConversation }))
+      if (job.error) job.error = 'UTR-049: ' + job.error
     } catch (error) {
-      job.error = error.message
+      job.error = `${error instanceof Fault ? error.code : 'UTR-049'}: ${error.message}`
     }
-    if (job.error) job.error = 'UTR-049: ' + job.error
     job.status = job.error ? 'failed' : 'succeeded'
     job.finishedAt = new Date().toISOString()
     this.#save(job)

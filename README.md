@@ -107,11 +107,16 @@ Submit a JSON body to `POST /api/webhook` and fetch the response later from the 
 | `project`, `message` | Required project folder name and prompt. The project assignment selects the CLI and account. |
 | `chat` | Omit it or use `new` for a new conversation. An alias continues a conversation for its account and project. A saved chat UUID resumes in the original account with read-only project access if ownership changed. |
 | `mode` | Antigravity supports `plan`, `accept-edits` and `auto`. Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
-| `model`, `effort` | Override the CLI defaults. `effort` accepts `low`, `medium`, `high`, `xhigh` and `max`. Codex also accepts `minimal`. |
+| `model` | A model ID, a family name such as `sol` or `neon`, or an array of either in priority order. Utaru chooses the first entry available to the job’s account at the requested reasoning level. A family name selects the highest available version in that family. |
+| `reasoning` | Optional reasoning level for the run. Both CLIs support `low`, `medium`, `high`, `xhigh` and `max` on compatible models. Codex also accepts `none`, `minimal` and `ultra` on compatible models. |
 | `jsonSchema` | Optional JSON schema for structured output. |
 | `callbackUrl` | Optional HTTP(S) URL. Utaru posts the finished job to it and reports the delivery status on the job endpoint. |
 
-Jobs for the same project run in order. Other projects can run in parallel. The result includes the conversation ID, response, structured output, usage and any error. A restart preserves finished results and aliases and marks interrupted jobs as failed without running them again. The default CLI timeout is 30 minutes. Use `UTARU_WEBHOOK_TIMEOUT_MS` to override it, or set `UTARU_WEBHOOK_MODEL`, `UTARU_WEBHOOK_EFFORT` and `UTARU_WEBHOOK_CALLBACK_URL` for request defaults.
+A request with `"model": ["sol", "neon"], "reasoning": "high"` can follow a project between Codex and Antigravity. Utaru resolves the concrete model before sending the prompt. If no candidate supports the requested level, the job fails with `UTR-118`. When `model` is omitted and there is no configured override, the CLI selects its default model.
+
+Jobs for the same project run in order. Other projects can run in parallel. The result includes the conversation ID, selected `model` and `reasoning`, response, structured output, usage and any error. A restart preserves finished results and aliases and marks interrupted jobs as failed without running them again. The default CLI timeout is 30 minutes. Use `UTARU_WEBHOOK_TIMEOUT_MS` to override it, or set `UTARU_WEBHOOK_MODEL`, `UTARU_WEBHOOK_REASONING` and `UTARU_WEBHOOK_CALLBACK_URL` for request defaults.
+
+In existing automations, rename `effort` to `reasoning` in the request and when reading new results. In the Compose environment, rename `UTARU_WEBHOOK_EFFORT` to `UTARU_WEBHOOK_REASONING`.
 
 When moving an automation from a standalone Antigravity or Codex container, use Utaru’s host in the existing webhook URL and assign the project to the intended account. Set `UTARU_WEBHOOK_TOKEN` to the token already used by the client.
 

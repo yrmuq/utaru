@@ -8,7 +8,8 @@
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
 - Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
 - Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
-- Preserve the shared `/api/webhook` contract of Antigravity Docker and Codex Docker. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
+- Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
+- Resolve webhook model fallbacks against the selected account's catalog before sending a prompt. Keep model selection inside that account and preserve the requested reasoning level across candidates.
 - Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
 - Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.

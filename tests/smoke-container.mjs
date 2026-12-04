@@ -274,6 +274,8 @@ try {
     fixture('antigravity', 'agy', [
       'if test "$1" = --output-format; then',
       '  set -e',
+      '  case " $* " in *" --model gemini-4-neon-high "*) ;; *) exit 1 ;; esac',
+      '  case " $* " in *" --effort "*) exit 1 ;; esac',
       '  jq -e \' .message.content == "callback sample" \' > /dev/null',
       '  test -z "$UTARU_WEBHOOK_TOKEN"',
       '  if test -f ./codex-edit; then ! touch ./unexpected 2>/dev/null; else echo agy > ./agy-edit; fi',
@@ -286,6 +288,9 @@ try {
       '  sleep 45',
       'elif test "$1" = usage; then',
       emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
+      'elif test "$1" = models; then',
+      '  echo "gemini-4-neon-high      Gemini 4 Neon (High)"',
+      '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
       'elif test "$*" = "acp --login"; then',
       '  echo UTARU_AGY_CODE && sleep 45',
       'elif test "$#" = 0; then',
@@ -297,6 +302,7 @@ try {
     fixture('codex', 'codex', [
       'if test "$1" = exec; then',
       '  set -e',
+      '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
       '  test "$(cat)" = "callback sample"',
       '  test -z "$UTARU_WEBHOOK_TOKEN"',
       '  echo codex > ./codex-webhook-edit',
@@ -345,6 +351,7 @@ try {
       '  }',
       '  if (method === "remoteControl/enable" && !process.cwd().startsWith("/projects/")) process.exit(1)',
       '  const result = method === "account/rateLimits/read" ? { rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } } }',
+      '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
       '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
       '  console.log(JSON.stringify({ id, result }))',
       '}',
@@ -389,18 +396,27 @@ try {
   await terminal(codex.id, 'one moved', 'resume', chats.codex, null, 'UTARU_CODEX_RESUME')
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
   const jsonSchema = { type: 'object' }
-  const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema })
+  const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
+  const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })
   assert.equal(agyJob.status, 'succeeded', agyJob.error)
   assert.equal(agyJob.profile, reviewer.id)
+  assert.equal(agyJob.model, 'gemini-4-neon-high')
+  assert.equal(agyJob.reasoning, 'high')
   assert.deepEqual(agyJob.structuredOutput, { ok: true })
   docker('exec', name, 'test', '-f', '/projects/two/agy-edit')
-  const codexJob = await webhookResult({ project: 'one moved', message: 'callback sample', jsonSchema })
+  const codexJob = await webhookResult({ project: 'one moved', message: 'callback sample', jsonSchema, ...modelOptions })
   assert.equal(codexJob.status, 'succeeded', codexJob.error)
   assert.equal(codexJob.profile, codex.id)
+  assert.equal(codexJob.model, 'gpt-6.2-sol')
+  assert.equal(codexJob.reasoning, 'high')
   assert.deepEqual(codexJob.structuredOutput, { ok: true })
-  const oldChat = await webhookResult({ project: 'one moved', message: 'callback sample', chat: chats.antigravity })
+  const unavailable = await webhookResult({ project: 'two', message: 'callback sample', ...modelOptions, reasoning: 'max' })
+  assert.equal(unavailable.status, 'failed')
+  assert.match(unavailable.error, /^UTR-118: /)
+  const oldChat = await webhookResult({ project: 'one moved', message: 'callback sample', chat: chats.antigravity, ...modelOptions })
   assert.equal(oldChat.status, 'succeeded', oldChat.error)
   assert.equal(oldChat.profile, operator.id)
+  assert.equal(oldChat.model, 'gemini-4-neon-high')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')

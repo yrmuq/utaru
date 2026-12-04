@@ -63,6 +63,8 @@ test('webhook queues per project, keeps aliases and retry keys, and respects pro
   webhook.authorize({ authorization: 'Bearer test-secret' })
 
   const submit = (body, headers = {}) => webhook.accept(headers, body)
+  await assert.rejects(submit({ project: 'one', message: 'invalid', model: [] }), { code: 'UTR-048' })
+  await assert.rejects(submit({ project: 'one', message: 'invalid', effort: 'high' }), { code: 'UTR-052' })
   const finished = async (id, status, callbackStatus) => {
     for (let n = 0; n < 100; n++) {
       const job = webhook.get(id)
