@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/sheep-logo.png" alt="" width="144" height="144">
+  <img src="assets/logo.webp" alt="" width="144" height="144">
   <h1>Utaru</h1>
 </div>
 
@@ -16,6 +16,12 @@
 
 Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docker container holds multiple accounts and shows their projects and chat histories in a single sidebar.
 
+<p align="center">
+  <img src="assets/screenshot.webp" alt="screenshot" width="59%">
+</p>
+
+---
+
 ## Features
 
 - Add multiple Antigravity and Codex accounts. Each account opens its own sign-in terminal after a shared CLI installation, with progress and download speed on first use.
@@ -27,6 +33,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - English and Russian, with light, dark and system themes.
+
+---
 
 <details>
 <summary><h2>Controls &amp; Shortcuts</h2></summary>
@@ -68,15 +76,29 @@ Utaru applies account palettes immediately and improves the contrast of low-cont
 
 </details>
 
+---
+
 ## Installation &amp; Usage
+
+### Architecture &amp; Format Support
+
+| Architecture | Status |
+| --- | --- |
+| x86_64 | Published |
+| arm64 | Published |
+
+### Release Scheme
+
+Stable releases publish a versioned GHCR image and update `latest`. Development builds use the `dev` tag. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
 
 ### Docker / Self-Hosting
 
-On Ubuntu Server 24.04 or another Docker host with Landlock ABI 3 or newer, start with Docker Compose:
+Download [compose.yaml](compose.yaml) and [.env.example](.env.example) to the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file uses a published multi-platform image by tag and manifest digest. Start with:
 
 ```sh
 cp .env.example .env
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 ```
 
 Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header.
@@ -97,9 +119,14 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal/fonts` | Optional shared terminal fonts. |
 
-To upgrade an existing Utaru deployment, mount its existing storage at `/core`. Utaru moves existing account homes into their numbered folders on startup. The external volume or bind mount stays the same.
+For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
 
-Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form. To update a source-built image, fetch the desired Git revision and run `docker compose up -d --build` again.
+```sh
+docker compose pull
+docker compose up -d
+```
+
+Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form.
 
 The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
@@ -148,6 +175,8 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | Google Antigravity CLI | [Google Antigravity](https://antigravity.google/download) | [Google Antigravity terms](https://www.antigravity.google/terms) | Downloaded through Google's official installer. |
 | OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
+| Playwright | [microsoft/playwright](https://github.com/microsoft/playwright) | `Apache-2.0` | Browser automation on the included Chromium. |
+| Chrome DevTools MCP | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `Apache-2.0` | Connects supported agents to Chromium. |
 | tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
 | ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
 | Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
