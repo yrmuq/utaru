@@ -12,8 +12,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      program: ${{ steps.diff.outputs.program }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check for releasable changes
+        id: diff
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest             --jq '.[] | select(.isLatest).tagName')
+          bash .github/scripts/changes.sh "${latest:-$BEFORE}" "$GITHUB_SHA"
+
   version:
-    if: github.event.head_commit.message == 'Merge branch ''dev'''
+    needs: changes
+    if: needs.changes.outputs.program == 'true' && github.event.head_commit.message == 'Merge branch ''dev'''
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -126,6 +146,16 @@ jobs:
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$REVISION"
           gh release view "$tag" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
+          docker logout ghcr.io
+          for arch in amd64 arm64; do
+            docker pull --platform "linux/$arch" "$IMAGE:v$VERSION"
+            labels=$(docker image inspect --platform "linux/$arch" "$IMAGE:v$VERSION" --format '{{json .Config.Labels}}')
+            jq -e --arg revision "$REVISION" --arg version "$VERSION" --arg source "https://github.com/$GH_REPO" '
+              ."org.opencontainers.image.source" == $source and ."org.opencontainers.image.revision" == $revision
+              and ."org.opencontainers.image.version" == $version and ."org.opencontainers.image.licenses" == "GPL-3.0"
+            ' <<< "$labels"
+          done
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$index_digest"
           test "$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest}}' | jq -er .digest)" = "$index_digest"
 
@@ -145,17 +175,19 @@ jobs:
           ref: ${{ needs.version.outputs.revision }}
           fetch-depth: 0
           persist-credentials: true
-      - name: Merge the released commit back into dev and deps
+      - name: Merge the released commit back into dev
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git fetch origin dev deps
+          git fetch origin dev
           git switch --detach origin/dev
           git merge --no-edit "$REVISION"
-          dev=$(git rev-parse HEAD)
-          git switch --detach origin/deps
-          git merge --no-edit "$REVISION"
-          deps=$(git rev-parse HEAD)
-          git push --atomic origin "$dev:refs/heads/dev" "$deps:refs/heads/deps"
+          git push origin HEAD:refs/heads/dev
           gh workflow run dev.yml --ref dev
+
+  sync-deps:
+    needs: publish
+    uses: ./.github/workflows/sync-deps.yml
+    permissions:
+      contents: write

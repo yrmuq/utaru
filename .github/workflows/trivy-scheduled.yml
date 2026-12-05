@@ -1,0 +1,70 @@
+name: Weekly dependency scan
+
+on:
+  schedule:
+    - cron: '0 9 * * 5'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Open PRs for verified updates
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: utaru-weekly-dependency-scan
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    outputs:
+      revision: ${{ steps.ref.outputs.revision }}
+    steps:
+      - name: Resolve deps
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          revision=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/deps" --jq .object.sha)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  scan:
+    needs: source
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      revision: ${{ needs.source.outputs.revision }}
+      local_build: true
+      reports: true
+
+  triage:
+    if: github.ref == 'refs/heads/main'
+    needs: [source, scan]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trivy-*
+          path: ${{ runner.temp }}/trivy-reports
+      - name: Verify findings and propose dependency changes
+        env:
+          GH_TOKEN: ${{ secrets.UTARU_RELEASE_TOKEN }}
+          REVISION: ${{ needs.source.outputs.revision }}
+          REPORTS: ${{ runner.temp }}/trivy-reports
+          APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: node .github/scripts/trivy-triage.mjs
