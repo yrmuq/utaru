@@ -83,6 +83,8 @@
           <div id="web-chat-controls">
             <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
             <div id="web-chat-input-panel">
+              <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
+                aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
               <div id="web-chat-status">
                 <span id="web-chat-activity"></span>
                 <time id="web-chat-elapsed" data-label="355">—</time>
@@ -92,8 +94,8 @@
                 <div id="web-chat-files" hidden></div>
                 <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
                 <div id="web-chat-toolbar">
-                  <label><span data-text="308"></span><select id="web-chat-model"></select></label>
-                  <label><span data-text="309"></span><select id="web-chat-effort"></select></label>
+                  <select id="web-chat-model" data-label="308"></select>
+                  <select id="web-chat-effort" data-label="309"></select>
                   <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
                   <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
                   <input id="web-chat-file-picker" type="file" multiple hidden>

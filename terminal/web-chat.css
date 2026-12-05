@@ -56,14 +56,21 @@
   zoom: var(--interface-scale);
 }
 #web-chat-history { display: block; margin: 0 auto 15px; }
-#web-chat-items { display: flex; flex-direction: column; gap: 12px; font-size: var(--chat-font-size, 13px); }
+#web-chat-items {
+  --agent-message-inset: clamp(0px, 3vw, 44px);
+  display: flex; flex-direction: column; gap: 12px; font-size: var(--chat-font-size, 13px);
+}
 .web-message-row { min-width: 0; }
 .web-message-time { display: block; color: var(--subtle); font-size: max(10px, .85em); font-variant-numeric: tabular-nums; }
-.web-message-time[data-time="sent"] { margin-block-end: 4px; text-align: center; }
+.web-message-time[data-time="sent"] { margin-block-end: 8px; text-align: center; }
 .web-message-time[data-time="duration"] { margin-block-start: 4px; padding-inline-start: 2px; }
 .web-message { min-width: 0; padding: 12px 14px; border-radius: 11px; overflow-wrap: anywhere; }
-.web-message[data-role="user"] { background: var(--chat-user); margin-inline-start: clamp(0px, 5vw, 76px); }
-.web-message[data-role="agent"] { background: var(--chat-agent); margin-inline-end: clamp(0px, 3vw, 44px); }
+.web-message[data-role="user"] {
+  inline-size: fit-content; max-inline-size: 75%; margin-inline-start: auto; margin-block-end: 6px;
+  background: var(--chat-user);
+}
+.web-message[data-role="agent"] { background: var(--chat-agent); }
+.web-message[data-role="agent"], .web-work-group { margin-inline-end: var(--agent-message-inset); }
 .web-message:is([data-role="tool"], [data-role="thought"], [data-role="plan"], [data-role="native"]) {
   border: 1px solid var(--border); padding-block: 8px; color: var(--subtle);
 }
@@ -112,9 +119,23 @@
   color: var(--subtle); font-size: 11px; font-variant-numeric: tabular-nums;
 }
 #web-chat-activity { display: flex; align-items: center; }
-#web-chat-interrupt { margin-inline-start: auto; margin-block: 2px; padding: 1px 5px; }
+#web-chat-elapsed { font-size: 13px; }
+#web-chat #web-chat-interrupt {
+  margin-inline-start: auto; margin-block: 2px; padding: 1px 5px;
+  background: #eda149; border-color: #9c5413; color: #281505;
+}
+#web-chat #web-chat-interrupt:hover { background: #ffb763; }
 #web-chat-controls { position: relative; flex-shrink: 0; }
-#web-chat-input-panel { background: var(--bar-bg); border: 1px solid var(--border); border-radius: 10px; }
+#web-chat-input-panel { position: relative; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 10px; }
+#web-chat-resizer {
+  position: absolute; z-index: 1; inset: -4px 8px auto; height: 8px;
+  cursor: ns-resize; touch-action: none;
+}
+#web-chat-resizer:is(:hover, :focus-visible)::after {
+  content: ""; display: block; width: 26px; height: 2px; margin: 3px auto;
+  background: var(--accent); border-radius: 2px;
+}
+#web-chat-resizer:focus-visible { outline: none; }
 #web-chat-jump {
   position: absolute; z-index: 3; inset-block-end: calc(100% + 8px); inset-inline-start: 50%; translate: -50% 0;
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%;
@@ -125,13 +146,15 @@
 .web-approval-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-block-start: 8px; }
 #web-chat-compose { padding: 10px 18px 12px; border-block-start: 1px solid var(--border); }
 #web-chat-input {
-  width: 100%; max-height: 38dvh; min-height: 62px; display: block; padding: 9px 10px; resize: vertical;
+  width: 100%; max-height: 38dvh; min-height: 62px; display: block; padding: 9px 10px; resize: none;
   font: inherit; font-size: var(--chat-font-size, 13px); color: inherit;
   background: var(--chat-input); border: 1px solid var(--border); border-radius: 8px;
 }
 #web-chat-toolbar { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; margin-top: 7px; }
 #web-chat-toolbar label { min-width: 75px; max-width: min(220px, 100%); display: grid; gap: 3px; font-size: 11px; color: var(--subtle); }
 #web-chat-toolbar select { min-width: 0; max-width: 100%; font-size: 12px; }
+#web-chat-model { inline-size: 110px; }
+#web-chat-effort { inline-size: 64px; }
 #web-chat-send { margin-inline-start: auto; }
 #web-chat-files { display: flex; gap: 5px; margin-block-end: 6px; flex-wrap: wrap; }
 .web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }

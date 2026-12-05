@@ -151,6 +151,7 @@
     const messages = byId('items');
     const jump = byId('jump');
     const input = byId('input');
+    const resizer = byId('resizer');
     const form = byId('compose');
     const history = byId('history');
     const confirmation = byId('approvals');
@@ -170,7 +171,7 @@
     const groups = new Map();
     let density = 'full';
     let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
-    let taskTimer;
+    let taskTimer, resizeDrag;
 
     function renderActivity(status, relabel = false) {
       if (!relabel && activity.firstElementChild?.dataset.activity === status) return;
@@ -381,6 +382,27 @@
         messages.lastElementChild.getBoundingClientRect().top < scroll.getBoundingClientRect().bottom;
     }
 
+    function jumpToLatest(smooth = true) {
+      scroll.scrollTo({
+        top: scroll.scrollHeight,
+        behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+      });
+    }
+
+    function inputHeightBounds() {
+      const style = getComputedStyle(input);
+      const min = parseFloat(style.minHeight);
+      return { min, max: Math.max(min, parseFloat(style.maxHeight)) };
+    }
+
+    function resizeInput(height) {
+      const follow = nearBottom();
+      const { min, max } = inputHeightBounds();
+      input.style.height = `${Math.min(max, Math.max(min, Math.round(height)))}px`;
+      if (follow) scroll.scrollTop = scroll.scrollHeight;
+      updateJump();
+    }
+
     function addCommands() {
       const supported = current?.settings?.commands ?? [];
       const names = [...new Set([...supported, ...(nativeCommands[provider] ?? [])])];
@@ -571,6 +593,7 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
+      const jumpOnSend = !jump.hidden;
       if (name && draft.files.length) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
@@ -586,6 +609,7 @@
         if (saved === draft) { input.value = ''; renderFiles(); }
       }
       updateControls();
+      if (accepted && jumpOnSend && active?.id === id) jumpToLatest(false);
     }
 
     function show(session, owner) {
@@ -637,10 +661,31 @@
       void action('history').finally(() => { history.disabled = false; });
     };
     cancel.onclick = () => void action('cancel');
-    jump.onclick = () => scroll.scrollTo({
-      top: scroll.scrollHeight,
-      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
-    });
+    jump.onclick = () => jumpToLatest();
+    resizer.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const scale = Number(getComputedStyle(input).getPropertyValue('--interface-scale')) || 1;
+      resizeDrag = { id: event.pointerId, y: event.clientY, height: input.offsetHeight, scale };
+      resizer.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    };
+    resizer.onpointermove = event => {
+      if (event.pointerId === resizeDrag?.id) {
+        resizeInput(resizeDrag.height + (resizeDrag.y - event.clientY) / resizeDrag.scale);
+      }
+    };
+    resizer.onlostpointercapture = () => { resizeDrag = null; };
+    resizer.onkeydown = event => {
+      if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+      event.preventDefault();
+      resizeInput(input.offsetHeight + (event.key === 'ArrowUp' ? 12 : -12));
+    };
+    new ResizeObserver(() => {
+      const { min, max } = inputHeightBounds();
+      resizer.setAttribute('aria-valuemin', String(min));
+      resizer.setAttribute('aria-valuemax', String(max));
+      resizer.setAttribute('aria-valuenow', String(input.offsetHeight));
+    }).observe(input);
     scroll.addEventListener('scroll', updateJump, { passive: true });
     const transcriptResize = new ResizeObserver(updateJump);
     transcriptResize.observe(messages);
