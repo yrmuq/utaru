@@ -144,7 +144,7 @@
     return Promise.reject();
   }
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, viewing, serverChanged }) {
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
@@ -170,7 +170,7 @@
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
-    let density = 'full';
+    let density = initialDensity;
     let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
 
@@ -391,6 +391,10 @@
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
     const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
 
+    function followLatest() {
+      if (!atBottom()) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+    }
+
     function updateJump() {
       jump.hidden = !active || !messages.lastElementChild ||
         messages.lastElementChild.getBoundingClientRect().top < dock.getBoundingClientRect().top;
@@ -398,9 +402,13 @@
 
     function sizeDock(follow = atBottom()) {
       if (!active || wrapper.hidden) return;
-      wrapper.style.setProperty('--chat-dock-height', dock.offsetHeight + 'px');
-      wrapper.style.setProperty('--chat-scrollbar-width', (scroll.offsetWidth - scroll.clientWidth) + 'px');
-      if (follow) scroll.scrollTop = scroll.scrollHeight;
+      const height = dock.offsetHeight + 'px';
+      const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
+      if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
+      if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
+        wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
+      }
+      if (follow) followLatest();
       updateJump();
     }
 
@@ -573,8 +581,12 @@
       updateControls();
       renderApprovals();
       sizeDock(false);
-      if (follow || reset) scroll.scrollTop = scroll.scrollHeight;
-      else if (packet.full) scroll.scrollTop = previousScroll + scroll.scrollHeight - previousHeight;
+      const heightChange = scroll.scrollHeight - previousHeight;
+      if (reset || (follow && (packet.full || heightChange))) followLatest();
+      else if (packet.full && !follow) {
+        const top = previousScroll + heightChange;
+        if (scroll.scrollTop !== top) scroll.scrollTop = top;
+      }
       updateJump();
       if (before !== current?.info?.status) serverChanged();
     }
@@ -773,7 +785,7 @@
       const follow = nearBottom();
       density = value;
       renderTimeline();
-      if (follow) scroll.scrollTop = scroll.scrollHeight;
+      if (follow) followLatest();
       updateJump();
     }, language: () => {
       input.placeholder = t(307);

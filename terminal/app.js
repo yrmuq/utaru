@@ -182,6 +182,7 @@ async function api(path, body, signal) {
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot, switchToCli: () => void switchChat('cli'),
+  initialDensity: chatDensityPreference.value,
   viewing: () => document.visibilityState === 'visible' && document.hasFocus(), serverChanged: () => void refresh() })
 
 async function refresh() {
@@ -1248,8 +1249,10 @@ function render() {
       }, 'action'))
     }
     layout.replaceChildren(...actions)
-    layout.scrollTop = scroll
-    if (priorFocus) [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus()
+    if (layout.scrollTop !== scroll) layout.scrollTop = scroll
+    if (priorFocus) {
+      [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus({ preventScroll: true })
+    }
   }
   const session = snapshot.sessions.find(item => item.id === active)
   const callback = byId('oauth-callback')

@@ -126,7 +126,7 @@
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-status {
-  display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-height: 22px; padding-inline: 18px;
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-height: 22px; padding: 4px 18px 0;
   color: var(--subtle); font-size: 11px; font-variant-numeric: tabular-nums;
 }
 #web-chat-activity { display: flex; align-items: center; }
@@ -155,7 +155,7 @@
 .web-approval p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .web-approval label { display: grid; margin: 5px 0; gap: 4px; }
 .web-approval-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-block-start: 8px; }
-#web-chat-compose { padding: 10px 18px 12px; border-block-start: 1px solid var(--border); }
+#web-chat-compose { padding: 7px 18px 12px; }
 #web-chat-input {
   width: 100%; max-height: 28.5dvh; min-height: 62px; display: block; padding: 9px 10px; resize: none;
   font: inherit; font-size: var(--chat-font-size, 13px); color: inherit;
