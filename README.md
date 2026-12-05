@@ -81,6 +81,8 @@ Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in
 
 Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
 
+Agent shells also include `actionlint`, `yamllint`, Mike Farah's `yq`, PyYAML, Pillow, ImageMagick, `rsync`, and `socat`.
+
 Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
 | Container Path | Purpose |
@@ -145,5 +147,7 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
 | ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
 | Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
+| actionlint | [rhysd/actionlint](https://github.com/rhysd/actionlint) | [MIT](docs/licenses/mit-tools.txt) | Validates GitHub Actions workflows in agent shells. |
+| yq | [mikefarah/yq](https://github.com/mikefarah/yq) | [MIT](docs/licenses/mit-tools.txt) | Reads and edits YAML from agent shells. |
 | Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
 | JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |

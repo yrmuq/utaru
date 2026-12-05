@@ -230,6 +230,18 @@ try {
     'zsh -fc $\'test "$TMPPREFIX" = "${TMPDIR%/}/zsh" && grep -qx heredoc <<EOF\\nheredoc\\nEOF\\n\' && printf \'\\nUTARU_HEREDOC_%s\\n\' OK',
     'UTARU_HEREDOC_OK')
 
+  const toolChecks = [
+    'actionlint -version',
+    "test \"$(printf 'tool: utaru\\n' | yq -r '.tool')\" = utaru",
+    "printf '%s\\n' '---' 'tool: utaru' | yamllint -",
+    'python3 -c \'from PIL import Image; import yaml; assert Image.new("RGB", (1, 1)).size == (1, 1); assert yaml.safe_load("tool: utaru")["tool"] == "utaru"\'',
+    "test \"$(convert -size 1x1 xc:black png:- | identify -format '%wx%h' png:-)\" = 1x1",
+    'rsync --version >/dev/null',
+    'socat -V >/dev/null',
+    "printf '\\nUTARU_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, toolChecks.join(' && '), 'UTARU_TOOLS_OK')
+
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
     'UTARU_LINKS_OK')
