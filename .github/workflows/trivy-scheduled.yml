@@ -9,6 +9,10 @@ on:
         description: Open PRs for verified updates
         type: boolean
         default: false
+      verify_gate:
+        description: Exercise the release gate without publishing
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,6 +46,7 @@ jobs:
       revision: ${{ needs.source.outputs.revision }}
       local_build: true
       reports: true
+      gate: ${{ inputs.verify_gate == true }}
 
   triage:
     if: github.ref == 'refs/heads/main'
