@@ -83,6 +83,8 @@ Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service an
 
 Agent shells also include `actionlint`, `yamllint`, Mike Farah's `yq`, PyYAML, Pillow, ImageMagick, `rsync`, and `socat`.
 
+Additional agent tools include `ast-grep`, `hadolint`, `shfmt`, `dos2unix`, Ninja, `zip`, `zstd`, `xxd`, `xmlstarlet`, `rsvg-convert`, `optipng`, `jpegoptim`, WebP tools, GnuPG, Poppler, `qpdf`, `redis-cli`, `strace`, `websocat`, and `skopeo`.
+
 Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
 | Container Path | Purpose |
@@ -149,5 +151,8 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
 | actionlint | [rhysd/actionlint](https://github.com/rhysd/actionlint) | [MIT](docs/licenses/mit-tools.txt) | Validates GitHub Actions workflows in agent shells. |
 | yq | [mikefarah/yq](https://github.com/mikefarah/yq) | [MIT](docs/licenses/mit-tools.txt) | Reads and edits YAML from agent shells. |
+| ast-grep | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | [MIT](docs/licenses/mit-tools.txt) | Searches and rewrites code by syntax. |
+| websocat | [vi/websocat](https://github.com/vi/websocat) | [MIT](docs/licenses/mit-tools.txt) | Connects to WebSocket endpoints from agent shells. |
+| Hadolint | [hadolint/hadolint](https://github.com/hadolint/hadolint) | [GPL-3.0](docs/licenses/hadolint.txt) | Lints Dockerfiles. |
 | Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
 | JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |

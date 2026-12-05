@@ -16,6 +16,7 @@ RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
 FROM rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 AS actionlint
 FROM mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 AS yq
+FROM ghcr.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d AS hadolint
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UTARU_REVISION=unknown
@@ -26,10 +27,11 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils fd-find file fonts-liberation \
-      fzf gh git git-lfs gnome-keyring imagemagick iproute2 jq less libatomic1 libcap2-bin libsecret-tools locales lsof \
-      nano netcat-openbsd openssh-client pkg-config procps python3 python3-pil python3-pip python3-venv python3-yaml \
-      ripgrep rsync shellcheck socat sqlite3 tmux tree tzdata unzip util-linux vim-tiny xz-utils yamllint zsh \
+      acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils dos2unix fd-find file fonts-liberation \
+      fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
+      libsecret-tools locales lsof nano netcat-openbsd ninja-build openssh-client optipng pkg-config poppler-utils procps \
+      python3 python3-pil python3-pip python3-venv python3-yaml qpdf redis-tools ripgrep rsync shellcheck shfmt skopeo \
+      socat sqlite3 strace tmux tree tzdata unzip util-linux vim-tiny webp xmlstarlet xxd xz-utils yamllint zip zsh zstd \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \
       libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 \
     && rm -rf /var/lib/apt/lists/* \
@@ -46,11 +48,14 @@ COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
 COPY --from=actionlint /usr/local/bin/actionlint /usr/local/bin/actionlint
 COPY --from=yq /usr/bin/yq /usr/local/bin/yq
-COPY docs/licenses/mit-tools.txt /usr/local/share/doc/utaru/mit-tools.txt
+COPY --from=hadolint --chmod=0755 /bin/hadolint /usr/local/bin/hadolint
+COPY docs/licenses/mit-tools.txt docs/licenses/hadolint.txt /usr/local/share/doc/utaru/
+COPY LICENSE /usr/local/share/doc/utaru/GPL-3.0.txt
 WORKDIR /opt/utaru
 COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
+RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
 COPY terminal/ terminal/
 COPY assets/favicon.ico assets/favicon-large.ico assets/sheep-logo.png assets/
 COPY languages/ languages/

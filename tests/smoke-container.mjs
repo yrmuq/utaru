@@ -242,6 +242,17 @@ try {
   ]
   await terminal(operator.id, 'one', 'shell', null, toolChecks.join(' && '), 'UTARU_TOOLS_OK')
 
+  const extraToolChecks = [
+    'for tool in dos2unix zip zstd xxd shfmt ninja xmlstarlet rsvg-convert optipng jpegoptim cwebp gpg pdftotext qpdf redis-cli skopeo websocat ast-grep hadolint; do command -v "$tool" || exit; done',
+    'strace -qq -o /dev/null /usr/bin/true',
+    'websocat --version',
+    'ast-grep --version',
+    'hadolint --version',
+    'skopeo --version',
+    "printf '\\nUTARU_EXTRA_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, extraToolChecks.join(' && '), 'UTARU_EXTRA_TOOLS_OK')
+
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
     'UTARU_LINKS_OK')
