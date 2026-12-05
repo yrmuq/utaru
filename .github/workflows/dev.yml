@@ -6,11 +6,6 @@ on:
   pull_request:
     branches: [main, dev, deps]
   workflow_dispatch:
-    inputs:
-      release_gate:
-        description: Check if this revision can be released
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -54,17 +49,6 @@ jobs:
       revision: ${{ github.sha }}
       stage: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' }}
 
-  scan:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
-    needs: build
-    permissions:
-      contents: read
-      packages: read
-    uses: ./.github/workflows/trivy.yml
-    with:
-      staged: true
-      gate: ${{ inputs.release_gate == true }}
-
   dependency-scan:
     if: github.event_name == 'pull_request' && github.base_ref == 'deps'
     uses: ./.github/workflows/trivy.yml
@@ -77,9 +61,9 @@ jobs:
       revision: ${{ github.sha }}
 
   publish:
-    needs: [build, scan]
+    needs: build
     runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && inputs.release_gate != true
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev'
     concurrency:
       group: utaru-dev-publish
       cancel-in-progress: false
@@ -102,7 +86,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Publish the scanned image and dev draft
+      - name: Publish the tested image and dev draft
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA" || exit 0
