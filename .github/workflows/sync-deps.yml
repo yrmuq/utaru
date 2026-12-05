@@ -1,0 +1,39 @@
+name: Sync main into deps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: utaru-deps-write
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Integrate main into deps
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git fetch origin main deps
+          git switch --detach origin/deps
+          if git merge-base --is-ancestor origin/main HEAD; then exit 0; fi
+          if ! git merge --no-ff --no-commit origin/main; then
+            [[ "$(git diff --name-only --diff-filter=U)" == VERSION ]]
+            git checkout origin/main -- VERSION
+          fi
+          git checkout origin/main -- VERSION
+          git commit -m 'Merge main into deps'
+          git push origin HEAD:refs/heads/deps
