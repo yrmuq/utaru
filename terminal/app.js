@@ -8,6 +8,7 @@ const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
 const chatDensityPreference = byId('chat-density-preference')
+const chatTransparentInput = byId('chat-transparent-input')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -288,6 +289,7 @@ function applyPreferences(prefs = {}) {
     chatDensityPreference.value = prefs.chatDensity
     webChat.setDensity(prefs.chatDensity)
   }
+  if (typeof prefs.chatTransparentInput === 'boolean') chatTransparentInput.checked = prefs.chatTransparentInput
   if (!preferenceLoaded) {
     preferenceLoaded = true
     const saved = {}
@@ -1965,6 +1967,7 @@ chatDensityPreference.onchange = () => {
   webChat.setDensity(chatDensityPreference.value)
   updatePreferences({ chatDensity: chatDensityPreference.value })
 }
+chatTransparentInput.onchange = () => updatePreferences({ chatTransparentInput: chatTransparentInput.checked })
 headerHeightInput.onchange = () => {
   preferredHeaderHeight = headerHeightInput.value
   preferredHeaderHeight = applyHeaderHeight()

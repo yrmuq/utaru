@@ -53,6 +53,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, interface scale, header height, and logo size. |
 | **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). The Utaru view uses the same dark, light, and silver themes for both providers. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
+| **Transparent message input** in **Settings** | Remove the background fill inside the Utaru message field. This option is enabled by default. |
 | Model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |

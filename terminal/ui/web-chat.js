@@ -156,6 +156,7 @@
     const form = byId('compose');
     const history = byId('history');
     const confirmation = byId('approvals');
+    const taskStatus = byId('status');
     const elapsed = byId('elapsed');
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
@@ -188,14 +189,15 @@
     function showElapsed(status, milliseconds) {
       clearInterval(taskTimer);
       const running = isBusy(status);
-      if (!Number.isFinite(milliseconds)) {
+      taskStatus.hidden = !running;
+      if (!running || !Number.isFinite(milliseconds)) {
         elapsed.textContent = '—';
         elapsed.removeAttribute('datetime');
         return;
       }
       const receivedAt = performance.now();
       const render = () => {
-        const total = taskSeconds(milliseconds + (running ? performance.now() - receivedAt : 0));
+        const total = taskSeconds(milliseconds + performance.now() - receivedAt);
         const { hours, minutes, seconds } = durationParts(total);
         const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
         if (elapsed.textContent === duration) return;
@@ -203,7 +205,7 @@
         elapsed.dateTime = `PT${total}S`;
       };
       render();
-      if (running) taskTimer = setInterval(render, 250);
+      taskTimer = setInterval(render, 250);
     }
 
     function cliBadge(title = t(306)) {

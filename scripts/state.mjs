@@ -294,6 +294,7 @@ export class State {
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
     if (['dark', 'light', 'silver'].includes(patch.chatTheme)) values.chatTheme = patch.chatTheme
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
+    if (typeof patch.chatTransparentInput === 'boolean') values.chatTransparentInput = patch.chatTransparentInput
     const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
     return this.preferences()

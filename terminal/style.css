@@ -205,6 +205,7 @@
 #settings-popover:popover-open { display: grid; gap: 8px; }
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
 .settings-row > :is(button, input, select) { width: 100%; min-width: 0; }
+.settings-row > input[type="checkbox"] { width: auto; justify-self: start; accent-color: var(--accent); }
 #theme-menu { min-width: min(180px, calc((100vw - 16px) / var(--interface-scale))); overflow: auto; scrollbar-width: thin; }
 .theme-group + .theme-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
 .theme-group-title { padding: 4px 9px; color: var(--subtle); font-size: 11px; font-weight: 650; }

@@ -16,12 +16,13 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
-  state.savePreferences({ chatDensity: 'minimal', chatTheme: 'silver' })
+  const preferences = { chatDensity: 'minimal', chatTheme: 'silver', chatTransparentInput: false }
+  state.savePreferences(preferences)
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
   state.db.close()
   state = new State(root, root, {}, {})
-  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'silver' })
+  assert.deepEqual(state.preferences(), preferences)
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
 })
