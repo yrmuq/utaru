@@ -6,6 +6,12 @@ on:
   workflow_dispatch:
   workflow_call:
     inputs:
+      local_build:
+        type: boolean
+        default: false
+      reports:
+        type: boolean
+        default: false
       staged:
         type: boolean
         default: false
@@ -30,22 +36,22 @@ jobs:
         with:
           scan-type: fs
           scan-ref: .
-          format: table
+          format: json
           exit-code: "0"
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           scanners: vuln,secret,misconfig
           cache: false
           cache-dir: ${{ runner.temp }}/trivy
-          output: trivy-repo.txt
+          output: trivy-repo.json
         env:
           TRIVY_IGNOREFILE: /dev/null
       - name: Report repository results
         run: |
-          cat trivy-repo.txt
+          trivy convert --format table --scanners vuln,secret,misconfig --ignorefile /dev/null trivy-repo.json > trivy-repo.txt
           {
             echo '### Repository'
             echo '```'
-            cat trivy-repo.txt
+            trivy convert --format table --scanners vuln,secret,misconfig --ignorefile /dev/null trivy-repo.json > trivy-repo.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate release on fixed high and critical vulnerabilities
@@ -53,70 +59,137 @@ jobs:
         run: |
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
-          trivy fs --cache-dir "$RUNNER_TEMP/trivy" --scanners vuln --skip-db-update --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 .
+          trivy convert --format table --scanners vuln --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 trivy-repo.json
+
+      - name: Record repository source
+        if: inputs.reports
+        run: |
+          git rev-parse HEAD > revision.txt
+          jq 'del(.Results[].Secrets, .Results[].Misconfigurations)' trivy-repo.json > trivy-original.json
+          ignore=/dev/null
+          if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
+          trivy convert --format json --ignorefile "$ignore" --show-suppressed trivy-original.json > trivy-eligible.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.reports
+        with:
+          name: trivy-repo
+          path: |
+            revision.txt
+            trivy-original.json
+            trivy-eligible.json
+          if-no-files-found: error
 
   image:
-    if: inputs.staged
-    runs-on: ubuntu-24.04
+    if: inputs.staged || inputs.local_build
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: read
     strategy:
       fail-fast: false
       matrix:
-        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     env:
       ARCH: ${{ matrix.arch }}
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.gate
+        if: inputs.gate || inputs.local_build || inputs.reports
         with:
           ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: inputs.local_build && github.event_name == 'pull_request'
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Validate dependency changes
+        if: inputs.local_build && github.event_name == 'pull_request'
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test
+          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
+          docker compose --env-file .env.example config --quiet
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: inputs.local_build
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: inputs.local_build
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          provenance: false
+          tags: utaru:scan
+          build-args: UTARU_REVISION=${{ inputs.revision || github.sha }}
+          cache-from: type=gha,scope=utaru-${{ matrix.arch }}
+      - name: Verify the dependency image
+        if: inputs.local_build && github.event_name == 'pull_request'
+        run: node tests/smoke-container.mjs utaru:scan
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.staged
         with:
           name: digest-${{ matrix.arch }}
           path: digests
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: inputs.staged
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Select the tested image
         id: target
+        if: inputs.staged
         run: |
           digest=$(cat "digests/$ARCH")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "ref=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ${{ steps.target.outputs.ref }}
-          format: table
+          image-ref: ${{ steps.target.outputs.ref || 'utaru:scan' }}
+          format: json
           exit-code: "0"
           severity: UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL
           scanners: vuln
           cache: false
           cache-dir: ${{ runner.temp }}/trivy
-          output: trivy-image.txt
+          output: trivy-image.json
         env:
           TRIVY_IGNOREFILE: /dev/null
       - name: Report image results
         run: |
-          cat trivy-image.txt
+          trivy convert --format table --scanners vuln --ignorefile /dev/null trivy-image.json > trivy-image.txt
           {
             echo "### Linux $ARCH"
             echo '```'
-            cat trivy-image.txt
+            trivy convert --format table --scanners vuln --ignorefile /dev/null trivy-image.json > trivy-image.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate release on fixed high and critical vulnerabilities
         if: inputs.gate
-        env:
-          TARGET: ${{ steps.target.outputs.ref }}
         run: |
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
-          trivy image --cache-dir "$RUNNER_TEMP/trivy" --platform "linux/$ARCH" --scanners vuln --skip-db-update --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 "$TARGET"
+          trivy convert --format table --scanners vuln --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 trivy-image.json
+      - name: Record image source
+        if: inputs.reports
+        run: |
+          git rev-parse HEAD > revision.txt
+          test "$(docker image inspect utaru:scan -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$(cat revision.txt)"
+          ignore=/dev/null
+          if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
+          trivy convert --format json --ignorefile "$ignore" --show-suppressed trivy-image.json > trivy-eligible.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.reports
+        with:
+          name: trivy-image-${{ matrix.arch }}
+          path: |
+            revision.txt
+            trivy-image.json
+            trivy-eligible.json
+          if-no-files-found: error

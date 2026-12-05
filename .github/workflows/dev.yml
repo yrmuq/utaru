@@ -7,7 +7,7 @@ on:
     branches: [main, dev, deps]
   workflow_dispatch:
     inputs:
-      pre_release:
+      release_gate:
         description: Check if this revision can be released
         type: boolean
         default: false
@@ -16,7 +16,36 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    outputs:
+      program: ${{ steps.diff.outputs.program }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changes
+        id: diff
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            echo 'program=true' >> "$GITHUB_OUTPUT"
+          else
+            bash .github/scripts/changes.sh "$BEFORE" "$GITHUB_SHA"
+          fi
+      - name: Validate maintenance files
+        if: steps.diff.outputs.program == 'false'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
+          docker compose --env-file .env.example config --quiet
+          for script in .github/scripts/*.sh; do bash -n "$script"; done
+          for script in .github/scripts/*.mjs; do node --check "$script"; done
+
   build:
+    needs: changes
+    if: needs.changes.outputs.program == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'deps')
     uses: ./.github/workflows/build.yml
     permissions:
       contents: read
@@ -34,12 +63,23 @@ jobs:
     uses: ./.github/workflows/trivy.yml
     with:
       staged: true
-      gate: ${{ inputs.pre_release == true }}
+      gate: ${{ inputs.release_gate == true }}
+
+  dependency-scan:
+    if: github.event_name == 'pull_request' && github.base_ref == 'deps'
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+      packages: read
+    with:
+      local_build: true
+      reports: true
+      revision: ${{ github.sha }}
 
   publish:
     needs: [build, scan]
     runs-on: ubuntu-24.04
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && inputs.pre_release != true
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' && inputs.release_gate != true
     concurrency:
       group: utaru-dev-publish
       cancel-in-progress: false
@@ -74,12 +114,12 @@ jobs:
           # shellcheck disable=SC2016
           printf 'Source commit: `%s`\n\nImage: `%s:dev`\n\nManifest: `%s`\n' "$GITHUB_SHA" "$IMAGE" "$digest" > notes.md
           if gh release view dev >/dev/null 2>&1; then
-            gh release edit dev --draft --prerelease --target "$GITHUB_SHA" --notes-file notes.md
+            gh release edit dev --draft --prerelease=false --target "$GITHUB_SHA" --notes-file notes.md
           else
-            gh release create dev --draft --prerelease --target "$GITHUB_SHA" --title 'Development build' --notes-file notes.md
+            gh release create dev --draft --prerelease=false --target "$GITHUB_SHA" --title 'Development build' --notes-file notes.md
           fi
           gh release view dev --json isDraft,isPrerelease,targetCommitish,body,url |
             jq -er --arg sha "$GITHUB_SHA" --arg digest "$digest" '
-              select(.isDraft and .isPrerelease and .targetCommitish == $sha and (.body | contains($digest))) | .url'
+              select(.isDraft and (.isPrerelease | not) and .targetCommitish == $sha and (.body | contains($digest))) | .url'
           docker pull "$IMAGE:dev"
           test "$(docker image inspect "$IMAGE:dev" -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
