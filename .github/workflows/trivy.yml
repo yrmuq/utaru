@@ -59,8 +59,8 @@ jobs:
         run: |
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
-          trivy convert --format table --scanners vuln --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 trivy-repo.json
+          trivy fs --cache-dir "$RUNNER_TEMP/trivy" --scanners vuln --skip-db-update --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 .
 
       - name: Record repository source
         if: inputs.reports
@@ -171,11 +171,13 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate release on fixed high and critical vulnerabilities
         if: inputs.gate
+        env:
+          TARGET: ${{ steps.target.outputs.ref || 'utaru:scan' }}
         run: |
           ignore=/dev/null
           if [[ -f .trivyignore.yaml ]]; then ignore=.trivyignore.yaml; fi
-          trivy convert --format table --scanners vuln --ignorefile "$ignore" \
-            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 trivy-image.json
+          trivy image --cache-dir "$RUNNER_TEMP/trivy" --platform "linux/$ARCH" --scanners vuln --skip-db-update --ignorefile "$ignore" \
+            --severity HIGH,CRITICAL --ignore-unfixed --show-suppressed --exit-code 1 "$TARGET"
       - name: Record image source
         if: inputs.reports
         run: |

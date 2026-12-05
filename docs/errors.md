@@ -106,7 +106,7 @@
 | `UTR-180` | This account does not support manual resets. |
 | `UTR-181` | The reset confirmation ID is invalid. |
 | `UTR-182` | Could not confirm the reset result. You can retry the same confirmation. |
-| `UTR-183` | Usage resets · {name} |
+| `UTR-183` | The provider usage check failed with an unclassified error. |
 | `UTR-240` | The CLI did not return a chat ID. |
 | `UTR-241` | This chat option is unavailable. |
 | `UTR-242` | This command needs the native CLI. |

@@ -187,7 +187,7 @@ jobs:
           gh workflow run dev.yml --ref dev
 
   sync-deps:
-    needs: publish
+    needs: version
     uses: ./.github/workflows/sync-deps.yml
     permissions:
       contents: write
