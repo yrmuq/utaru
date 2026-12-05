@@ -105,6 +105,28 @@
   }
 
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
+  const padTime = value => String(value).padStart(2, '0');
+  const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
+  const isBusy = status => status === 'working' || status === 'waiting';
+  const isFailure = status => ['failed', 'declined', 'interrupted', 'cancelled'].includes(status);
+  const hasProblem = item => item.role === 'error' || isFailure(item.status);
+
+  function durationParts(seconds) {
+    return { hours: Math.floor(seconds / 3600), minutes: Math.floor(seconds / 60) % 60, seconds: seconds % 60 };
+  }
+
+  function reconcile(parent, children) {
+    let next = parent.firstChild;
+    for (const child of children) {
+      if (child === next) next = next.nextSibling;
+      else parent.insertBefore(child, next);
+    }
+    while (next) {
+      const current = next;
+      next = next.nextSibling;
+      current.remove();
+    }
+  }
 
   function readFile(file, attachments) {
     if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000) {
@@ -127,6 +149,7 @@
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
     const messages = byId('items');
+    const jump = byId('jump');
     const input = byId('input');
     const form = byId('compose');
     const history = byId('history');
@@ -144,6 +167,8 @@
     const drafts = new Map();
     const records = new Map();
     const elements = new Map();
+    const groups = new Map();
+    let density = 'full';
     let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
     let taskTimer;
 
@@ -155,7 +180,7 @@
     function showElapsed(status, milliseconds) {
       clearInterval(taskTimer);
       renderActivity(status);
-      const running = status === 'working' || status === 'waiting';
+      const running = isBusy(status);
       if (!Number.isFinite(milliseconds)) {
         elapsed.textContent = '—';
         elapsed.removeAttribute('datetime');
@@ -163,11 +188,9 @@
       }
       const receivedAt = performance.now();
       const render = () => {
-        const total = Math.floor((milliseconds + (running ? performance.now() - receivedAt : 0)) / 1000);
-        const hours = Math.floor(total / 3600);
-        const minutes = Math.floor(total / 60) % 60;
-        const seconds = String(total % 60).padStart(2, '0');
-        const duration = hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+        const total = taskSeconds(milliseconds + (running ? performance.now() - receivedAt : 0));
+        const { hours, minutes, seconds } = durationParts(total);
+        const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
         if (elapsed.textContent === duration) return;
         elapsed.textContent = duration;
         elapsed.dateTime = `PT${total}S`;
@@ -190,6 +213,37 @@
       return action;
     }
 
+    function timestamp(item) {
+      const label = node('time', 'web-message-time');
+      if (item.role === 'user' && Number.isFinite(item.sentAt)) {
+        const date = new Date(item.sentAt);
+        if (!Number.isFinite(date.getTime())) return null;
+        const now = new Date();
+        const previous = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+        const day = date.toDateString();
+        const caption = day === now.toDateString() ? t(375) : day === previous.toDateString() ? t(376) :
+          `${padTime(date.getDate())}/${padTime(date.getMonth() + 1)}/${date.getFullYear()}`;
+        label.dataset.time = 'sent';
+        label.textContent = `${caption}, ${padTime(date.getHours())}:${padTime(date.getMinutes())}`;
+        label.dateTime = date.toISOString();
+        return label;
+      }
+      if (item.final && Number.isFinite(item.durationMs) && item.durationMs >= 0) {
+        const seconds = taskSeconds(item.durationMs);
+        const parts = durationParts(seconds);
+        const locale = document.documentElement.lang;
+        const duration = ['hours', 'minutes', 'seconds'].flatMap(part => {
+          if (!parts[part] && part !== 'seconds') return [];
+          return new Intl.NumberFormat(locale, { style: 'unit', unit: part.slice(0, -1), unitDisplay: 'short' }).format(parts[part]);
+        }).join(' ');
+        label.dataset.time = 'duration';
+        label.textContent = t(377, { time: duration });
+        label.dateTime = `PT${seconds}S`;
+        return label;
+      }
+      return null;
+    }
+
     function message(item) {
       const tool = item.role === 'tool';
       const originalTitle = item.title?.trim() || '';
@@ -207,7 +261,7 @@
       result.dataset.role = item.role;
       const title = node(collapsed ? 'summary' : 'header', '', tool ? '' : titleText);
       if (tool) {
-        const outcome = ['failed', 'declined'].includes(item.status) ? 'failed' :
+        const outcome = hasProblem(item) ? 'failed' :
           item.status === 'completed' || (!item.status && acknowledgement) ? 'completed' : '';
         if (outcome) {
           const icon = node('span', 'web-tool-outcome', outcome === 'completed' ? '✓' : '');
@@ -230,7 +284,101 @@
         result.append(body);
       }
       if (item.files?.length) result.append(node('p', 'web-message-files', item.files.join(' · ')));
-      return result;
+      if (result.hidden) return result;
+      const time = timestamp(item);
+      if (!time) return result;
+      const row = node('div', 'web-message-row');
+      if (item.role === 'user') row.append(time, result);
+      else row.append(result, time);
+      return row;
+    }
+
+    function workGroup(key, children, cooked, problem) {
+      const tag = children.length ? 'details' : 'article';
+      let group = groups.get(key);
+      if (group?.localName !== tag) {
+        group = node(tag, 'web-work-group');
+        group.append(node(children.length ? 'summary' : 'header'));
+        if (children.length) group.append(node('div', 'web-work-items'));
+        groups.set(key, group);
+      }
+      const label = t(cooked ? 379 : 378);
+      const state = problem ? 'warning' : cooked ? 'completed' : '';
+      const title = group.firstElementChild;
+      const keyLabel = `${label}/${state}/${document.documentElement.lang}`;
+      if (group.dataset.label !== keyLabel) {
+        group.dataset.label = keyLabel;
+        title.replaceChildren(node('span', '', label));
+        if (state) {
+          const icon = node('span', 'web-tool-outcome', problem ? '!' : '✓');
+          icon.dataset.outcome = state;
+          icon.setAttribute('role', 'img');
+          icon.setAttribute('aria-label', t(problem ? 380 : 353));
+          title.prepend(icon);
+        }
+      }
+      if (children.length) reconcile(group.lastElementChild, children);
+      return group;
+    }
+
+    function renderTimeline() {
+      const visible = [];
+      const usedGroups = new Set();
+      const running = isBusy(current?.info?.status ?? active?.status);
+      let anchor, turn, outcome, finished = false, grouped = false, problem = false, pending = [];
+      const flush = (cooked, force = false) => {
+        if (!pending.length && !force) return;
+        const key = `${density}/${anchor ?? pending[0]?.id ?? turn ?? 'current'}`;
+        usedGroups.add(key);
+        visible.push(workGroup(key, pending.map(item => elements.get(item.id)), cooked, problem || isFailure(outcome)));
+        pending = [];
+        grouped = true;
+        problem = false;
+      };
+      for (const item of records.values()) {
+        const element = elements.get(item.id);
+        if (density === 'full') {
+          if (element && !element.hidden) visible.push(element);
+          continue;
+        }
+        if (item.turnId && turn !== item.turnId) {
+          flush(true);
+          anchor = undefined;
+          finished = grouped = problem = false;
+          turn = item.turnId;
+          outcome = undefined;
+        }
+        outcome = item.turnOutcome ?? outcome;
+        if (item.role === 'boundary') {
+          problem ||= outcome !== 'completed';
+          flush(true, density === 'minimal' && !grouped && Boolean(anchor));
+          finished = true;
+        } else if (element && !element.hidden) {
+          if (item.role === 'user' || (item.role === 'agent' && (density === 'compact' || item.final))) {
+            flush(true, density === 'minimal' && item.final && !grouped);
+            visible.push(element);
+            anchor = item.id;
+            if (item.role === 'user') finished = grouped = false;
+            else if (item.final) finished = true;
+          } else {
+            pending.push(item);
+            problem ||= hasProblem(item);
+          }
+        }
+      }
+      if (density !== 'full') {
+        const cooking = running && !finished && (!outcome || outcome === 'inProgress');
+        flush(!cooking, cooking && !pending.length);
+      }
+      reconcile(messages, visible);
+      for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
+    }
+
+    const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
+
+    function updateJump() {
+      jump.hidden = !active || !messages.lastElementChild ||
+        messages.lastElementChild.getBoundingClientRect().top < scroll.getBoundingClientRect().bottom;
     }
 
     function addCommands() {
@@ -355,7 +503,7 @@
       if (packet.info) showElapsed(packet.info.status, packet.taskElapsedMs);
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
-      const follow = previousHeight - previousScroll - scroll.clientHeight < 75;
+      const follow = nearBottom();
       const reset = packet.full && !records.size;
       if (packet.full) {
         records.clear();
@@ -363,16 +511,15 @@
       }
       for (const item of packet.items ?? []) {
         records.set(item.id, item);
-        const existing = elements.get(item.id);
-        const next = message(item);
-        if (existing?.isConnected) existing.replaceWith(next);
-        else messages.append(next);
-        elements.set(item.id, next);
+        if (item.role !== 'boundary') elements.set(item.id, message(item));
       }
-      if (follow || reset) scroll.scrollTop = scroll.scrollHeight;
-      else if (packet.full) scroll.scrollTop = previousScroll + scroll.scrollHeight - previousHeight;
+      if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
+      if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
       updateControls();
       renderApprovals();
+      if (follow || reset) scroll.scrollTop = scroll.scrollHeight;
+      else if (packet.full) scroll.scrollTop = previousScroll + scroll.scrollHeight - previousHeight;
+      updateJump();
       if (before !== current?.info?.status) serverChanged();
     }
 
@@ -448,7 +595,9 @@
       settingsKey = previousApprovals = '';
       records.clear();
       elements.clear();
+      groups.clear();
       messages.replaceChildren();
+      jump.hidden = true;
       showElapsed(session?.status);
       if (!session) return;
       provider = owner?.provider;
@@ -488,6 +637,14 @@
       void action('history').finally(() => { history.disabled = false; });
     };
     cancel.onclick = () => void action('cancel');
+    jump.onclick = () => scroll.scrollTo({
+      top: scroll.scrollHeight,
+      behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+    });
+    scroll.addEventListener('scroll', updateJump, { passive: true });
+    const transcriptResize = new ResizeObserver(updateJump);
+    transcriptResize.observe(messages);
+    transcriptResize.observe(scroll);
     for (const [kind, select] of Object.entries(selectors)) {
       select.onchange = () => {
         if (!select.value) return selectOptions(kind, select);
@@ -498,15 +655,20 @@
         });
       };
     }
-    return { show, receive, language: () => {
+    return { show, receive, setDensity: value => {
+      if (density === value) return;
+      const follow = nearBottom();
+      density = value;
+      renderTimeline();
+      if (follow) scroll.scrollTop = scroll.scrollHeight;
+      updateJump();
+    }, language: () => {
       input.placeholder = t(307);
       renderActivity(current?.info?.status ?? active?.status, true);
       for (const [id, item] of records) {
-        const previous = elements.get(id);
-        const next = message(item);
-        previous.replaceWith(next);
-        elements.set(id, next);
+        if (item.role !== 'boundary') elements.set(id, message(item));
       }
+      renderTimeline();
       updateControls();
       renderApprovals();
     } };

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
@@ -6,6 +6,7 @@ import { AntigravityChat, CodexChat } from './chat-providers.mjs'
 
 const idleTimeout = 24 * 60 * 60_000
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
 export const promptLimit = 12 * 1024 * 1024
 
 function promptInput(payload, attachments) {
@@ -39,11 +40,17 @@ class WebChat {
   #closed = false
   #taskStartedAt
   #taskFinishedAt
+  #taskId
+  #lastAgent
+  #finalAgent
+  #userCount = 0
+  #previousPrompt
 
   constructor(sandbox, state, profile, options) {
     this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
       mode: options.mode, chat: options.chat, status: 'idle' }
     this.state = state
+    this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
     this.lastActivity = Date.now()
     const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
@@ -69,9 +76,24 @@ class WebChat {
 
   item(id, patch) {
     if (!id) return
-    const next = { ...this.#items.get(id), id }
+    const previous = this.#items.get(id)
+    const next = { ...previous, id }
     for (const [key, value] of Object.entries(patch)) {
       if (value !== undefined) next[key] = typeof value === 'string' && value.length > 250_000 ? value.slice(-250_000) : value
+    }
+    if (this.info.status !== 'idle') {
+      next.turnId ??= this.#taskId
+      if (next.turnId === this.#taskId && next.role === 'user') {
+        next.sentAt ??= this.#taskStartedAt
+        if (!previous) {
+          this.#userCount++
+          this.#previousPrompt = next
+          this.#rememberPrompt()
+        }
+      } else if (next.turnId === this.#taskId && next.role === 'agent' && next.text?.trim()) {
+        this.#lastAgent = id
+        if (next.phase === 'final_answer') this.#finalAgent = id
+      }
     }
     this.#items.set(id, next)
     this.#changes.set(id, next)
@@ -94,6 +116,8 @@ class WebChat {
     if (this.info.status === 'idle') {
       this.#taskStartedAt = now
       this.#taskFinishedAt = undefined
+      this.#taskId = this.id()
+      this.#lastAgent = this.#finalAgent = this.#previousPrompt = undefined
     }
     this.info.status = this.#approvals.size ? 'waiting' : 'working'
     this.lastActivity = now
@@ -105,9 +129,54 @@ class WebChat {
     this.info.status = 'idle'
     this.#approvals.clear()
     this.lastActivity = Date.now()
-    if (active) this.#taskFinishedAt = this.lastActivity
+    if (active) {
+      this.#taskFinishedAt = this.lastActivity
+      const durationMs = Math.max(0, this.#taskFinishedAt - this.#taskStartedAt)
+      const last = this.#items.get(this.#lastAgent)
+      const final = this.#finalAgent ?? (!last?.phase ? last?.id : undefined)
+      if (completed && final) this.item(final, { final: true, durationMs })
+      this.item(this.#taskId, { role: 'boundary', turnId: this.#taskId, turnOutcome: completed ? 'completed' : 'failed' })
+      this.#rememberPrompt(durationMs, completed)
+    }
     if (active && completed) this.state.completeChat(this.info)
     this.#publish()
+  }
+
+  #rememberPrompt(durationMs, completed) {
+    if (this.provider !== 'antigravity' || !this.info.chat || !this.#previousPrompt) return
+    this.state.saveChatTiming?.(this.info, this.#userCount, messageDigest(this.#previousPrompt.text),
+      this.#previousPrompt.sentAt, durationMs, completed)
+  }
+
+  restoreAntigravityHistory(nativeTimes) {
+    const stored = this.state.chatTimings?.(this.info) ?? new Map()
+    let turn = []
+    const closeTurn = () => {
+      if (!turn.length) return
+      const first = turn[0]
+      const digest = messageDigest(first.text)
+      const saved = stored.get(this.#userCount)
+      const native = nativeTimes[this.#userCount - 1]
+      const timing = saved?.digest === digest ? saved : undefined
+      first.sentAt ??= timing?.sentAt ?? (native?.digest === digest ? native.sentAt : undefined)
+      const last = turn.findLast(item => item.role === 'agent' && item.text?.trim())
+      if (last && (!timing || timing.completed === 1)) {
+        last.final = true
+        last.durationMs = timing?.durationMs ?? undefined
+      }
+      for (const item of turn) {
+        item.turnId = first.id
+        item.turnOutcome = timing && timing.completed !== 1 ? 'failed' : 'completed'
+      }
+    }
+    for (const item of this.#items.values()) {
+      if (item.role === 'user') {
+        closeTurn()
+        this.#userCount++
+        turn = [item]
+      } else if (turn.length) turn.push(item)
+    }
+    closeTurn()
   }
 
   error(message) {

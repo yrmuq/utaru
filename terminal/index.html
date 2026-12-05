@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Utaru</title>
+  <script src="/ui/chat-theme.js"></script>
   <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
@@ -73,32 +74,39 @@
         </div>
         <section id="web-chat" hidden>
           <div id="web-chat-scroll" tabindex="0" data-label="316">
-            <button type="button" class="action" id="web-chat-history" data-text="317" hidden></button>
-            <div id="web-chat-items"></div>
+            <div id="web-chat-transcript">
+              <button type="button" class="action" id="web-chat-history" data-text="317" hidden></button>
+              <div id="web-chat-items"></div>
+            </div>
           </div>
           <div id="web-chat-approvals" hidden></div>
-          <div id="web-chat-status">
-            <span id="web-chat-activity"></span>
-            <time id="web-chat-elapsed" data-label="355">—</time>
-          </div>
-          <form id="web-chat-compose">
-            <div id="web-chat-files" hidden></div>
-            <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
-            <div id="web-chat-toolbar">
-              <label><span data-text="308"></span><select id="web-chat-model"></select></label>
-              <label><span data-text="309"></span><select id="web-chat-effort"></select></label>
-              <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
-              <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
-              <input id="web-chat-file-picker" type="file" multiple hidden>
-              <details id="web-chat-commands">
-                <summary data-text="311"></summary>
-                <div id="web-chat-command-list"></div>
-              </details>
-              <span id="web-chat-draft-command" hidden></span>
-              <button type="button" class="action" id="web-chat-interrupt" data-text="313" hidden></button>
-              <button type="submit" class="action" id="web-chat-send" data-text="312"></button>
+          <div id="web-chat-controls">
+            <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
+            <div id="web-chat-input-panel">
+              <div id="web-chat-status">
+                <span id="web-chat-activity"></span>
+                <time id="web-chat-elapsed" data-label="355">—</time>
+                <button type="button" class="action" id="web-chat-interrupt" data-text="313" hidden></button>
+              </div>
+              <form id="web-chat-compose">
+                <div id="web-chat-files" hidden></div>
+                <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+                <div id="web-chat-toolbar">
+                  <label><span data-text="308"></span><select id="web-chat-model"></select></label>
+                  <label><span data-text="309"></span><select id="web-chat-effort"></select></label>
+                  <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
+                  <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
+                  <input id="web-chat-file-picker" type="file" multiple hidden>
+                  <details id="web-chat-commands">
+                    <summary data-text="311"></summary>
+                    <div id="web-chat-command-list"></div>
+                  </details>
+                  <span id="web-chat-draft-command" hidden></span>
+                  <button type="submit" class="action" id="web-chat-send" data-text="312"></button>
+                </div>
+              </form>
             </div>
-          </form>
+          </div>
         </section>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
@@ -121,6 +129,14 @@
         <option value="dark" data-text="5"></option>
         <option value="light" data-text="6"></option>
         <option value="silver" data-text="305"></option>
+      </select>
+    </label>
+    <label class="settings-row">
+      <span data-text="369"></span>
+      <select id="chat-density-preference">
+        <option value="full" data-text="370"></option>
+        <option value="compact" data-text="371"></option>
+        <option value="minimal" data-text="372"></option>
       </select>
     </label>
     <label class="settings-row">

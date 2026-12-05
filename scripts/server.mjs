@@ -215,7 +215,7 @@ const assets = new Map([
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)

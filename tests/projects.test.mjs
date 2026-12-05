@@ -7,6 +7,25 @@ import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
 
+test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-chat-preferences-'))
+  let state = new State(root, root, {}, {})
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const profile = state.addProfile('antigravity', 'Test account')
+  const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
+  state.savePreferences({ chatDensity: 'minimal', chatTheme: 'silver' })
+  state.saveChatTiming(chat, 1, 'digest', 1_000)
+  state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
+  state.db.close()
+  state = new State(root, root, {}, {})
+  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'silver' })
+  assert.deepEqual({ ...state.chatTimings(chat).get(1) },
+    { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
+})
+
 test('preserves the existing account order during migration and persists reordered accounts', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-account-order-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))

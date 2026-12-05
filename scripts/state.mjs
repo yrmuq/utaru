@@ -51,6 +51,12 @@ export class State {
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
         project TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY (profile, project, conversation)
       );
+      CREATE TABLE IF NOT EXISTS web_chat_timings(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        digest TEXT NOT NULL, sentAt INTEGER NOT NULL, durationMs INTEGER, completed INTEGER,
+        PRIMARY KEY (profile, conversation, ordinal)
+      );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
@@ -287,9 +293,24 @@ export class State {
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
     if (['dark', 'light', 'silver'].includes(patch.chatTheme)) values.chatTheme = patch.chatTheme
+    if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
     const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
     return this.preferences()
+  }
+
+  chatTimings({ profile, chat }) {
+    const rows = this.db.prepare('SELECT ordinal, digest, sentAt, durationMs, completed FROM web_chat_timings WHERE profile = ? AND conversation = ?')
+      .all(profile, chat)
+    return new Map(rows.map(row => [row.ordinal, row]))
+  }
+
+  saveChatTiming({ profile, project, chat }, ordinal, digest, sentAt, durationMs, completed) {
+    this.db.prepare(`INSERT INTO web_chat_timings VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(profile, conversation, ordinal) DO UPDATE SET
+      project = excluded.project, digest = excluded.digest, sentAt = excluded.sentAt,
+      durationMs = excluded.durationMs, completed = excluded.completed`)
+      .run(profile, project, chat, ordinal, digest, sentAt, durationMs ?? null, completed === undefined ? null : Number(completed))
   }
 
   async editChat(action, { project, profile, id, title, archived, confirm }) {
@@ -314,6 +335,7 @@ export class State {
     if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     if (action === 'chat-delete') {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -536,10 +558,12 @@ export class State {
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

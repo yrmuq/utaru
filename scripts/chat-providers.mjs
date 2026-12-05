@@ -88,17 +88,36 @@ export class CodexChat {
   }
 
   transcript(turns) {
-    return turns.flatMap(turn => (turn.items ?? []).flatMap(item => {
-      const rendered = this.item(item)
-      return rendered ? [{ ...rendered, id: item.id }] : []
-    }))
+    return turns.flatMap(turn => {
+      const source = turn.items ?? []
+      const answers = source.filter(item => item.type === 'agentMessage' && item.text?.trim())
+      const last = answers.at(-1)
+      const final = answers.findLast(item => item.phase === 'final_answer') ?? (!last?.phase ? last : undefined)
+      const duration = turn.durationMs ?? (turn.completedAt != null && turn.startedAt != null
+        ? (turn.completedAt - turn.startedAt) * 1000 : undefined)
+      let firstUser = true
+      return source.flatMap(item => {
+        const rendered = this.item(item)
+        if (!rendered) return []
+        if (rendered.role === 'user') {
+          rendered.sentAt = item.startedAtMs ?? item.completedAtMs ?? (firstUser && turn.startedAt != null
+            ? turn.startedAt * 1000 : undefined)
+          firstUser = false
+        }
+        if (item === final && (!turn.status || turn.status === 'completed')) {
+          rendered.final = true
+          rendered.durationMs = duration
+        }
+        return [{ ...rendered, id: item.id, turnId: turn.id, turnOutcome: turn.status }]
+      })
+    })
   }
 
   item(item) {
     if (!item?.id) return null
     if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
       files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => 'Image') }
-    if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '' }
+    if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
       return { role: 'thought', text: summary || undefined }
@@ -221,6 +240,7 @@ export class CodexChat {
 export class AntigravityChat {
   constructor(sandbox, profile, context) {
     this.context = context
+    this.promptTimes = chat => sandbox.metadata?.(profile, 'chat-times', { id: chat }).catch(() => []) ?? []
     this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
     }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
@@ -245,6 +265,7 @@ export class AntigravityChat {
     this.replaying = false
     this.lastMessage = null
     this.context.identify(this.session)
+    if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
   }
 
@@ -323,6 +344,7 @@ export class AntigravityChat {
       if (!this.replaying && role === 'user') return
       const id = update.messageId ? `${role}:${update.messageId}` :
         this.lastMessage?.role === role ? this.lastMessage.id : this.context.id()
+      if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
       else if (update.content?.type === 'image') this.context.item(id, { role, files: ['Image'] })
@@ -335,7 +357,8 @@ export class AntigravityChat {
           ...(text && { text }), status: update.status })
       }
     } else if (type === 'plan') {
-      this.context.item('acp-plan', { role: 'plan', text: (update.entries ?? [])
+      this.planId ??= this.context.id()
+      this.context.item(this.planId, { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
     } else if (type === 'available_commands_update') {
       this.commands = commandNames(update.availableCommands)
@@ -361,6 +384,7 @@ export class AntigravityChat {
 
   async prompt(text, files) {
     this.lastMessage = null
+    this.planId = undefined
     this.context.item(this.context.id(), { role: 'user', text, files: files.map(file => file.name) })
     const prompt = text ? [{ type: 'text', text }] : []
     for (const file of files) {

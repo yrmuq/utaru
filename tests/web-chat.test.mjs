@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
 import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { WebChats } from '../scripts/web-chats.mjs'
 
 const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
+const sentAt = Date.UTC(2026, 11, 4, 21)
+const previousDigest = createHash('sha256').update('Previous question').digest('hex')
 const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: true, defaultReasoningEffort: 'medium',
   supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
 const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' }]
@@ -49,8 +52,8 @@ function fixture(provider, { resumeError } = {}) {
           result({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
           break
         case 'thread/turns/list':
-          result({ data: [{ items: [
-            { type: 'userMessage', id: 'old-user', content: [{ type: 'text', text: 'Previous question' }] },
+          result({ data: [{ id: 'old-turn', status: 'completed', durationMs: 12_345, items: [
+            { type: 'userMessage', id: 'old-user', startedAtMs: sentAt, content: [{ type: 'text', text: 'Previous question' }] },
             { type: 'reasoning', id: 'old-thought', summary: ['First part', 'Second part'] },
             { type: 'reasoning', id: 'empty-thought', summary: [] },
             { type: 'mcpToolCall', id: 'old-tool', tool: 'lookup', result: { content: [
@@ -59,7 +62,8 @@ function fixture(provider, { resumeError } = {}) {
             ] } },
             { type: 'commandExecution', id: 'old-command', command: 'rg -n foo\nrg -n bar', aggregatedOutput: 'No matches',
               commandActions: [{ type: 'search' }], status: 'completed', exitCode: 1 },
-            { type: 'agentMessage', id: 'old-answer', text: 'Previous reply' },
+            { type: 'agentMessage', id: 'old-progress', phase: 'commentary', text: 'Checking progress' },
+            { type: 'agentMessage', id: 'old-answer', phase: 'final_answer', text: 'Previous reply' },
           ] }], nextCursor: null })
           break
         case 'model/list': result({ data: codexModels }); break
@@ -139,8 +143,12 @@ for (const provider of ['codex', 'antigravity']) {
       assert.equal(options.prepareChat, true)
       return child
     } }
-    const completions = [], reads = []
-    const chats = new WebChats(sandbox, { completeChat: info => completions.push(info.chat), markChatRead: info => reads.push(info.chat) })
+    const completions = [], reads = [], timings = []
+    const chats = new WebChats(sandbox, {
+      completeChat: info => completions.push(info.chat), markChatRead: info => reads.push(info.chat),
+      chatTimings: () => new Map([[1, { digest: previousDigest, sentAt, durationMs: 12_345, completed: 1 }]]),
+      saveChatTiming: (_, ...timing) => timings.push(timing),
+    })
     t.after(() => chats.close())
     const info = await chats.start({ id: 'account', provider }, { project: 'fixture', writable: false, mode: 'resume', chat: chatId })
     assert.equal(info.chat, chatId)
@@ -159,12 +167,18 @@ for (const provider of ['codex', 'antigravity']) {
       ['user', 'Previous question'],
       ...(provider === 'codex' ? [
         ['thought', 'First part\n\nSecond part'], ['thought', undefined], ['tool', 'Tool result'], ['tool', 'No matches'],
+        ['agent', 'Checking progress'],
       ] : []),
       ['agent', 'Previous reply'],
     ])
     if (provider === 'codex') assert.deepEqual(messages[0].items.find(item => item.id === 'old-command'), {
       id: 'old-command', role: 'tool', kind: 'search', title: 'rg -n foo\nrg -n bar', text: 'No matches', status: 'failed',
+      turnId: 'old-turn', turnOutcome: 'completed',
     })
+    assert.equal(messages[0].items[0].sentAt, sentAt)
+    assert.ok(!messages[0].items.at(-2).final)
+    assert.equal(messages[0].items.at(-1).final, true)
+    assert.equal(messages[0].items.at(-1).durationMs, 12_345)
     await chat.act('settings', { kind: 'effort', value: 'high' })
     assert.equal(messages[0].settings.effort.current, 'medium')
     await chat.act('prompt', { text: 'New question', files: [{ name: 'note.txt', text: 'attachment' }] })
@@ -182,6 +196,10 @@ for (const provider of ['codex', 'antigravity']) {
     const recent = messages.slice(1).flatMap(packet => packet.items ?? [])
     assert.ok(recent.some(item => item.role === 'thought' &&
       item.text === (provider === 'codex' ? 'First part\n\nSecond part' : 'Checking')))
+    const response = recent.findLast(item => item.role === 'agent')
+    assert.equal(response.final, true)
+    assert.equal(response.durationMs, 4_000)
+    assert.ok(recent.some(item => item.role === 'boundary' && item.turnId === response.turnId))
     assert.equal(info.status, 'idle')
     assert.equal(messages.at(-1).taskElapsedMs, 4_000)
     now += 10_000
@@ -202,6 +220,7 @@ for (const provider of ['codex', 'antigravity']) {
     } else {
       assert.equal(calls.find(call => call.method === 'session/set_model').params.modelId, 'gemini-neon-high')
       assert.equal(calls.find(call => call.method === 'session/prompt').params.prompt[1].resource.text, 'attachment')
+      assert.deepEqual(timings.at(-1).filter((_, index) => index !== 1), [2, now - 14_000, 4_000, true])
     }
   })
 }

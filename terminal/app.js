@@ -7,6 +7,7 @@ const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
+const chatDensityPreference = byId('chat-density-preference')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -66,6 +67,8 @@ let themeCatalog = {}, themeOptionsKey, previewTheme = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
+let rememberedUtaruTheme = document.documentElement.dataset.webChatTheme
+if (rememberedUtaruTheme) chatThemePreference.value = rememberedUtaruTheme
 
 function readChatViewOverrides() {
   try {
@@ -277,7 +280,11 @@ function applyPreferences(prefs = {}) {
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
   if (['cli', 'utaru'].includes(prefs.chatView)) chatViewPreference.value = prefs.chatView
-  if (['dark', 'light', 'silver'].includes(prefs.chatTheme)) chatThemePreference.value = prefs.chatTheme
+  if (['dark', 'light', 'silver'].includes(prefs.chatTheme)) rememberUtaruTheme(prefs.chatTheme)
+  if (['full', 'compact', 'minimal'].includes(prefs.chatDensity)) {
+    chatDensityPreference.value = prefs.chatDensity
+    webChat.setDensity(prefs.chatDensity)
+  }
   if (!preferenceLoaded) {
     preferenceLoaded = true
     const saved = {}
@@ -1562,8 +1569,8 @@ function renderThemeOptions(account, choices, unknown) {
 function applyTheme() {
   const session = snapshot.sessions.find(item => item.id === active)
   const root = document.documentElement
-  if (session?.view === 'utaru') {
-    const theme = chatThemePreference.value
+  if (session?.view === 'utaru' || (!session && rememberedUtaruTheme)) {
+    const theme = session ? chatThemePreference.value : rememberedUtaruTheme
     root.dataset.theme = theme === 'dark' ? 'dark' : 'light'
     root.dataset.webChatTheme = theme
     root.removeAttribute('data-account-palette')
@@ -1701,6 +1708,11 @@ function setSidebar(open) {
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) settingsPopover.hidePopover()
   resizeTerminal()
+}
+
+function rememberUtaruTheme(theme) {
+  if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
+  rememberedUtaruTheme = chatThemePreference.value = theme
 }
 
 async function applyFont() {
@@ -1930,8 +1942,13 @@ chatViewPreference.onchange = () => {
   void switchChat(view, active, false)
 }
 chatThemePreference.onchange = () => {
+  rememberUtaruTheme(chatThemePreference.value)
   updatePreferences({ chatTheme: chatThemePreference.value })
   applyTheme()
+}
+chatDensityPreference.onchange = () => {
+  webChat.setDensity(chatDensityPreference.value)
+  updatePreferences({ chatDensity: chatDensityPreference.value })
 }
 headerHeightInput.onchange = () => {
   preferredHeaderHeight = headerHeightInput.value
@@ -1950,11 +1967,13 @@ byId('font').onchange = event => {
   void applyFont().catch(report)
 }
 byId('font-size').value = fontSize
+byId('web-chat').style.setProperty('--chat-font-size', `${fontSize}px`)
 byId('font-size').onchange = event => {
   const size = Number(event.target.value)
   fontSize = Math.round(Math.max(8, Math.min(32, size || 13)))
   event.target.value = fontSize
   localStorage.setItem('utaru.fontSize', String(fontSize))
+  byId('web-chat').style.setProperty('--chat-font-size', `${fontSize}px`)
   if (terminal) terminal.options.fontSize = fontSize
   resizeTerminal()
 }
