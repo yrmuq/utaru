@@ -1,3 +1,9 @@
+:root[data-web-chat-theme] #session-controls { max-width: none; }
+:root[data-web-chat-theme] #active-session-bar {
+  background: color-mix(in srgb, var(--bar-bg) 75%, transparent);
+}
+/* Keep the resize handle over the sidebar boundary without reserving a gap. */
+:root[data-web-chat-theme] #sidebar-resizer { margin-inline-end: -3px; }
 #web-chat {
   --chat-user: #273853;
   --chat-agent: #1b2433;
@@ -6,14 +12,15 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  width: min(100%, var(--terminal-max-width, 830px));
+  width: 100%;
+  max-width: var(--terminal-max-width, 830px);
   min-height: 0;
   min-width: 0;
   margin-inline: auto;
   color: var(--bar-fg);
   background: var(--terminal-bg);
-  zoom: var(--interface-scale);
 }
+#web-chat > * { zoom: var(--interface-scale); }
 :root[data-web-chat-theme="light"] #web-chat {
   --chat-user: #e3edff;
   --chat-agent: #fff;

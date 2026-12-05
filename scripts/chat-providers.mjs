@@ -99,12 +99,21 @@ export class CodexChat {
     if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
       files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => 'Image') }
     if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '' }
-    if (item.type === 'reasoning') return { role: 'thought', text: (item.summary ?? []).join('\n') }
+    if (item.type === 'reasoning') {
+      const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
+      return { role: 'thought', text: summary || undefined }
+    }
     if (item.type === 'plan') return { role: 'plan', text: item.text || '' }
     if (item.type === 'commandExecution') return { role: 'tool', title: item.command, text: item.aggregatedOutput, status: item.status }
     if (item.type === 'fileChange') return { role: 'tool', title: (item.changes ?? []).map(change => change.path).join(', '),
       text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status }
-    if (['mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall', 'contextCompaction'].includes(item.type)) {
+    if (item.type === 'mcpToolCall') {
+      const output = item.result?.content?.filter(block => block?.type === 'text' &&
+        (block.annotations?.audience?.includes('user') ?? true))
+      return { role: 'tool', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
+        status: item.status, text: textContent(output) || item.error?.message }
+    }
+    if (['dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall', 'contextCompaction'].includes(item.type)) {
       return { role: 'tool', title: [item.server, item.tool || item.query || item.path || item.type].filter(Boolean).join(' · '),
         status: item.status }
     }
@@ -133,6 +142,8 @@ export class CodexChat {
       this.context.append(params.itemId, 'agent', params.delta)
     } else if (method === 'item/reasoning/summaryTextDelta') {
       this.context.append(params.itemId, 'thought', params.delta)
+    } else if (method === 'item/reasoning/summaryPartAdded' && params.summaryIndex > 0) {
+      this.context.append(params.itemId, 'thought', '\n\n')
     } else if (method === 'item/plan/delta') {
       this.context.append(params.itemId, 'plan', params.delta)
     } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
@@ -306,7 +317,8 @@ export class AntigravityChat {
     const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
     if (role) {
       if (!this.replaying && role === 'user') return
-      const id = update.messageId || (this.lastMessage?.role === role ? this.lastMessage.id : this.context.id())
+      const id = update.messageId ? `${role}:${update.messageId}` :
+        this.lastMessage?.role === role ? this.lastMessage.id : this.context.id()
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
       else if (update.content?.type === 'image') this.context.item(id, { role, files: ['Image'] })
@@ -314,7 +326,9 @@ export class AntigravityChat {
       if (type === 'tool_call') this.lastMessage = null
       const text = (update.content ?? []).map(item => item.type === 'diff'
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
-      this.context.item(update.toolCallId, { role: 'tool', title: update.title, ...(text && { text }), status: update.status })
+      if (update.toolCallId) {
+        this.context.item(`tool:${update.toolCallId}`, { role: 'tool', title: update.title, ...(text && { text }), status: update.status })
+      }
     } else if (type === 'plan') {
       this.context.item('acp-plan', { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })

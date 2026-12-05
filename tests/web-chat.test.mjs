@@ -51,6 +51,12 @@ function fixture(provider, { resumeError } = {}) {
         case 'thread/turns/list':
           result({ data: [{ items: [
             { type: 'userMessage', id: 'old-user', content: [{ type: 'text', text: 'Previous question' }] },
+            { type: 'reasoning', id: 'old-thought', summary: ['First part', 'Second part'] },
+            { type: 'reasoning', id: 'empty-thought', summary: [] },
+            { type: 'mcpToolCall', id: 'old-tool', tool: 'lookup', result: { content: [
+              { type: 'text', text: 'Tool result' },
+              { type: 'text', text: 'For the assistant', annotations: { audience: ['assistant'] } },
+            ] } },
             { type: 'agentMessage', id: 'old-answer', text: 'Previous reply' },
           ] }], nextCursor: null })
           break
@@ -61,6 +67,12 @@ function fixture(provider, { resumeError } = {}) {
           notify('item/completed', { threadId: chatId, item: { type: 'userMessage', id: 'user', content: params.input } })
           receive({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: chatId, command: 'pwd' } })
           finish = () => {
+            const thought = { threadId: chatId, itemId: 'thought' }
+            notify('item/started', { threadId: chatId, item: { type: 'reasoning', id: thought.itemId, summary: [] } })
+            notify('item/reasoning/summaryTextDelta', { ...thought, summaryIndex: 0, delta: 'First part' })
+            notify('item/reasoning/summaryPartAdded', { ...thought, summaryIndex: 1 })
+            notify('item/reasoning/summaryTextDelta', { ...thought, summaryIndex: 1, delta: 'Second part' })
+            notify('item/completed', { threadId: chatId, item: { type: 'reasoning', id: thought.itemId, summary: [] } })
             notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'New ' })
             notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'reply' })
             notify('turn/completed', { threadId: chatId, turn: { id: 'turn1', status: 'completed' } })
@@ -77,6 +89,8 @@ function fixture(provider, { resumeError } = {}) {
           receive({ id: 'approval', method: 'session/request_permission', params: { sessionId: chatId, toolCall: { title: 'pwd' },
             options: [{ optionId: 'allowed', name: 'Allow', kind: 'allow_once' }] } })
           finish = () => {
+            notify('session/update', { sessionId: chatId,
+              update: { sessionUpdate: 'agent_thought_chunk', messageId: 'answer', content: { type: 'text', text: 'Checking' } } })
             for (const text of ['New ', 'reply']) notify('session/update', { sessionId: chatId,
               update: { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text } } })
             result({ stopReason: 'end_turn' })
@@ -137,7 +151,9 @@ for (const provider of ['codex', 'antigravity']) {
     const chat = chats.get(info.id)
     chat.attach(ws)
     assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
-      ['user', 'Previous question'], ['agent', 'Previous reply'],
+      ['user', 'Previous question'],
+      ...(provider === 'codex' ? [['thought', 'First part\n\nSecond part'], ['thought', undefined], ['tool', 'Tool result']] : []),
+      ['agent', 'Previous reply'],
     ])
     await chat.act('settings', { kind: 'effort', value: 'high' })
     assert.equal(messages[0].settings.effort.current, 'medium')
@@ -146,7 +162,10 @@ for (const provider of ['codex', 'antigravity']) {
     await assert.rejects(chat.act('settings', { kind: 'effort', value: 'medium' }), { code: 'UTR-249' })
     await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
     await chat.act('answer', { request: 'approval', answer: provider === 'codex' ? 'accept' : 'allowed' })
-    await until(() => messages.some(packet => packet.items?.some(item => item.id === 'answer' && item.text === 'New reply')))
+    await until(() => messages.some(packet => packet.items?.some(item => item.role === 'agent' && item.text === 'New reply')))
+    const recent = messages.slice(1).flatMap(packet => packet.items ?? [])
+    assert.ok(recent.some(item => item.role === 'thought' &&
+      item.text === (provider === 'codex' ? 'First part\n\nSecond part' : 'Checking')))
     assert.equal(info.status, 'idle')
     assert.deepEqual(completions, [chatId])
     assert.equal(approvals.length, 1)

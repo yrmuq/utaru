@@ -134,15 +134,18 @@
     }
 
     function message(item) {
-      const collapsed = ['tool', 'thought', 'plan'].includes(item.role);
+      const hasText = Boolean(item.text?.trim());
+      const hasBody = hasText || item.files?.length;
+      const collapsed = hasBody && ['tool', 'thought', 'plan'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
+      result.hidden = !hasBody && !item.title && item.role !== 'native';
       const old = elements.get(item.id);
       if (collapsed) result.open = old?.open || false;
       result.dataset.role = item.role;
       const title = node(collapsed ? 'summary' : 'header', '', item.title || t(labels[item.role] ?? 13));
       if (item.role === 'native') title.append(cliBadge());
       result.append(title);
-      if (item.text) {
+      if (hasText) {
         const body = node('div', 'web-message-body');
         markdown(body, item.text, copy, item.role === 'tool');
         result.append(body);
