@@ -104,17 +104,21 @@ export class CodexChat {
       return { role: 'thought', text: summary || undefined }
     }
     if (item.type === 'plan') return { role: 'plan', text: item.text || '' }
-    if (item.type === 'commandExecution') return { role: 'tool', title: item.command, text: item.aggregatedOutput, status: item.status }
-    if (item.type === 'fileChange') return { role: 'tool', title: (item.changes ?? []).map(change => change.path).join(', '),
+    if (item.type === 'commandExecution') {
+      const action = item.commandActions?.length === 1 ? item.commandActions[0].type : undefined
+      return { role: 'tool', kind: ['read', 'search', 'listFiles'].includes(action) ? action : 'execute',
+        title: item.command, text: item.aggregatedOutput, status: item.exitCode ? 'failed' : item.status }
+    }
+    if (item.type === 'fileChange') return { role: 'tool', kind: 'edit', title: (item.changes ?? []).map(change => change.path).join(', '),
       text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status }
     if (item.type === 'mcpToolCall') {
       const output = item.result?.content?.filter(block => block?.type === 'text' &&
         (block.annotations?.audience?.includes('user') ?? true))
-      return { role: 'tool', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
-        status: item.status, text: textContent(output) || item.error?.message }
+      return { role: 'tool', kind: 'mcp', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
+        status: item.error || item.result?.isError ? 'failed' : item.status, text: item.error?.message || textContent(output) }
     }
     if (['dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall', 'contextCompaction'].includes(item.type)) {
-      return { role: 'tool', title: [item.server, item.tool || item.query || item.path || item.type].filter(Boolean).join(' · '),
+      return { role: 'tool', kind: item.type, title: [item.server, item.tool || item.query || item.path].filter(Boolean).join(' · '),
         status: item.status }
     }
     return null
@@ -327,7 +331,8 @@ export class AntigravityChat {
       const text = (update.content ?? []).map(item => item.type === 'diff'
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
-        this.context.item(`tool:${update.toolCallId}`, { role: 'tool', title: update.title, ...(text && { text }), status: update.status })
+        this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
+          ...(text && { text }), status: update.status })
       }
     } else if (type === 'plan') {
       this.context.item('acp-plan', { role: 'plan', text: (update.entries ?? [])

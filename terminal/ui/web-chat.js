@@ -7,6 +7,31 @@
   };
   const labels = { user: 314, agent: 315, tool: 318, thought: 319, plan: 321, error: 13, native: 306 };
   const decisions = { allow: 322, deny: 323, cancel: 27 };
+  const toolLabels = new Map([
+    ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
+    ['delete', 361], ['move', 362], ['fetch', 363], ['contextCompaction', 364], ['imageView', 365], ['imageGeneration', 365],
+  ]);
+  const executableLabels = new Map([
+    ['cat', 357], ['head', 357], ['tail', 357], ['rg', 358], ['grep', 358], ['find', 358],
+    ['ls', 359], ['curl', 363], ['wget', 363], ['git', 366], ['pytest', 367], ['make', 368],
+  ]);
+
+  function toolHeading(item, title, t) {
+    const label = toolLabels.get(item.kind);
+    if (label) return t(label);
+    if (item.kind === 'execute') {
+      const command = title.replace(/^(?:[\w./-]+\/)?(?:bash|zsh|sh)\s+-[il]*c\s+["']?/, '').trimStart();
+      const executable = /^[\w./+-]+(?=\s|$)/.exec(command)?.[0].split('/').at(-1);
+      const task = /^(?:npm|pnpm|yarn)\s+(?:run\s+)?(test|build)(?:\s|$)/.exec(command)?.[1];
+      if (task) return t(task === 'test' ? 367 : 368);
+      if (executableLabels.has(executable)) return t(executableLabels.get(executable));
+      return executable ? `${t(356)} · ${executable}` : t(356);
+    }
+    if (item.kind === 'mcp') {
+      return title.split(' · ').at(-1)?.replace(/[_-]+/g, ' ') || t(318);
+    }
+    return title || t(318);
+  }
 
   function node(tag, name, text) {
     const element = document.createElement(tag);
@@ -97,7 +122,7 @@
     return Promise.reject();
   }
 
-  window.UtaruWebChat = function ({ t, api, report, switchToCli, viewing, serverChanged }) {
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, viewing, serverChanged }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
@@ -106,6 +131,8 @@
     const form = byId('compose');
     const history = byId('history');
     const confirmation = byId('approvals');
+    const activity = byId('activity');
+    const elapsed = byId('elapsed');
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
     const commandList = byId('command-list');
@@ -118,6 +145,36 @@
     const records = new Map();
     const elements = new Map();
     let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
+    let taskTimer;
+
+    function renderActivity(status, relabel = false) {
+      if (!relabel && activity.firstElementChild?.dataset.activity === status) return;
+      activity.replaceChildren(...(status ? [activityDot(status)] : []));
+    }
+
+    function showElapsed(status, milliseconds) {
+      clearInterval(taskTimer);
+      renderActivity(status);
+      const running = status === 'working' || status === 'waiting';
+      if (!Number.isFinite(milliseconds)) {
+        elapsed.textContent = '—';
+        elapsed.removeAttribute('datetime');
+        return;
+      }
+      const receivedAt = performance.now();
+      const render = () => {
+        const total = Math.floor((milliseconds + (running ? performance.now() - receivedAt : 0)) / 1000);
+        const hours = Math.floor(total / 3600);
+        const minutes = Math.floor(total / 60) % 60;
+        const seconds = String(total % 60).padStart(2, '0');
+        const duration = hours ? `${hours}:${String(minutes).padStart(2, '0')}:${seconds}` : `${minutes}:${seconds}`;
+        if (elapsed.textContent === duration) return;
+        elapsed.textContent = duration;
+        elapsed.dateTime = `PT${total}S`;
+      };
+      render();
+      if (running) taskTimer = setInterval(render, 250);
+    }
 
     function cliBadge(title = t(306)) {
       const result = button('⌘ CLI', () => switchToCli(), 'action web-cli-badge');
@@ -134,20 +191,42 @@
     }
 
     function message(item) {
-      const hasText = Boolean(item.text?.trim());
-      const hasBody = hasText || item.files?.length;
+      const tool = item.role === 'tool';
+      const originalTitle = item.title?.trim() || '';
+      const titleText = tool ? toolHeading(item, originalTitle, t).replace(/\s+/g, ' ') :
+        originalTitle || t(labels[item.role] ?? 13);
+      const acknowledgement = tool && /^Action completed[.!]?$/i.test(item.text?.trim() ?? '');
+      const titleDetails = tool && !acknowledgement && originalTitle && (titleText !== originalTitle || originalTitle.length > 72);
+      const hasText = !acknowledgement && Boolean(item.text?.trim());
+      const hasBody = hasText || titleDetails || item.files?.length;
       const collapsed = hasBody && ['tool', 'thought', 'plan'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
-      result.hidden = !hasBody && !item.title && item.role !== 'native';
+      result.hidden = !hasBody && !originalTitle && !tool && item.role !== 'native';
       const old = elements.get(item.id);
       if (collapsed) result.open = old?.open || false;
       result.dataset.role = item.role;
-      const title = node(collapsed ? 'summary' : 'header', '', item.title || t(labels[item.role] ?? 13));
+      const title = node(collapsed ? 'summary' : 'header', '', tool ? '' : titleText);
+      if (tool) {
+        const outcome = ['failed', 'declined'].includes(item.status) ? 'failed' :
+          item.status === 'completed' || (!item.status && acknowledgement) ? 'completed' : '';
+        if (outcome) {
+          const icon = node('span', 'web-tool-outcome', outcome === 'completed' ? '✓' : '');
+          icon.dataset.outcome = outcome;
+          icon.setAttribute('role', 'img');
+          icon.setAttribute('aria-label', t(outcome === 'completed' ? 353 : 354));
+          icon.title = icon.getAttribute('aria-label');
+          title.append(icon);
+        }
+        const name = node('span', 'web-tool-name', titleText.length > 72 ? titleText.slice(0, 71) + '…' : titleText);
+        if (originalTitle.length <= 160) name.title = originalTitle;
+        title.append(name);
+      }
       if (item.role === 'native') title.append(cliBadge());
       result.append(title);
-      if (hasText) {
+      if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
-        markdown(body, item.text, copy, item.role === 'tool');
+        if (titleDetails) body.append(node('pre', '', item.title));
+        if (hasText) markdown(body, item.text, copy, tool);
         result.append(body);
       }
       if (item.files?.length) result.append(node('p', 'web-message-files', item.files.join(' · ')));
@@ -273,6 +352,7 @@
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
       if (packet.info || packet.settings || packet.approvals) current = { ...current, ...packet };
+      if (packet.info) showElapsed(packet.info.status, packet.taskElapsedMs);
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
       const follow = previousHeight - previousScroll - scroll.clientHeight < 75;
@@ -369,6 +449,7 @@
       records.clear();
       elements.clear();
       messages.replaceChildren();
+      showElapsed(session?.status);
       if (!session) return;
       provider = owner?.provider;
       const key = session.profile + '/' + (session.chat || session.id);
@@ -417,6 +498,17 @@
         });
       };
     }
-    return { show, receive, language: () => { input.placeholder = t(307); updateControls(); renderApprovals(); } };
+    return { show, receive, language: () => {
+      input.placeholder = t(307);
+      renderActivity(current?.info?.status ?? active?.status, true);
+      for (const [id, item] of records) {
+        const previous = elements.get(id);
+        const next = message(item);
+        previous.replaceWith(next);
+        elements.set(id, next);
+      }
+      updateControls();
+      renderApprovals();
+    } };
   };
 })();

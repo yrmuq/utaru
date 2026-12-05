@@ -176,7 +176,7 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
-const webChat = window.UtaruWebChat({ api, t, report, switchToCli: () => void switchChat('cli'),
+const webChat = window.UtaruWebChat({ api, t, report, activityDot, switchToCli: () => void switchChat('cli'),
   viewing: () => document.visibilityState === 'visible' && document.hasFocus(), serverChanged: () => void refresh() })
 
 async function refresh() {
@@ -1253,8 +1253,8 @@ function render() {
   header.replaceChildren()
   if (session) {
     const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
-    header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label),
-      activityDot(session.status))
+    header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label))
+    if (session.view !== 'utaru') header.append(activityDot(session.status))
     if (['new', 'resume'].includes(session.mode)) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
       const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),

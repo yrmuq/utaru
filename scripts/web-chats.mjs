@@ -37,6 +37,8 @@ class WebChat {
   #meta = true
   #history = false
   #closed = false
+  #taskStartedAt
+  #taskFinishedAt
 
   constructor(sandbox, state, profile, options) {
     this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
@@ -88,8 +90,13 @@ class WebChat {
   }
 
   working() {
+    const now = Date.now()
+    if (this.info.status === 'idle') {
+      this.#taskStartedAt = now
+      this.#taskFinishedAt = undefined
+    }
     this.info.status = this.#approvals.size ? 'waiting' : 'working'
-    this.lastActivity = Date.now()
+    this.lastActivity = now
     this.#publish()
   }
 
@@ -98,6 +105,7 @@ class WebChat {
     this.info.status = 'idle'
     this.#approvals.clear()
     this.lastActivity = Date.now()
+    if (active) this.#taskFinishedAt = this.lastActivity
     if (active && completed) this.state.completeChat(this.info)
     this.#publish()
   }
@@ -152,6 +160,8 @@ class WebChat {
     return JSON.stringify({ type: 'web-chat', full,
       items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
         info: this.info, settings: this.#settings, approvals: [...this.#approvals.values()].map(item => item.public),
+        taskElapsedMs: this.#taskStartedAt === undefined ? null :
+          Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
       }) })
   }
 

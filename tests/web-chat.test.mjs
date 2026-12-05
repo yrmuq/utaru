@@ -57,6 +57,8 @@ function fixture(provider, { resumeError } = {}) {
               { type: 'text', text: 'Tool result' },
               { type: 'text', text: 'For the assistant', annotations: { audience: ['assistant'] } },
             ] } },
+            { type: 'commandExecution', id: 'old-command', command: 'rg -n foo\nrg -n bar', aggregatedOutput: 'No matches',
+              commandActions: [{ type: 'search' }], status: 'completed', exitCode: 1 },
             { type: 'agentMessage', id: 'old-answer', text: 'Previous reply' },
           ] }], nextCursor: null })
           break
@@ -126,6 +128,8 @@ async function until(check) {
 
 for (const provider of ['codex', 'antigravity']) {
   test(`${provider} opens saved history and streams an approved turn using the chosen model and effort`, async t => {
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
     const { child, calls, approvals } = fixture(provider)
     const sandbox = { shared: { projects: '/projects' }, spawnCli(profile, args, options) {
       assert.equal(profile.provider, provider)
@@ -150,23 +154,41 @@ for (const provider of ['codex', 'antigravity']) {
     const ws = new Socket()
     const chat = chats.get(info.id)
     chat.attach(ws)
+    assert.equal(messages[0].taskElapsedMs, null)
     assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
       ['user', 'Previous question'],
-      ...(provider === 'codex' ? [['thought', 'First part\n\nSecond part'], ['thought', undefined], ['tool', 'Tool result']] : []),
+      ...(provider === 'codex' ? [
+        ['thought', 'First part\n\nSecond part'], ['thought', undefined], ['tool', 'Tool result'], ['tool', 'No matches'],
+      ] : []),
       ['agent', 'Previous reply'],
     ])
+    if (provider === 'codex') assert.deepEqual(messages[0].items.find(item => item.id === 'old-command'), {
+      id: 'old-command', role: 'tool', kind: 'search', title: 'rg -n foo\nrg -n bar', text: 'No matches', status: 'failed',
+    })
     await chat.act('settings', { kind: 'effort', value: 'high' })
     assert.equal(messages[0].settings.effort.current, 'medium')
     await chat.act('prompt', { text: 'New question', files: [{ name: 'note.txt', text: 'attachment' }] })
     await until(() => info.status === 'waiting' && messages.some(packet => packet.approvals?.length))
+    now += 1_500
+    const waiting = new Socket()
+    chat.attach(waiting)
+    assert.equal(messages.at(-1).taskElapsedMs, 1_500)
+    waiting.close()
     await assert.rejects(chat.act('settings', { kind: 'effort', value: 'medium' }), { code: 'UTR-249' })
     await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
+    now += 2_500
     await chat.act('answer', { request: 'approval', answer: provider === 'codex' ? 'accept' : 'allowed' })
     await until(() => messages.some(packet => packet.items?.some(item => item.role === 'agent' && item.text === 'New reply')))
     const recent = messages.slice(1).flatMap(packet => packet.items ?? [])
     assert.ok(recent.some(item => item.role === 'thought' &&
       item.text === (provider === 'codex' ? 'First part\n\nSecond part' : 'Checking')))
     assert.equal(info.status, 'idle')
+    assert.equal(messages.at(-1).taskElapsedMs, 4_000)
+    now += 10_000
+    const reopened = new Socket()
+    chat.attach(reopened)
+    assert.equal(messages.at(-1).taskElapsedMs, 4_000)
+    reopened.close()
     assert.deepEqual(completions, [chatId])
     assert.equal(approvals.length, 1)
     ws.emit('message', '{"viewing":true}', false)
