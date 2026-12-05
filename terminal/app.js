@@ -20,6 +20,8 @@ const dialogSave = byId('dialog-save')
 const accountMenu = byId('account-menu')
 const settingsButton = byId('open-settings')
 const settingsPopover = byId('settings-popover')
+const webChatCommands = byId('web-chat-commands')
+const webChatCommandList = byId('web-chat-command-list')
 const loginDialog = byId('login-dialog')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
@@ -451,7 +453,9 @@ function renderUsage() {
     for (const window of data?.windows ?? []) {
       const meter = element('span', 'usage-meter')
       const head = element('span', 'usage-meter-label')
-      head.append(element('span', '', window.label || t(53)), element('strong', '', window.remaining + '%'))
+      const duration = /^(\d+)([hw])$/.exec(window.label ?? '')
+      const label = duration ? t(duration[2] === 'h' ? 382 : 383, { count: duration[1] }) : window.label || t(53)
+      head.append(element('span', '', label), element('strong', '', window.remaining + '%'))
       const track = element('span', 'usage-track')
       const level = element('span', 'usage-level')
       level.style.width = window.remaining + '%'
@@ -1256,20 +1260,24 @@ function render() {
   else link.removeAttribute('href')
   updateTerminalAuth()
   const header = byId('active-session-bar')
+  const identity = byId('active-session-identity')
+  const actions = byId('active-session-actions')
   header.hidden = !session
-  header.replaceChildren()
+  identity.replaceChildren()
+  actions.replaceChildren()
+  webChatCommands.hidden = session?.view !== 'utaru'
   if (session) {
     const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
-    header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label))
-    if (session.view !== 'utaru') header.append(activityDot(session.status))
+    identity.append(avatar(profile(session.profile)), element('span', 'active-session-label', label))
+    if (session.view !== 'utaru') identity.append(activityDot(session.status))
     if (['new', 'resume'].includes(session.mode)) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
       const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
         () => void switchChat(target), 'action session-view-toggle')
       button.disabled = switchingChat === session.id || !session.chat || pendingChatSwitch?.id === session.id
-      header.append(button)
+      actions.append(button)
     }
-    header.append(control('×', t(41), async () => {
+    actions.append(control('×', t(41), async () => {
         try {
           await api('/sessions/stop', { id: session.id })
           await refresh()
@@ -1883,8 +1891,12 @@ function positionSettingsPopovers() {
   if (themeMenu.matches(':popover-open')) {
     positionPopover(themeMenu, themeButton, { maxHeight: 380 })
   }
+  if (webChatCommandList.matches(':popover-open')) {
+    positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
+  }
 }
 
+webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
     positionSettingsPopovers()
@@ -1974,6 +1986,7 @@ byId('font-size').onchange = event => {
   event.target.value = fontSize
   localStorage.setItem('utaru.fontSize', String(fontSize))
   byId('web-chat').style.setProperty('--chat-font-size', `${fontSize}px`)
+  webChat.fitDraft()
   if (terminal) terminal.options.fontSize = fontSize
   resizeTerminal()
 }

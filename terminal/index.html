@@ -56,7 +56,12 @@
       <div id="sidebar-resizer"></div>
       <main id="workspace">
         <div id="session-controls">
-          <header id="active-session-bar" hidden></header>
+          <header id="active-session-bar" hidden>
+            <div id="active-session-identity"></div>
+            <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
+              data-text="311" hidden></button>
+            <div id="active-session-actions"></div>
+          </header>
         </div>
         <div id="empty" data-text="11"></div>
         <div id="terminal-view" hidden>
@@ -79,34 +84,34 @@
               <div id="web-chat-items"></div>
             </div>
           </div>
-          <div id="web-chat-approvals" hidden></div>
-          <div id="web-chat-controls">
+          <div id="web-chat-dock">
+            <div id="web-chat-approvals" hidden></div>
             <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
-            <div id="web-chat-input-panel">
-              <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
-                aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
-              <div id="web-chat-status">
-                <span id="web-chat-activity"></span>
-                <time id="web-chat-elapsed" data-label="355">—</time>
-                <button type="button" class="action" id="web-chat-interrupt" data-text="313" hidden></button>
-              </div>
-              <form id="web-chat-compose">
-                <div id="web-chat-files" hidden></div>
-                <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
-                <div id="web-chat-toolbar">
-                  <select id="web-chat-model" data-label="308"></select>
-                  <select id="web-chat-effort" data-label="309"></select>
-                  <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
-                  <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
-                  <input id="web-chat-file-picker" type="file" multiple hidden>
-                  <details id="web-chat-commands">
-                    <summary data-text="311"></summary>
-                    <div id="web-chat-command-list"></div>
-                  </details>
-                  <span id="web-chat-draft-command" hidden></span>
-                  <button type="submit" class="action" id="web-chat-send" data-text="312"></button>
+            <div id="web-chat-controls">
+              <div id="web-chat-input-panel">
+                <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
+                  aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
+                <div id="web-chat-status">
+                  <span id="web-chat-activity"></span>
+                  <time id="web-chat-elapsed" data-label="355">—</time>
+                  <button type="button" class="action" id="web-chat-interrupt" data-text="313" hidden></button>
                 </div>
-              </form>
+                <form id="web-chat-compose">
+                  <div id="web-chat-files" hidden></div>
+                  <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+                  <div id="web-chat-toolbar">
+                    <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
+                    <input id="web-chat-file-picker" type="file" multiple hidden>
+                    <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
+                    <span id="web-chat-draft-command" hidden></span>
+                    <div id="web-chat-send-controls">
+                      <select id="web-chat-model" data-label="308"></select>
+                      <select id="web-chat-effort" data-label="309"></select>
+                      <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
+                    </div>
+                  </div>
+                </form>
+              </div>
             </div>
           </div>
         </section>
@@ -120,6 +125,7 @@
       </main>
     </div>
   </div>
+  <div id="web-chat-command-list" popover></div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
     <label class="settings-row">
       <span data-text="303"></span>

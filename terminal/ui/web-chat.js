@@ -148,6 +148,7 @@
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
+    const dock = byId('dock');
     const messages = byId('items');
     const jump = byId('jump');
     const input = byId('input');
@@ -171,7 +172,19 @@
     const groups = new Map();
     let density = 'full';
     let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
-    let taskTimer, resizeDrag;
+    let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
+
+    function isEditor(element) {
+      return element?.matches?.('input, textarea, select') || element?.isContentEditable;
+    }
+
+    function focusComposer() {
+      const focused = document.activeElement;
+      if (!active || !viewing() || document.querySelector('dialog[open], :popover-open') ||
+          (focused !== input && ((isEditor(focused) && focused.getClientRects().length) || confirmation.contains(focused)))) return false;
+      input.focus({ preventScroll: true });
+      return document.activeElement === input;
+    }
 
     function renderActivity(status, relabel = false) {
       if (!relabel && activity.firstElementChild?.dataset.activity === status) return;
@@ -376,10 +389,19 @@
     }
 
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
+    const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
 
     function updateJump() {
       jump.hidden = !active || !messages.lastElementChild ||
-        messages.lastElementChild.getBoundingClientRect().top < scroll.getBoundingClientRect().bottom;
+        messages.lastElementChild.getBoundingClientRect().top < dock.getBoundingClientRect().top;
+    }
+
+    function sizeDock(follow = atBottom()) {
+      if (!active || wrapper.hidden) return;
+      wrapper.style.setProperty('--chat-dock-height', dock.offsetHeight + 'px');
+      wrapper.style.setProperty('--chat-scrollbar-width', (scroll.offsetWidth - scroll.clientWidth) + 'px');
+      if (follow) scroll.scrollTop = scroll.scrollHeight;
+      updateJump();
     }
 
     function jumpToLatest(smooth = true) {
@@ -395,12 +417,23 @@
       return { min, max: Math.max(min, parseFloat(style.maxHeight)) };
     }
 
-    function resizeInput(height) {
-      const follow = nearBottom();
+    function fitDraft() {
+      if (!active || wrapper.hidden) return;
+      const follow = atBottom();
       const { min, max } = inputHeightBounds();
-      input.style.height = `${Math.min(max, Math.max(min, Math.round(height)))}px`;
-      if (follow) scroll.scrollTop = scroll.scrollHeight;
-      updateJump();
+      const priorScroll = input.scrollTop;
+      const preferred = preferredInputHeight === undefined ? '' : `${Math.min(max, Math.max(min, preferredInputHeight))}px`;
+      input.style.height = preferred;
+      const baseline = input.offsetHeight;
+      const fitted = Math.min(max, input.scrollHeight + baseline - input.clientHeight);
+      if (fitted > baseline) input.style.height = fitted + 'px';
+      input.scrollTop = priorScroll;
+      sizeDock(follow);
+    }
+
+    function resizeInput(height) {
+      preferredInputHeight = Math.round(height);
+      fitDraft();
     }
 
     function addCommands() {
@@ -411,10 +444,10 @@
         const command = '/' + name;
         if (supported.includes(name)) {
           row.append(button(command, () => {
-            byId('commands').open = false;
+            commandList.hidePopover();
             input.value = command + ' ';
             inputChanged();
-            input.focus();
+            focusComposer();
           }));
         } else row.append(node('span', '', command), cliBadge(t(334, { command })));
         return row;
@@ -539,6 +572,7 @@
       if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
       updateControls();
       renderApprovals();
+      sizeDock(false);
       if (follow || reset) scroll.scrollTop = scroll.scrollHeight;
       else if (packet.full) scroll.scrollTop = previousScroll + scroll.scrollHeight - previousHeight;
       updateJump();
@@ -584,6 +618,7 @@
 
     function inputChanged() {
       if (draft) draft.text = input.value;
+      fitDraft();
       updateControls();
     }
 
@@ -606,13 +641,15 @@
       if (accepted && saved.text === text) {
         saved.text = '';
         saved.files = [];
-        if (saved === draft) { input.value = ''; renderFiles(); }
+        if (saved === draft) { input.value = ''; renderFiles(); fitDraft(); }
       }
       updateControls();
       if (accepted && jumpOnSend && active?.id === id) jumpToLatest(false);
+      if (active?.id === id) focusComposer();
     }
 
     function show(session, owner) {
+      commandList.hidePopover();
       active = session;
       wrapper.hidden = !session;
       current = null;
@@ -633,10 +670,35 @@
       renderFiles();
       renderApprovals();
       updateControls();
-      if (viewing()) input.focus();
+      fitDraft();
+      focusComposer();
     }
 
     input.addEventListener('input', inputChanged);
+    window.addEventListener('focus', focusComposer);
+    window.addEventListener('resize', fitDraft);
+    document.addEventListener('close', event => {
+      if (event.target.matches('dialog')) requestAnimationFrame(focusComposer);
+    }, true);
+    document.addEventListener('toggle', event => {
+      if (event.newState === 'closed' && event.target.matches('[popover]')) requestAnimationFrame(focusComposer);
+    }, true);
+    document.addEventListener('focusout', event => {
+      if (event.target !== input && isEditor(event.target) && !event.relatedTarget) requestAnimationFrame(focusComposer);
+    });
+    document.addEventListener('click', event => {
+      if (event.detail && !event.defaultPrevented && !document.getSelection()?.toString() &&
+          !event.target.closest('button, a[href], summary, input, textarea, select, [contenteditable], [tabindex]:not(#web-chat-scroll)')) {
+        focusComposer();
+      }
+    });
+    document.addEventListener('keydown', event => {
+      if (event.target === input || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
+          event.key.length !== 1 || (event.key === ' ' && event.target.closest?.('button, summary')) || !focusComposer()) return;
+      event.preventDefault();
+      input.setRangeText(event.key, input.selectionStart, input.selectionEnd, 'end');
+      inputChanged();
+    });
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
@@ -681,6 +743,10 @@
       resizeInput(input.offsetHeight + (event.key === 'ArrowUp' ? 12 : -12));
     };
     new ResizeObserver(() => {
+      if (input.offsetWidth !== draftWidth) {
+        draftWidth = input.offsetWidth;
+        fitDraft();
+      }
       const { min, max } = inputHeightBounds();
       resizer.setAttribute('aria-valuemin', String(min));
       resizer.setAttribute('aria-valuemax', String(max));
@@ -689,7 +755,9 @@
     scroll.addEventListener('scroll', updateJump, { passive: true });
     const transcriptResize = new ResizeObserver(updateJump);
     transcriptResize.observe(messages);
-    transcriptResize.observe(scroll);
+    const dockResize = new ResizeObserver(() => sizeDock());
+    dockResize.observe(dock);
+    dockResize.observe(scroll);
     for (const [kind, select] of Object.entries(selectors)) {
       select.onchange = () => {
         if (!select.value) return selectOptions(kind, select);
@@ -700,7 +768,7 @@
         });
       };
     }
-    return { show, receive, setDensity: value => {
+    return { show, receive, fitDraft, setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

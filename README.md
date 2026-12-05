@@ -46,7 +46,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view. The Utaru view uses the same dark, light, and silver themes for both providers. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages, or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. |
-| Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to change the height of the message input. |
+| **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
+| Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
 | **CLI** beside a native command or **Utaru** in the terminal header | Switch the current conversation between views using its existing account and history. A busy chat switches once its current turn ends. |
 | Chat row | Resume the saved chat through its original account. A filled dot marks completed work until you view the chat. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
