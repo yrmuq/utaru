@@ -156,7 +156,6 @@
     const form = byId('compose');
     const history = byId('history');
     const confirmation = byId('approvals');
-    const activity = byId('activity');
     const elapsed = byId('elapsed');
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
@@ -186,14 +185,8 @@
       return document.activeElement === input;
     }
 
-    function renderActivity(status, relabel = false) {
-      if (!relabel && activity.firstElementChild?.dataset.activity === status) return;
-      activity.replaceChildren(...(status ? [activityDot(status)] : []));
-    }
-
     function showElapsed(status, milliseconds) {
       clearInterval(taskTimer);
-      renderActivity(status);
       const running = isBusy(status);
       if (!Number.isFinite(milliseconds)) {
         elapsed.textContent = '—';
@@ -307,7 +300,7 @@
       return row;
     }
 
-    function workGroup(key, children, cooked, problem) {
+    function workGroup(key, children, cooked, problem, activity) {
       const tag = children.length ? 'details' : 'article';
       let group = groups.get(key);
       if (group?.localName !== tag) {
@@ -319,7 +312,7 @@
       const label = t(cooked ? 379 : 378);
       const state = problem ? 'warning' : cooked ? 'completed' : '';
       const title = group.firstElementChild;
-      const keyLabel = `${label}/${state}/${document.documentElement.lang}`;
+      const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
         title.replaceChildren(node('span', '', label));
@@ -328,7 +321,13 @@
           icon.dataset.outcome = state;
           icon.setAttribute('role', 'img');
           icon.setAttribute('aria-label', t(problem ? 380 : 353));
-          title.prepend(icon);
+          if (activity) title.append(icon);
+          else title.prepend(icon);
+        }
+        if (activity) {
+          const indicator = activityDot(activity);
+          if (activity === 'working') indicator.setAttribute('aria-hidden', 'true');
+          title.prepend(indicator);
         }
       }
       if (children.length) reconcile(group.lastElementChild, children);
@@ -338,13 +337,15 @@
     function renderTimeline() {
       const visible = [];
       const usedGroups = new Set();
-      const running = isBusy(current?.info?.status ?? active?.status);
+      const status = current?.info?.status ?? active?.status;
+      const running = isBusy(status);
       let anchor, turn, outcome, finished = false, grouped = false, problem = false, pending = [];
       const flush = (cooked, force = false) => {
         if (!pending.length && !force) return;
         const key = `${density}/${anchor ?? pending[0]?.id ?? turn ?? 'current'}`;
         usedGroups.add(key);
-        visible.push(workGroup(key, pending.map(item => elements.get(item.id)), cooked, problem || isFailure(outcome)));
+        visible.push(workGroup(key, pending.map(item => elements.get(item.id)), cooked,
+          problem || isFailure(outcome), cooked ? undefined : status));
         pending = [];
         grouped = true;
         problem = false;
@@ -380,9 +381,12 @@
           }
         }
       }
-      if (density !== 'full') {
-        const cooking = running && !finished && (!outcome || outcome === 'inProgress');
-        flush(!cooking, cooking && !pending.length);
+      const cooking = running && !finished && (!outcome || outcome === 'inProgress');
+      flush(!cooking, cooking);
+      if (running && !cooking) {
+        const key = `${density}/active`;
+        usedGroups.add(key);
+        visible.push(workGroup(key, [], false, false, status));
       }
       reconcile(messages, visible);
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
@@ -680,6 +684,7 @@
       input.value = draft.text;
       input.placeholder = t(307);
       renderFiles();
+      renderTimeline();
       renderApprovals();
       updateControls();
       fitDraft();
@@ -789,7 +794,6 @@
       updateJump();
     }, language: () => {
       input.placeholder = t(307);
-      renderActivity(current?.info?.status ?? active?.status, true);
       for (const [id, item] of records) {
         if (item.role !== 'boundary') elements.set(id, message(item));
       }

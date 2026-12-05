@@ -129,7 +129,6 @@
   display: flex; align-items: center; gap: 8px; flex-shrink: 0; min-height: 22px; padding: 4px 18px 0;
   color: var(--subtle); font-size: 11px; font-variant-numeric: tabular-nums;
 }
-#web-chat-activity { display: flex; align-items: center; }
 #web-chat-elapsed { font-size: 13px; }
 #web-chat #web-chat-interrupt {
   margin-inline-start: auto; margin-block: 2px; padding: 1px 5px;
