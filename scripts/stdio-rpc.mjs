@@ -27,20 +27,20 @@ export class StdioRPC {
       this.#pending.delete(message.id)
       clearTimeout(pending.timer)
       if (message.error) pending.reject(Object.assign(new Error(message.error.message), {
-        code: message.error.code, stderr: this.#stderr, rpcData: JSON.stringify(message.error.data),
+        code: message.error.code, rpcMethod: pending.method, stderr: this.#stderr, rpcData: JSON.stringify(message.error.data),
       }))
       else pending.resolve(message.result)
     })
     child.stdin.on('error', () => {})
-    const fail = failure => {
-      for (const { reject, timer } of this.#pending.values()) {
+    const fail = code => {
+      for (const { reject, timer, method } of this.#pending.values()) {
         clearTimeout(timer)
-        reject(Object.assign(new Error(`The ${label} closed.`), { code: failure?.code, stderr: this.#stderr }))
+        reject(Object.assign(new Error(`The ${label} closed.`), { code, rpcMethod: method, stderr: this.#stderr }))
       }
       this.#pending.clear()
     }
-    child.once('error', fail)
-    child.once('close', fail)
+    child.once('error', error => fail(error.code))
+    child.once('close', (code, signal) => fail(signal ?? code))
   }
 
   #send(message) {
@@ -60,10 +60,11 @@ export class StdioRPC {
     return new Promise((resolve, reject) => {
       const timer = timeout ? setTimeout(() => {
         this.#pending.delete(id)
-        reject(Object.assign(new Error(`${this.label} did not answer ${method}.`), { code: 'ETIMEDOUT', stderr: this.#stderr }))
+        reject(Object.assign(new Error(`${this.label} did not answer ${method}.`),
+          { code: 'ETIMEDOUT', rpcMethod: method, stderr: this.#stderr }))
       }, timeout) : undefined
       timer?.unref()
-      this.#pending.set(id, { resolve, reject, timer })
+      this.#pending.set(id, { resolve, reject, timer, method })
       this.#send({ id, method, params })
     })
   }

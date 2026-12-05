@@ -156,7 +156,9 @@ function status(text, error = false) {
 }
 
 function errorText(error) {
-  return error.code ? `${error.code} · ${t(100 + Number(error.code.slice(-3))) || error.message}` : t(13)
+  if (!error.code) return t(13)
+  const message = t(100 + Number(error.code.slice(-3))) || error.message
+  return `${error.code} · ${message}${error.detail ? ` (${error.detail})` : ''}`
 }
 
 function report(error) {
@@ -169,7 +171,7 @@ async function api(path, body, signal) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   })
   const value = await response.json()
-  if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code })
+  if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code, detail: value.detail })
   return value
 }
 
@@ -1274,9 +1276,9 @@ function render() {
     const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
     if (!queued) pendingChatSwitch = null
     else if (queued.status === 'idle' && !switchingChat) {
-      const { view, id } = pendingChatSwitch
+      const { view, id, remember } = pendingChatSwitch
       pendingChatSwitch = null
-      void switchChat(view, id)
+      void switchChat(view, id, remember)
     }
   }
 }
@@ -1438,11 +1440,32 @@ async function start(payload) {
   }
 }
 
-async function switchChat(view, id = active) {
+function saveChatView(session, view, remember) {
+  const key = session.profile + '/' + session.chat
+  chatViewOverrides.delete(key)
+  if (remember) chatViewOverrides.set(key, view)
+  if (chatViewOverrides.size > 300) chatViewOverrides.delete(chatViewOverrides.keys().next().value)
+  localStorage.setItem('utaru.chatViewOverrides', JSON.stringify([...chatViewOverrides]))
+}
+
+async function switchChat(view, id = active, remember = true) {
   const session = snapshot.sessions.find(item => item.id === id)
-  if (!session?.chat || switchingChat) return
-  if (session.status !== 'idle') {
-    pendingChatSwitch = { id, view }
+  if (!session || !['new', 'resume'].includes(session.mode)) return
+  if (!session.chat) {
+    report({ code: 'UTR-250' })
+    return
+  }
+  if (!switchingChat && (session.view ?? 'cli') === view) {
+    saveChatView(session, view, remember)
+    if (pendingChatSwitch?.id === id) {
+      pendingChatSwitch = null
+      status('')
+      render()
+    }
+    return
+  }
+  if (switchingChat || session.status !== 'idle') {
+    pendingChatSwitch = { id, view, remember }
     status(t(332))
     render()
     return
@@ -1451,13 +1474,12 @@ async function switchChat(view, id = active) {
   render()
   try {
     const next = await api('/chats/view', { id, view })
-    const key = session.profile + '/' + session.chat
-    chatViewOverrides.delete(key)
-    chatViewOverrides.set(key, view)
-    if (chatViewOverrides.size > 300) chatViewOverrides.delete(chatViewOverrides.keys().next().value)
-    localStorage.setItem('utaru.chatViewOverrides', JSON.stringify([...chatViewOverrides]))
+    saveChatView(session, view, remember)
+    chatNativeFallback.delete(session.profile + '/' + session.chat)
+    if (pendingChatSwitch?.id === id) pendingChatSwitch.id = next.id
     snapshot.sessions = snapshot.sessions.filter(item => item.id !== id)
     if (active === id) showSession(next)
+    else if (!snapshot.sessions.some(item => item.id === next.id)) snapshot.sessions.push(next)
     status('')
     await refresh()
   } catch (error) {
@@ -1465,7 +1487,7 @@ async function switchChat(view, id = active) {
       await refresh()
       const current = snapshot.sessions.find(item => item.id === id)
       if (current && current.status !== 'idle') {
-        pendingChatSwitch = { id, view }
+        pendingChatSwitch ??= { id, view, remember }
         status(t(332))
       } else report(error)
     } else report(error)
@@ -1902,7 +1924,11 @@ interfaceScaleSelect.onchange = () => {
   localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
   applyInterfaceScale()
 }
-chatViewPreference.onchange = () => updatePreferences({ chatView: chatViewPreference.value })
+chatViewPreference.onchange = () => {
+  const view = chatViewPreference.value
+  updatePreferences({ chatView: view })
+  void switchChat(view, active, false)
+}
 chatThemePreference.onchange = () => {
   updatePreferences({ chatTheme: chatThemePreference.value })
   applyTheme()

@@ -10,7 +10,7 @@ const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: 
   supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
 const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' }]
 
-function fixture(provider) {
+function fixture(provider, { resumeError } = {}) {
   const calls = []
   const approvals = []
   const child = new EventEmitter()
@@ -42,6 +42,10 @@ function fixture(provider) {
           break
         case 'thread/resume':
           assert.equal(params.threadId, chatId)
+          if (resumeError) {
+            receive({ id, error: resumeError })
+            break
+          }
           result({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
           break
         case 'thread/turns/list':
@@ -83,6 +87,20 @@ function fixture(provider) {
   })
   return { child, calls, approvals }
 }
+
+test('a refused resume reports the failed method without exposing provider output', async t => {
+  const { child, calls } = fixture('codex', { resumeError: { code: -32600, message: 'Private provider output' } })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, {})
+  t.after(() => chats.close())
+  const warning = t.mock.method(console, 'warn', () => {})
+  await assert.rejects(
+    chats.start({ id: 'account', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId }),
+    { code: 'UTR-247', message: 'The provider could not open this chat in Utaru.', detail: 'codex · thread/resume · -32600' },
+  )
+  assert.deepEqual(warning.mock.calls[0].arguments, ['UTR-247', 'codex · thread/resume · -32600'])
+  assert.deepEqual(calls.map(call => call.method), ['initialize', 'initialized', 'thread/resume'])
+  assert.deepEqual(chats.list(), [])
+})
 
 async function until(check) {
   for (let attempt = 0; attempt < 120; attempt++) {

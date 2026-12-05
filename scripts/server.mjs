@@ -413,6 +413,7 @@ const server = createServer(async (request, response) => {
     if (!response.headersSent) json(response, error.status || 500, {
       code: error.code && error instanceof Fault ? error.code : 'UTR-009',
       message: error instanceof Fault ? error.message : 'Utaru could not complete the request.',
+      detail: error instanceof Fault ? error.detail : undefined,
     })
     else response.destroy()
   }

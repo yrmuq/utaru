@@ -260,8 +260,13 @@ export class WebChats {
     chat.ready = chat.load().then(() => chat.info).catch(async error => {
       await chat.close()
       if (error instanceof Fault) throw error
-      console.warn('UTR-247', profile.provider, error.code ?? error.name)
-      throw new Fault('UTR-247', 'The provider could not open this chat in Utaru.', 502)
+      const code = String(error.code ?? error.name)
+      const detail = [profile.provider, error.rpcMethod,
+        /^[\w-]{1,32}$/.test(code) ? code : undefined].filter(Boolean).join(' · ')
+      console.warn('UTR-247', detail)
+      const fault = new Fault('UTR-247', 'The provider could not open this chat in Utaru.', 502)
+      fault.detail = detail
+      throw fault
     })
     return chat.ready
   }
