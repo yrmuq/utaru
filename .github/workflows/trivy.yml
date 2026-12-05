@@ -4,6 +4,11 @@ on:
   pull_request:
     branches: [main, dev, deps]
   workflow_dispatch:
+    inputs:
+      gate:
+        description: Fail on fixable high and critical vulnerabilities before merging
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       local_build:
@@ -47,11 +52,10 @@ jobs:
           TRIVY_IGNOREFILE: /dev/null
       - name: Report repository results
         run: |
-          trivy convert --format table --scanners vuln,secret,misconfig --ignorefile /dev/null trivy-repo.json > trivy-repo.txt
           {
             echo '### Repository'
             echo '```'
-            trivy convert --format table --scanners vuln,secret,misconfig --ignorefile /dev/null trivy-repo.json > trivy-repo.txt
+            trivy convert --format table --scanners vuln,secret,misconfig --ignorefile /dev/null trivy-repo.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate release on fixed high and critical vulnerabilities
@@ -81,7 +85,7 @@ jobs:
           if-no-files-found: error
 
   image:
-    if: inputs.staged || inputs.local_build
+    if: inputs.staged || inputs.local_build || github.event_name == 'workflow_dispatch'
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -99,7 +103,7 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: inputs.gate || inputs.local_build || inputs.reports
+        if: inputs.gate || !inputs.staged || inputs.reports
         with:
           ref: ${{ inputs.revision || github.sha }}
           persist-credentials: false
@@ -116,9 +120,9 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12
           docker compose --env-file .env.example config --quiet
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: inputs.local_build
+        if: ${{ !inputs.staged }}
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        if: inputs.local_build
+        if: ${{ !inputs.staged }}
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -162,11 +166,10 @@ jobs:
           TRIVY_IGNOREFILE: /dev/null
       - name: Report image results
         run: |
-          trivy convert --format table --scanners vuln --ignorefile /dev/null trivy-image.json > trivy-image.txt
           {
             echo "### Linux $ARCH"
             echo '```'
-            trivy convert --format table --scanners vuln --ignorefile /dev/null trivy-image.json > trivy-image.txt
+            trivy convert --format table --scanners vuln --ignorefile /dev/null trivy-image.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - name: Gate release on fixed high and critical vulnerabilities
