@@ -49,6 +49,8 @@ delete process.env.UTARU_SHARED_AUTH
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+sessions.onChatCompleted = chat => state.completeChat(chat)
+sessions.onChatViewed = chat => state.markChatRead(chat)
 const webhookOptions = {}
 for (const [option, suffix] of Object.entries({
   token: 'TOKEN', model: 'MODEL', reasoning: 'REASONING', callback: 'CALLBACK_URL', timeout: 'TIMEOUT_MS',

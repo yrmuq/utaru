@@ -26,6 +26,10 @@ function readSessionFile(path, uid, limit) {
   }
 }
 
+function readStatus(path, uid) {
+  try { return JSON.parse(readSessionFile(path, uid, 1024)) } catch { return null }
+}
+
 export class Sessions {
   #running = new Map()
 
@@ -46,19 +50,39 @@ export class Sessions {
     }).filter(info => info.mode !== 'remote')
   }
 
+  isViewingChat(profile, project, chat) {
+    return [...this.#running.values()].some(session => session.info.profile === profile &&
+      session.info.project === project && session.info.chat === chat && this.#hasViewer(session))
+  }
+
+  #hasViewer(session) {
+    return [...session.viewers].some(client => client.readyState === 1)
+  }
+
   #refresh(session) {
     if (session.oauthPath && !session.info.authUrl) {
       const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
       if (url) session.info.authUrl = url.href
     }
-    let event
-    try { event = JSON.parse(readSessionFile(session.statusPath, session.uid, 1024)) } catch { return }
-    if (!event || !['ready', 'idle', 'working', 'waiting'].includes(event.state) ||
-        !Number.isSafeInteger(event.at) || event.at <= session.reportedAt || event.at > Date.now()) return
-    session.reportedAt = event.at
-    session.activity = Math.max(session.activity, event.at)
-    session.info.status = event.state === 'ready' ? 'idle' : event.state
-    if (typeof event.chat === 'string' && UUID.test(event.chat)) session.info.chat = event.chat
+    const now = Date.now()
+    const event = readStatus(session.statusPath, session.uid)
+    if (event && ['ready', 'idle', 'working', 'waiting'].includes(event.state) &&
+        Number.isSafeInteger(event.at) && event.at > session.reportedAt && event.at <= now) {
+      session.reportedAt = event.at
+      session.activity = Math.max(session.activity, event.at)
+      session.info.status = event.state === 'ready' ? 'idle' : event.state
+      if (typeof event.chat === 'string' && UUID.test(event.chat) && event.chat !== session.info.chat) {
+        session.info.chat = event.chat
+        if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
+      }
+    }
+    if (!session.completionPath) return
+    const completed = readStatus(session.completionPath, session.uid)
+    if (!completed || completed.state !== 'idle' || !Number.isSafeInteger(completed.at) ||
+        completed.at <= session.completedAt || completed.at > now) return
+    session.completedAt = completed.at
+    const chat = typeof completed.chat === 'string' && UUID.test(completed.chat) ? completed.chat : session.info.chat
+    if (chat) this.onChatCompleted?.({ ...session.info, chat })
   }
 
   reap(now = Date.now()) {
@@ -106,8 +130,10 @@ export class Sessions {
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
-    const session = { process, info, clients: new Set(), buffer: Buffer.alloc(0), activity: Date.now(), reportedAt: 0,
-      uid: profile.uid, provider: profile.provider, statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
+    const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
+      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider,
+      statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
+    if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
     if (codexOAuth) session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
@@ -133,9 +159,13 @@ export class Sessions {
     })
     process.once('error', error => console.error('UTR-033', id, error.message))
     session.closed = new Promise(resolve => process.once('close', code => {
+      this.#refresh(session)
       this.#running.delete(id)
       this.onClosed?.(info)
       try { rmSync(session.statusPath, { force: true }) } catch {}
+      if (session.completionPath) {
+        try { rmSync(session.completionPath, { force: true }) } catch {}
+      }
       if (session.oauthPath) {
         try { rmSync(session.oauthPath, { force: true }) } catch {}
       }
@@ -179,8 +209,12 @@ export class Sessions {
     }
     session.clients.add(client)
     if (session.buffer.length) client.send(session.buffer)
-    client.on('close', () => session.clients.delete(client))
-    client.on('error', () => session.clients.delete(client))
+    const detach = () => {
+      session.clients.delete(client)
+      session.viewers.delete(client)
+    }
+    client.on('close', detach)
+    client.on('error', detach)
     client.on('message', (message, binary) => {
       if (!session.process.stdin.writable) return
       if (binary) {
@@ -191,6 +225,16 @@ export class Sessions {
       }
       let data
       try { data = JSON.parse(message) } catch { return }
+      if (typeof data?.viewing === 'boolean' && ['new', 'resume'].includes(session.info.mode)) {
+        this.#refresh(session)
+        if (data.viewing) {
+          session.viewers.add(client)
+          this.onChatViewed?.(session.info)
+        } else {
+          session.viewers.delete(client)
+        }
+        return
+      }
       const { cols, rows } = data ?? {}
       if (Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && cols <= 1000 && rows >= 2 && rows <= 500) {
         session.process.stdin.write(JSON.stringify({ cols, rows }) + '\n')
@@ -213,6 +257,9 @@ export class Sessions {
 
   close() {
     clearInterval(this.reaper)
-    for (const session of this.#running.values()) session.process.kill()
+    for (const session of this.#running.values()) {
+      this.#refresh(session)
+      session.process.kill()
+    }
   }
 }

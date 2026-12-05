@@ -15,6 +15,10 @@ function exists(path) {
   }
 }
 
+function chatKey(profile, project, conversation) {
+  return JSON.stringify([profile, project, conversation])
+}
+
 export class State {
   #tail = Promise.resolve()
 
@@ -42,6 +46,10 @@ export class State {
       CREATE TABLE IF NOT EXISTS webhook_chats(
         profile TEXT REFERENCES profiles(id), project TEXT NOT NULL, alias TEXT NOT NULL,
         conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
+      );
+      CREATE TABLE IF NOT EXISTS unread_chats(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY (profile, project, conversation)
       );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
@@ -302,7 +310,21 @@ export class State {
     await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
     const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived })
     if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
-    if (action === 'chat-delete') this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    if (action === 'chat-delete') {
+      this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.markChatRead({ profile: owner.id, project, chat: id })
+    }
+  }
+
+  markChatRead({ profile, project, chat }) {
+    if (!project || !chat) return
+    this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND project = ? AND conversation = ?').run(profile, project, chat)
+  }
+
+  completeChat({ profile, project, chat }) {
+    if (!project || typeof chat !== 'string' || !UUID.test(chat) || this.sessions.isViewingChat?.(profile, project, chat)) return
+    this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
+      SELECT id, ?, ? FROM profiles WHERE id = ?`).run(project, chat, profile)
   }
 
   #ensureFree(name) {
@@ -447,6 +469,10 @@ export class State {
     const projects = this.#workspaceProjects(operations).map(project => ({ ...project, chats: [] }))
     const byName = new Map(projects.map(project => [project.name, project]))
     const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list')))
+    const sessions = this.sessions.list()
+    const unread = new Set(this.db.prepare('SELECT profile, project, conversation FROM unread_chats').all()
+      .map(row => chatKey(row.profile, row.project, row.conversation)))
+    const isUnread = (profile, project, chat) => unread.has(chatKey(profile, project, chat))
     const unavailable = []
     results.forEach((result, index) => {
       const profile = readable[index]
@@ -455,11 +481,14 @@ export class State {
         unavailable.push(profile.id)
         return
       }
-      for (const chat of result.value) byName.get(chat.project)?.chats.push({ ...chat, profile: profile.id })
+      for (const chat of result.value) byName.get(chat.project)?.chats.push({
+        ...chat, profile: profile.id, unread: isUnread(profile.id, chat.project, chat.id),
+      })
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
-    return { profiles, projects, pending: operations, unavailable, sessions: this.sessions.list(), jobs,
+    return { profiles, projects, pending: operations, unavailable,
+      sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }
 
@@ -505,9 +534,12 @@ export class State {
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
+            SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
         }
+        this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)
         this.db.prepare('DELETE FROM operations WHERE id = ?').run(id)
         this.db.exec('COMMIT')

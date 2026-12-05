@@ -22,6 +22,7 @@ const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
 const usageIssuePopover = byId('usage-issue-popover')
+const usageIssueRetry = byId('usage-issue-retry')
 const usagePolicy = import('/ui/usage-policy.js')
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
@@ -319,6 +320,13 @@ const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 27
 function positionUsageIssue() {
   const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
   if (!anchor) return closeUsageIssue()
+  const quota = quotas.get(openUsageIssue.id)
+  usageIssueRetry.hidden = quota?.issue !== 'unknown'
+  if (!usageIssueRetry.hidden) {
+    const waiting = Date.now() < quota.retryAt
+    usageIssueRetry.disabled = waiting || quotaRequests.has(openUsageIssue.id)
+    usageIssueRetry.textContent = waiting ? t(302, { time: resetTime(quota.retryAt) }) : t(54)
+  }
   const scale = interfaceScale()
   const bounds = anchor.getBoundingClientRect()
   usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
@@ -406,7 +414,8 @@ function renderUsage() {
       card.append(reload)
       return card
     }
-    if (data?.issue && data.retryAt === null) {
+    if (data?.issue && (data.retryAt === null || data.issue === 'unknown')) {
+      if (data.issue === 'unknown' && now < data.retryAt) nextReady = Math.min(nextReady, data.retryAt)
       card.append(usageIssueButton(account, data.issue))
       return card
     }
@@ -838,7 +847,7 @@ function saveExpanded() {
   updatePreferences({ expanded: [...expanded] })
 }
 
-const activityLabels = { working: 44, waiting: 45, idle: 46 }
+const activityLabels = { working: 44, waiting: 45, idle: 46, unread: 301 }
 
 function activityDot(activity) {
   const dot = element('span', 'activity-dot')
@@ -876,7 +885,8 @@ function renderSession(session, project) {
   const ownChat = project?.profile === session.profile && isChat
   const label = sessionLabel(session, !ownChat)
   const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
-  pick.append(activityDot(session.status))
+  const unread = session.unread && session.id !== active && session.status === 'idle'
+  pick.append(activityDot(unread ? 'unread' : session.status))
   const owner = profile(session.profile)
   if (project && isChat && !ownChat && showAllChats && owner?.avatar) pick.append(avatar(owner))
   pick.append(element('span', 'chat-row-title', label))
@@ -896,6 +906,7 @@ function renderChat(project, chat) {
   }, 'chat-row-btn')
   const foreign = chat.profile !== project.profile
   if (session && session.status !== 'idle') button.append(activityDot(session.status))
+  else if (chat.unread && (!session || session.id !== active)) button.append(activityDot('unread'))
   if (foreign && showAllChats && owner?.avatar) button.append(avatar(owner))
   button.append(element('span', 'chat-row-title', title))
   if (foreign) {
@@ -1271,6 +1282,12 @@ function positionTerminalAuth() {
   terminalAuth.style.top = `${offset}px`
 }
 
+function sendChatViewing() {
+  if (socket?.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify({ viewing: document.visibilityState === 'visible' && document.hasFocus() }))
+  }
+}
+
 function connect(id) {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const connection = new WebSocket(`${scheme}//${location.host}/ws/${id}`)
@@ -1280,6 +1297,7 @@ function connect(id) {
     if (socket !== connection) return
     terminal.reset()
     resizeTerminal()
+    sendChatViewing()
   }
   connection.onmessage = event => {
     if (socket !== connection) return
@@ -1307,6 +1325,7 @@ function selectSession(id, skipRender = false) {
   callback.reset()
   callback.hidden = true
   clearTimeout(reconnect)
+  if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ viewing: false }))
   socket?.close()
   socket = null
   disposeTerminalAuth?.()
@@ -1821,6 +1840,9 @@ dark.addEventListener('change', applyTheme)
 document.addEventListener('visibilitychange', syncAccountTheme)
 document.addEventListener('visibilitychange', recoverVisibleQuotas)
 window.addEventListener('focus', recoverVisibleQuotas)
+document.addEventListener('visibilitychange', sendChatViewing)
+window.addEventListener('focus', sendChatViewing)
+window.addEventListener('blur', sendChatViewing)
 window.addEventListener('resize', () => {
   applyHeaderHeight()
   if (openUsageIssue) positionUsageIssue()
@@ -1833,6 +1855,13 @@ usageIssuePopover.addEventListener('focusin', () => clearTimeout(usageIssueTimer
 usageIssuePopover.addEventListener('focusout', event => {
   if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
 })
+usageIssueRetry.onclick = () => {
+  const account = profile(openUsageIssue?.id)
+  if (account && quotas.get(account.id)?.issue === 'unknown' && !usageIssueRetry.disabled) {
+    void loadQuota(account, true)
+    positionUsageIssue()
+  }
+}
 document.addEventListener('click', event => {
   if (openUsageIssue && !usageIssuePopover.contains(event.target) && !event.target.closest('[data-usage-issue]')) closeUsageIssue()
 })

@@ -26,7 +26,9 @@ export class CodexRPC {
       if (!pending) return
       this.#pending.delete(message.id)
       clearTimeout(pending.timer)
-      if (message.error) pending.reject(Object.assign(new Error(message.error.message), { code: message.error.code, stderr: this.#stderr }))
+      if (message.error) pending.reject(Object.assign(new Error(message.error.message), {
+        code: message.error.code, stderr: this.#stderr, rpcData: JSON.stringify(message.error.data),
+      }))
       else pending.resolve(message.result)
     })
     this.child.stdin.on('error', () => {})
@@ -52,7 +54,7 @@ export class CodexRPC {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.#pending.delete(id)
-        reject(Object.assign(new Error('Codex did not answer ' + method + '.'), { stderr: this.#stderr }))
+        reject(Object.assign(new Error('Codex did not answer ' + method + '.'), { code: 'ETIMEDOUT', stderr: this.#stderr }))
       }, 15_000)
       timer.unref()
       this.#pending.set(id, { resolve, reject, timer })
@@ -62,6 +64,8 @@ export class CodexRPC {
 
   close() {
     this.child.kill()
-    return this.closed
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), 1000)
+    timer.unref()
+    return this.closed.finally(() => clearTimeout(timer))
   }
 }

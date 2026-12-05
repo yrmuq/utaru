@@ -344,7 +344,12 @@ try {
       '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
       '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
       '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
-      '  sleep 45',
+      '  while IFS= read -r line; do',
+      '    if test "$line" = finish; then',
+      '      ' + emit({ session_id: '${chats.codex}', hookEventName: 'Stop' }) +
+        ' | /usr/bin/python3 /opt/utaru/scripts/session-hook.py event Stop >/dev/null && echo UTARU_TURN_FINISHED',
+      '    fi',
+      '  done',
       'fi',
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
@@ -453,6 +458,18 @@ try {
     await until(() => output.includes('UTARU_DRAFT_RECEIVED'), 'draft reaches the CLI')
     const state = (await api('/api/state')).sessions.find(session => session.id === id)
     assert.equal(state.status, 'idle', 'terminal input alone must not start chat activity')
+    const unread = async () => (await api('/api/state')).projects.find(project => project.name === 'one moved')
+      .chats.find(chat => chat.id === chats.codex).unread
+    assert.equal(await unread(), false)
+    socket.send(JSON.stringify({ viewing: false }))
+    socket.send(Buffer.from('finish\r'))
+    await until(() => output.includes('UTARU_TURN_FINISHED'), 'background turn completes')
+    await until(unread, 'background chat is unread')
+    socket.send(JSON.stringify({ viewing: true }))
+    await until(async () => !(await unread()), 'opening the chat clears unread')
+    socket.send(Buffer.from('finish\r'))
+    await until(() => output.split('UTARU_TURN_FINISHED').length === 3, 'viewed turn completes')
+    assert.equal(await unread(), false)
   })
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
   const jsonSchema = { type: 'object' }

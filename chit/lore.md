@@ -10,7 +10,7 @@
 - Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
 - Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
 - Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
-- Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation, and other quota errors stay stopped until the container restarts.
+- Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
 - Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
 - Remember the resolved theme of the last chat in the browser so the inactive interface can restore it before fetching account data.
@@ -20,6 +20,7 @@
 - Enable native Remote Control only on explicit project action, scoped to the project's assigned account and workspace rules. Independent project connections must not stop each other when toggled.
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
 - Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator.
+- Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
 - Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
 
 ## Compatibility Workarounds

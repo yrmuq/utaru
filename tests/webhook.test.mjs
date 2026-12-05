@@ -23,13 +23,16 @@ test('webhook queues per project, keeps aliases and retry keys, and respects pro
     }
     return rows
   } }
-  const sessions = { forProject: () => false, prepare: async () => {} }
+  let viewed = null
+  const sessions = { forProject: () => false, prepare: async () => {}, list: () => [],
+    isViewingChat: (profile, project, chat) => viewed?.profile === profile && viewed.project === project && viewed.chat === chat }
   let state = new State(root, projects, sandbox, sessions)
   const agy = state.addProfile('antigravity', 'Google')
   const codex = state.addProfile('codex', 'Codex')
   chats.set(agy.id, [{ project: 'one', id: first }])
   state.create('one', agy.id)
   state.create('two', codex.id)
+  const unread = async project => (await state.list()).projects.find(row => row.name === project).chats[0].unread
 
   const callbacks = []
   const receiver = createServer(async (req, res) => {
@@ -90,19 +93,26 @@ test('webhook queues per project, keeps aliases and retry keys, and respects pro
   assert.equal(callbacks[0].jobId, queuedId)
   await finished(followup.body.jobId, 'succeeded')
   assert.equal(started.find(item => item.message === 'continue').conversation, first)
+  assert.equal(await unread('one'), true)
 
   webhook.close()
   state.db.close()
   state = new State(root, projects, sandbox, sessions)
   webhook = new Webhook(state, sandbox, sessions, { token: 'test-secret', runner })
+  assert.equal(await unread('one'), true)
   assert.equal((await submit(input, { 'idempotency-key': 'one' })).body.deduplicated, true)
   await state.mutate('rename', 'one', 'renamed')
+  assert.equal(await unread('renamed'), true)
   const renamed = await submit({ project: 'renamed', message: 'renamed', chat: 'errors' })
   await finished(renamed.body.jobId, 'succeeded')
   assert.equal(started.find(item => item.message === 'renamed').conversation, first)
   state.bind('renamed', codex.id)
+  viewed = { profile: agy.id, project: 'renamed', chat: first }
+  state.markChatRead(viewed)
+  assert.equal(await unread('renamed'), false)
   const oldChat = await submit({ project: 'renamed', message: 'old chat', chat: first })
   await finished(oldChat.body.jobId, 'succeeded')
+  assert.equal(await unread('renamed'), false)
   const oldRun = started.find(item => item.message === 'old chat')
   assert.equal(oldRun.profile, 'antigravity')
   assert.equal(oldRun.writable, false)

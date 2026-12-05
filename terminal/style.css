@@ -289,6 +289,7 @@ select, input, .action {
   box-shadow: 0 5px 16px #0005;
 }
 #usage-issue-link { display: inline-block; margin-top: 5px; color: var(--accent); }
+#usage-issue-retry { margin-top: 5px; }
 .usage-track { height: 4px; border-radius: 2px; background: var(--tab-active-bg); border-inline: 1px solid var(--provider); overflow: hidden; }
 .usage-level { display: block; height: 100%; background: var(--provider); }
 #sidebar-footer { flex: 0 0 auto; display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 6px 9px; }
@@ -320,6 +321,7 @@ select, input, .action {
   .activity-dot[data-activity="working"] > span { animation: none; }
 }
 .activity-dot[data-activity="waiting"] { color: var(--warn); background: currentColor; }
+.activity-dot[data-activity="unread"] { color: var(--bar-fg); background: currentColor; }
 .project-name { flex: 1; }
 .project-actions { margin-left: 0; }
 .remote-toggle[data-state="enabled"] { color: var(--accent); background: var(--tab-active-bg); border-color: var(--accent); }
