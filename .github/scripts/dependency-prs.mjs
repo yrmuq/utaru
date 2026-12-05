@@ -1,13 +1,11 @@
 import { appendFileSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { createRequire } from 'node:module';
-import { execFileSync } from 'node:child_process';
-import { api, gh, readAt, repo, reports, sameAdvisory, shaPattern, tip } from './deps.mjs';
+import { api, gh, propose, readAt, repo, reports, sameAdvisory, shaPattern, tip } from './deps.mjs';
+import { semver, updateNpm } from './npm-fixes.mjs';
 
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const dependabot = (pull) => pull.user.login === 'dependabot[bot]' && pull.head.ref.startsWith('dependabot/');
 const updater = (pull) => pull.user.login === process.env.GITHUB_REPOSITORY_OWNER &&
-  /^automation\/utaru-(?:npm|ubuntu|waivers)-[a-f0-9]{12}$/.test(pull.head.ref);
+  /^automation\/utaru-(?:npm|npm-runtime|ubuntu|waivers)-[a-f0-9]{12}$/.test(pull.head.ref);
 const fromRepo = (pull) => pull.head.repo?.full_name === repo;
 const open = (pull) => pull.state === 'open' && !pull.draft && fromRepo(pull);
 const pullAt = (number) => api(`pulls/${number}`);
@@ -24,8 +22,8 @@ function vulnerable(packages, name, range, semver) {
     path.endsWith(`/node_modules/${name}`)) && semver.satisfies(value.version, range, { includePrerelease: true }));
 }
 
-function route() {
-  const pull = pullAt(event.number);
+function route(number = event.number) {
+  const pull = pullAt(number);
   if (!open(pull) || pull.base.ref !== 'main' || !dependabot(pull)) return;
   const files = gh(['api', '--paginate', '--slurp', `repos/${repo}/pulls/${pull.number}/files?per_page=100`]);
   const paths = JSON.parse(files).flat().map((file) => file.filename);
@@ -33,8 +31,6 @@ function route() {
     skip(`PR #${pull.number} needs review of its security update paths.`);
     return;
   }
-  const semver = createRequire(import.meta.url)(join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8' }).trim(),
-    'npm/node_modules/semver'));
   const [main, proposed] = [lock(pull.base.sha), lock(pull.head.sha)];
   const allAlerts = JSON.parse(gh(['api', '--paginate', '--slurp', `repos/${repo}/dependabot/alerts?state=open&per_page=100`])).flat();
   const affected = allAlerts.flatMap((alert) => {
@@ -42,7 +38,8 @@ function route() {
     const range = alert.security_vulnerability.vulnerable_version_range.replaceAll(',', ' ');
     if (pkg.ecosystem !== 'npm' || path !== 'package-lock.json' || !semver.validRange(range)) return [];
     return vulnerable(main, pkg.name, range, semver) && !vulnerable(proposed, pkg.name, range, semver)
-      ? [{ pkg: pkg.name, range }] : [];
+      ? [{ pkg: pkg.name, range, fixed: alert.security_vulnerability.first_patched_version?.identifier,
+        id: alert.security_advisory.cve_id || alert.security_advisory.ghsa_id, type: 'npm', target: 'trivy-repo' }] : [];
   });
   const statedAdvisories = [...new Set((pull.body ?? '').match(/GHSA-[a-z0-9-]+/ig) ?? [])];
   if (!affected.length || statedAdvisories.some((id) => !allAlerts.some((alert) => alert.security_advisory.ghsa_id === id))) {
@@ -52,14 +49,19 @@ function route() {
   const depsRevision = tip('deps');
   const deps = lock(depsRevision);
   const latest = pullAt(pull.number);
-  if (latest.head.sha !== pull.head.sha || latest.base.ref !== 'main') throw new Error('Dependency PR changed during review');
+  if (latest.head.sha !== pull.head.sha || latest.base.ref !== 'main' ||
+      latest.base.sha !== pull.base.sha || tip('deps') !== depsRevision) throw new Error('Dependency PR changed during review');
   if (affected.every(({ pkg, range }) => !vulnerable(deps, pkg, range, semver))) {
     gh(['pr', 'close', String(pull.number), '--repo', repo, '--delete-branch', '--comment',
       'All verified fixes in this PR are already present in deps.']);
   } else {
     const diff = api(`compare/${depsRevision}...${pull.head.sha}`);
     if (diff.files?.length !== paths.length || diff.files.some((file) => !paths.includes(file.filename))) {
-      skip(`PR #${pull.number} needs a replacement based on the current deps branch.`);
+      const missing = affected.filter(({ pkg, range }) => vulnerable(deps, pkg, range, semver));
+      if (missing.some(({ fixed }) => !fixed)) return;
+      const replacement = updateNpm(depsRevision, missing);
+      if (replacement.verified.length !== missing.length) return;
+      propose(depsRevision, 'npm', replacement.files, replacement.verified, pull.number);
       return;
     }
     api(`pulls/${pull.number}`, { base: 'deps' }, 'PATCH');
@@ -92,9 +94,11 @@ function merge() {
   }
   const findings = reports(process.env.REPORTS, pull.merge_commit_sha);
   const update = /<!-- utaru-deps (.+) -->/.exec(pull.body ?? '');
+  let sourcePull;
   if (updater(pull)) {
     if (!update) throw new Error('Missing triage evidence');
     const spec = JSON.parse(update[1]);
+    sourcePull = spec.sourcePull;
     if (spec.findings.some((affected) => findings.some((finding) => sameAdvisory(affected, finding)))) {
       skip(`PR #${pull.number} still contains a reported vulnerability.`);
       return;
@@ -105,6 +109,7 @@ function merge() {
     return;
   }
   gh(['pr', 'merge', String(pull.number), '--repo', repo, '--merge', '--auto', '--match-head-commit', pull.head.sha, '--delete-branch']);
+  if (Number.isSafeInteger(sourcePull) && pullAt(pull.number).merged) route(sourcePull);
 }
 
 const command = { route, candidate, merge }[process.argv[2]];

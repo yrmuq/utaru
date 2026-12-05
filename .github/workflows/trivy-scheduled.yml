@@ -67,4 +67,6 @@ jobs:
           REVISION: ${{ needs.source.outputs.revision }}
           REPORTS: ${{ runner.temp }}/trivy-reports
           APPLY: ${{ github.event_name == 'schedule' || inputs.apply }}
-        run: node .github/scripts/trivy-triage.mjs
+        run: |
+          node --test .github/scripts/npm-fixes.test.mjs
+          node .github/scripts/trivy-triage.mjs
