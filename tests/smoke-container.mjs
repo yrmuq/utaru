@@ -314,6 +314,8 @@ try {
       '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
       'elif test "$*" = "acp --login"; then',
       '  echo UTARU_AGY_CODE && sleep 45',
+      'elif test "$*" = acp; then',
+      '  exec /usr/local/bin/node /core/cli/antigravity/.local/bin/mock-acp.mjs',
       'elif test "$#" = 0; then',
       '  echo UTARU_AGY_OAUTH && sleep 45',
       'else',
@@ -368,6 +370,15 @@ try {
       '  execFileSync(process.env.BROWSER, [url], { stdio: "inherit" })',
       '})',
     ].join('\n'))
+    writeFileSync('/core/cli/antigravity/.local/bin/mock-acp.mjs', [
+      'import { createInterface } from "node:readline"',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const { id, method, params } = JSON.parse(line)',
+      '  if (method === "session/load" && params.cwd !== "/projects/one moved") process.exit(1)',
+      '  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize"',
+      '    ? { protocolVersion: 1, agentCapabilities: { loadSession: true } } : {} }))',
+      '}',
+    ].join('\n'))
     writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
       'import { existsSync, readFileSync, writeFileSync } from "node:fs"',
       'import { createInterface } from "node:readline"',
@@ -394,6 +405,8 @@ try {
       '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
       '  }',
       '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
+      '    : method === "thread/resume" && params.cwd === "/projects/one moved" ? { thread: { id: params.threadId }, model: "gpt-6.2-sol" }',
+      '    : method === "thread/turns/list" ? { data: [], nextCursor: null }',
       '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
       '  console.log(JSON.stringify({ id, result }))',
       '}',
@@ -472,6 +485,20 @@ try {
     assert.equal(await unread(), false)
   })
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
+  for (const [owner, chat] of [[operator, chats.antigravity], [codex, chats.codex]]) {
+    const project = 'one moved'
+    const saved = await api('/api/sessions/start', { mode: 'resume', view: 'utaru', profile: owner.id, project, chat })
+    assert.equal(saved.view, 'utaru')
+    assert.equal(saved.writable, owner.id === codex.id)
+    const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
+    assert.equal(cli.chat, chat)
+    assert.equal(cli.profile, owner.id)
+    const reopened = await api('/api/chats/view', { id: cli.id, view: 'utaru' })
+    assert.equal(reopened.chat, chat)
+    assert.equal(reopened.project, project)
+    assert.equal(reopened.writable, saved.writable)
+    await api('/api/sessions/stop', { id: reopened.id })
+  }
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
   const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })

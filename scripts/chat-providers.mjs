@@ -1,0 +1,365 @@
+import { CodexRPC } from './codex-rpc.mjs'
+import { StdioRPC } from './stdio-rpc.mjs'
+import { Fault } from './fault.mjs'
+import { antigravityModelVariant } from './webhook-models.mjs'
+
+const textContent = blocks => Array.isArray(blocks)
+  ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
+const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
+const valueOptions = options => (options ?? []).flatMap(option =>
+  Array.isArray(option.options) ? valueOptions(option.options) :
+    typeof option.value === 'string' ? [{ id: option.value, label: option.name || option.value }] : [])
+const selector = (id, label = id) => ({ id, label })
+const commandNames = commands => (commands ?? []).flatMap(command =>
+  typeof command?.name === 'string' && /^[a-z0-9_-]+$/i.test(command.name) ? [command.name] : [])
+const permissionChoices = [selector('accept', 'allow'), selector('decline', 'deny'), selector('cancel', 'cancel')]
+
+export class CodexChat {
+  constructor(sandbox, profile, context) {
+    this.context = context
+    this.rpc = new CodexRPC(sandbox, profile, {
+      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+    }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
+  }
+
+  async open(chat) {
+    await this.rpc.ready
+    const params = { cwd: this.context.cwd }
+    const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
+      chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
+    if (!result?.thread?.id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    this.thread = result.thread.id
+    this.context.identify(this.thread)
+    this.context.options({ attachments: { image: true, text: true }, commands: ['compact'] })
+    if (chat) {
+      try { await this.history() }
+      catch (error) {
+        if (error.code !== -32601) throw error
+        const previous = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 45_000)
+        this.context.prepend(this.transcript(previous?.thread?.turns ?? []))
+      }
+    }
+    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort)
+  }
+
+  async models(model, effort) {
+    try {
+      const models = []
+      let cursor
+      do {
+        const page = await this.rpc.request('model/list', { limit: 100, ...(cursor && { cursor }) })
+        models.push(...(page?.data ?? []))
+        cursor = page?.nextCursor
+      } while (cursor && models.length < 500)
+      this.modelsById = new Map(models.filter(m => !m.hidden && m.model).map(m => [m.model, m]))
+      this.model = model || models.find(m => m.isDefault)?.model
+      this.effort = effort
+      this.updateOptions()
+    } catch {
+      this.context.options({ model: { current: model, values: [] }, effort: { current: effort, values: [] } })
+    }
+  }
+
+  updateOptions() {
+    const model = this.modelsById.get(this.model)
+    const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
+    this.context.options({
+      model: withDefault([...this.modelsById.values()].map(item => selector(item.model, item.displayName)), this.model),
+      effort: withDefault(efforts, this.effort || model?.defaultReasoningEffort),
+    })
+  }
+
+  async setting(kind, value) {
+    if (kind === 'model' && this.modelsById?.has(value)) {
+      this.model = value
+      this.effort = this.modelsById.get(value).defaultReasoningEffort
+    } else if (kind === 'effort' && this.modelsById?.get(this.model)?.supportedReasoningEfforts?.some(row => row.reasoningEffort === value)) {
+      this.effort = value
+    } else throw new Fault('UTR-241', 'This chat option is unavailable.')
+    this.updateOptions()
+  }
+
+  async history(cursor) {
+    const result = await this.rpc.request('thread/turns/list', {
+      threadId: this.thread, cursor, sortDirection: 'desc', limit: 25, itemsView: 'full',
+    }, 45_000)
+    this.context.prepend(this.transcript([...(result?.data ?? [])].reverse()))
+    this.context.options({ history: result?.nextCursor || null })
+  }
+
+  transcript(turns) {
+    return turns.flatMap(turn => (turn.items ?? []).flatMap(item => {
+      const rendered = this.item(item)
+      return rendered ? [{ ...rendered, id: item.id }] : []
+    }))
+  }
+
+  item(item) {
+    if (!item?.id) return null
+    if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
+      files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => 'Image') }
+    if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '' }
+    if (item.type === 'reasoning') return { role: 'thought', text: (item.summary ?? []).join('\n') }
+    if (item.type === 'plan') return { role: 'plan', text: item.text || '' }
+    if (item.type === 'commandExecution') return { role: 'tool', title: item.command, text: item.aggregatedOutput, status: item.status }
+    if (item.type === 'fileChange') return { role: 'tool', title: (item.changes ?? []).map(change => change.path).join(', '),
+      text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status }
+    if (['mcpToolCall', 'dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall', 'contextCompaction'].includes(item.type)) {
+      return { role: 'tool', title: [item.server, item.tool || item.query || item.path || item.type].filter(Boolean).join(' · '),
+        status: item.status }
+    }
+    return null
+  }
+
+  event(method, params) {
+    if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) return
+    if (method === 'turn/started') {
+      this.turn = params.turn?.id
+      this.context.working()
+      if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
+    } else if (method === 'turn/completed') {
+      this.turn = null
+      this.cancelRequested = false
+      this.compacting = false
+      if (params.turn?.error?.message) this.context.error(params.turn.error.message)
+      this.context.finish(params.turn?.status === 'completed')
+    } else if (method === 'thread/compacted' && this.compacting && !this.turn) {
+      this.compacting = false
+      this.context.finish(true)
+    } else if (method === 'item/started' || method === 'item/completed') {
+      const item = this.item(params.item)
+      if (item) this.context.item(params.item.id, item)
+    } else if (method === 'item/agentMessage/delta') {
+      this.context.append(params.itemId, 'agent', params.delta)
+    } else if (method === 'item/reasoning/summaryTextDelta') {
+      this.context.append(params.itemId, 'thought', params.delta)
+    } else if (method === 'item/plan/delta') {
+      this.context.append(params.itemId, 'plan', params.delta)
+    } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
+      this.context.append(params.itemId, 'tool', params.delta)
+    } else if (method === 'turn/plan/updated') {
+      this.context.item(params.turnId + ':plan', {
+        role: 'plan', text: (params.plan ?? []).map(entry => (entry.status === 'completed' ? '✓ ' : '• ') + entry.step).join('\n'),
+      })
+    } else if (method === 'serverRequest/resolved') {
+      this.context.resolved(params.requestId)
+    }
+  }
+
+  request(method, params, id) {
+    if (params?.threadId && params.threadId !== this.thread) {
+      return this.rpc.reply(id, undefined, { code: -32602, message: 'Unexpected chat.' })
+    }
+    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+      const choices = params.availableDecisions?.filter(option => typeof option === 'string')
+      const options = choices?.length ? permissionChoices.filter(option => choices.includes(option.id)) : permissionChoices
+      this.context.approve(id, { title: params.command || params.grantRoot, text: params.reason, options },
+        decision => this.rpc.reply(id, { decision }), () => this.rpc.reply(id, { decision: 'cancel' }))
+    } else if (method === 'item/tool/requestUserInput' || method === 'tool/requestUserInput') {
+      const questions = (params.questions ?? []).map(question => ({
+        id: question.id, title: question.header, text: question.question, secret: question.isSecret,
+        options: (question.options ?? []).map(option => selector(option.label, option.label)),
+      }))
+      this.context.approve(id, { questions }, answers => this.rpc.reply(id, {
+        answers: Object.fromEntries(questions.map(question => [question.id, { answers: [answers[question.id]] }])),
+      }), () => this.rpc.reply(id, { answers: {} }))
+    } else if (method === 'item/permissions/requestApproval') {
+      this.context.approve(id, { text: params.reason, title: JSON.stringify(params.permissions), options: permissionChoices },
+        choice => this.rpc.reply(id, { permissions: choice === 'accept' ? params.permissions : {}, scope: 'turn' }),
+        () => this.rpc.reply(id, { permissions: {}, scope: 'turn' }))
+    } else {
+      this.rpc.reply(id, undefined, { code: -32601, message: 'This interaction is available in the CLI.' })
+      this.context.native(method)
+    }
+  }
+
+  async prompt(text, files) {
+    const input = []
+    const plain = [text, ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
+      .filter(Boolean).join('\n\n')
+    if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
+    for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    const result = await this.rpc.request('turn/start', {
+      threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
+    }, 45_000)
+    this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
+    if (this.turn && this.cancelRequested) await this.cancel()
+  }
+
+  async command(name) {
+    if (name === 'compact') {
+      this.compacting = true
+      try { await this.rpc.request('thread/compact/start', { threadId: this.thread }) }
+      catch (error) { this.compacting = false; throw error }
+    } else throw new Fault('UTR-242', 'This command needs the native CLI.')
+  }
+
+  async cancel() {
+    this.cancelRequested = !this.turn
+    if (!this.turn) return
+    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn })
+  }
+
+  close() { return this.rpc.close() }
+}
+
+export class AntigravityChat {
+  constructor(sandbox, profile, context) {
+    this.context = context
+    this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
+      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+    }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
+      respond: (method, params, id) => this.request(method, params, id) })
+  }
+
+  async open(chat) {
+    const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
+      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+    if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
+    const capabilities = result.agentCapabilities ?? {}
+    this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
+    this.embedded = capabilities.promptCapabilities?.embeddedContext === true
+    if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
+    const base = { cwd: this.context.cwd, mcpServers: [] }
+    this.session = chat
+    this.replaying = Boolean(chat)
+    const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
+      chat ? { ...base, sessionId: chat } : base, 45_000)
+    this.session = opened?.sessionId || this.session
+    if (!this.session) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    this.replaying = false
+    this.lastMessage = null
+    this.context.identify(this.session)
+    this.configure(opened)
+  }
+
+  configure(params) {
+    if (Array.isArray(params?.configOptions)) this.config = params.configOptions
+    if (params?.models) this.models = params.models
+    if (params?.modes) this.modes = params.modes
+    this.categories = new Map()
+    const options = { model: withDefault([], ''), effort: withDefault([], ''), mode: withDefault([], '') }
+    for (const option of this.config ?? []) {
+      const kind = option.category === 'thought_level' || /^(effort|reasoning|thought_level|thinking)/i.test(option.id)
+        ? 'effort' : option.category || option.id
+      if (!Object.hasOwn(options, kind) || this.categories.has(kind) || option.type !== 'select') continue
+      this.categories.set(kind, option.id)
+      options[kind] = withDefault(valueOptions(option.options), option.currentValue)
+    }
+    if (!this.categories.has('model') && Array.isArray(this.models?.availableModels)) {
+      options.model = withDefault(this.models.availableModels.map(row => selector(row.modelId, row.name)), this.models.currentModelId)
+    }
+    if (!this.categories.has('mode') && Array.isArray(this.modes?.availableModes)) {
+      options.mode = withDefault(this.modes.availableModes.map(row => selector(row.id, row.name)), this.modes.currentModeId)
+    }
+    this.variants = null
+    if (!this.categories.has('effort') && options.model.values.length) {
+      const byBase = new Map()
+      for (const option of options.model.values) {
+        const { base, variant } = antigravityModelVariant(option.id)
+        const entries = byBase.get(base) ?? []
+        entries.push({ ...option, variant })
+        byBase.set(base, entries)
+      }
+      if ([...byBase.values()].some(entries => entries.some(entry => entry.variant))) {
+        const selected = antigravityModelVariant(options.model.current)
+        this.variants = byBase
+        options.model = withDefault([...byBase].map(([base, entries]) => selector(base,
+          entries[0].label.replace(/\s*\(?(?:low|medium|high|xhigh|max)\)?$/i, '').trim() || entries[0].label)), selected.base)
+        options.effort = withDefault((byBase.get(selected.base) ?? []).filter(entry => entry.variant)
+          .map(entry => selector(entry.variant)), selected.variant)
+      }
+    }
+    this.options = options
+    this.context.options(options)
+  }
+
+  async setting(kind, value) {
+    if (!this.options?.[kind]?.values.some(option => option.id === value)) throw new Fault('UTR-241', 'This chat option is unavailable.')
+    const sessionId = this.session
+    if (this.variants && (kind === 'model' || kind === 'effort')) {
+      const entries = this.variants.get(kind === 'model' ? value : this.options.model.current) ?? []
+      const desired = kind === 'effort' ? value : this.options.effort.current
+      value = (entries.find(entry => entry.variant === desired) || entries.find(entry => entry.variant === 'medium') || entries[0])?.id
+      if (!value) throw new Fault('UTR-241', 'This chat option is unavailable.')
+      kind = 'model'
+    }
+    const configId = this.categories.get(kind)
+    if (configId) {
+      const result = await this.rpc.request('session/set_config_option', { sessionId, configId, value })
+      this.configure(result)
+    } else if (kind === 'model') {
+      await this.rpc.request('session/set_model', { sessionId, modelId: value })
+      this.models.currentModelId = value
+      this.configure()
+    } else if (kind === 'mode') {
+      await this.rpc.request('session/set_mode', { sessionId, modeId: value })
+      this.modes.currentModeId = value
+      this.configure()
+    }
+  }
+
+  event(method, params) {
+    if (method !== 'session/update' || !params?.update || (this.session && params.sessionId !== this.session)) return
+    const update = params.update
+    const type = update.sessionUpdate
+    const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
+    if (role) {
+      if (!this.replaying && role === 'user') return
+      const id = update.messageId || (this.lastMessage?.role === role ? this.lastMessage.id : this.context.id())
+      this.lastMessage = { id, role }
+      if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
+      else if (update.content?.type === 'image') this.context.item(id, { role, files: ['Image'] })
+    } else if (type === 'tool_call' || type === 'tool_call_update') {
+      if (type === 'tool_call') this.lastMessage = null
+      const text = (update.content ?? []).map(item => item.type === 'diff'
+        ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
+      this.context.item(update.toolCallId, { role: 'tool', title: update.title, ...(text && { text }), status: update.status })
+    } else if (type === 'plan') {
+      this.context.item('acp-plan', { role: 'plan', text: (update.entries ?? [])
+        .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
+    } else if (type === 'available_commands_update') {
+      this.commands = commandNames(update.availableCommands)
+      this.context.options({ commands: this.commands })
+    } else if (type === 'config_option_update') {
+      this.configure(update)
+    } else if (type === 'current_mode_update' && this.modes) {
+      this.modes.currentModeId = update.currentModeId
+      this.configure()
+    }
+  }
+
+  request(method, params, id) {
+    if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
+      return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
+    }
+    this.context.approve(id, {
+      title: params.toolCall?.title,
+      options: (params.options ?? []).map(option => selector(option.optionId, option.name)),
+    }, optionId => this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } }),
+    () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
+  }
+
+  async prompt(text, files) {
+    this.lastMessage = null
+    this.context.item(this.context.id(), { role: 'user', text, files: files.map(file => file.name) })
+    const prompt = text ? [{ type: 'text', text }] : []
+    for (const file of files) {
+      if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
+      else if (this.embedded) prompt.push({ type: 'resource', resource: {
+        uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), text: file.text, mimeType: 'text/plain',
+      } })
+      else prompt.push({ type: 'text', text: file.name + ':\n' + file.text })
+    }
+    const result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
+    this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
+  }
+
+  async command(name, text) {
+    if (!this.commands?.includes(name)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    await this.prompt('/' + name + (text ? ' ' + text : ''), [])
+  }
+
+  cancel() { this.rpc.notify('session/cancel', { sessionId: this.session }) }
+  close() { return this.rpc.close() }
+}

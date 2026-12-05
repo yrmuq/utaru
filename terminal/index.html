@@ -7,6 +7,7 @@
   <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/web-chat.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
   <script defer src="/ui/i18n.js"></script>
@@ -15,6 +16,7 @@
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
   <script defer src="/ui/integrations.js"></script>
+  <script defer src="/ui/web-chat.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -69,6 +71,31 @@
             </form>
           </div>
         </div>
+        <section id="web-chat" hidden>
+          <div id="web-chat-scroll" tabindex="0" data-label="316">
+            <button type="button" class="action" id="web-chat-history" data-text="317" hidden></button>
+            <div id="web-chat-items"></div>
+          </div>
+          <div id="web-chat-approvals" hidden></div>
+          <form id="web-chat-compose">
+            <div id="web-chat-files" hidden></div>
+            <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+            <div id="web-chat-toolbar">
+              <label><span data-text="308"></span><select id="web-chat-model"></select></label>
+              <label><span data-text="309"></span><select id="web-chat-effort"></select></label>
+              <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
+              <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
+              <input id="web-chat-file-picker" type="file" multiple hidden>
+              <details id="web-chat-commands">
+                <summary data-text="311"></summary>
+                <div id="web-chat-command-list"></div>
+              </details>
+              <span id="web-chat-draft-command" hidden></span>
+              <button type="button" class="action" id="web-chat-interrupt" data-text="313" hidden></button>
+              <button type="submit" class="action" id="web-chat-send" data-text="312"></button>
+            </div>
+          </form>
+        </section>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
@@ -80,6 +107,18 @@
     </div>
   </div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
+    <label class="settings-row">
+      <span data-text="303"></span>
+      <select id="chat-view-preference"><option value="cli">CLI</option><option value="utaru">Utaru</option></select>
+    </label>
+    <label class="settings-row">
+      <span data-text="304"></span>
+      <select id="chat-theme-preference">
+        <option value="dark" data-text="5"></option>
+        <option value="light" data-text="6"></option>
+        <option value="silver" data-text="305"></option>
+      </select>
+    </label>
     <label class="settings-row">
       <span data-text="55"></span>
       <select id="font"></select>

@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws'
 import { Fault } from './fault.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
+import { WebChats, promptLimit } from './web-chats.mjs'
 import { State } from './state.mjs'
 import { AVATARS, PROVIDERS, UUID } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
@@ -49,6 +50,7 @@ delete process.env.UTARU_SHARED_AUTH
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const webChats = sessions.web = new WebChats(sandbox, state)
 sessions.onChatCompleted = chat => state.completeChat(chat)
 sessions.onChatViewed = chat => state.markChatRead(chat)
 const webhookOptions = {}
@@ -101,11 +103,10 @@ function json(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
-async function body(request, webhookRequest = false) {
+async function body(request, webhookRequest = false, maxBytes = webhookRequest ? 256 * 1024 : 16_384) {
   if (!webhookRequest && !(request.headers['content-type'] || '').startsWith('application/json')) {
     throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
   }
-  const maxBytes = webhookRequest ? 256 * 1024 : 16_384
   const chunks = []
   let bytes = 0
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
@@ -126,6 +127,8 @@ async function body(request, webhookRequest = false) {
 
 async function startSession(payload, prepared) {
   const { mode, chat } = payload
+  const view = payload.view ?? 'cli'
+  if (!['cli', 'utaru'].includes(view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
   const { loginMethod } = payload
   if (!['new', 'resume', 'shell', 'login'].includes(mode)) throw new Fault('UTR-035', 'Choose a terminal action.')
   if (mode === 'login' && loginMethod !== undefined && !['code', 'oauth'].includes(loginMethod)) {
@@ -147,15 +150,17 @@ async function startSession(payload, prepared) {
   const { profile } = await state.serial(verify)
   await sessions.prepare(profile, mode)
   prepared?.()
-  return state.serial(async () => {
+  const result = await state.serial(async () => {
     const { writable } = verify()
     if (mode === 'resume') {
       const rows = await sandbox.metadata(profile, 'list')
       if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     }
-    return sessions.start(profile, { project, writable, mode, chat: mode === 'resume' ? chat : null,
-      loginMethod: loginMethod ?? (profile.provider === 'antigravity' ? 'oauth' : 'code') })
+    const options = { project, writable, mode, view, chat: mode === 'resume' ? chat : null,
+      loginMethod: loginMethod ?? (profile.provider === 'antigravity' ? 'oauth' : 'code') }
+    return { session: ['new', 'resume'].includes(mode) ? sessions.openChat(profile, options) : sessions.start(profile, options) }
   })
+  return result.session
 }
 
 function beginLogin(id, method) {
@@ -210,7 +215,8 @@ const assets = new Map([
   ['/vendor/xterm.css', 'node_modules/@xterm/xterm/css/xterm.css'],
   ['/vendor/fit.js', 'node_modules/@xterm/addon-fit/lib/addon-fit.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
@@ -341,7 +347,7 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
-    const payload = await body(request)
+    const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit : undefined)
     const resetPath = /^\/api\/usage\/([a-f0-9-]+)\/reset$/i.exec(path)
     if (resetPath && UUID.test(resetPath[1])) {
       const { idempotencyKey } = payload
@@ -353,6 +359,17 @@ const server = createServer(async (request, response) => {
     }
     let result = { ok: true }
     if (path === '/api/sessions/start') result = await startSession(payload)
+    else if (path === '/api/chats/view') {
+      if (!['cli', 'utaru'].includes(payload.view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
+      const source = sessions.list().find(session => session.id === payload.id)
+      if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+      result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
+    }
+    else if (/^\/api\/chat\/(prompt|cancel|command|settings|answer|history)$/.test(path)) {
+      const chat = webChats.get(payload.id)
+      if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+      await chat.act(path.split('/').at(-1), payload)
+    }
     else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod)
     else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
     else await state.serial(async () => {
@@ -380,7 +397,7 @@ const server = createServer(async (request, response) => {
         case '/api/chats/delete': await state.editChat('chat-delete', payload); break
         case '/api/preferences': result = state.savePreferences(payload); break
         case '/api/cli/update': releases.update(payload.provider); break
-        case '/api/sessions/stop': sessions.stop(payload.id); break
+        case '/api/sessions/stop': await sessions.stop(payload.id); break
         default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       }
     })

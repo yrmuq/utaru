@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { test } from 'node:test'
+import { WebChats } from '../scripts/web-chats.mjs'
+
+const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
+const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: true, defaultReasoningEffort: 'medium',
+  supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
+const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' }]
+
+function fixture(provider) {
+  const calls = []
+  const approvals = []
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stdin = new PassThrough()
+  child.kill = () => {
+    child.stdout.end()
+    child.emit('close', 0)
+  }
+  const receive = message => child.stdout.write(JSON.stringify(message) + '\n')
+  const notify = (method, params) => receive({ method, params })
+  let finish
+  child.stdin.on('data', data => {
+    for (const line of data.toString().trim().split('\n')) {
+      const message = JSON.parse(line)
+      calls.push(message)
+      const { id, method, params } = message
+      if (!method && id === 'approval') {
+        approvals.push(message.result)
+        finish?.()
+        continue
+      }
+      const result = result => receive({ id, result })
+      switch (method) {
+        case 'initialize':
+          result(provider === 'codex' ? {} : { protocolVersion: 1, agentCapabilities: {
+            loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+          } })
+          break
+        case 'thread/resume':
+          assert.equal(params.threadId, chatId)
+          result({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
+          break
+        case 'thread/turns/list':
+          result({ data: [{ items: [
+            { type: 'userMessage', id: 'old-user', content: [{ type: 'text', text: 'Previous question' }] },
+            { type: 'agentMessage', id: 'old-answer', text: 'Previous reply' },
+          ] }], nextCursor: null })
+          break
+        case 'model/list': result({ data: codexModels }); break
+        case 'turn/start':
+          result({ turn: { id: 'turn1' } })
+          notify('turn/started', { threadId: chatId, turn: { id: 'turn1' } })
+          notify('item/completed', { threadId: chatId, item: { type: 'userMessage', id: 'user', content: params.input } })
+          receive({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: chatId, command: 'pwd' } })
+          finish = () => {
+            notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'New ' })
+            notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'reply' })
+            notify('turn/completed', { threadId: chatId, turn: { id: 'turn1', status: 'completed' } })
+          }
+          break
+        case 'session/load':
+          assert.equal(params.sessionId, chatId)
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Previous question' } } })
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Previous reply' } } })
+          result({ models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' } })
+          break
+        case 'session/set_model': result({}); break
+        case 'session/prompt':
+          receive({ id: 'approval', method: 'session/request_permission', params: { sessionId: chatId, toolCall: { title: 'pwd' },
+            options: [{ optionId: 'allowed', name: 'Allow', kind: 'allow_once' }] } })
+          finish = () => {
+            for (const text of ['New ', 'reply']) notify('session/update', { sessionId: chatId,
+              update: { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text } } })
+            result({ stopReason: 'end_turn' })
+          }
+          break
+      }
+    }
+  })
+  return { child, calls, approvals }
+}
+
+async function until(check) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (check()) return
+    await sleep(10)
+  }
+  assert.fail('Timed out waiting for the chat update')
+}
+
+for (const provider of ['codex', 'antigravity']) {
+  test(`${provider} opens saved history and streams an approved turn using the chosen model and effort`, async t => {
+    const { child, calls, approvals } = fixture(provider)
+    const sandbox = { shared: { projects: '/projects' }, spawnCli(profile, args, options) {
+      assert.equal(profile.provider, provider)
+      assert.equal(args[0], provider === 'codex' ? 'app-server' : 'acp')
+      assert.equal(options.project, 'fixture')
+      assert.equal(options.writable, false)
+      assert.equal(options.prepareChat, true)
+      return child
+    } }
+    const completions = [], reads = []
+    const chats = new WebChats(sandbox, { completeChat: info => completions.push(info.chat), markChatRead: info => reads.push(info.chat) })
+    t.after(() => chats.close())
+    const info = await chats.start({ id: 'account', provider }, { project: 'fixture', writable: false, mode: 'resume', chat: chatId })
+    assert.equal(info.chat, chatId)
+    assert.equal(info.view, 'utaru')
+    const messages = []
+    class Socket extends EventEmitter {
+      readyState = 1
+      send(message) { messages.push(JSON.parse(message)) }
+      close() { this.readyState = 3; this.emit('close') }
+    }
+    const ws = new Socket()
+    const chat = chats.get(info.id)
+    chat.attach(ws)
+    assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
+      ['user', 'Previous question'], ['agent', 'Previous reply'],
+    ])
+    await chat.act('settings', { kind: 'effort', value: 'high' })
+    assert.equal(messages[0].settings.effort.current, 'medium')
+    await chat.act('prompt', { text: 'New question', files: [{ name: 'note.txt', text: 'attachment' }] })
+    await until(() => info.status === 'waiting' && messages.some(packet => packet.approvals?.length))
+    await assert.rejects(chat.act('settings', { kind: 'effort', value: 'medium' }), { code: 'UTR-249' })
+    await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
+    await chat.act('answer', { request: 'approval', answer: provider === 'codex' ? 'accept' : 'allowed' })
+    await until(() => messages.some(packet => packet.items?.some(item => item.id === 'answer' && item.text === 'New reply')))
+    assert.equal(info.status, 'idle')
+    assert.deepEqual(completions, [chatId])
+    assert.equal(approvals.length, 1)
+    ws.emit('message', '{"viewing":true}', false)
+    assert.equal(chat.viewing, true)
+    assert.deepEqual(reads, [chatId])
+    if (provider === 'codex') {
+      const turn = calls.find(call => call.method === 'turn/start').params
+      assert.equal(turn.model, 'gpt-test')
+      assert.equal(turn.effort, 'high')
+      assert.match(turn.input[0].text, /attachment/)
+    } else {
+      assert.equal(calls.find(call => call.method === 'session/set_model').params.modelId, 'gemini-neon-high')
+      assert.equal(calls.find(call => call.method === 'session/prompt').params.prompt[1].resource.text, 'attachment')
+    }
+  })
+}

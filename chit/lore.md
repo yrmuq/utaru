@@ -12,7 +12,7 @@
 - Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
 - Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
-- Use each account's native CLI theme setting as the source for its web theme. Persist selections in the matching provider's config and leave active sessions running.
+- In CLI view, use each account's native CLI theme as the source for the interface theme and persist selections in the provider's config. The Utaru chat view has one separate theme preference for both providers.
 - Remember the resolved theme of the last chat in the browser so the inactive interface can restore it before fetching account data.
 - Discover shared skills directly from `/skills` using the Codex admin directory and each Antigravity account's discovery manifest. Grant the account group read access to imported skills with a POSIX ACL. Keep personal skill directories and custom manifest entries.
 - Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running.
@@ -21,6 +21,7 @@
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
 - Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator.
 - Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
+- Switch chat views by resuming the same provider conversation ID in its original account and workspace. Complete the active turn before switching, and keep the original view available if the new connection fails.
 - Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
 
 ## Compatibility Workarounds

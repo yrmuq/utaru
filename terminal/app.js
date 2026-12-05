@@ -5,6 +5,8 @@ const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
+const chatViewPreference = byId('chat-view-preference')
+const chatThemePreference = byId('chat-theme-preference')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -35,6 +37,9 @@ const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let disposeTerminalAuth, authPositionFrame, terminalScreen
+let switchingChat, pendingChatSwitch
+const chatViewOverrides = readChatViewOverrides()
+const chatNativeFallback = new Set()
 let pollRequested = false
 let loading = false
 let statePollTimer
@@ -61,6 +66,15 @@ let themeCatalog = {}, themeOptionsKey, previewTheme = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
+
+function readChatViewOverrides() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('utaru.chatViewOverrides'))
+    if (Array.isArray(saved)) return new Map(saved.filter(item => Array.isArray(item) &&
+      typeof item[0] === 'string' && ['cli', 'utaru'].includes(item[1])).slice(-300))
+  } catch { /* Ignore a malformed browser preference. */ }
+  return new Map()
+}
 
 function readLastChatTheme() {
   try {
@@ -160,6 +174,8 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+const webChat = window.UtaruWebChat({ api, t, report, switchToCli: () => void switchChat('cli'),
+  viewing: () => document.visibilityState === 'visible' && document.hasFocus(), serverChanged: () => void refresh() })
 
 async function refresh() {
   if (loading) {
@@ -258,6 +274,8 @@ function applyPreferences(prefs = {}) {
     setSidebar(prefs.sidebarOpen)
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
+  if (['cli', 'utaru'].includes(prefs.chatView)) chatViewPreference.value = prefs.chatView
+  if (['dark', 'light', 'silver'].includes(prefs.chatTheme)) chatThemePreference.value = prefs.chatTheme
   if (!preferenceLoaded) {
     preferenceLoaded = true
     const saved = {}
@@ -919,6 +937,9 @@ function renderChat(project, chat) {
     control('×', t(292), () => editChat(project, chat, 'delete'), 'icon-btn danger', t(21, { name: title })),
   )
   row.append(button, actions)
+  if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id)) row.append(control('⌘ CLI', t(306), () => void start({
+    profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'cli',
+  }), 'action web-cli-badge'))
   return row
 }
 
@@ -1189,7 +1210,9 @@ function renderReleases() {
 
 function render() {
   setIntegrationsEnabled(snapshot.sharedAuth)
-  if (active && !snapshot.sessions.some(session => session.id === active)) selectSession(snapshot.sessions[0]?.id || null, true)
+  if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
+    selectSession(snapshot.sessions[0]?.id || null, true)
+  }
   if (!drag && !accountDrag) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
@@ -1229,18 +1252,33 @@ function render() {
   if (session) {
     const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
     header.append(avatar(profile(session.profile)), element('span', 'active-session-label', label),
-      activityDot(session.status),
-      control('×', t(41), async () => {
+      activityDot(session.status))
+    if (['new', 'resume'].includes(session.mode)) {
+      const target = session.view === 'utaru' ? 'cli' : 'utaru'
+      const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
+        () => void switchChat(target), 'action session-view-toggle')
+      button.disabled = switchingChat === session.id || !session.chat || pendingChatSwitch?.id === session.id
+      header.append(button)
+    }
+    header.append(control('×', t(41), async () => {
         try {
           await api('/sessions/stop', { id: session.id })
           await refresh()
         } catch (error) { report(error) }
-      }),
-    )
+      }))
   }
   renderUsage()
   renderReleases()
   applyTheme()
+  if (pendingChatSwitch) {
+    const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
+    if (!queued) pendingChatSwitch = null
+    else if (queued.status === 'idle' && !switchingChat) {
+      const { view, id } = pendingChatSwitch
+      pendingChatSwitch = null
+      void switchChat(view, id)
+    }
+  }
 }
 
 function resizeTerminal() {
@@ -1295,15 +1333,18 @@ function connect(id) {
   connection.binaryType = 'arraybuffer'
   connection.onopen = () => {
     if (socket !== connection) return
-    terminal.reset()
+    terminal?.reset()
     resizeTerminal()
     sendChatViewing()
   }
   connection.onmessage = event => {
     if (socket !== connection) return
-    if (typeof event.data !== 'string') terminal.write(new Uint8Array(event.data))
+    if (typeof event.data !== 'string') terminal?.write(new Uint8Array(event.data))
     else {
-      const exit = JSON.parse(event.data).exit
+      const notice = JSON.parse(event.data)
+      if (notice.type === 'web-chat') return webChat.receive(notice)
+      if (notice.type === 'web-chat-closed' && !notice.coordinated) status('UTR-252 · ' + t(352), true)
+      const exit = notice.exit
       if (exit) status('UTR-033 · ' + t(133), true)
       void refresh()
     }
@@ -1338,9 +1379,14 @@ function selectSession(id, skipRender = false) {
   terminalPane.replaceChildren()
   terminalAuth.style.top = ''
   updateTerminalAuth()
-  workspace.hidden = !id
+  const session = snapshot.sessions.find(session => session.id === id)
+  const styled = session?.view === 'utaru'
+  workspace.hidden = !id || styled
+  webChat.show(styled ? session : null, profile(session?.profile))
   byId('empty').hidden = Boolean(id)
-  if (id) {
+  if (styled) {
+    connect(id)
+  } else if (id) {
     terminal = new window.Terminal({
       fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace',
       fontSize, scrollback: 10000, scrollSensitivity: 2,
@@ -1354,7 +1400,6 @@ function selectSession(id, skipRender = false) {
     terminal.onData(input => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(input))
     })
-    const session = snapshot.sessions.find(session => session.id === id)
     if (session?.mode === 'login') {
       terminalScreen = terminal.element.querySelector('.xterm-screen')
       terminalSizeObserver.observe(terminalScreen)
@@ -1376,12 +1421,58 @@ function selectSession(id, skipRender = false) {
 async function start(payload) {
   status(t(42))
   try {
+    if (['new', 'resume'].includes(payload.mode)) {
+      payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewPreference.value
+    }
     const result = await api('/sessions/start', payload)
+    if (payload.chat) chatNativeFallback.delete(payload.profile + '/' + payload.chat)
     showSession(result)
     status('')
     await refresh()
   } catch (error) {
     report(error)
+    if (payload.view === 'utaru' && payload.chat && ['UTR-243', 'UTR-244', 'UTR-247'].includes(error.code)) {
+      chatNativeFallback.add(payload.profile + '/' + payload.chat)
+      render()
+    }
+  }
+}
+
+async function switchChat(view, id = active) {
+  const session = snapshot.sessions.find(item => item.id === id)
+  if (!session?.chat || switchingChat) return
+  if (session.status !== 'idle') {
+    pendingChatSwitch = { id, view }
+    status(t(332))
+    render()
+    return
+  }
+  switchingChat = id
+  render()
+  try {
+    const next = await api('/chats/view', { id, view })
+    const key = session.profile + '/' + session.chat
+    chatViewOverrides.delete(key)
+    chatViewOverrides.set(key, view)
+    if (chatViewOverrides.size > 300) chatViewOverrides.delete(chatViewOverrides.keys().next().value)
+    localStorage.setItem('utaru.chatViewOverrides', JSON.stringify([...chatViewOverrides]))
+    snapshot.sessions = snapshot.sessions.filter(item => item.id !== id)
+    if (active === id) showSession(next)
+    status('')
+    await refresh()
+  } catch (error) {
+    if (error.code === 'UTR-249') {
+      await refresh()
+      const current = snapshot.sessions.find(item => item.id === id)
+      if (current && current.status !== 'idle') {
+        pendingChatSwitch = { id, view }
+        status(t(332))
+      } else report(error)
+    } else report(error)
+  }
+  finally {
+    switchingChat = null
+    render()
   }
 }
 
@@ -1392,7 +1483,8 @@ function showSession(session) {
 }
 
 function themeAccount() {
-  return profile(snapshot.sessions.find(session => session.id === active)?.profile)
+  const session = snapshot.sessions.find(item => item.id === active)
+  return session?.view === 'utaru' ? undefined : profile(session?.profile)
 }
 
 function themeName(name) {
@@ -1447,6 +1539,17 @@ function renderThemeOptions(account, choices, unknown) {
 
 function applyTheme() {
   const session = snapshot.sessions.find(item => item.id === active)
+  const root = document.documentElement
+  if (session?.view === 'utaru') {
+    const theme = chatThemePreference.value
+    root.dataset.theme = theme === 'dark' ? 'dark' : 'light'
+    root.dataset.webChatTheme = theme
+    root.removeAttribute('data-account-palette')
+    themeButton.textContent = t({ dark: 5, light: 6, silver: 305 }[theme])
+    themeButton.disabled = true
+    return
+  }
+  delete root.dataset.webChatTheme
   const account = profile(session?.profile)
   const isChat = ['new', 'resume'].includes(session?.mode)
   const accountTheme = accountThemes.get(account?.id)
@@ -1477,7 +1580,6 @@ function applyTheme() {
     ? ['#111319', '#e4e6ed', '#a4baff'] : ['#fafbff', '#20283a', '#2e509c'])
   const isDark = palette ? window.UtaruTheme.isDark(background) : defaultDark
   const mode = isDark ? 'dark' : 'light'
-  const root = document.documentElement
   root.dataset.theme = mode
   root.toggleAttribute('data-account-palette', Boolean(palette))
   if (palette) {
@@ -1564,6 +1666,7 @@ async function applyLanguage() {
   })
   document.querySelectorAll('[data-label]').forEach(node => node.setAttribute('aria-label', t(node.dataset.label)))
   window.TerminalAuth?.refresh()
+  webChat.language()
   const defaultFont = byId('font').querySelector('option[value=""]')
   if (defaultFont) defaultFont.textContent = t(74)
   render()
@@ -1798,6 +1901,11 @@ chatFilter.onclick = () => {
 interfaceScaleSelect.onchange = () => {
   localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
   applyInterfaceScale()
+}
+chatViewPreference.onchange = () => updatePreferences({ chatView: chatViewPreference.value })
+chatThemePreference.onchange = () => {
+  updatePreferences({ chatTheme: chatThemePreference.value })
+  applyTheme()
 }
 headerHeightInput.onchange = () => {
   preferredHeaderHeight = headerHeightInput.value

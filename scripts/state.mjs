@@ -285,6 +285,8 @@ export class State {
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
+    if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
+    if (['dark', 'light', 'silver'].includes(patch.chatTheme)) values.chatTheme = patch.chatTheme
     const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
     return this.preferences()

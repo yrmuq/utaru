@@ -1,0 +1,419 @@
+'use strict';
+
+(function () {
+  const nativeCommands = {
+    codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'skills', 'mcp', 'permissions', 'compact'],
+    antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
+  };
+  const labels = { user: 314, agent: 315, tool: 318, thought: 319, plan: 321, error: 13, native: 306 };
+  const decisions = { allow: 322, deny: 323, cancel: 27 };
+
+  function node(tag, name, text) {
+    const element = document.createElement(tag);
+    if (name) element.className = name;
+    if (text) element.textContent = text;
+    return element;
+  }
+
+  function button(text, action, className = 'action') {
+    const result = node('button', className, text);
+    result.type = 'button';
+    result.onclick = action;
+    return result;
+  }
+
+  function inline(root, text) {
+    const tokens = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()\x60]+)/g;
+    let offset = 0;
+    for (const match of text.matchAll(tokens)) {
+      root.append(text.slice(offset, match.index));
+      if (match[1]) root.append(node('code', '', match[1]));
+      else if (match[2]) root.append(node('strong', '', match[2]));
+      else {
+        const url = match[4] || match[5];
+        const link = node('a', '', match[3] || url);
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        root.append(link);
+      }
+      offset = match.index + match[0].length;
+    }
+    root.append(text.slice(offset));
+  }
+
+  function markdown(root, text, copy, plain) {
+    if (plain) {
+      root.append(node('pre', '', text));
+      return;
+    }
+    for (const [index, section] of text.split(/^\x60\x60\x60[^\n]*\n?/m).entries()) {
+      if (index % 2) {
+        const code = section.replace(/\n$/, '');
+        const block = node('div', 'web-code-block');
+        const pre = node('pre');
+        pre.append(node('code', '', code));
+        block.append(pre, copy(code));
+        root.append(block);
+        continue;
+      }
+      for (const paragraph of section.split(/\n{2,}/).filter(Boolean)) {
+        const title = /^(#{1,6}) (.*)$/.exec(paragraph);
+        const lines = paragraph.trim().split('\n');
+        const ordered = lines.every(line => /^\s*\d+[.)] /.test(line));
+        const unordered = lines.every(line => /^\s*[-+*] /.test(line));
+        if (ordered || unordered) {
+          const list = node(ordered ? 'ol' : 'ul');
+          for (const line of lines) {
+            const item = node('li');
+            inline(item, line.replace(/^\s*(?:\d+[.)]|[-+*]) /, ''));
+            list.append(item);
+          }
+          root.append(list);
+          continue;
+        }
+        const item = node(title ? 'h' + Math.min(5, title[1].length + 2) : 'p');
+        inline(item, title ? title[2] : paragraph);
+        root.append(item);
+      }
+    }
+  }
+
+  const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
+
+  function readFile(file, attachments) {
+    if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = reject;
+        reader.onload = () => resolve({ name: file.name || 'image', mime: file.type, data: reader.result.split(',')[1] });
+        reader.readAsDataURL(file);
+      });
+    }
+    if (attachments?.text && file.size <= 200_000 && (file.type.startsWith('text/') ||
+        /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name))) {
+      return file.text().then(text => ({ name: file.name, text }));
+    }
+    return Promise.reject();
+  }
+
+  window.UtaruWebChat = function ({ t, api, report, switchToCli, viewing, serverChanged }) {
+    const byId = id => document.getElementById('web-chat-' + id);
+    const wrapper = document.getElementById('web-chat');
+    const scroll = byId('scroll');
+    const messages = byId('items');
+    const input = byId('input');
+    const form = byId('compose');
+    const history = byId('history');
+    const confirmation = byId('approvals');
+    const picker = byId('file-picker');
+    const draftCommand = byId('draft-command');
+    const commandList = byId('command-list');
+    const attach = byId('attach');
+    const send = byId('send');
+    const cancel = byId('interrupt');
+    const files = byId('files');
+    const selectors = { model: byId('model'), effort: byId('effort'), mode: byId('mode') };
+    const drafts = new Map();
+    const records = new Map();
+    const elements = new Map();
+    let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
+
+    function cliBadge(title = t(306)) {
+      const result = button('⌘ CLI', () => switchToCli(), 'action web-cli-badge');
+      result.title = title;
+      result.setAttribute('aria-label', title);
+      return result;
+    }
+
+    function copy(text) {
+      const action = button(t(335), async () => {
+        if (await window.TerminalClipboard.copy(text, action)) action.textContent = t(43);
+      });
+      return action;
+    }
+
+    function message(item) {
+      const collapsed = ['tool', 'thought', 'plan'].includes(item.role);
+      const result = node(collapsed ? 'details' : 'article', 'web-message');
+      const old = elements.get(item.id);
+      if (collapsed) result.open = old?.open || false;
+      result.dataset.role = item.role;
+      const title = node(collapsed ? 'summary' : 'header', '', item.title || t(labels[item.role] ?? 13));
+      if (item.role === 'native') title.append(cliBadge());
+      result.append(title);
+      if (item.text) {
+        const body = node('div', 'web-message-body');
+        markdown(body, item.text, copy, item.role === 'tool');
+        result.append(body);
+      }
+      if (item.files?.length) result.append(node('p', 'web-message-files', item.files.join(' · ')));
+      return result;
+    }
+
+    function addCommands() {
+      const supported = current?.settings?.commands ?? [];
+      const names = [...new Set([...supported, ...(nativeCommands[provider] ?? [])])];
+      commandList.replaceChildren(...names.map(name => {
+        const row = node('div', 'web-command');
+        const command = '/' + name;
+        if (supported.includes(name)) {
+          row.append(button(command, () => {
+            byId('commands').open = false;
+            input.value = command + ' ';
+            inputChanged();
+            input.focus();
+          }));
+        } else row.append(node('span', '', command), cliBadge(t(334, { command })));
+        return row;
+      }));
+      const shell = node('div', 'web-command');
+      shell.append(node('span', '', t(333)), cliBadge());
+      commandList.append(shell);
+    }
+
+    function selectOptions(kind, select) {
+      const option = current?.settings?.[kind];
+      const values = option?.values ?? [];
+      const defaultOption = node('option', '', t(328));
+      defaultOption.value = '';
+      defaultOption.disabled = Boolean(option?.current);
+      select.replaceChildren(defaultOption, ...values.map(value => {
+        const entry = node('option', '', value.label);
+        entry.value = value.id;
+        return entry;
+      }));
+      select.value = option?.current || '';
+    }
+
+    function updateControls() {
+      const settings = current?.settings;
+      const idle = current?.info?.status === 'idle';
+      const key = JSON.stringify([settings, document.documentElement.lang]);
+      if (key !== settingsKey) {
+        settingsKey = key;
+        for (const [kind, select] of Object.entries(selectors)) selectOptions(kind, select);
+        addCommands();
+      }
+      for (const [kind, select] of Object.entries(selectors)) select.disabled = !idle || !(settings?.[kind]?.values?.length);
+      byId('mode-label').hidden = !settings?.mode?.values?.length;
+      history.hidden = !settings?.history;
+      attach.disabled = !settings?.attachments;
+      cancel.hidden = idle || !current;
+      const native = slash(input.value);
+      const needsCli = native && !settings?.commands?.includes(native);
+      draftCommand.hidden = !needsCli;
+      if (needsCli && draftCommand.dataset.command !== native) {
+        draftCommand.dataset.command = native;
+        draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
+      }
+      send.disabled = !idle || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+    }
+
+    function renderApprovals() {
+      const approvals = current?.approvals ?? [];
+      const key = JSON.stringify([approvals, document.documentElement.lang]);
+      if (key === previousApprovals) return;
+      previousApprovals = key;
+      confirmation.hidden = !approvals.length;
+      confirmation.replaceChildren(...approvals.map(approval => {
+        const box = node('form', 'web-approval');
+        box.append(node('strong', '', approval.title || t(45)));
+        if (approval.text) box.append(node('p', '', approval.text));
+        const actions = node('div', 'web-approval-actions');
+        for (const option of approval.options ?? []) {
+          const choice = button(decisions[option.label] ? t(decisions[option.label]) : option.label, () => {
+            choice.disabled = true;
+            void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
+          });
+          actions.append(choice);
+        }
+        if (approval.questions) {
+          for (const [index, question] of approval.questions.entries()) {
+            const label = node('label');
+            label.append(node('strong', '', question.title), node('span', '', question.text));
+            const field = node('input');
+            field.type = question.secret ? 'password' : 'text';
+            field.name = question.id;
+            field.maxLength = 4096;
+            field.required = true;
+            if (question.options?.length && !question.secret) {
+              const list = node('datalist');
+              list.id = 'web-answer-' + approval.id + '-' + index;
+              for (const option of question.options) {
+                const entry = node('option');
+                entry.value = option.label;
+                list.append(entry);
+              }
+              field.setAttribute('list', list.id);
+              label.append(list);
+            }
+            label.append(field);
+            box.append(label);
+          }
+          const submit = node('button', 'action', t(312));
+          submit.type = 'submit';
+          actions.append(submit);
+          box.onsubmit = event => {
+            event.preventDefault();
+            submit.disabled = true;
+            void action('answer', { request: approval.id, answer: Object.fromEntries(new FormData(box)) })
+              .finally(() => { submit.disabled = false; });
+          };
+        }
+        box.append(actions);
+        return box;
+      }));
+    }
+
+    function receive(packet) {
+      if (!active || packet.type !== 'web-chat') return;
+      const before = current?.info?.status;
+      if (packet.info || packet.settings || packet.approvals) current = { ...current, ...packet };
+      const previousHeight = scroll.scrollHeight;
+      const previousScroll = scroll.scrollTop;
+      const follow = previousHeight - previousScroll - scroll.clientHeight < 75;
+      const reset = packet.full && !records.size;
+      if (packet.full) {
+        records.clear();
+        messages.replaceChildren();
+      }
+      for (const item of packet.items ?? []) {
+        records.set(item.id, item);
+        const existing = elements.get(item.id);
+        const next = message(item);
+        if (existing?.isConnected) existing.replaceWith(next);
+        else messages.append(next);
+        elements.set(item.id, next);
+      }
+      if (follow || reset) scroll.scrollTop = scroll.scrollHeight;
+      else if (packet.full) scroll.scrollTop = previousScroll + scroll.scrollHeight - previousHeight;
+      updateControls();
+      renderApprovals();
+      if (before !== current?.info?.status) serverChanged();
+    }
+
+    async function action(name, payload = {}, id = active?.id) {
+      if (!id) return false;
+      try {
+        await api('/chat/' + name, { id, ...payload });
+        return true;
+      } catch (error) {
+        report(error);
+        return false;
+      }
+    }
+
+    function renderFiles() {
+      files.hidden = !draft?.files.length;
+      files.replaceChildren(...(draft?.files ?? []).map((file, index) => {
+        const chip = node('span', 'web-file');
+        const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
+        remove.setAttribute('aria-label', t(331, { name: file.name }));
+        chip.append(node('span', '', file.name), remove);
+        return chip;
+      }));
+    }
+
+    async function addFiles(list) {
+      const destination = draft;
+      if (!destination) return;
+      const count = 8 - destination.files.length;
+      const result = await Promise.allSettled([...list].slice(0, count).map(file => readFile(file, current?.settings?.attachments)));
+      for (const outcome of result) {
+        if (outcome.status === 'fulfilled') destination.files.push(outcome.value);
+        else report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
+      }
+      if (destination === draft) {
+        renderFiles();
+        updateControls();
+      }
+    }
+
+    function inputChanged() {
+      if (draft) draft.text = input.value;
+      updateControls();
+    }
+
+    async function submit() {
+      if (send.disabled) return;
+      const id = active.id;
+      const saved = draft;
+      const text = input.value;
+      const name = slash(text);
+      if (name && draft.files.length) {
+        report(Object.assign(new Error(), { code: 'UTR-245' }));
+        return;
+      }
+      sending = true;
+      updateControls();
+      const accepted = await (name ? action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
+        action('prompt', { text, files: saved.files }, id));
+      sending = false;
+      if (accepted && saved.text === text) {
+        saved.text = '';
+        saved.files = [];
+        if (saved === draft) { input.value = ''; renderFiles(); }
+      }
+      updateControls();
+    }
+
+    function show(session, owner) {
+      active = session;
+      wrapper.hidden = !session;
+      current = null;
+      settingsKey = previousApprovals = '';
+      records.clear();
+      elements.clear();
+      messages.replaceChildren();
+      if (!session) return;
+      provider = owner?.provider;
+      const key = session.profile + '/' + (session.chat || session.id);
+      if (!drafts.has(key)) drafts.set(key, { text: '', files: [] });
+      draft = drafts.get(key);
+      input.value = draft.text;
+      input.placeholder = t(307);
+      renderFiles();
+      renderApprovals();
+      updateControls();
+      if (viewing()) input.focus();
+    }
+
+    input.addEventListener('input', inputChanged);
+    input.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        void submit();
+      }
+    });
+    input.addEventListener('paste', event => {
+      const pasted = event.clipboardData?.files;
+      if (pasted?.length) { event.preventDefault(); void addFiles(pasted); }
+    });
+    form.ondragover = event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); };
+    form.ondrop = event => {
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      void addFiles(event.dataTransfer.files);
+    };
+    form.onsubmit = event => { event.preventDefault(); void submit(); };
+    attach.onclick = () => picker.click();
+    picker.onchange = () => { void addFiles(picker.files); picker.value = ''; };
+    history.onclick = () => {
+      history.disabled = true;
+      void action('history').finally(() => { history.disabled = false; });
+    };
+    cancel.onclick = () => void action('cancel');
+    for (const [kind, select] of Object.entries(selectors)) {
+      select.onchange = () => {
+        if (!select.value) return selectOptions(kind, select);
+        select.disabled = true;
+        void action('settings', { kind, value: select.value }).then(success => {
+          if (!success) selectOptions(kind, select);
+          updateControls();
+        });
+      };
+    }
+    return { show, receive, language: () => { input.placeholder = t(307); updateControls(); renderApprovals(); } };
+  };
+})();
