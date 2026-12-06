@@ -388,7 +388,7 @@ try {
       'elif test "$#" = 0; then',
       '  printf "UTARU_AGY_OAUTH\\nSelect login method:\\n > 1. Google OAuth\\n"',
       '  IFS= read -r selection && test -z "$selection" || exit 1',
-      '  "${BROWSER}" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
+      '  "$BROWSER" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
       '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
@@ -410,7 +410,12 @@ try {
       'elif test "$1" = login; then',
       '  case "$2" in',
       '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
-      '    --device-auth) printf "https://auth.openai.com/codex/device\\nEnter this one-time code\\nTEST-CODE\\n"; sleep 2; touch "$CODEX_HOME/.mock-login" ;;',
+      '    --device-auth)',
+      '      printf "https://auth.openai.com/codex/device\\nEnter this one-time code\\nTEST-CODE\\n"',
+      '      if test -f "$HOME/.mock-hold-signin"; then',
+      '        while ! test -f "$HOME/.mock-device-approved"; do sleep 0.1; done',
+      '      fi',
+      '      touch "$CODEX_HOME/.mock-login" ;;',
       '    "") exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-oauth.mjs ;;',
       '    *) exit 1 ;;',
       '  esac',
@@ -662,7 +667,11 @@ try {
     })
   }
   const deviceAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Device' })
-  await signInCard(deviceAccount, 'code', ({ deviceCode }) => assert.equal(deviceCode, 'TEST-CODE'))
+  docker('exec', name, 'touch', '/core/' + deviceAccount.folder + '/.mock-hold-signin')
+  await signInCard(deviceAccount, 'code', ({ deviceCode }) => {
+    assert.equal(deviceCode, 'TEST-CODE')
+    docker('exec', name, 'touch', '/core/' + deviceAccount.folder + '/.mock-device-approved')
+  })
   const browserAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Browser' })
   await signInCard(browserAccount, 'oauth', async ({ session, input }) => {
     assert.equal(input, 'callback')
