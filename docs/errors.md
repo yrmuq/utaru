@@ -26,7 +26,7 @@
 | `UTR-022` | Could not set project access. The project filesystem must support access control lists. |
 | `UTR-023` | The account limit was reached. |
 | `UTR-025` | The legacy and numbered account directories both exist. |
-| `UTR-030` | An isolation directory is invalid. |
+| `UTR-030` | Could not prepare account isolation due to an invalid directory or a conflicting Linux user. |
 | `UTR-031` | The account keyring did not start. |
 | `UTR-032` | The official CLI could not be installed. |
 | `UTR-033` | The terminal process exited with an error. |
@@ -106,3 +106,25 @@
 | `UTR-180` | This account does not support manual resets. |
 | `UTR-181` | The reset confirmation ID is invalid. |
 | `UTR-182` | Could not confirm the reset result. You can retry the same confirmation. |
+| `UTR-183` | The provider usage check failed with an unclassified error. |
+| `UTR-240` | The CLI did not return a chat ID. |
+| `UTR-241` | This chat option is unavailable. |
+| `UTR-242` | This command needs the native CLI. |
+| `UTR-243` | The installed CLI uses an unsupported chat protocol. |
+| `UTR-244` | This CLI cannot load the saved chat in Utaru. |
+| `UTR-245` | Enter a message or attach a supported file. |
+| `UTR-246` | Wait for the chat to finish switching views. |
+| `UTR-247` | The provider could not open this chat in Utaru. |
+| `UTR-248` | This confirmation is no longer available. |
+| `UTR-249` | Wait for the current chat action to finish. |
+| `UTR-250` | Open a saved chat before switching views. |
+| `UTR-251` | Choose a supported chat view. |
+| `UTR-252` | The chat connection closed. Open the chat to reconnect. |
+| `UTR-370` | The name of a new Utaru theme is invalid. |
+| `UTR-371` | A Utaru theme has missing or invalid hexadecimal colors. |
+| `UTR-372` | A file or folder already uses the new theme's name. |
+| `UTR-373` | Could not write the INI file to the themes directory. |
+| `UTR-374` | The browser could not load the selected chat font. |
+| `UTR-375` | The custom theme to edit could not be found or read. |
+| `UTR-376` | Could not save an attachment to the project's downloads directory. |
+| `UTR-377` | Could not open the project's downloads directory. |

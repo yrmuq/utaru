@@ -135,7 +135,8 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
-  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
+  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
+    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -144,6 +145,14 @@ try {
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
+    '/ui/theme-editor.js', '/ui/theme-demo.js']) {
+    assert.ok(markup.includes(`src="${script}"`))
+    const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
+    assert.equal(asset.status, 200)
+    assert.match(asset.headers.get('content-type'), /javascript/)
+    await asset.arrayBuffer()
+  }
   for (const [path, file, format] of [
     ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
     ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],
@@ -170,6 +179,34 @@ try {
   const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
+  assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
+  docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
+  const initialAppearance = await api('/api/appearance')
+  assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))
+  assert.deepEqual(initialAppearance.themes, [])
+  docker('exec', name, 'sh', '-ec', `
+    cp '/terminal/fonts/Fira Code.woff2' '/terminal/fonts/Test font.woff2'
+    mkdir /terminal/themes/Forest
+    printf '%s\\n' '# Interface' 'background = #18232F' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
+  `)
+  const updatedAppearance = await api('/api/appearance?refresh=1')
+  assert.ok(updatedAppearance.fonts.includes('Test font.woff2'))
+  assert.deepEqual(updatedAppearance.themes, [
+    { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#edf5f0' } },
+  ])
+  const example = readFileSync(new URL('../terminal/themes/Forest/Forest.ini', import.meta.url), 'utf8')
+  const colors = Object.fromEntries([...example.matchAll(/^(\w+) = (#[\da-f]{6})$/gim)]
+    .map(([, field, color]) => [field, color.toLowerCase()]))
+  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', colors }, 201)
+  assert.deepEqual(createdTheme, { id: 'custom:Midnight', name: 'Midnight', colors })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /background = #18232f/)
+  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', colors }, 409)).code, 'UTR-372')
+  assert.deepEqual((await api('/api/appearance')).themes.at(-1), createdTheme)
+  const edit = { id: 'custom:Forest', colors: { ...colors, input: '#225588' } }
+  const editedTheme = await api('/api/appearance/themes', edit)
+  assert.deepEqual(editedTheme, { ...edit, name: 'Forest' })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^# Interface\n[\s\S]*input = #225588/)
+  assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)
@@ -201,6 +238,8 @@ try {
   `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
+    docker('exec', name, 'install', '-d', '-m', '0755', '/downloads/' + folder)
+    docker('exec', name, 'sh', '-ec', `echo ${folder} > /downloads/${folder}/seed`)
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
@@ -229,6 +268,33 @@ try {
   await terminal(operator.id, 'one', 'shell', null,
     'zsh -fc $\'test "$TMPPREFIX" = "${TMPDIR%/}/zsh" && grep -qx heredoc <<EOF\\nheredoc\\nEOF\\n\' && printf \'\\nUTARU_HEREDOC_%s\\n\' OK',
     'UTARU_HEREDOC_OK')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    'test "$(cat "$UTARU_DOWNLOADS_DIR/seed")" = one && ! touch "$UTARU_DOWNLOADS_DIR/write" 2>/dev/null && ! cat /downloads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_DOWNLOADS_%s\\n" OK',
+    'UTARU_DOWNLOADS_OK')
+
+  const toolChecks = [
+    'actionlint -version',
+    "test \"$(printf 'tool: utaru\\n' | yq -r '.tool')\" = utaru",
+    "printf '%s\\n' '---' 'tool: utaru' | yamllint -",
+    'python3 -c \'from PIL import Image; import yaml; assert Image.new("RGB", (1, 1)).size == (1, 1); assert yaml.safe_load("tool: utaru")["tool"] == "utaru"\'',
+    "test \"$(convert -size 1x1 xc:black png:- | identify -format '%wx%h' png:-)\" = 1x1",
+    'rsync --version >/dev/null',
+    'socat -V >/dev/null',
+    "printf '\\nUTARU_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, toolChecks.join(' && '), 'UTARU_TOOLS_OK')
+
+  const extraToolChecks = [
+    'for tool in dos2unix zip zstd xxd shfmt ninja xmlstarlet rsvg-convert optipng jpegoptim cwebp gpg pdftotext qpdf redis-cli skopeo websocat ast-grep hadolint; do command -v "$tool" || exit; done',
+    'strace -qq -o /dev/null /usr/bin/true',
+    'websocat --version',
+    'ast-grep --version',
+    'hadolint --version',
+    'skopeo --version',
+    "printf '\\nUTARU_EXTRA_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, extraToolChecks.join(' && '), 'UTARU_EXTRA_TOOLS_OK')
 
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
@@ -314,6 +380,8 @@ try {
       '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
       'elif test "$*" = "acp --login"; then',
       '  echo UTARU_AGY_CODE && sleep 45',
+      'elif test "$*" = acp; then',
+      '  exec /usr/local/bin/node /core/cli/antigravity/.local/bin/mock-acp.mjs',
       'elif test "$#" = 0; then',
       '  echo UTARU_AGY_OAUTH && sleep 45',
       'else',
@@ -344,7 +412,12 @@ try {
       '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
       '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
       '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
-      '  sleep 45',
+      '  while IFS= read -r line; do',
+      '    if test "$line" = finish; then',
+      '      ' + emit({ session_id: '${chats.codex}', hookEventName: 'Stop' }) +
+        ' | /usr/bin/python3 /opt/utaru/scripts/session-hook.py event Stop >/dev/null && echo UTARU_TURN_FINISHED',
+      '    fi',
+      '  done',
       'fi',
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
@@ -362,6 +435,15 @@ try {
       '  const url = "https://auth.openai.com/oauth/authorize?state=login&redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback"',
       '  execFileSync(process.env.BROWSER, [url], { stdio: "inherit" })',
       '})',
+    ].join('\n'))
+    writeFileSync('/core/cli/antigravity/.local/bin/mock-acp.mjs', [
+      'import { createInterface } from "node:readline"',
+      'for await (const line of createInterface({ input: process.stdin })) {',
+      '  const { id, method, params } = JSON.parse(line)',
+      '  if (method === "session/load" && params.cwd !== "/projects/one moved") process.exit(1)',
+      '  console.log(JSON.stringify({ jsonrpc: "2.0", id, result: method === "initialize"',
+      '    ? { protocolVersion: 1, agentCapabilities: { loadSession: true } } : {} }))',
+      '}',
     ].join('\n'))
     writeFileSync('/core/cli/codex/.local/bin/mock-rpc.mjs', [
       'import { existsSync, readFileSync, writeFileSync } from "node:fs"',
@@ -389,6 +471,8 @@ try {
       '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
       '  }',
       '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
+      '    : method === "thread/resume" && params.cwd === "/projects/one moved" ? { thread: { id: params.threadId }, model: "gpt-6.2-sol" }',
+      '    : method === "thread/turns/list" ? { data: [], nextCursor: null }',
       '    : { status: method === "remoteControl/disable" ? "disabled" : "connected" }',
       '  console.log(JSON.stringify({ id, result }))',
       '}',
@@ -453,8 +537,42 @@ try {
     await until(() => output.includes('UTARU_DRAFT_RECEIVED'), 'draft reaches the CLI')
     const state = (await api('/api/state')).sessions.find(session => session.id === id)
     assert.equal(state.status, 'idle', 'terminal input alone must not start chat activity')
+    const unread = async () => (await api('/api/state')).projects.find(project => project.name === 'one moved')
+      .chats.find(chat => chat.id === chats.codex).unread
+    assert.equal(await unread(), false)
+    socket.send(JSON.stringify({ viewing: false }))
+    socket.send(Buffer.from('finish\r'))
+    await until(() => output.includes('UTARU_TURN_FINISHED'), 'background turn completes')
+    await until(unread, 'background chat is unread')
+    socket.send(JSON.stringify({ viewing: true }))
+    await until(async () => !(await unread()), 'opening the chat clears unread')
+    socket.send(Buffer.from('finish\r'))
+    await until(() => output.split('UTARU_TURN_FINISHED').length === 3, 'viewed turn completes')
+    assert.equal(await unread(), false)
   })
   docker('exec', name, 'test', '-f', '/projects/one moved/codex-edit')
+  for (const [owner, chat] of [[operator, chats.antigravity], [codex, chats.codex]]) {
+    const project = 'one moved'
+    const saved = await api('/api/sessions/start', { mode: 'resume', view: 'utaru', profile: owner.id, project, chat })
+    assert.equal(saved.view, 'utaru')
+    assert.equal(saved.writable, owner.id === codex.id)
+    if (owner.id === operator.id) {
+      assert.equal(docker('exec', name, 'cat', '/downloads/one moved/seed'), 'one')
+      const file = Buffer.from([0xef, 0xbb, 0xbf, 65, 13, 10])
+      await api('/api/chat/prompt', { id: saved.id, files: [{ name: 'note.txt', kind: 'text', data: file.toString('base64') }] })
+      await until(async () => (await api('/api/state')).sessions.some(session =>
+        session.id === saved.id && session.status === 'idle'), 'attachment turn completes')
+      assert.equal(docker('exec', name, 'base64', '/downloads/one moved/note.txt'), file.toString('base64'))
+    }
+    const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
+    assert.equal(cli.chat, chat)
+    assert.equal(cli.profile, owner.id)
+    const reopened = await api('/api/chats/view', { id: cli.id, view: 'utaru' })
+    assert.equal(reopened.chat, chat)
+    assert.equal(reopened.project, project)
+    assert.equal(reopened.writable, saved.writable)
+    await api('/api/sessions/stop', { id: reopened.id })
+  }
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
   const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })

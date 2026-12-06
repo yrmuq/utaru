@@ -3,6 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { validChatTheme } from './chat-appearance.mjs'
 import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
@@ -13,6 +14,10 @@ function exists(path) {
     if (error.code === 'ENOENT') return false
     throw error
   }
+}
+
+function chatKey(profile, project, conversation) {
+  return JSON.stringify([profile, project, conversation])
 }
 
 export class State {
@@ -42,6 +47,16 @@ export class State {
       CREATE TABLE IF NOT EXISTS webhook_chats(
         profile TEXT REFERENCES profiles(id), project TEXT NOT NULL, alias TEXT NOT NULL,
         conversation TEXT NOT NULL, PRIMARY KEY (profile, project, alias)
+      );
+      CREATE TABLE IF NOT EXISTS unread_chats(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, PRIMARY KEY (profile, project, conversation)
+      );
+      CREATE TABLE IF NOT EXISTS web_chat_timings(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, ordinal INTEGER NOT NULL,
+        digest TEXT NOT NULL, sentAt INTEGER NOT NULL, durationMs INTEGER, completed INTEGER,
+        PRIMARY KEY (profile, conversation, ordinal)
       );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
@@ -277,9 +292,41 @@ export class State {
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
-    const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-    for (const [key, value] of Object.entries(values)) put.run(key, JSON.stringify(value))
+    if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
+    if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
+    if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
+    for (const key of ['chatTransparentInput', 'sidebarShowAddButtons']) {
+      if (typeof patch[key] === 'boolean') values[key] = patch[key]
+    }
+    for (const [key, min, max] of [
+      ['headerHeightPx', 34, 160], ['brandLogoSize', 16, 64], ['chatWorkRowHeight', 22, 100],
+      ['chatUserWidth', 1, 100], ['chatAgentWidth', 1, 100],
+      ['chatWorkTitleOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+      ['chatWorkCodeOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
+    ]) {
+      if (Number.isFinite(patch[key])) values[key] = Math.round(Math.max(min, Math.min(max, patch[key])))
+    }
+    const entries = Object.entries(values)
+    if (entries.length) {
+      const placeholders = entries.map(() => '(?, ?)').join(', ')
+      this.db.prepare(`INSERT INTO preferences VALUES ${placeholders} ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+        .run(...entries.flatMap(([key, value]) => [key, JSON.stringify(value)]))
+    }
     return this.preferences()
+  }
+
+  chatTimings({ profile, chat }) {
+    const rows = this.db.prepare('SELECT ordinal, digest, sentAt, durationMs, completed FROM web_chat_timings WHERE profile = ? AND conversation = ?')
+      .all(profile, chat)
+    return new Map(rows.map(row => [row.ordinal, row]))
+  }
+
+  saveChatTiming({ profile, project, chat }, ordinal, digest, sentAt, durationMs, completed) {
+    this.db.prepare(`INSERT INTO web_chat_timings VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(profile, conversation, ordinal) DO UPDATE SET
+      project = excluded.project, digest = excluded.digest, sentAt = excluded.sentAt,
+      durationMs = excluded.durationMs, completed = excluded.completed`)
+      .run(profile, project, chat, ordinal, digest, sentAt, durationMs ?? null, completed === undefined ? null : Number(completed))
   }
 
   async editChat(action, { project, profile, id, title, archived, confirm }) {
@@ -302,7 +349,22 @@ export class State {
     await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
     const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived })
     if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
-    if (action === 'chat-delete') this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    if (action === 'chat-delete') {
+      this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.markChatRead({ profile: owner.id, project, chat: id })
+    }
+  }
+
+  markChatRead({ profile, project, chat }) {
+    if (!project || !chat) return
+    this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND project = ? AND conversation = ?').run(profile, project, chat)
+  }
+
+  completeChat({ profile, project, chat }) {
+    if (!project || typeof chat !== 'string' || !UUID.test(chat) || this.sessions.isViewingChat?.(profile, project, chat)) return
+    this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
+      SELECT id, ?, ? FROM profiles WHERE id = ?`).run(project, chat, profile)
   }
 
   #ensureFree(name) {
@@ -447,6 +509,10 @@ export class State {
     const projects = this.#workspaceProjects(operations).map(project => ({ ...project, chats: [] }))
     const byName = new Map(projects.map(project => [project.name, project]))
     const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list')))
+    const sessions = this.sessions.list()
+    const unread = new Set(this.db.prepare('SELECT profile, project, conversation FROM unread_chats').all()
+      .map(row => chatKey(row.profile, row.project, row.conversation)))
+    const isUnread = (profile, project, chat) => unread.has(chatKey(profile, project, chat))
     const unavailable = []
     results.forEach((result, index) => {
       const profile = readable[index]
@@ -455,11 +521,14 @@ export class State {
         unavailable.push(profile.id)
         return
       }
-      for (const chat of result.value) byName.get(chat.project)?.chats.push({ ...chat, profile: profile.id })
+      for (const chat of result.value) byName.get(chat.project)?.chats.push({
+        ...chat, profile: profile.id, unread: isUnread(profile.id, chat.project, chat.id),
+      })
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
-    return { profiles, projects, pending: operations, unavailable, sessions: this.sessions.list(), jobs,
+    return { profiles, projects, pending: operations, unavailable,
+      sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }
 
@@ -471,7 +540,9 @@ export class State {
       if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
       if (newName === oldName) return
       this.ensureAvailable(newName)
-      if (exists(join(this.projects, newName))) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+      if (exists(join(this.projects, newName)) || this.sandbox.shared?.downloads?.exists(newName)) {
+        throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+      }
     } else {
       if (oldName !== newName) throw new Fault('UTR-019', 'Type the project’s exact name to confirm deletion.')
       newName = null
@@ -494,6 +565,7 @@ export class State {
     try {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
+      this.sandbox.shared?.downloads?.move(operation)
       for (const profile of this.profiles().filter(profile => !profile.deleting)) {
         await this.sandbox.metadata(profile, action, { oldName, newName })
       }
@@ -505,9 +577,14 @@ export class State {
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
+            SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
         }
+        this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)
         this.db.prepare('DELETE FROM operations WHERE id = ?').run(id)
         this.db.exec('COMMIT')

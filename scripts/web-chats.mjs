@@ -1,0 +1,402 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { Fault } from './fault.mjs'
+import { validDownloadName } from './downloads.mjs'
+import { UUID } from './paths.mjs'
+import { AntigravityChat, CodexChat } from './chat-providers.mjs'
+
+const idleTimeout = 24 * 60 * 60_000
+const chatOptions = ['model', 'effort', 'mode']
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
+export const promptLimit = 12 * 1024 * 1024
+
+function promptInput(payload, attachments) {
+  const { text = '', files = [] } = payload
+  if (typeof text !== 'string' || text.length > 200_000 || !Array.isArray(files) || files.length > 8 ||
+      (!text.trim() && !files.length)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+  return files.map(file => {
+    const invalid = () => new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    if (!validDownloadName(file?.name) || file.name.length > 240) throw invalid()
+    const { name, mime, data, kind, text } = file
+    if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
+    if (typeof data !== 'string' || data.length > 7_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
+    const bytes = Buffer.from(data, 'base64')
+    if (kind === 'text' && attachments?.text && bytes.length <= 200_000) return { name, text: new TextDecoder().decode(bytes), bytes }
+    if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 5_000_000) return { name, mime, data, bytes }
+    throw invalid()
+  })
+}
+
+class WebChat {
+  #items = new Map()
+  #changes = new Map()
+  #approvals = new Map()
+  #settings = {}
+  #nextSettings = {}
+  #applyingSettings
+  #viewers = new Set()
+  #clients = new Set()
+  #timer
+  #meta = true
+  #history = false
+  #closed = false
+  #taskStartedAt
+  #taskFinishedAt
+  #taskId
+  #lastAgent
+  #finalAgent
+  #userCount = 0
+  #previousPrompt
+
+  constructor(sandbox, state, profile, options) {
+    this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
+      mode: options.mode, chat: options.chat, status: 'idle' }
+    this.state = state
+    this.provider = profile.provider
+    this.cwd = join(sandbox.shared.projects, options.project)
+    this.downloads = sandbox.shared.downloads
+    this.lastActivity = Date.now()
+    const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
+    this.agent = new Agent(sandbox, profile, this)
+  }
+
+  get inUse() { return this.#clients.size > 0 }
+  get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
+
+  id() { return randomUUID() }
+
+  identify(chat) {
+    if (typeof chat !== 'string' || !UUID.test(chat)) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    if (this.info.chat && this.info.chat !== chat) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
+    this.info.chat = chat
+    this.#publish()
+  }
+
+  options(patch) {
+    Object.assign(this.#settings, patch)
+    this.#publish()
+  }
+
+  #displaySettings() {
+    const pending = { ...this.#applyingSettings }
+    if (this.#nextSettings.model) delete pending.effort
+    Object.assign(pending, this.#nextSettings)
+    if (!Object.keys(pending).length) return this.#settings
+    return { ...this.#settings, ...this.agent.nextOptions(pending) }
+  }
+
+  item(id, patch) {
+    if (!id) return
+    const previous = this.#items.get(id)
+    const next = { ...previous, id }
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) next[key] = typeof value === 'string' && value.length > 250_000 ? value.slice(-250_000) : value
+    }
+    if (this.info.status !== 'idle') {
+      next.turnId ??= this.#taskId
+      if (next.turnId === this.#taskId && next.role === 'user') {
+        next.sentAt ??= this.#taskStartedAt
+        if (!previous) {
+          this.#userCount++
+          this.#previousPrompt = next
+          this.#rememberPrompt()
+        }
+      } else if (next.turnId === this.#taskId && next.role === 'agent' && next.text?.trim()) {
+        this.#lastAgent = id
+        if (next.phase === 'final_answer') this.#finalAgent = id
+      }
+    }
+    this.#items.set(id, next)
+    this.#changes.set(id, next)
+    this.#publish(false)
+  }
+
+  append(id, role, delta) {
+    if (typeof delta !== 'string' || !delta) return
+    this.item(id, { role, text: (this.#items.get(id)?.text ?? '') + delta })
+  }
+
+  prepend(items) {
+    this.#items = new Map([...items.filter(item => item.id).map(item => [item.id, item]), ...this.#items])
+    this.#history = true
+    this.#publish()
+  }
+
+  working() {
+    const now = Date.now()
+    if (this.info.status === 'idle') {
+      this.#taskStartedAt = now
+      this.#taskFinishedAt = undefined
+      this.#taskId = this.id()
+      this.#lastAgent = this.#finalAgent = this.#previousPrompt = undefined
+    }
+    this.info.status = this.#approvals.size ? 'waiting' : 'working'
+    this.lastActivity = now
+    this.#publish()
+  }
+
+  finish(completed) {
+    const active = this.info.status !== 'idle'
+    this.info.status = 'idle'
+    this.#approvals.clear()
+    this.lastActivity = Date.now()
+    if (active) {
+      this.#taskFinishedAt = this.lastActivity
+      const durationMs = Math.max(0, this.#taskFinishedAt - this.#taskStartedAt)
+      const last = this.#items.get(this.#lastAgent)
+      const final = this.#finalAgent ?? (!last?.phase ? last?.id : undefined)
+      if (completed && final) this.item(final, { final: true, durationMs })
+      this.item(this.#taskId, { role: 'boundary', turnId: this.#taskId, turnOutcome: completed ? 'completed' : 'failed' })
+      this.#rememberPrompt(durationMs, completed)
+    }
+    if (active && completed) this.state.completeChat(this.info)
+    this.#publish()
+  }
+
+  #rememberPrompt(durationMs, completed) {
+    if (this.provider !== 'antigravity' || !this.info.chat || !this.#previousPrompt) return
+    this.state.saveChatTiming?.(this.info, this.#userCount, messageDigest(this.#previousPrompt.text),
+      this.#previousPrompt.sentAt, durationMs, completed)
+  }
+
+  restoreAntigravityHistory(nativeTimes) {
+    const stored = this.state.chatTimings?.(this.info) ?? new Map()
+    let turn = []
+    const closeTurn = () => {
+      if (!turn.length) return
+      const first = turn[0]
+      const digest = messageDigest(first.text)
+      const saved = stored.get(this.#userCount)
+      const native = nativeTimes[this.#userCount - 1]
+      const timing = saved?.digest === digest ? saved : undefined
+      first.sentAt ??= timing?.sentAt ?? (native?.digest === digest ? native.sentAt : undefined)
+      const last = turn.findLast(item => item.role === 'agent' && item.text?.trim())
+      if (last && (!timing || timing.completed === 1)) {
+        last.final = true
+        last.durationMs = timing?.durationMs ?? undefined
+      }
+      for (const item of turn) {
+        item.turnId = first.id
+        item.turnOutcome = timing && timing.completed !== 1 ? 'failed' : 'completed'
+      }
+    }
+    for (const item of this.#items.values()) {
+      if (item.role === 'user') {
+        closeTurn()
+        this.#userCount++
+        turn = [item]
+      } else if (turn.length) turn.push(item)
+    }
+    closeTurn()
+  }
+
+  error(message) {
+    this.item(this.id(), { role: 'error', text: message || 'UTR-247' })
+  }
+
+  native(command) {
+    this.item(this.id(), { role: 'native', title: command })
+  }
+
+  approve(id, details, respond, cancel) {
+    const key = String(id)
+    this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel })
+    this.working()
+  }
+
+  resolved(id) {
+    if (!this.#approvals.delete(String(id))) return
+    this.working()
+  }
+
+  answer({ request, answer }) {
+    const approval = this.#approvals.get(request)
+    if (!approval) throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
+    const { options, questions } = approval.public
+    if (options && !options.some(option => option.id === answer)) throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
+    if (questions && (!answer || typeof answer !== 'object' || questions.some(question =>
+      typeof answer[question.id] !== 'string' || answer[question.id].length > 4096))) {
+      throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
+    }
+    approval.respond(answer)
+    this.resolved(request)
+  }
+
+  #publish(meta = true) {
+    this.#meta ||= meta
+    if (this.#closed || this.#timer || !this.#clients.size) return
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined
+      const full = this.#history
+      const packet = this.#packet(full, this.#meta)
+      this.#changes.clear()
+      this.#history = this.#meta = false
+      for (const client of this.#clients) this.#send(client, packet)
+    }, 40)
+    this.#timer.unref()
+  }
+
+  #packet(full, meta = true) {
+    return JSON.stringify({ type: 'web-chat', full,
+      items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
+        info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
+        taskElapsedMs: this.#taskStartedAt === undefined ? null :
+          Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
+      }) })
+  }
+
+  #send(client, packet) {
+    if (client.readyState !== 1) return
+    if (client.bufferedAmount > 4 * 1024 * 1024) client.close(1013)
+    else client.send(packet)
+  }
+
+  attach(client) {
+    this.#clients.add(client)
+    this.#send(client, this.#packet(true))
+    const detach = () => {
+      this.#clients.delete(client)
+      this.#viewers.delete(client)
+    }
+    client.on('close', detach)
+    client.on('error', detach)
+    client.on('message', (message, binary) => {
+      if (binary) return
+      let viewing
+      try { viewing = JSON.parse(message)?.viewing } catch { return }
+      if (viewing === true) {
+        this.#viewers.add(client)
+        this.state.markChatRead(this.info)
+        this.lastActivity = Date.now()
+      } else if (viewing === false) this.#viewers.delete(client)
+    })
+  }
+
+  async load() {
+    await this.agent.open(this.info.chat)
+    this.loaded = true
+  }
+
+  async act(action, payload) {
+    if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
+    if (action === 'answer') return this.answer(payload)
+    if (action === 'cancel') {
+      if (this.info.status === 'idle') return
+      for (const approval of this.#approvals.values()) approval.cancel()
+      this.#approvals.clear()
+      this.working()
+      return this.agent.cancel()
+    }
+    if (action === 'history') {
+      if (!this.#settings.history || !this.agent.history || this.loadingHistory) return
+      this.loadingHistory = true
+      try { await this.agent.history(this.#settings.history) } finally { this.loadingHistory = false }
+      return
+    }
+    if (action === 'settings') {
+      const { kind, value } = payload
+      if (!chatOptions.includes(kind) || !this.#displaySettings()[kind]?.values.some(option => option.id === value)) {
+        throw new Fault('UTR-241', 'This chat option is unavailable.')
+      }
+      if (kind === 'model') delete this.#nextSettings.effort
+      this.#nextSettings[kind] = value
+      this.#publish()
+      return
+    }
+    if (this.info.status !== 'idle' || this.setting) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    const files = action === 'prompt' ? promptInput(payload, this.#settings.attachments) : []
+    if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
+        typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    const pending = this.#applyingSettings = this.#nextSettings
+    this.#nextSettings = {}
+    this.setting = true
+    try {
+      for (const kind of chatOptions) {
+        if (!Object.hasOwn(pending, kind)) continue
+        const value = pending[kind]
+        try {
+          if (value !== this.#settings[kind]?.current) await this.agent.setting(kind, value)
+        } finally { delete pending[kind] }
+      }
+    } catch (error) {
+      this.#nextSettings = { ...pending, ...this.#nextSettings }
+      this.#publish()
+      throw error
+    } finally {
+      this.#applyingSettings = undefined
+      this.setting = false
+    }
+    if (files.length && this.downloads) {
+      const paths = this.downloads.save(this.info.project, files)
+      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
+    }
+    this.working()
+    // A turn outlives the HTTP request and the browser tab that started it.
+    const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files) : this.agent.command(payload.name, payload.text)
+    void Promise.resolve().then(start).catch(error => {
+      if (this.#closed) return
+      this.error(error.message)
+      this.finish(false)
+    })
+  }
+
+  disconnected() {
+    const coordinated = this.#closed
+    this.#closed = true
+    clearTimeout(this.#timer)
+    for (const client of this.#clients) {
+      this.#send(client, JSON.stringify({ type: 'web-chat-closed', coordinated }))
+      client.close(1000)
+    }
+  }
+
+  close() {
+    this.#closed = true
+    return this.agent.close()
+  }
+}
+
+export class WebChats {
+  #sessions = new Map()
+
+  constructor(sandbox, state) {
+    this.sandbox = sandbox
+    this.state = state
+  }
+
+  list() { return [...this.#sessions.values()].map(chat => chat.info) }
+  get(id) { return this.#sessions.get(id) }
+
+  start(profile, options) {
+    const chat = new WebChat(this.sandbox, this.state, profile, options)
+    this.#sessions.set(chat.info.id, chat)
+    chat.agent.rpc.closed.then(() => {
+      chat.disconnected()
+      this.#sessions.delete(chat.info.id)
+    })
+    chat.ready = chat.load().then(() => chat.info).catch(async error => {
+      await chat.close()
+      if (error instanceof Fault) throw error
+      const code = String(error.code ?? error.name)
+      const detail = [profile.provider, error.rpcMethod,
+        /^[\w-]{1,32}$/.test(code) ? code : undefined].filter(Boolean).join(' · ')
+      console.warn('UTR-247', detail)
+      const fault = new Fault('UTR-247', 'The provider could not open this chat in Utaru.', 502)
+      fault.detail = detail
+      throw fault
+    })
+    return chat.ready
+  }
+
+  reap(now) {
+    for (const chat of this.#sessions.values()) {
+      if (!chat.inUse && chat.info.status === 'idle' && now - chat.lastActivity >= idleTimeout) void chat.close()
+    }
+  }
+
+  close() {
+    for (const chat of this.#sessions.values()) void chat.close()
+  }
+}

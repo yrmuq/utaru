@@ -95,7 +95,7 @@ test('makes five connection attempts, then requires a manual check and enforces 
   assert.equal(restartedBackoff.retryAt - restartedBackoff.at, 615_000)
 })
 
-test('stops quota checks for incompatible CLI flags and other errors until the service restarts', async t => {
+test('stops quota checks for incompatible CLI flags and rate limits until the service restarts', async t => {
   let now = 100_000
   let codexStarts = 0
   let agyStarts = 0
@@ -135,4 +135,42 @@ test('stops quota checks for incompatible CLI flags and other errors until the s
   restarted.refresh(agy.id)
   failure = 'HTTP 503 Service Unavailable'
   assert.equal((await restarted.read(agy)).issue, 'service')
+})
+
+test('recovers from silent CLI timeouts and throttles manual retries of unclassified failures', async t => {
+  let now = 100_000
+  let calls = 0
+  let failure = Object.assign(new Error('Command failed'), { killed: true, signal: 'SIGTERM', code: null })
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(Math, 'random', () => 0)
+  const usage = new Usage({
+    binary: () => process.execPath,
+    bus: async () => {},
+    runCli: async () => {
+      calls++
+      if (failure) throw failure
+      return { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.6}]}]}}}' }
+    },
+  })
+  const profile = { id: 'one', provider: 'antigravity' }
+  const timedOut = await usage.read(profile)
+  assert.equal(timedOut.issue, 'network')
+  assert.equal(timedOut.attempts, 1)
+  now = timedOut.retryAt - 1
+  assert.equal(await usage.read(profile, { force: true }), timedOut)
+  now++
+  failure = new Error('Empty error output')
+  const unknown = await usage.read(profile)
+  assert.equal(unknown.issue, 'unknown')
+  assert.equal(unknown.manualOnly, true)
+  assert.equal(unknown.retryAt - now, 600_000)
+  assert.equal(await usage.read(profile, { force: true }), unknown)
+  now = unknown.retryAt + 3_600_000
+  assert.equal(await usage.read(profile), unknown)
+  assert.equal(calls, 2)
+  failure = null
+  const recovered = await Promise.all([usage.read(profile, { force: true }), usage.read(profile, { force: true })])
+  assert.equal(calls, 3)
+  assert.equal(recovered[0], recovered[1])
+  assert.equal(recovered[0].windows[0].remaining, 60)
 })

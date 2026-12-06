@@ -1,7 +1,9 @@
 # Map
 
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
-- `scripts/state.mjs` stores sidebar account and project order and project bindings in SQLite, assigns provider-specific home names under `/core`, and journals project moves and deletions of projects and accounts.
+- `scripts/chat-appearance.mjs` seeds the shared font directory, discovers fonts and Utaru INI themes, and writes custom theme edits.
+- `scripts/downloads.mjs` stores original chat attachments, resolves file name collisions and moves download folders as part of project operations.
+- `scripts/state.mjs` stores account and project order, project bindings, chat preferences, and Antigravity task timing in SQLite. It assigns provider home names under `/core` and journals project moves and deletions of projects and accounts.
 - `scripts/sandbox.mjs` launches each account as its own Linux user with Landlock restrictions from `scripts/landlock.c`. `scripts/project-access.mjs` applies project ACLs. `scripts/keyring.sh` runs each account's Linux Secret Service.
 - `scripts/history.mjs` reads provider storage and updates Antigravity workspace URIs and Codex SQLite and JSONL histories.
 - `scripts/webhook.mjs` handles automation authentication, project queues, saved aliases, idempotency and callbacks. `scripts/webhook-models.mjs` resolves model selectors and reasoning against the account's CLI catalog. `scripts/headless.mjs` invokes the providers in the account sandbox and reads their JSON streams.
@@ -9,7 +11,9 @@
 - `scripts/codex-login.mjs` validates the browser callback for the active Codex sign-in and forwards it to the CLI's loopback listener.
 - `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account and classifies provider errors. `terminal/ui/usage-policy.js` defines the network retry schedule used by the server and browser. `scripts/releases.mjs` checks and updates shared CLI installations.
 - `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
+- `scripts/web-chats.mjs` owns Utaru chat sessions, streamed messages and pending confirmations. `scripts/chat-providers.mjs` adapts Codex App Server and Antigravity ACP to a shared presentation format. `scripts/stdio-rpc.mjs` handles both stdio transports.
 - `scripts/shared-auth.mjs` exposes opt-in shared integrations over a local Unix socket. `scripts/shared-mcp.mjs` manages upstream MCP OAuth and HTTP transport, `scripts/shared-github.mjs` owns the native GitHub device login, and `scripts/shared-cli.mjs` connects sandboxed CLI processes.
-- `terminal/` contains the xterm.js frontend and the account/project tree. `terminal/ui/theme-colors.js` classifies account palettes and derives readable browser interface colors. `languages/` holds English and Russian catalogs.
-- `Dockerfile` and `compose.yaml` build and run the Linux container. `tests/` covers history, project state and the Docker integration.
+- `terminal/` contains the xterm.js frontend and the account/project tree. `terminal/ui/web-chat.js` renders and groups the shared Utaru transcript. `terminal/ui/chat-markup.js` turns Markdown and HTML into sanitized transcript content with Marked and DOMPurify. `terminal/ui/chat-theme.js` restores the saved theme before the first paint. `terminal/ui/theme-colors.js` classifies CLI palettes and derives readable interface colors. `languages/` holds English and Russian catalogs.
+- `terminal/ui/appearance-menu.js` handles font and theme previews. `terminal/ui/theme-editor.js` owns the color picker and editor window. `terminal/ui/theme-demo.js` supplies local sample chat messages and interactions to the normal conversation view.
+- `Dockerfile` builds the image and `compose.yaml` deploys the published GHCR image. `scripts/install-agent-tools.sh` verifies and installs agent tool binaries for both image architectures. `tests/` covers history, project state and the Docker integration.
 - `dev.yml` builds and publishes development images. `trivy.yml` handles pull request, manual and pre-merge scans, and `release.yml` scans the final images before stable publication. `trivy-scheduled.yml` scans `deps` and coordinates security updates. The trusted dependency scripts under `.github/scripts/` verify scan artifacts and prepare or merge dependency pull requests.

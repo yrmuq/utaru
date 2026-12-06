@@ -26,6 +26,10 @@ function readSessionFile(path, uid, limit) {
   }
 }
 
+function readStatus(path, uid) {
+  try { return JSON.parse(readSessionFile(path, uid, 1024)) } catch { return null }
+}
+
 export class Sessions {
   #running = new Map()
 
@@ -36,14 +40,27 @@ export class Sessions {
   }
 
   forProject(name) {
-    return Array.from(this.#running.values()).some(session => session.info.project === name)
+    return Array.from(this.#running.values()).some(session => session.info.project === name) ||
+      Boolean(this.web?.list().some(session => session.project === name))
   }
 
   list() {
-    return Array.from(this.#running.values(), session => {
+    const terminals = Array.from(this.#running.values(), session => {
       this.#refresh(session)
       return session.info
     }).filter(info => info.mode !== 'remote')
+    return terminals.concat(this.web?.list() ?? [])
+  }
+
+  isViewingChat(profile, project, chat) {
+    return [...this.#running.values()].some(session => session.info.profile === profile &&
+      session.info.project === project && session.info.chat === chat && this.#hasViewer(session)) ||
+      Boolean(this.web?.list().some(info => info.profile === profile && info.project === project &&
+        info.chat === chat && this.web.get(info.id)?.viewing))
+  }
+
+  #hasViewer(session) {
+    return [...session.viewers].some(client => client.readyState === 1)
   }
 
   #refresh(session) {
@@ -51,17 +68,29 @@ export class Sessions {
       const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
       if (url) session.info.authUrl = url.href
     }
-    let event
-    try { event = JSON.parse(readSessionFile(session.statusPath, session.uid, 1024)) } catch { return }
-    if (!event || !['ready', 'idle', 'working', 'waiting'].includes(event.state) ||
-        !Number.isSafeInteger(event.at) || event.at <= session.reportedAt || event.at > Date.now()) return
-    session.reportedAt = event.at
-    session.activity = Math.max(session.activity, event.at)
-    session.info.status = event.state === 'ready' ? 'idle' : event.state
-    if (typeof event.chat === 'string' && UUID.test(event.chat)) session.info.chat = event.chat
+    const now = Date.now()
+    const event = readStatus(session.statusPath, session.uid)
+    if (event && ['ready', 'idle', 'working', 'waiting'].includes(event.state) &&
+        Number.isSafeInteger(event.at) && event.at > session.reportedAt && event.at <= now) {
+      session.reportedAt = event.at
+      session.activity = Math.max(session.activity, event.at)
+      session.info.status = event.state === 'ready' ? 'idle' : event.state
+      if (typeof event.chat === 'string' && UUID.test(event.chat) && event.chat !== session.info.chat) {
+        session.info.chat = event.chat
+        if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
+      }
+    }
+    if (!session.completionPath) return
+    const completed = readStatus(session.completionPath, session.uid)
+    if (!completed || completed.state !== 'idle' || !Number.isSafeInteger(completed.at) ||
+        completed.at <= session.completedAt || completed.at > now) return
+    session.completedAt = completed.at
+    const chat = typeof completed.chat === 'string' && UUID.test(completed.chat) ? completed.chat : session.info.chat
+    if (chat) this.onChatCompleted?.({ ...session.info, chat })
   }
 
   reap(now = Date.now()) {
+    this.web?.reap(now)
     for (const session of this.#running.values()) {
       this.#refresh(session)
       if (session.info.mode !== 'remote' && !session.clients.size && session.info.status === 'idle' && now - session.activity >= idleTimeout) {
@@ -85,7 +114,7 @@ export class Sessions {
 
   start(profile, { project, writable, mode, chat, loginMethod = 'code' }) {
     if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
-    const active = this.list().find(session => session.profile === profile.id &&
+    const active = this.list().find(session => session.profile === profile.id && session.view !== 'utaru' &&
       ((mode === 'resume' && session.chat === chat && session.project === project) ||
         (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
         (mode === 'login' && session.mode === 'login')))
@@ -106,8 +135,10 @@ export class Sessions {
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
-    const session = { process, info, clients: new Set(), buffer: Buffer.alloc(0), activity: Date.now(), reportedAt: 0,
-      uid: profile.uid, provider: profile.provider, statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
+    const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
+      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider,
+      statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
+    if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
     if (codexOAuth) session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
@@ -133,9 +164,13 @@ export class Sessions {
     })
     process.once('error', error => console.error('UTR-033', id, error.message))
     session.closed = new Promise(resolve => process.once('close', code => {
+      this.#refresh(session)
       this.#running.delete(id)
       this.onClosed?.(info)
       try { rmSync(session.statusPath, { force: true }) } catch {}
+      if (session.completionPath) {
+        try { rmSync(session.completionPath, { force: true }) } catch {}
+      }
       if (session.oauthPath) {
         try { rmSync(session.oauthPath, { force: true }) } catch {}
       }
@@ -172,6 +207,8 @@ export class Sessions {
   }
 
   attach(id, client) {
+    const chat = this.web?.get(id)
+    if (chat) return chat.attach(client)
     const session = this.#running.get(id)
     if (!session) {
       client.close(1008, 'UTR-034')
@@ -179,18 +216,32 @@ export class Sessions {
     }
     session.clients.add(client)
     if (session.buffer.length) client.send(session.buffer)
-    client.on('close', () => session.clients.delete(client))
-    client.on('error', () => session.clients.delete(client))
+    const detach = () => {
+      session.clients.delete(client)
+      session.viewers.delete(client)
+    }
+    client.on('close', detach)
+    client.on('error', detach)
     client.on('message', (message, binary) => {
       if (!session.process.stdin.writable) return
       if (binary) {
-        if (this.updating?.has(session.provider) && session.info.mode !== 'shell') return
+        if (session.switching || (this.updating?.has(session.provider) && session.info.mode !== 'shell')) return
         session.activity = Date.now()
         if (!session.process.stdin.write(JSON.stringify({ input: message.toString('base64') }) + '\n')) client.close(1013)
         return
       }
       let data
       try { data = JSON.parse(message) } catch { return }
+      if (typeof data?.viewing === 'boolean' && ['new', 'resume'].includes(session.info.mode)) {
+        this.#refresh(session)
+        if (data.viewing) {
+          session.viewers.add(client)
+          this.onChatViewed?.(session.info)
+        } else {
+          session.viewers.delete(client)
+        }
+        return
+      }
       const { cols, rows } = data ?? {}
       if (Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && cols <= 1000 && rows >= 2 && rows <= 500) {
         session.process.stdin.write(JSON.stringify({ cols, rows }) + '\n')
@@ -199,12 +250,20 @@ export class Sessions {
   }
 
   stop(id) {
+    const chat = this.web?.get(id)
+    if (chat) {
+      if (chat.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
+      return chat.close()
+    }
     const session = this.#running.get(id)
     if (!session) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    if (session.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
     session.process.kill()
   }
 
   async stopAndWait(id) {
+    const chat = this.web?.get(id)
+    if (chat) return chat.close()
     const session = this.#running.get(id)
     if (!session) return
     session.process.kill()
@@ -213,6 +272,40 @@ export class Sessions {
 
   close() {
     clearInterval(this.reaper)
-    for (const session of this.#running.values()) session.process.kill()
+    this.web?.close()
+    for (const session of this.#running.values()) {
+      this.#refresh(session)
+      session.process.kill()
+    }
+  }
+
+  openChat(profile, options) {
+    const { project, chat } = options
+    if (chat) {
+      const current = this.list().find(item => item.profile === profile.id && item.project === project && item.chat === chat)
+      if (current) return this.web?.get(current.id)?.ready ?? current
+    }
+    return options.view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options)
+  }
+
+  async switchChat(id, profile, view) {
+    const native = this.#running.get(id)
+    if (native) this.#refresh(native)
+    const current = native ?? this.web?.get(id)
+    const info = current?.info
+    if (!info || !['new', 'resume'].includes(info.mode) || info.profile !== profile.id || !info.chat) {
+      throw new Fault('UTR-250', 'Open a saved chat before switching views.', 409)
+    }
+    if ((info.view ?? 'cli') === view) return info
+    if (info.status !== 'idle' || current.switching || current.setting) {
+      throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    }
+    current.switching = true
+    try {
+      const options = { project: info.project, writable: info.writable, mode: 'resume', chat: info.chat }
+      const next = await (view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options))
+      await this.stopAndWait(id)
+      return next
+    } finally { current.switching = false }
   }
 }

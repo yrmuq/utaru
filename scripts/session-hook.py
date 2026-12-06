@@ -147,8 +147,11 @@ def publish(event):
         "Stop": "working" if payload.get("fullyIdle") is False else "idle",
         "Interrupt": "idle", "shell-idle": "idle", "shell-working": "working",
     }[event]
-    write_json(path, {"state": state, "at": time.time_ns() // 1_000_000,
-                      "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None})
+    update = {"state": state, "at": time.time_ns() // 1_000_000,
+              "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None}
+    if event == "Stop" and state == "idle":
+        write_json(path.with_suffix(".completed"), update)
+    write_json(path, update)
     if "hookEventName" in payload:
         print("{}")
 

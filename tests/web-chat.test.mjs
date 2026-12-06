@@ -1,0 +1,367 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { test } from 'node:test'
+import { WebChats } from '../scripts/web-chats.mjs'
+import { CodexChat } from '../scripts/chat-providers.mjs'
+import { Sessions } from '../scripts/sessions.mjs'
+import { State } from '../scripts/state.mjs'
+import { ProjectDownloads } from '../scripts/downloads.mjs'
+
+const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
+const sentAt = Date.UTC(2026, 11, 4, 21)
+const previousDigest = createHash('sha256').update('Previous question').digest('hex')
+const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: true, defaultReasoningEffort: 'medium',
+  supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
+{ model: 'gpt-next', displayName: 'Codex next', defaultReasoningEffort: 'high',
+  supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }] }]
+const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' },
+  { modelId: 'gemini-next-high', name: 'Next (High)' }, { modelId: 'gemini-next-low', name: 'Next (Low)' }]
+
+test('distinguishes a search that found no matches from a failed operation', () => {
+  const item = (command, exitCode, extra = {}) => CodexChat.prototype.item({
+    id: 'tool', type: 'commandExecution', command, exitCode, status: 'completed', ...extra,
+  })
+  assert.equal(item('rg example', 1).status, 'completed')
+  assert.equal(item('rg example', 1).warning, true)
+  assert.equal(item('rg example', 2).status, 'failed')
+  assert.equal(item('rg example && test -f required', 1).status, 'failed')
+  assert.equal(item('read-example', 0, { warnings: ['Skipped optional item'] }).warning, true)
+})
+
+test('grants only the requested Codex permission and honors the supported approval scope', () => {
+  let card, reply
+  const instance = {
+    thread: chatId,
+    context: { approve: (id, details, respond) => { card = { ...details, respond } } },
+    rpc: { reply: (id, result) => { reply = { id, result } } },
+  }
+  const request = (method, params) => CodexChat.prototype.request.call(instance, method, { threadId: chatId, ...params }, 'test')
+  const select = id => card.options.some(option => option.id === id)
+  const command = 'item/commandExecution/requestApproval'
+  const session = 'acceptForSession'
+  request(command, { availableDecisions: ['accept', 'decline'] })
+  assert.equal(select(session), false)
+  request(command, { kind: 'humanCommand', availableDecisions: ['accept', session] })
+  assert.equal(select(session), false)
+  request(command, { networkApprovalContext: { host: 'example.test' } })
+  assert.equal(select(session), true)
+  assert.equal(card.title, 'example.test')
+  card.respond(session)
+  assert.deepEqual(reply, { id: 'test', result: { decision: session } })
+  request('item/fileChange/requestApproval', { grantRoot: '/workspace' })
+  assert.equal(select(session), true)
+  const permissions = { network: { enabled: true } }
+  request('item/permissions/requestApproval', { permissions })
+  assert.equal(select(session), true)
+  card.respond(session)
+  assert.deepEqual(reply.result, { permissions, scope: 'session' })
+  card.respond('accept')
+  assert.deepEqual(reply.result, { permissions, scope: 'turn' })
+  card.respond('decline')
+  assert.deepEqual(reply.result, { permissions: {}, scope: 'turn' })
+})
+
+function fixture(provider, { resumeError } = {}) {
+  const calls = []
+  const approvals = []
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stdin = new PassThrough()
+  child.kill = () => {
+    child.stdout.end()
+    child.emit('close', 0)
+  }
+  const receive = message => child.stdout.write(JSON.stringify(message) + '\n')
+  const notify = (method, params) => receive({ method, params })
+  let finish
+  child.stdin.on('data', data => {
+    for (const line of data.toString().trim().split('\n')) {
+      const message = JSON.parse(line)
+      calls.push(message)
+      const { id, method, params } = message
+      if (!method && id === 'approval') {
+        approvals.push(message.result)
+        finish?.()
+        continue
+      }
+      const result = result => receive({ id, result })
+      switch (method) {
+        case 'initialize':
+          result(provider === 'codex' ? {} : { protocolVersion: 1, agentCapabilities: {
+            loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+          } })
+          break
+        case 'thread/resume':
+          assert.equal(params.threadId, chatId)
+          if (resumeError) {
+            receive({ id, error: resumeError })
+            break
+          }
+          result({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
+          break
+        case 'thread/turns/list':
+          result({ data: [{ id: 'old-turn', status: 'completed', durationMs: 12_345, items: [
+            { type: 'userMessage', id: 'old-user', startedAtMs: sentAt, content: [{ type: 'text', text: 'Previous question' }] },
+            { type: 'reasoning', id: 'old-thought', summary: ['First part', 'Second part'] },
+            { type: 'reasoning', id: 'empty-thought', summary: [] },
+            { type: 'mcpToolCall', id: 'old-tool', tool: 'lookup', result: { content: [
+              { type: 'text', text: 'Tool result' },
+              { type: 'text', text: 'For the assistant', annotations: { audience: ['assistant'] } },
+            ] } },
+            { type: 'commandExecution', id: 'old-command', command: 'rg -n foo\nrg -n bar', aggregatedOutput: 'No matches',
+              commandActions: [{ type: 'search' }], status: 'completed', exitCode: 1 },
+            { type: 'agentMessage', id: 'old-progress', phase: 'commentary', text: 'Checking progress' },
+            { type: 'agentMessage', id: 'old-answer', phase: 'final_answer', text: 'Previous reply' },
+          ] }], nextCursor: null })
+          break
+        case 'model/list': result({ data: codexModels }); break
+        case 'turn/start':
+          result({ turn: { id: 'turn1' } })
+          notify('turn/started', { threadId: chatId, turn: { id: 'turn1' } })
+          notify('item/completed', { threadId: chatId, item: { type: 'userMessage', id: 'user', content: params.input } })
+          if (params.approvalPolicy === 'never') {
+            notify('turn/completed', { threadId: chatId, turn: { id: 'turn1', status: 'completed' } })
+            break
+          }
+          receive({ id: 'approval', method: 'item/commandExecution/requestApproval', params: {
+            threadId: chatId, command: 'pwd', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+          } })
+          finish = () => {
+            const thought = { threadId: chatId, itemId: 'thought' }
+            notify('item/started', { threadId: chatId, item: { type: 'reasoning', id: thought.itemId, summary: [] } })
+            notify('item/reasoning/summaryTextDelta', { ...thought, summaryIndex: 0, delta: 'First part' })
+            notify('item/reasoning/summaryPartAdded', { ...thought, summaryIndex: 1 })
+            notify('item/reasoning/summaryTextDelta', { ...thought, summaryIndex: 1, delta: 'Second part' })
+            notify('item/completed', { threadId: chatId, item: { type: 'reasoning', id: thought.itemId, summary: [] } })
+            notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'New ' })
+            notify('item/agentMessage/delta', { threadId: chatId, itemId: 'answer', delta: 'reply' })
+            notify('turn/completed', { threadId: chatId, turn: { id: 'turn1', status: 'completed' } })
+          }
+          break
+        case 'session/load':
+          assert.equal(params.sessionId, chatId)
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Previous question' } } })
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Previous reply' } } })
+          result({ models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' },
+            modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'plan', name: 'Plan' }] } })
+          break
+        case 'session/set_model': result({}); break
+        case 'session/set_mode': result({}); break
+        case 'session/prompt':
+          receive({ id: 'approval', method: 'session/request_permission', params: { sessionId: chatId, toolCall: { title: 'pwd' },
+            options: [{ optionId: 'allowed', name: 'Allow', kind: 'allow_once' }] } })
+          finish = () => {
+            notify('session/update', { sessionId: chatId,
+              update: { sessionUpdate: 'agent_thought_chunk', messageId: 'answer', content: { type: 'text', text: 'Checking' } } })
+            for (const text of ['New ', 'reply']) notify('session/update', { sessionId: chatId,
+              update: { sessionUpdate: 'agent_message_chunk', messageId: 'answer', content: { type: 'text', text } } })
+            result({ stopReason: 'end_turn' })
+          }
+          break
+      }
+    }
+  })
+  return { child, calls, approvals }
+}
+
+test('a refused resume reports the failed method without exposing provider output', async t => {
+  const { child, calls } = fixture('codex', { resumeError: { code: -32600, message: 'Private provider output' } })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, {})
+  t.after(() => chats.close())
+  const warning = t.mock.method(console, 'warn', () => {})
+  await assert.rejects(
+    chats.start({ id: 'account', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId }),
+    { code: 'UTR-247', message: 'The provider could not open this chat in Utaru.', detail: 'codex · thread/resume · -32600' },
+  )
+  assert.deepEqual(warning.mock.calls[0].arguments, ['UTR-247', 'codex · thread/resume · -32600'])
+  assert.deepEqual(calls.map(call => call.method), ['initialize', 'initialized', 'thread/resume'])
+  assert.deepEqual(chats.list(), [])
+})
+
+async function until(check) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (check()) return
+    await sleep(10)
+  }
+  assert.fail('Timed out waiting for the chat update')
+}
+
+for (const provider of ['codex', 'antigravity']) {
+  test(`${provider} opens saved history and streams an approved turn using the chosen model and effort`, async t => {
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const { child, calls, approvals } = fixture(provider)
+    const root = mkdtempSync(join(tmpdir(), 'utaru-unread-'))
+    const downloads = new ProjectDownloads(join(root, 'downloads'))
+    const sandbox = {
+      shared: { projects: root, downloads },
+      metadata: async (_, action) => action === 'list' ? [{ id: chatId, project: 'fixture' }] : [],
+      spawnCli(account, args, options) {
+        assert.equal(account.provider, provider)
+        assert.equal(args[0], provider === 'codex' ? 'app-server' : 'acp')
+        assert.equal(options.project, 'fixture')
+        assert.equal(options.writable, false)
+        assert.equal(options.prepareChat, true)
+        return child
+      },
+    }
+    const sessions = new Sessions(sandbox)
+    let state = new State(root, root, sandbox, sessions)
+    const profile = state.addProfile(provider, 'Test account')
+    state.create('fixture', profile.id)
+    const unread = async () => (await state.list()).projects.find(project => project.name === 'fixture').chats[0].unread
+    const completions = [], reads = [], timings = []
+    const chats = new WebChats(sandbox, {
+      completeChat: info => { completions.push(info.chat); state.completeChat(info) },
+      markChatRead: info => { reads.push(info.chat); state.markChatRead(info) },
+      chatTimings: () => new Map([[1, { digest: previousDigest, sentAt, durationMs: 12_345, completed: 1 }]]),
+      saveChatTiming: (_, ...timing) => timings.push(timing),
+    })
+    sessions.web = chats
+    t.after(() => {
+      sessions.close()
+      state.db.close()
+      rmSync(root, { force: true, recursive: true })
+    })
+    const info = await chats.start(profile, { project: 'fixture', writable: false, mode: 'resume', chat: chatId })
+    assert.equal(info.chat, chatId)
+    assert.equal(info.view, 'utaru')
+    const messages = []
+    class Socket extends EventEmitter {
+      readyState = 1
+      send(message) { messages.push(JSON.parse(message)) }
+      close() { this.readyState = 3; this.emit('close') }
+    }
+    const ws = new Socket()
+    const chat = chats.get(info.id)
+    chat.attach(ws)
+    assert.equal(await unread(), false)
+    assert.equal(messages[0].taskElapsedMs, null)
+    if (provider === 'codex') {
+      assert.equal(calls[0].params.capabilities.experimentalApi, true)
+      assert.equal(messages[0].settings.mode.current, 'ask')
+      assert.deepEqual(messages[0].settings.mode.values.map(option => option.id), ['ask', 'auto-review', 'never'])
+    }
+    assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
+      ['user', 'Previous question'],
+      ...(provider === 'codex' ? [
+        ['thought', 'First part\n\nSecond part'], ['thought', undefined], ['tool', 'Tool result'], ['tool', 'No matches'],
+        ['agent', 'Checking progress'],
+      ] : []),
+      ['agent', 'Previous reply'],
+    ])
+    if (provider === 'codex') assert.deepEqual(messages[0].items.find(item => item.id === 'old-command'), {
+      id: 'old-command', role: 'tool', kind: 'search', title: 'rg -n foo\nrg -n bar', text: 'No matches', status: 'failed',
+      turnId: 'old-turn', turnOutcome: 'completed',
+    })
+    assert.equal(messages[0].items[0].sentAt, sentAt)
+    assert.ok(!messages[0].items.at(-2).final)
+    assert.equal(messages[0].items.at(-1).final, true)
+    assert.equal(messages[0].items.at(-1).durationMs, 12_345)
+    await chat.act('settings', { kind: 'effort', value: 'high' })
+    assert.equal(messages[0].settings.effort.current, 'medium')
+    const attachment = Buffer.from('\uFEFFattachment\r\n')
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII='
+    await chat.act('prompt', { text: 'New question', files: [
+      { name: 'note.txt', kind: 'text', data: attachment.toString('base64') }, { name: 'image.png', mime: 'image/png', data: image },
+    ] })
+    await until(() => info.status === 'waiting' && messages.some(packet => packet.approvals?.length))
+    now += 1_500
+    const waiting = new Socket()
+    chat.attach(waiting)
+    assert.equal(messages.at(-1).taskElapsedMs, 1_500)
+    waiting.close()
+    const codex = provider === 'codex'
+    const nextModel = codex ? 'gpt-next' : 'gemini-next'
+    const callsBeforeSettings = calls.length
+    await chat.act('settings', { kind: 'model', value: nextModel })
+    await chat.act('settings', { kind: 'effort', value: 'low' })
+    const nextMode = codex ? 'auto-review' : 'plan'
+    await chat.act('settings', { kind: 'mode', value: nextMode })
+    await until(() => messages.at(-1).settings?.effort.current === 'low')
+    assert.equal(messages.at(-1).settings.model.current, nextModel)
+    assert.equal(messages.at(-1).settings.mode.current, nextMode)
+    assert.equal(calls.length, callsBeforeSettings)
+    await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
+    now += 2_500
+    await chat.act('answer', { request: 'approval', answer: codex ? 'acceptForSession' : 'allowed' })
+    await until(() => messages.some(packet => packet.items?.some(item => item.role === 'agent' && item.text === 'New reply')))
+    const recent = messages.slice(1).flatMap(packet => packet.items ?? [])
+    assert.ok(recent.some(item => item.role === 'thought' &&
+      item.text === (provider === 'codex' ? 'First part\n\nSecond part' : 'Checking')))
+    const response = recent.findLast(item => item.role === 'agent')
+    assert.equal(response.final, true)
+    assert.equal(response.durationMs, 4_000)
+    assert.ok(recent.some(item => item.role === 'boundary' && item.turnId === response.turnId))
+    assert.equal(info.status, 'idle')
+    assert.equal(messages.at(-1).taskElapsedMs, 4_000)
+    const attachmentPath = join(downloads.path('fixture'), 'note.txt')
+    assert.deepEqual(readFileSync(attachmentPath), attachment)
+    assert.deepEqual(readFileSync(join(downloads.path('fixture'), 'image.png')), Buffer.from(image, 'base64'))
+    now += 10_000
+    const reopened = new Socket()
+    chat.attach(reopened)
+    assert.equal(messages.at(-1).taskElapsedMs, 4_000)
+    reopened.close()
+    assert.deepEqual(completions, [chatId])
+    assert.equal(approvals.length, 1)
+    assert.equal(await unread(), true)
+    state.db.close()
+    state = new State(root, root, sandbox, sessions)
+    assert.equal(await unread(), true)
+    ws.emit('message', '{"viewing":true}', false)
+    assert.equal(chat.viewing, true)
+    assert.deepEqual(reads, [chatId])
+    assert.equal(await unread(), false)
+    state.completeChat(info)
+    assert.equal(await unread(), false)
+    if (provider === 'codex') {
+      const turn = calls.find(call => call.method === 'turn/start').params
+      assert.equal(turn.approvalPolicy, 'on-request')
+      assert.equal(turn.approvalsReviewer, 'user')
+      assert.equal(turn.sandboxPolicy, undefined)
+      assert.deepEqual(approvals[0], { decision: 'acceptForSession' })
+      assert.equal(turn.model, 'gpt-test')
+      assert.equal(turn.effort, 'high')
+      assert.match(turn.input[0].text, /attachment/)
+      assert.ok(turn.input[0].text.includes(attachmentPath))
+      assert.equal(turn.input[1].url, 'data:image/png;base64,' + image)
+    } else {
+      assert.equal(calls.find(call => call.method === 'session/set_model').params.modelId, 'gemini-neon-high')
+      const { prompt } = calls.find(call => call.method === 'session/prompt').params
+      assert.ok(prompt[0].text.includes(attachmentPath))
+      assert.equal(prompt[1].resource.text, 'attachment\r\n')
+      assert.equal(prompt[2].data, image)
+      assert.deepEqual(timings.at(-1).filter((_, index) => index !== 1), [2, now - 14_000, 4_000, true])
+    }
+    const beforeNext = calls.length
+    await chat.act('prompt', { text: 'Follow-up question' })
+    await until(() => info.status === 'waiting')
+    const nextCalls = calls.slice(beforeNext)
+    if (codex) {
+      assert.equal(nextCalls[0].method, 'turn/start')
+      assert.equal(nextCalls[0].params.model, nextModel)
+      assert.equal(nextCalls[0].params.effort, 'low')
+      assert.equal(nextCalls[0].params.approvalPolicy, 'on-request')
+      assert.equal(nextCalls[0].params.approvalsReviewer, 'auto_review')
+      await chat.act('settings', { kind: 'mode', value: 'never' })
+      await chat.act('answer', { request: 'approval', answer: 'decline' })
+      await until(() => info.status === 'idle')
+      await chat.act('prompt', { text: 'Next message without confirmation requests' })
+      const last = calls.findLast(call => call.method === 'turn/start').params
+      assert.equal(last.approvalPolicy, 'never')
+      assert.equal(last.approvalsReviewer, 'user')
+      await until(() => info.status === 'idle')
+    } else {
+      assert.deepEqual(nextCalls.map(call => call.method), ['session/set_model', 'session/set_model', 'session/set_mode', 'session/prompt'])
+      assert.equal(nextCalls[1].params.modelId, 'gemini-next-low')
+      assert.equal(nextCalls[2].params.modeId, 'plan')
+    }
+  })
+}
