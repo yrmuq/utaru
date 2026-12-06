@@ -26,7 +26,7 @@
 | `UTR-022` | Could not set project access. The project filesystem must support access control lists. |
 | `UTR-023` | The account limit was reached. |
 | `UTR-025` | The legacy and numbered account directories both exist. |
-| `UTR-030` | An isolation directory is invalid. |
+| `UTR-030` | Could not prepare account isolation due to an invalid directory or a conflicting Linux user. |
 | `UTR-031` | The account keyring did not start. |
 | `UTR-032` | The official CLI could not be installed. |
 | `UTR-033` | The terminal process exited with an error. |

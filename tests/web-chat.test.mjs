@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { WebChats } from '../scripts/web-chats.mjs'
+import { Sessions } from '../scripts/sessions.mjs'
+import { State } from '../scripts/state.mjs'
 
 const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
 const sentAt = Date.UTC(2026, 11, 4, 21)
@@ -135,22 +140,38 @@ for (const provider of ['codex', 'antigravity']) {
     let now = Date.now()
     t.mock.method(Date, 'now', () => now)
     const { child, calls, approvals } = fixture(provider)
-    const sandbox = { shared: { projects: '/projects' }, spawnCli(profile, args, options) {
-      assert.equal(profile.provider, provider)
-      assert.equal(args[0], provider === 'codex' ? 'app-server' : 'acp')
-      assert.equal(options.project, 'fixture')
-      assert.equal(options.writable, false)
-      assert.equal(options.prepareChat, true)
-      return child
-    } }
+    const root = mkdtempSync(join(tmpdir(), 'utaru-unread-'))
+    const sandbox = {
+      shared: { projects: root },
+      metadata: async (_, action) => action === 'list' ? [{ id: chatId, project: 'fixture' }] : [],
+      spawnCli(account, args, options) {
+        assert.equal(account.provider, provider)
+        assert.equal(args[0], provider === 'codex' ? 'app-server' : 'acp')
+        assert.equal(options.project, 'fixture')
+        assert.equal(options.writable, false)
+        assert.equal(options.prepareChat, true)
+        return child
+      },
+    }
+    const sessions = new Sessions(sandbox)
+    let state = new State(root, root, sandbox, sessions)
+    const profile = state.addProfile(provider, 'Test account')
+    state.create('fixture', profile.id)
+    const unread = async () => (await state.list()).projects.find(project => project.name === 'fixture').chats[0].unread
     const completions = [], reads = [], timings = []
     const chats = new WebChats(sandbox, {
-      completeChat: info => completions.push(info.chat), markChatRead: info => reads.push(info.chat),
+      completeChat: info => { completions.push(info.chat); state.completeChat(info) },
+      markChatRead: info => { reads.push(info.chat); state.markChatRead(info) },
       chatTimings: () => new Map([[1, { digest: previousDigest, sentAt, durationMs: 12_345, completed: 1 }]]),
       saveChatTiming: (_, ...timing) => timings.push(timing),
     })
-    t.after(() => chats.close())
-    const info = await chats.start({ id: 'account', provider }, { project: 'fixture', writable: false, mode: 'resume', chat: chatId })
+    sessions.web = chats
+    t.after(() => {
+      sessions.close()
+      state.db.close()
+      rmSync(root, { force: true, recursive: true })
+    })
+    const info = await chats.start(profile, { project: 'fixture', writable: false, mode: 'resume', chat: chatId })
     assert.equal(info.chat, chatId)
     assert.equal(info.view, 'utaru')
     const messages = []
@@ -162,6 +183,7 @@ for (const provider of ['codex', 'antigravity']) {
     const ws = new Socket()
     const chat = chats.get(info.id)
     chat.attach(ws)
+    assert.equal(await unread(), false)
     assert.equal(messages[0].taskElapsedMs, null)
     assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
       ['user', 'Previous question'],
@@ -209,9 +231,16 @@ for (const provider of ['codex', 'antigravity']) {
     reopened.close()
     assert.deepEqual(completions, [chatId])
     assert.equal(approvals.length, 1)
+    assert.equal(await unread(), true)
+    state.db.close()
+    state = new State(root, root, sandbox, sessions)
+    assert.equal(await unread(), true)
     ws.emit('message', '{"viewing":true}', false)
     assert.equal(chat.viewing, true)
     assert.deepEqual(reads, [chatId])
+    assert.equal(await unread(), false)
+    state.completeChat(info)
+    assert.equal(await unread(), false)
     if (provider === 'codex') {
       const turn = calls.find(call => call.method === 'turn/start').params
       assert.equal(turn.model, 'gpt-test')

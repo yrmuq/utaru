@@ -116,7 +116,7 @@ export class CodexChat {
   item(item) {
     if (!item?.id) return null
     if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
-      files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => 'Image') }
+      files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => ({ type: 'image' })) }
     if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
@@ -347,7 +347,7 @@ export class AntigravityChat {
       if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
-      else if (update.content?.type === 'image') this.context.item(id, { role, files: ['Image'] })
+      else if (update.content?.type === 'image') this.context.item(id, { role, files: [{ type: 'image' }] })
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (type === 'tool_call') this.lastMessage = null
       const text = (update.content ?? []).map(item => item.type === 'diff'
@@ -377,7 +377,7 @@ export class AntigravityChat {
     }
     this.context.approve(id, {
       title: params.toolCall?.title,
-      options: (params.options ?? []).map(option => selector(option.optionId, option.name)),
+      options: (params.options ?? []).map(option => ({ ...selector(option.optionId, option.name), kind: option.kind })),
     }, optionId => this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } }),
     () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
   }

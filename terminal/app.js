@@ -48,7 +48,8 @@ const quotaRequests = new Map()
 let openUsageIssue, usageIssueTimer, usageReadyTimer
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
-let english, catalog, active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
+let english, russianCatalog, catalog, languageRequest = 0
+let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let disposeTerminalAuth, authPositionFrame, terminalScreen
 let switchingChat, pendingChatSwitch
 const chatViewOverrides = readChatViewOverrides()
@@ -56,7 +57,7 @@ const chatNativeFallback = new Set()
 let pollRequested = false
 let loading = false
 let statePollTimer
-let statusCopyTimer
+let statusCopyTimer, statusMessage, statusError
 let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
@@ -175,12 +176,19 @@ function setSidebarWidth(width) {
   document.documentElement.style.setProperty('--sidebar-w', sidebarWidth + 'px')
 }
 
-function status(text, error = false) {
+function status(message, error = false) {
+  statusMessage = message
+  statusError = error
+  renderStatus()
+}
+
+function renderStatus() {
+  const text = statusMessage?.() ?? ''
+  if (statusText.textContent !== text) delete copyStatusButton.dataset.copied
   statusText.textContent = text
-  byId('status').dataset.error = String(error)
+  byId('status').dataset.error = String(statusError)
   byId('status').hidden = !text
-  copyStatusButton.hidden = !error || !text
-  delete copyStatusButton.dataset.copied
+  copyStatusButton.hidden = !statusError || !text
 }
 
 function errorText(error) {
@@ -191,7 +199,7 @@ function errorText(error) {
 
 function report(error) {
   if (error.code === 'UTR-020') void refresh()
-  status(errorText(error), true)
+  status(() => errorText(error), true)
 }
 
 async function api(path, body, signal) {
@@ -377,6 +385,10 @@ function positionUsageIssue() {
   const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
   if (!anchor) return closeUsageIssue()
   const quota = quotas.get(openUsageIssue.id)
+  const text = t(usageIssueLabels[quota?.issue] ?? 267)
+  byId('usage-issue-text').textContent = text
+  byId('usage-issue-link').hidden = quota?.issue !== 'flags'
+  usageIssuePopover.setAttribute('aria-label', text)
   usageIssueRetry.hidden = quota?.issue !== 'unknown'
   if (!usageIssueRetry.hidden) {
     const waiting = Date.now() < quota.retryAt
@@ -410,9 +422,6 @@ function usageIssueButton(account, issue) {
     if (openUsageIssue?.pinned && !pinned) return
     closeUsageIssue()
     openUsageIssue = { id: account.id, pinned }
-    byId('usage-issue-text').textContent = text
-    byId('usage-issue-link').hidden = issue !== 'flags'
-    usageIssuePopover.setAttribute('aria-label', text)
     button.setAttribute('aria-expanded', 'true')
     usageIssuePopover.showPopover()
     positionUsageIssue()
@@ -480,8 +489,8 @@ function renderUsage() {
     for (const window of data?.windows ?? []) {
       const meter = element('span', 'usage-meter')
       const head = element('span', 'usage-meter-label')
-      const duration = /^(\d+)([hw])$/.exec(window.label ?? '')
-      const label = duration ? t(duration[2] === 'h' ? 382 : 383, { count: duration[1] }) : window.label || t(53)
+      const duration = /^(\d+)([hwdm])$/.exec(window.label ?? '')
+      const label = duration ? t({ h: 382, w: 383, d: 394, m: 395 }[duration[2]], { count: duration[1] }) : window.label || t(53)
       head.append(element('span', '', label), element('strong', '', window.remaining + '%'))
       const track = element('span', 'usage-track')
       const level = element('span', 'usage-level')
@@ -579,9 +588,9 @@ async function redeemUsageReset(account) {
     quotas.set(account.id, response.usage)
     renderUsage()
     if (response.outcome === 'noCredit' || response.outcome === 'nothingToReset') {
-      status(t(response.outcome === 'noCredit' ? 290 : 291), true)
+      status(() => t(response.outcome === 'noCredit' ? 290 : 291), true)
     } else {
-      status(t(288))
+      status(() => t(288))
     }
   } finally {
     cancel.disabled = false
@@ -1194,7 +1203,7 @@ function renderAccount(account, projects) {
     if (account.deleting) {
       header.append(element('span', 'account-deleting', t(89)))
     } else if (snapshot.unavailable.includes(account.id)) {
-      header.append(control('!', t(36), () => status('UTR-018 · ' + t(36), true)))
+      header.append(control('!', t(36), () => report({ code: 'UTR-018' })))
     }
     if (needsSignIn) {
       const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
@@ -1289,7 +1298,7 @@ function renderReleases() {
     }
     if (release.error) {
       const text = t(100 + Number(release.error.slice(-3)))
-      actions.append(control('!', text, () => status(release.error + ' · ' + text, true)))
+      actions.append(control('!', text, () => report({ code: release.error })))
     }
     return row
   }))
@@ -1457,9 +1466,9 @@ function connect(id) {
     else {
       const notice = JSON.parse(event.data)
       if (notice.type === 'web-chat') return webChat.receive(notice)
-      if (notice.type === 'web-chat-closed' && !notice.coordinated) status('UTR-252 · ' + t(352), true)
+      if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
       const exit = notice.exit
-      if (exit) status('UTR-033 · ' + t(133), true)
+      if (exit) report({ code: 'UTR-033' })
       void refresh()
     }
   }
@@ -1533,7 +1542,7 @@ function selectSession(id, skipRender = false) {
 }
 
 async function start(payload) {
-  status(t(42))
+  status(() => t(42))
   try {
     if (['new', 'resume'].includes(payload.mode)) {
       payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewPreference.value
@@ -1541,7 +1550,7 @@ async function start(payload) {
     const result = await api('/sessions/start', payload)
     if (payload.chat) chatNativeFallback.delete(payload.profile + '/' + payload.chat)
     showSession(result)
-    status('')
+    status()
     await refresh()
   } catch (error) {
     report(error)
@@ -1571,14 +1580,14 @@ async function switchChat(view, id = active, remember = true) {
     saveChatView(session, view, remember)
     if (pendingChatSwitch?.id === id) {
       pendingChatSwitch = null
-      status('')
+      status()
       render()
     }
     return
   }
   if (switchingChat || session.status !== 'idle') {
     pendingChatSwitch = { id, view, remember }
-    status(t(332))
+    status(() => t(332))
     render()
     return
   }
@@ -1592,7 +1601,7 @@ async function switchChat(view, id = active, remember = true) {
     snapshot.sessions = snapshot.sessions.filter(item => item.id !== id)
     if (active === id) showSession(next)
     else if (!snapshot.sessions.some(item => item.id === next.id)) snapshot.sessions.push(next)
-    status('')
+    status()
     await refresh()
   } catch (error) {
     if (error.code === 'UTR-249') {
@@ -1600,7 +1609,7 @@ async function switchChat(view, id = active, remember = true) {
       const current = snapshot.sessions.find(item => item.id === id)
       if (current && current.status !== 'idle') {
         pendingChatSwitch ??= { id, view, remember }
-        status(t(332))
+        status(() => t(332))
       } else report(error)
     } else report(error)
   }
@@ -1681,7 +1690,10 @@ function applyTheme() {
     chatTheme.apply(theme, custom)
     root.removeAttribute('data-account-palette')
     themeButton.textContent = custom?.name ?? t({ dark: 5, light: 6, silver: 305 }[theme] ?? 5)
+    themeButton.setAttribute('aria-label', t(304))
+    themeButton.title = t(304)
     themeButton.disabled = true
+    themeOptionsKey = undefined
     return
   }
   chatTheme.apply()
@@ -1788,11 +1800,13 @@ async function loadThemeCatalog() {
 }
 
 async function applyLanguage() {
+  const request = ++languageRequest
   const selected = byId('language').value
   const russian = selected === 'ru' || (selected === 'auto' && navigator.language.toLowerCase().startsWith('ru'))
   english ??= window.TerminalI18n.parseCatalog(await fetch('/languages/English.ini').then(response => response.text()))
-  catalog = russian
-    ? window.TerminalI18n.parseCatalog(await fetch('/languages/Russian.ini').then(response => response.text())) : english
+  if (russian) russianCatalog ??= window.TerminalI18n.parseCatalog(await fetch('/languages/Russian.ini').then(response => response.text()))
+  if (request !== languageRequest) return
+  catalog = russian ? russianCatalog : english
   document.documentElement.lang = catalog.code
   document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
   document.querySelectorAll('[data-title]').forEach(node => {
@@ -1801,7 +1815,9 @@ async function applyLanguage() {
   })
   document.querySelectorAll('[data-label]').forEach(node => node.setAttribute('aria-label', t(node.dataset.label)))
   window.TerminalAuth?.refresh()
+  window.TerminalClipboard?.localizeNotice()
   webChat.language()
+  renderStatus()
   const defaultFont = byId('font').querySelector('option[value=""]')
   if (defaultFont) defaultFont.textContent = t(74)
   render()
@@ -1932,7 +1948,7 @@ copyStatusButton.onclick = async () => {
   copyStatusButton.dataset.copied = 'true'
   statusCopyTimer = setTimeout(() => delete copyStatusButton.dataset.copied, 1500)
 }
-byId('dismiss-status').onclick = () => status('')
+byId('dismiss-status').onclick = () => status()
 dialogCancel.onclick = () => dialog.close()
 dialogClose.onclick = () => dialog.close()
 function closeOnBackdrop(modal, canClose = () => true) {
@@ -2160,6 +2176,21 @@ for (const [id, key] of [
     const number = Number(value)
     input.value = value !== '' && Number.isFinite(number) ? Math.round(number) : input.defaultValue
     webChatPane.style.setProperty('--' + id, input.value + 'px')
+  }
+  apply(localStorage.getItem(key) ?? input.defaultValue)
+  input.onchange = () => {
+    apply(input.value)
+    localStorage.setItem(key, input.value)
+  }
+}
+for (const [id, key] of [
+  ['chat-user-width', 'utaru.chatUserWidth'],
+  ['chat-agent-width', 'utaru.chatAgentWidth'],
+]) {
+  const input = byId(id)
+  const apply = value => {
+    input.value = settingNumber(input, value)
+    webChatPane.style.setProperty('--' + id, input.value + '%')
   }
   apply(localStorage.getItem(key) ?? input.defaultValue)
   input.onchange = () => {

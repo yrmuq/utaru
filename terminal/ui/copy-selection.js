@@ -40,6 +40,10 @@
     return copyRawText(text, term);
   }
 
+  function localizeNotice() {
+    if (banner) banner.textContent = (window.terminalText && window.terminalText(43)) || 'Copied';
+  }
+
   function showCopied(term) {
     const theme = (term && term.options && term.options.theme) || {};
     const background = theme.background || '#141414';
@@ -49,7 +53,7 @@
       banner.className = 'clipboard-notice';
       document.body.appendChild(banner);
     }
-    banner.textContent = (window.terminalText && window.terminalText(16)) || 'copied';
+    localizeNotice();
     banner.style.cssText = [
       'position:fixed',
       'right:16px',
@@ -198,5 +202,5 @@
     attachMouseCopy(term);
   }
 
-  window.TerminalClipboard = { attach: attach, copy: copyRawText };
+  window.TerminalClipboard = { attach: attach, copy: copyRawText, localizeNotice: localizeNotice };
 })();

@@ -5,8 +5,10 @@
     codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'skills', 'mcp', 'permissions', 'compact'],
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
   };
-  const labels = { user: 314, agent: 315, tool: 318, thought: 319, plan: 321, error: 13, native: 306 };
+  const labels = { user: 314, agent: 315, tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
   const decisions = { allow: 322, deny: 323, cancel: 27 };
+  const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
     ['delete', 361], ['move', 362], ['fetch', 363], ['contextCompaction', 364], ['imageView', 365], ['imageGeneration', 365],
@@ -67,6 +69,50 @@
     root.append(text.slice(offset));
   }
 
+  function prose(root, lines) {
+    if (!lines.length) return;
+    const text = lines.join('\n');
+    const title = /^(#{1,6}) (.*)$/.exec(text);
+    const ordered = lines.every(line => /^\s*\d+[.)] /.test(line));
+    const unordered = lines.every(line => /^\s*[-+*] /.test(line));
+    if (ordered || unordered) {
+      const list = node(ordered ? 'ol' : 'ul');
+      for (const line of lines) {
+        const item = node('li');
+        inline(item, line.replace(/^\s*(?:\d+[.)]|[-+*]) /, ''));
+        list.append(item);
+      }
+      root.append(list);
+      return;
+    }
+    const item = node(title ? 'h' + Math.min(5, title[1].length + 2) : 'p');
+    inline(item, title ? title[2] : text);
+    root.append(item);
+  }
+
+  function table(root, { headers, alignment, rows }) {
+    const wrapper = node('div', 'web-table');
+    const result = node('table');
+    const head = node('thead');
+    const body = node('tbody');
+    const row = (values, tag) => {
+      const tr = node('tr');
+      for (const [index, value] of values.entries()) {
+        const cell = node(tag);
+        if (tag === 'th') cell.scope = 'col';
+        cell.style.textAlign = alignment[index];
+        inline(cell, value);
+        tr.append(cell);
+      }
+      return tr;
+    };
+    head.append(row(headers, 'th'));
+    for (const values of rows) body.append(row(values, 'td'));
+    result.append(head, body);
+    wrapper.append(result);
+    root.append(wrapper);
+  }
+
   function markdown(root, text, copy, plain) {
     if (plain) {
       root.append(node('pre', '', text));
@@ -83,23 +129,19 @@
         continue;
       }
       for (const paragraph of section.split(/\n{2,}/).filter(Boolean)) {
-        const title = /^(#{1,6}) (.*)$/.exec(paragraph);
         const lines = paragraph.trim().split('\n');
-        const ordered = lines.every(line => /^\s*\d+[.)] /.test(line));
-        const unordered = lines.every(line => /^\s*[-+*] /.test(line));
-        if (ordered || unordered) {
-          const list = node(ordered ? 'ol' : 'ul');
-          for (const line of lines) {
-            const item = node('li');
-            inline(item, line.replace(/^\s*(?:\d+[.)]|[-+*]) /, ''));
-            list.append(item);
+        let start = 0;
+        for (let index = 0; index + 1 < lines.length;) {
+          const parsed = window.UtaruChatTable.read(lines, index);
+          if (!parsed) {
+            index++;
+            continue;
           }
-          root.append(list);
-          continue;
+          prose(root, lines.slice(start, index));
+          table(root, parsed);
+          start = index = parsed.end;
         }
-        const item = node(title ? 'h' + Math.min(5, title[1].length + 2) : 'p');
-        inline(item, title ? title[2] : paragraph);
-        root.append(item);
+        prose(root, lines.slice(start));
       }
     }
   }
@@ -156,7 +198,6 @@
     const form = byId('compose');
     const history = byId('history');
     const confirmation = byId('approvals');
-    const taskStatus = byId('status');
     const elapsed = byId('elapsed');
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
@@ -193,9 +234,10 @@
     function showElapsed(status, milliseconds) {
       clearInterval(taskTimer);
       const running = isBusy(status);
-      taskStatus.hidden = !running;
-      if (!running || !Number.isFinite(milliseconds)) {
-        elapsed.textContent = '—';
+      cancel.hidden = !running;
+      elapsed.hidden = !running || !Number.isFinite(milliseconds);
+      if (elapsed.hidden) {
+        elapsed.textContent = '';
         elapsed.removeAttribute('datetime');
         return;
       }
@@ -266,7 +308,7 @@
       const titleDetails = tool && !acknowledgement && originalTitle && (titleText !== originalTitle || originalTitle.length > 72);
       const hasText = !acknowledgement && Boolean(item.text?.trim());
       const hasBody = hasText || titleDetails || item.files?.length;
-      const collapsed = hasBody && ['tool', 'thought', 'plan'].includes(item.role);
+      const collapsed = hasBody && ['tool', 'thought', 'plan', 'error'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
       result.hidden = !hasBody && !originalTitle && !tool && item.role !== 'native';
       const old = elements.get(item.id);
@@ -296,7 +338,10 @@
         if (hasText) markdown(body, item.text, copy, tool);
         result.append(body);
       }
-      if (item.files?.length) result.append(node('p', 'web-message-files', item.files.join(' · ')));
+      if (item.files?.length) {
+        const names = item.files.map(file => file?.type === 'image' ? t(365) : file);
+        result.append(node('p', 'web-message-files', names.join(' · ')));
+      }
       if (result.hidden) return result;
       const time = timestamp(item);
       if (!time) return result;
@@ -483,7 +528,8 @@
       defaultOption.hidden = kind !== 'mode';
       defaultOption.disabled = Boolean(option?.current);
       select.replaceChildren(defaultOption, ...values.map(value => {
-        const entry = node('option', '', value.label);
+        const label = kind === 'effort' && Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
+        const entry = node('option', '', label);
         entry.value = value.id;
         return entry;
       }));
@@ -503,7 +549,6 @@
       byId('mode-label').hidden = !settings?.mode?.values?.length;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
-      cancel.hidden = idle || !current;
       const native = slash(input.value);
       const needsCli = native && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
@@ -526,7 +571,10 @@
         if (approval.text) box.append(node('p', '', approval.text));
         const actions = node('div', 'web-approval-actions');
         for (const option of approval.options ?? []) {
-          const choice = button(decisions[option.label] ? t(decisions[option.label]) : option.label, () => {
+          const decision = option.label?.toLowerCase();
+          const label = Object.hasOwn(permissionKinds, option.kind) ? t(permissionKinds[option.kind]) :
+            Object.hasOwn(decisions, decision) ? t(decisions[decision]) : option.label;
+          const choice = button(label, () => {
             choice.disabled = true;
             void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
           });
@@ -810,6 +858,8 @@
       updateJump();
     }, language: () => {
       input.placeholder = t(307);
+      delete draftCommand.dataset.command;
+      if (active) renderFiles();
       for (const [id, item] of records) {
         if (item.role !== 'boundary') elements.set(id, message(item));
       }
