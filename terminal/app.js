@@ -1685,7 +1685,7 @@ function themeName(name) {
 function appearancePicker(button, menu, preview, commit) {
   return window.UtaruAppearanceMenu({
     button, menu, preview, commit,
-    position: () => positionPopover(menu, button, { maxHeight: 380 }),
+    position: () => positionAppearanceMenu(menu, button),
   })
 }
 
@@ -2190,6 +2190,39 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   popover.style.top = `${Math.max(margin, top) / scale}px`
 }
 
+function positionAppearanceMenu(menu, button) {
+  const scale = interfaceScale()
+  const margin = 8
+  const gap = 6
+  const maxHeight = 380
+  const settings = settingsPopover.getBoundingClientRect()
+  const anchor = button.getBoundingClientRect()
+  if (anchor.top >= settings.bottom || anchor.bottom <= settings.top) {
+    menu.hidePopover()
+    return
+  }
+  const rowTop = Math.max(anchor.top, settings.top)
+  const top = Math.max(margin, Math.min(rowTop, innerHeight - margin - 96 * scale))
+  menu.style.maxHeight = `${Math.min(maxHeight, (innerHeight - top - margin) / scale)}px`
+  const { width } = menu.getBoundingClientRect()
+  const rightSide = settings.right + gap
+  const leftSide = settings.left - gap - width
+  const opensRight = rightSide + width <= innerWidth - margin
+  if (!opensRight && leftSide < margin) {
+    positionPopover(menu, button, { maxHeight })
+    return
+  }
+  const left = opensRight ? rightSide : leftSide
+  menu.style.left = `${left / scale}px`
+  menu.style.top = `${top / scale}px`
+}
+
+function positionAppearanceMenus() {
+  for (const [menu, button] of [[themeMenu, themeButton], [fontMenu, fontButton]]) {
+    if (menu.matches(':popover-open')) positionAppearanceMenu(menu, button)
+  }
+}
+
 function positionSettingsPopovers() {
   if (settingsPopover.matches(':popover-open')) {
     positionPopover(settingsPopover, settingsButton, { beside: true })
@@ -2197,9 +2230,7 @@ function positionSettingsPopovers() {
   if (devSettingsPopover.matches(':popover-open')) {
     positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
   }
-  for (const [menu, button] of [[themeMenu, themeButton], [fontMenu, fontButton]]) {
-    if (menu.matches(':popover-open')) positionPopover(menu, button, { maxHeight: 380 })
-  }
+  positionAppearanceMenus()
   if (webChatCommandList.matches(':popover-open')) {
     positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
   }
@@ -2226,6 +2257,7 @@ document.addEventListener('click', event => {
 
 webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
 devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
+settingsPopover.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
     positionSettingsPopovers()
