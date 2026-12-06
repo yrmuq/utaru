@@ -1,0 +1,202 @@
+'use strict';
+
+(() => {
+  const clamp = (value, max = 1) => Math.min(Math.max(value, 0), max);
+  const labels = {
+    background: 416, panel: 417, controls: 418, selected: 419, text: 420, muted: 421, accent: 422, border: 423,
+    success: 424, warning: 425, error: 426, user_message: 427, agent_message: 428, code: 429, input: 430,
+  };
+
+  function toHsv(hex) {
+    const [red, green, blue] = hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255);
+    const value = Math.max(red, green, blue);
+    const delta = value - Math.min(red, green, blue);
+    let hue = 0;
+    if (delta) {
+      if (value === red) hue = (green - blue) / delta;
+      else if (value === green) hue = (blue - red) / delta + 2;
+      else hue = (red - green) / delta + 4;
+    }
+    return { hue: Math.round((hue + 6) * 60) % 360, saturation: value ? delta / value : 0, value };
+  }
+
+  function toHex({ hue, saturation, value }) {
+    const chroma = value * saturation;
+    const position = hue / 60;
+    const second = chroma * (1 - Math.abs(position % 2 - 1));
+    const channels = [[chroma, second, 0], [second, chroma, 0], [0, chroma, second],
+      [0, second, chroma], [second, 0, chroma], [chroma, 0, second]][Math.floor(position)];
+    return '#' + channels.map(channel => Math.round((channel + value - chroma) * 255).toString(16).padStart(2, '0')).join('');
+  }
+
+  window.UtaruThemeEditor = function ({ t, begin, preview, save, end, errorText, scale }) {
+    const byId = id => document.getElementById('theme-editor' + id);
+    const dialog = byId('');
+    const form = byId('-form');
+    const name = byId('-name');
+    const handle = byId('-handle');
+    const spectrum = byId('-spectrum');
+    const hue = byId('-hue');
+    const error = byId('-error');
+    const submit = form.querySelector('button[type="submit"]');
+    const fields = new Map();
+    let colors, selected, hsv, drag, saving = false;
+
+    function paintPicker() {
+      hue.value = hsv.hue;
+      spectrum.style.setProperty('--picker-hue', hsv.hue);
+      spectrum.style.setProperty('--picker-x', (hsv.saturation * 100) + '%');
+      spectrum.style.setProperty('--picker-y', ((1 - hsv.value) * 100) + '%');
+    }
+
+    function pick(key) {
+      selected = key;
+      hsv = toHsv(colors[key]);
+      for (const [region, field] of fields) field.swatch.setAttribute('aria-pressed', String(region === key));
+      paintPicker();
+    }
+
+    function setColor(key, value) {
+      colors[key] = value;
+      fields.get(key).swatch.style.setProperty('--swatch', value);
+      preview(colors);
+    }
+
+    function applyPicker() {
+      const value = toHex(hsv);
+      fields.get(selected).input.value = value;
+      setColor(selected, value);
+      paintPicker();
+    }
+
+    for (const key of Object.keys(window.UtaruChatTheme.properties)) {
+      const row = document.createElement('div');
+      row.className = 'theme-editor-row';
+      const label = document.createElement('label');
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.className = 'theme-editor-swatch';
+      swatch.onclick = () => pick(key);
+      const input = document.createElement('input');
+      input.id = 'theme-color-' + key;
+      input.type = 'text';
+      input.required = true;
+      input.maxLength = 7;
+      input.pattern = '#?[0-9A-Fa-f]{6}';
+      input.spellcheck = false;
+      input.autocomplete = 'off';
+      input.addEventListener('focus', () => pick(key));
+      input.oninput = () => {
+        if (!input.validity.valid) return;
+        const value = '#' + input.value.replace(/^#/, '').toLowerCase();
+        setColor(key, value);
+        pick(key);
+      };
+      label.htmlFor = input.id;
+      row.append(label, swatch, input);
+      byId('-colors').append(row);
+      fields.set(key, { label, swatch, input });
+    }
+
+    hue.oninput = () => { hsv.hue = Number(hue.value); applyPicker(); };
+    const selectPoint = event => {
+      const bounds = spectrum.getBoundingClientRect();
+      hsv.saturation = clamp((event.clientX - bounds.left) / bounds.width);
+      hsv.value = 1 - clamp((event.clientY - bounds.top) / bounds.height);
+      applyPicker();
+    };
+    spectrum.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary) return;
+      spectrum.setPointerCapture(event.pointerId);
+      selectPoint(event);
+    };
+    spectrum.onpointermove = event => {
+      if (spectrum.hasPointerCapture(event.pointerId)) selectPoint(event);
+    };
+    spectrum.onkeydown = event => {
+      const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1] };
+      if (!directions[event.key]) return;
+      event.preventDefault();
+      const [x, y] = directions[event.key];
+      const step = event.shiftKey ? 0.1 : 0.01;
+      hsv.saturation = clamp(hsv.saturation + x * step);
+      hsv.value = clamp(hsv.value + y * step);
+      applyPicker();
+    };
+
+    function position(x, y) {
+      const bounds = dialog.getBoundingClientRect();
+      dialog.style.left = (6 + clamp(x - 6, Math.max(0, innerWidth - bounds.width - 12))) / scale() + 'px';
+      dialog.style.top = (6 + clamp(y - 6, Math.max(0, innerHeight - bounds.height - 12))) / scale() + 'px';
+    }
+
+    handle.onpointerdown = event => {
+      if (event.button !== 0 || !event.isPrimary || event.target.closest('button')) return;
+      const bounds = dialog.getBoundingClientRect();
+      drag = { id: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      handle.setPointerCapture(event.pointerId);
+      event.preventDefault();
+    };
+    handle.onpointermove = event => {
+      if (event.pointerId === drag?.id) position(event.clientX - drag.x, event.clientY - drag.y);
+    };
+    handle.onlostpointercapture = () => { drag = null; };
+    const close = () => { if (!saving && dialog.open) dialog.close(); };
+    byId('-close').onclick = close;
+    dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+    window.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && dialog.open && !document.querySelector(':popover-open, dialog[open]:not(#theme-editor)') &&
+          !event.defaultPrevented) close();
+    });
+    window.addEventListener('resize', () => {
+      if (dialog.open) {
+        const bounds = dialog.getBoundingClientRect();
+        position(bounds.left, bounds.top);
+      }
+    });
+    dialog.addEventListener('close', () => { if (!dialog.open) end(); });
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (saving) return;
+      saving = submit.disabled = true;
+      error.hidden = true;
+      try {
+        await save(name.value, { ...colors });
+        dialog.close();
+      } catch (fault) {
+        error.textContent = errorText(fault);
+        error.hidden = false;
+      } finally { saving = submit.disabled = false; }
+    };
+
+    function language() {
+      for (const [key, field] of fields) {
+        const area = t(labels[key]) || key;
+        field.label.textContent = area;
+        field.swatch.setAttribute('aria-label', t(431, { area }));
+      }
+    }
+
+    function open() {
+      if (dialog.open) return;
+      colors = begin();
+      name.value = '';
+      error.hidden = true;
+      for (const [key, field] of fields) {
+        field.input.value = colors[key];
+        field.swatch.style.setProperty('--swatch', colors[key]);
+      }
+      language();
+      pick('background');
+      dialog.show();
+      const workspace = document.getElementById('workspace').getBoundingClientRect();
+      const bounds = dialog.getBoundingClientRect();
+      const narrow = matchMedia('(max-width: 680px)').matches;
+      position(narrow ? 6 : workspace.left - bounds.width + 18, narrow ? innerHeight - bounds.height - 6 : workspace.top + 12);
+      name.focus();
+      preview(colors);
+    }
+
+    return { open, close, language };
+  };
+})();

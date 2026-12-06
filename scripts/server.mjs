@@ -16,7 +16,7 @@ import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { SharedAuth } from './shared-auth.mjs'
-import { fontName, listChatFonts, listChatThemes, seedChatFonts } from './chat-appearance.mjs'
+import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -223,7 +223,7 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
@@ -352,6 +352,12 @@ const server = createServer(async (request, response) => {
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
     const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit : undefined)
+    if (path === '/api/appearance/themes') {
+      const theme = createChatTheme(themesDirectory, payload)
+      appearance = { ...appearance, themes: [...appearance.themes.filter(item => item.id !== theme.id), theme]
+        .sort((a, b) => a.name.localeCompare(b.name)) }
+      return json(response, 201, theme)
+    }
     const resetPath = /^\/api\/usage\/([a-f0-9-]+)\/reset$/i.exec(path)
     if (resetPath && UUID.test(resetPath[1])) {
       const { idempotencyKey } = payload

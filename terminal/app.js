@@ -8,6 +8,9 @@ const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
 const chatTheme = window.UtaruChatTheme
+const chatThemeMenu = byId('chat-theme-menu')
+const fontButton = byId('font')
+const fontMenu = byId('font-menu')
 const chatDensityPreference = byId('chat-density-preference')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
@@ -65,7 +68,8 @@ let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
 let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
-let fontFace, fontRequest = 0, appliedFont = ''
+let fontFace, fontRequest = 0, fontSelection = 0, appliedFont = '', previewFontName = null, availableFonts = []
+const fontFaces = new Map()
 let selectedAccount, loginAttempt
 let selectedProject
 const remoteRequests = new Set()
@@ -82,8 +86,8 @@ let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
-let customChatThemes, appearanceRequest = 0
-if (chatTheme.builtIn.includes(rememberedUtaruTheme)) chatThemePreference.value = rememberedUtaruTheme
+let customChatThemes, appearanceRequest = 0, previewUtaruTheme = null, editorPalette, appearanceDemo
+const builtInThemeLabels = { dark: 5, light: 6, silver: 305 }
 
 function readChatViewOverrides() {
   try {
@@ -235,7 +239,8 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
-const webChat = window.UtaruWebChat({ api, t, report, activityDot, switchToCli: () => void switchChat('cli'),
+const webChat = window.UtaruWebChat({ api, t, report, activityDot,
+  switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityPreference.value,
   viewing: () => document.visibilityState === 'visible' && document.hasFocus(), serverChanged: () => void refresh() })
 
@@ -1383,7 +1388,8 @@ function render() {
       [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus({ preventScroll: true })
     }
   }
-  const session = snapshot.sessions.find(item => item.id === active)
+  syncAppearanceDemo()
+  const session = appearanceDemo?.info ?? activeSession()
   const callback = byId('oauth-callback')
   callback.hidden = !(session?.loginMethod === 'oauth' && profile(session.profile)?.provider === 'codex')
   const link = byId('oauth-link')
@@ -1402,18 +1408,19 @@ function render() {
   webChatCommands.hidden = session?.view !== 'utaru'
   if (session) {
     const owner = profile(session.profile)
-    const label = [owner?.label, session.project, sessionLabel(session, false),
+    const label = appearanceDemo ? t(432) : [owner?.label, session.project, sessionLabel(session, false),
       session.project && !session.writable && t(31)].filter(Boolean).join(' · ')
     identity.append(avatar(owner), element('span', 'active-session-label', label))
     if (session.view !== 'utaru') identity.append(activityDot(session.status))
     if (chatSession) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
       const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
-        () => void switchChat(target), 'action session-view-toggle')
+        () => appearanceDemo ? closeAppearanceDemo() : void switchChat(target), 'action session-view-toggle')
       button.disabled = switchingChat === session.id || !session.chat || pendingChatSwitch?.id === session.id
       actions.append(button)
     }
     actions.append(control('×', t(41), async () => {
+      if (appearanceDemo) return closeAppearanceDemo()
         try {
           await api('/sessions/stop', { id: session.id })
           await refresh()
@@ -1435,6 +1442,7 @@ function render() {
 }
 
 function resizeTerminal() {
+  if (appearanceDemo) return
   fit?.fit()
   if (terminal && socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }))
@@ -1475,7 +1483,7 @@ function positionTerminalAuth() {
 
 function sendChatViewing() {
   if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ viewing: document.visibilityState === 'visible' && document.hasFocus() }))
+    socket.send(JSON.stringify({ viewing: !appearanceDemo && document.visibilityState === 'visible' && document.hasFocus() }))
   }
 }
 
@@ -1514,6 +1522,10 @@ function connect(id) {
 function selectSession(id, skipRender = false) {
   if (id === active) return
   themeMenu.hidePopover()
+  previewUtaruTheme = null
+  chatThemeMenu.hidePopover()
+  appearanceDemo?.close()
+  appearanceDemo = null
   active = id
   const callback = byId('oauth-callback')
   callback.reset()
@@ -1655,8 +1667,12 @@ function showSession(session) {
   selectSession(session.id)
 }
 
+function activeSession() {
+  return snapshot.sessions.find(item => item.id === active)
+}
+
 function themeAccount() {
-  const session = snapshot.sessions.find(item => item.id === active)
+  const session = activeSession()
   return session?.view === 'utaru' ? undefined : profile(session?.profile)
 }
 
@@ -1664,62 +1680,100 @@ function themeName(name) {
   return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
 }
 
-function themeOption(value, name) {
-  const option = element('button', '', name)
-  option.type = 'button'
-  option.dataset.value = value
-  option.setAttribute('role', 'menuitemradio')
-  option.onpointerenter = event => {
-    if (event.pointerType === 'mouse') {
-      previewTheme = value
-      applyTheme()
-    }
-  }
-  option.onclick = () => {
-    themeMenu.hidePopover()
-    void changeTheme(value)
-  }
-  return option
+function appearancePicker(button, menu, preview, commit) {
+  return window.UtaruAppearanceMenu({
+    button, menu, preview, commit,
+    position: () => positionPopover(menu, button, { maxHeight: 380 }),
+  })
 }
 
-function renderThemeOptions(account, choices, unknown) {
+const nativeThemePicker = appearancePicker(themeButton, themeMenu, value => {
+  previewTheme = value
+  applyTheme()
+}, value => void changeTheme(value))
+const utaruThemePicker = appearancePicker(chatThemePreference, chatThemeMenu, value => {
+  if (previewUtaruTheme === value) return
+  previewUtaruTheme = value
+  refreshAppearancePreview()
+}, selectUtaruTheme)
+const fontPicker = appearancePicker(fontButton, fontMenu, value => {
+  previewFontName = value
+  void paintFont(value ?? font).catch(() => {})
+}, value => void selectFont(value))
+
+function colorGroups(groups) {
+  return [[t(259), groups.dark], [t(260), groups.light], ['', groups.adaptive ?? []]]
+}
+
+function renderThemeOptions(account, choices, unknown, selected) {
   if (!account) {
-    themeMenu.replaceChildren(themeOption('dark', t(5)), themeOption('light', t(6)), themeOption('auto', t(4)))
+    nativeThemePicker.render([['', [['dark', t(5)], ['light', t(6)], ['auto', t(4)]]]], selected)
     return
   }
   const groups = { dark: [], light: [], adaptive: [] }
-  if (account.provider === 'codex') groups.adaptive.push(themeOption('', t(4)))
+  if (account.provider === 'codex') groups.adaptive.push(['', t(4)])
   for (const [value, palette] of Object.entries(choices)) {
     const group = palette ? (window.UtaruTheme.isDark(palette[0]) ? 'dark' : 'light') : 'adaptive'
-    groups[group].push(themeOption(value, value === 'terminal' ? t(91) : themeName(value)))
+    groups[group].push([value, value === 'terminal' ? t(91) : themeName(value)])
   }
-  if (unknown) groups.adaptive.push(themeOption(unknown, unknown))
-  themeMenu.replaceChildren()
-  for (const [group, label] of [['dark', t(259)], ['light', t(260)], ['adaptive', '']]) {
-    if (!groups[group].length) continue
-    const section = element('div', 'theme-group')
-    if (label) {
-      section.setAttribute('role', 'group')
-      section.setAttribute('aria-label', label)
-      const heading = element('div', 'theme-group-title', label)
-      heading.setAttribute('aria-hidden', 'true')
-      section.append(heading)
-    }
-    section.append(...groups[group])
-    themeMenu.append(section)
+  if (unknown) groups.adaptive.push([unknown, unknown])
+  nativeThemePicker.render(colorGroups(groups), selected)
+}
+
+function utaruTheme(value) {
+  const cached = chatTheme.cachedTheme
+  return customChatThemes ? customChatThemes.get(value) : cached?.id === value ? cached : undefined
+}
+
+function currentUtaruTheme() {
+  return utaruTheme(rememberedUtaruTheme) || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
+}
+
+function themeWithMode(theme) {
+  return { ...theme, mode: window.UtaruTheme.isDark(theme.colors.background) ? 'dark' : 'light' }
+}
+
+function syncAppearanceDemo() {
+  const session = activeSession()
+  const show = Boolean(editorPalette || previewUtaruTheme !== null) && session?.view !== 'utaru'
+  if (show === Boolean(appearanceDemo)) return false
+  if (show) {
+    appearanceDemo = window.UtaruThemeDemo({ t, receive: webChat.receive })
+    workspace.hidden = byId('empty').hidden = true
+    webChat.show(appearanceDemo.info, { provider: 'codex' }, appearanceDemo.act)
+    appearanceDemo.show()
+  } else {
+    appearanceDemo.close()
+    appearanceDemo = null
+    webChat.show(null)
+    workspace.hidden = !session
+    byId('empty').hidden = Boolean(session)
+    resizeTerminal()
   }
+  sendChatViewing()
+  return true
+}
+
+function refreshAppearancePreview() {
+  if (syncAppearanceDemo()) render()
+  else applyTheme()
+}
+
+function closeAppearanceDemo() {
+  chatThemeMenu.hidePopover()
+  themeEditor.close()
 }
 
 function applyTheme() {
-  const session = snapshot.sessions.find(item => item.id === active)
+  const session = activeSession()
   const root = document.documentElement
-  if (session?.view === 'utaru' || (!session && rememberedUtaruTheme)) {
-    const theme = rememberedUtaruTheme ?? 'dark'
-    const cached = chatTheme.cachedTheme
-    const custom = customChatThemes ? customChatThemes.get(theme) : cached?.id === theme ? cached : undefined
-    chatTheme.apply(theme, custom)
+  if (session?.view === 'utaru' || appearanceDemo || (!session && rememberedUtaruTheme)) {
+    const saved = currentUtaruTheme()
+    const theme = previewUtaruTheme ?? saved
+    const custom = editorPalette ? themeWithMode({ colors: editorPalette }) : utaruTheme(theme)
+    chatTheme.apply(editorPalette ? 'custom:preview' : theme, custom)
     root.removeAttribute('data-account-palette')
-    themeButton.textContent = custom?.name ?? t({ dark: 5, light: 6, silver: 305 }[theme] ?? 5)
+    themeButton.textContent = utaruTheme(saved)?.name ?? t(builtInThemeLabels[saved] ?? 5)
     themeButton.setAttribute('aria-label', t(304))
     themeButton.title = t(304)
     themeButton.disabled = true
@@ -1737,15 +1791,11 @@ function applyTheme() {
   const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
   if (themeOptionsKey !== key) {
     themeOptionsKey = key
-    renderThemeOptions(account, choices, unknown)
+    renderThemeOptions(account, choices, unknown, selected)
     themeButton.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
     themeButton.title = themeButton.getAttribute('aria-label')
   }
-  for (const option of themeMenu.querySelectorAll('button[data-value]')) {
-    const checked = option.dataset.value === selected
-    option.setAttribute('aria-checked', String(checked))
-    if (checked) themeButton.textContent = option.textContent
-  }
+  nativeThemePicker.select(selected)
   themeButton.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
 
   const displayed = previewTheme ?? selected
@@ -1847,9 +1897,11 @@ async function applyLanguage() {
   window.TerminalAuth?.refresh()
   window.TerminalClipboard?.localizeNotice()
   webChat.language()
+  appearanceDemo?.show()
+  themeEditor.language()
+  renderUtaruThemePicker()
+  renderFontPicker()
   renderStatus()
-  const defaultFont = byId('font').querySelector('option[value=""]')
-  if (defaultFont) defaultFont.textContent = t(74)
   render()
 }
 
@@ -1869,38 +1921,48 @@ function setSidebar(open) {
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
   rememberedUtaruTheme = theme
-  updateUtaruThemeSelection()
+  utaruThemePicker.select(currentUtaruTheme())
+  if (customChatThemes) chatTheme.cache(customChatThemes.get(theme))
 }
 
-function updateUtaruThemeSelection() {
-  const custom = customChatThemes?.get(rememberedUtaruTheme)
-  chatThemePreference.value = custom || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
-  if (customChatThemes) chatTheme.cache(custom)
+function selectUtaruTheme(theme) {
+  rememberUtaruTheme(theme)
+  updatePreferences({ chatTheme: theme })
+  applyTheme()
+}
+
+function renderUtaruThemePicker() {
+  const groups = { dark: [['dark', t(5)]], light: [['light', t(6)], ['silver', t(305)]] }
+  for (const theme of customChatThemes?.values() ?? []) groups[theme.mode].push([theme.id, theme.name])
+  utaruThemePicker.render(colorGroups(groups), currentUtaruTheme())
 }
 
 function selectedFontFamily() {
-  return fontFace ? `${fontFace.family}, monospace` : '"JetBrains Mono", monospace'
+  return fontFace ? fontFace.family + ', monospace' : '"JetBrains Mono", monospace'
 }
 
-async function applyFont() {
-  const request = ++fontRequest
-  const selected = font
-  if (selected === appliedFont) return
-  const face = selected ? new FontFace('UtaruFont' + request, `url("/fonts/${encodeURIComponent(selected)}")`) : null
-  if (face) {
-    try { await face.load() }
-    catch (error) {
-      if (request !== fontRequest) return
-      font = byId('font').value = appliedFont
+function loadFontFace(name) {
+  if (!name) return Promise.resolve(null)
+  if (!fontFaces.has(name)) {
+    const face = new FontFace('UtaruFont' + ++fontRequest, 'url("/fonts/' + encodeURIComponent(name) + '")')
+    fontFaces.set(name, face.load().catch(error => {
+      fontFaces.delete(name)
       throw error
-    }
+    }))
   }
-  if (request !== fontRequest) return
+  return fontFaces.get(name)
+}
+
+let fontPaint = 0
+async function paintFont(name) {
+  const request = ++fontPaint
+  if (name === appliedFont) return
+  const face = await loadFontFace(name)
+  if (request !== fontPaint) return
   if (fontFace) document.fonts.delete(fontFace)
   fontFace = face
   if (face) document.fonts.add(face)
-  appliedFont = selected
-  localStorage.setItem('utaru.font', appliedFont)
+  appliedFont = name
   const family = selectedFontFamily()
   if (terminal) terminal.options.fontFamily = family
   webChatPane.style.setProperty('--chat-font-family', family)
@@ -1908,36 +1970,79 @@ async function applyFont() {
   resizeTerminal()
 }
 
-async function loadFonts(files) {
-  const choices = [['', t(74)], ...files.map(name => [name, name.replace(/\.(woff2?|otf|ttf)$/i, '')])]
-  const select = byId('font')
-  select.replaceChildren(...choices.map(([value, name]) => {
-    const option = element('option', '', name)
-    option.value = value
-    return option
-  }))
-  if (!files.includes(font)) font = ''
-  select.value = font
-  await applyFont()
+async function selectFont(name) {
+  const selection = ++fontSelection
+  try {
+    await loadFontFace(name)
+    if (selection !== fontSelection) return
+    font = name
+    localStorage.setItem('utaru.font', font)
+    fontPicker.select(font)
+    if (previewFontName === null) await paintFont(font)
+  } catch {
+    if (selection === fontSelection) report({ code: 'UTR-374' })
+  }
+}
+
+function renderFontPicker() {
+  const choices = [['', t(74)], ...availableFonts.map(name => [name, name.replace(/\.(woff2?|otf|ttf)$/i, '')])]
+  fontPicker.render([['', choices]], font)
 }
 
 async function loadAppearance(refresh = false) {
   const request = ++appearanceRequest
   const { fonts, themes } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
   if (request !== appearanceRequest) return
-  customChatThemes = new Map(themes.map(theme => [theme.id, {
-    ...theme, mode: window.UtaruTheme.isDark(theme.colors.background) ? 'dark' : 'light',
-  }]))
-  chatThemePreference.querySelectorAll('[data-custom-theme]').forEach(option => option.remove())
-  for (const theme of customChatThemes.values()) {
-    const option = element('option', '', theme.name)
-    option.value = theme.id
-    option.dataset.customTheme = ''
-    chatThemePreference.append(option)
-  }
-  updateUtaruThemeSelection()
+  customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
+  availableFonts = fonts
+  renderUtaruThemePicker()
+  chatTheme.cache(customChatThemes.get(rememberedUtaruTheme))
   applyTheme()
-  await loadFonts(fonts)
+  if (font && !fonts.includes(font)) {
+    font = ''
+    localStorage.removeItem('utaru.font')
+  }
+  renderFontPicker()
+  try { await paintFont(previewFontName ?? font) }
+  catch {
+    if (previewFontName === null) await selectFont('')
+  }
+}
+
+function readEditorPalette() {
+  const theme = currentUtaruTheme()
+  chatTheme.apply(theme, utaruTheme(theme))
+  const root = document.documentElement
+  root.removeAttribute('data-account-palette')
+  const pageStyle = getComputedStyle(root)
+  const chatStyle = getComputedStyle(webChatPane)
+  const chatRegions = { user_message: '--chat-user', agent_message: '--chat-agent', code: '--chat-code', input: '--chat-input' }
+  return Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
+    field, chatRegions[field] ? chatStyle.getPropertyValue(chatRegions[field]).trim() : pageStyle.getPropertyValue(css).trim(),
+  ]))
+}
+
+const themeEditor = window.UtaruThemeEditor({
+  t, scale: interfaceScale, errorText,
+  begin: readEditorPalette,
+  preview: colors => { editorPalette = colors; refreshAppearancePreview() },
+  async save(name, colors) {
+    const theme = themeWithMode(await api('/appearance/themes', { name, colors }))
+    customChatThemes ??= new Map()
+    customChatThemes.set(theme.id, theme)
+    renderUtaruThemePicker()
+    selectUtaruTheme(theme.id)
+    void loadAppearance().catch(report)
+  },
+  end() {
+    editorPalette = undefined
+    refreshAppearancePreview()
+    if (document.activeElement === document.body && !settingsButton.closest('[hidden], .collapsed')) settingsButton.focus()
+  },
+})
+byId('open-theme-editor').onclick = () => {
+  settingsPopover.hidePopover()
+  themeEditor.open()
 }
 
 byId('sidebar-toggle-btn').onclick = () => {
@@ -2088,8 +2193,8 @@ function positionSettingsPopovers() {
   if (devSettingsPopover.matches(':popover-open')) {
     positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
   }
-  if (themeMenu.matches(':popover-open')) {
-    positionPopover(themeMenu, themeButton, { maxHeight: 380 })
+  for (const [menu, button] of [[themeMenu, themeButton], [chatThemeMenu, chatThemePreference], [fontMenu, fontButton]]) {
+    if (menu.matches(':popover-open')) positionPopover(menu, button, { maxHeight: 380 })
   }
   if (webChatCommandList.matches(':popover-open')) {
     positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
@@ -2120,33 +2225,9 @@ devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
     positionSettingsPopovers()
-    byId('font').focus({ preventScroll: true })
+    fontButton.focus({ preventScroll: true })
     void loadAppearance(true).catch(report)
   }
-})
-themeMenu.addEventListener('beforetoggle', event => {
-  if (event.newState === 'closed') {
-    previewTheme = null
-    applyTheme()
-  }
-})
-themeMenu.addEventListener('toggle', event => {
-  if (event.newState === 'open') {
-    positionSettingsPopovers()
-    const option = themeMenu.querySelector('[aria-checked="true"]') ?? themeMenu.querySelector('button')
-    option?.focus()
-  }
-})
-themeMenu.addEventListener('keydown', event => {
-  const options = [...themeMenu.querySelectorAll('button[data-value]')]
-  const current = options.indexOf(document.activeElement)
-  if (current < 0 || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return
-  event.preventDefault()
-  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
-    : (current + (event.key === 'ArrowUp' ? -1 : 1) + options.length) % options.length
-  options[next].focus()
-  previewTheme = options[next].dataset.value
-  applyTheme()
 })
 byId('language').onchange = event => {
   localStorage.setItem('utaru.language', event.target.value)
@@ -2174,11 +2255,6 @@ chatViewPreference.onchange = () => {
   updatePreferences({ chatView: view })
   void switchChat(view, active, false)
 }
-chatThemePreference.onchange = () => {
-  rememberUtaruTheme(chatThemePreference.value)
-  updatePreferences({ chatTheme: chatThemePreference.value })
-  applyTheme()
-}
 chatDensityPreference.onchange = () => {
   webChat.setDensity(chatDensityPreference.value)
   updatePreferences({ chatDensity: chatDensityPreference.value })
@@ -2203,10 +2279,6 @@ byId('reset-dev-settings').onclick = () => {
   ]))
   applyDevPreferences(defaults)
   updatePreferences(defaults)
-}
-byId('font').onchange = event => {
-  font = event.target.value
-  void applyFont().catch(report)
 }
 byId('font-size').value = fontSize
 webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)

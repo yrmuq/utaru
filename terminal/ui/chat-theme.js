@@ -47,6 +47,6 @@
     } catch { /* The running interface can still use the theme. */ }
   }
 
-  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, apply, cache };
+  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, properties, apply, cache };
   if (initialTheme) apply(initialTheme, cachedTheme);
 })();

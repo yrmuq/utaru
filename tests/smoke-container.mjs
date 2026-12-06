@@ -144,7 +144,8 @@ try {
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
-  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js']) {
+  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
+    '/ui/theme-editor.js', '/ui/theme-demo.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
     assert.equal(asset.status, 200)
@@ -191,6 +192,14 @@ try {
   assert.deepEqual(updatedAppearance.themes, [
     { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#edf5f0' } },
   ])
+  const example = readFileSync(new URL('../terminal/themes/Forest/Forest.ini', import.meta.url), 'utf8')
+  const colors = Object.fromEntries([...example.matchAll(/^(\w+) = (#[\da-f]{6})$/gim)]
+    .map(([, field, color]) => [field, color.toLowerCase()]))
+  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', colors }, 201)
+  assert.deepEqual(createdTheme, { id: 'custom:Midnight', name: 'Midnight', colors })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /background = #18232f/)
+  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', colors }, 409)).code, 'UTR-372')
+  assert.deepEqual((await api('/api/appearance')).themes.at(-1), createdTheme)
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)

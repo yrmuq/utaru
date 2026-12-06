@@ -1,5 +1,7 @@
-import { closeSync, constants, copyFileSync, fstatSync, openSync, readFileSync, readdirSync } from 'node:fs'
+import { chmodSync, closeSync, constants, copyFileSync, fchmodSync, fstatSync, mkdirSync, openSync, readFileSync,
+  readdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { Fault } from './fault.mjs'
 
 export const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
 const themeName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,79}$/u
@@ -66,4 +68,43 @@ export function listChatThemes(directory) {
     const colors = readTheme(join(directory, entry.name, entry.name + '.ini'))
     return colors ? [{ id: 'custom:' + entry.name, name: entry.name, colors }] : []
   }).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export function createChatTheme(directory, input) {
+  const name = typeof input.name === 'string' ? input.name.trim().normalize('NFC') : ''
+  if (!themeName.test(name) || Buffer.byteLength(name) > 251) {
+    throw new Fault('UTR-370', 'Enter a theme name using letters, numbers, spaces, dots, dashes, underscores or parentheses.')
+  }
+  const colors = input.colors
+  if (!colors || typeof colors !== 'object' || Object.keys(colors).length !== colorNames.size ||
+      [...colorNames].some(key => typeof colors[key] !== 'string' || !/^#[0-9a-f]{6}$/i.test(colors[key]))) {
+    throw new Fault('UTR-371', 'Choose a six-digit hexadecimal color for every theme field.')
+  }
+  const palette = Object.fromEntries([...colorNames].map(key => [key, colors[key].toLowerCase()]))
+  const text = Object.entries(palette).map(([field, color]) => field + ' = ' + color).join('\n')
+  const folder = join(directory, name)
+  const file = join(folder, name + '.ini')
+  let created = false
+  let fd
+  try {
+    mkdirSync(folder, { mode: 0o755 })
+    created = true
+    chmodSync(folder, 0o755)
+    fd = openSync(file, 'wx', 0o644)
+    fchmodSync(fd, 0o644)
+    writeFileSync(fd, '# Utaru chat theme\n' + text + '\n')
+  } catch (error) {
+    if (!created && error.code === 'EEXIST') throw new Fault('UTR-372', 'A theme already uses this name.', 409)
+    if (fd !== undefined) {
+      try { unlinkSync(file) } catch { /* Leave an inaccessible file for the volume owner. */ }
+    }
+    if (created) {
+      try { rmdirSync(folder) } catch { /* Keep files added independently to the folder. */ }
+    }
+    console.error('UTR-373', error.code)
+    throw new Fault('UTR-373', 'Could not write the theme to the themes directory. Check its permissions.', 503)
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+  return { id: 'custom:' + name, name, colors: palette }
 }

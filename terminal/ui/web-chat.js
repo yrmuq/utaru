@@ -116,7 +116,7 @@
     const elements = new Map();
     const groups = new Map();
     let density = initialDensity;
-    let active, provider, draft, current, previousApprovals = '', sending = false, settingsKey = '';
+    let active, provider, draft, current, localAction, previousApprovals = '', sending = false, settingsKey = '';
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
 
     function isEditor(element) {
@@ -554,12 +554,13 @@
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
       updateJump();
-      if (before !== current?.info?.status) serverChanged();
+      if (before !== current?.info?.status && !localAction) serverChanged();
     }
 
     async function action(name, payload = {}, id = active?.id) {
       if (!id) return false;
       try {
+        if (localAction) return localAction(name, payload);
         await api('/chat/' + name, { id, ...payload });
         return true;
       } catch (error) {
@@ -632,10 +633,11 @@
       if (active?.id === id) focusComposer();
     }
 
-    function show(session, owner) {
+    function show(session, owner, action) {
       commandList.hidePopover();
       showCaret(false);
       active = session;
+      localAction = action;
       wrapper.hidden = !session;
       current = null;
       settingsKey = previousApprovals = '';

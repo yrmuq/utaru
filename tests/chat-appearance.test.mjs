@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { listChatFonts, listChatThemes, seedChatFonts, validChatTheme } from '../scripts/chat-appearance.mjs'
+import { createChatTheme, listChatFonts, listChatThemes, seedChatFonts, validChatTheme } from '../scripts/chat-appearance.mjs'
 
 test('discovers new fonts and folder-based themes while preserving user font files', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-appearance-'))
@@ -33,4 +33,22 @@ test('discovers new fonts and folder-based themes while preserving user font fil
   ])
   assert.equal(validChatTheme('custom:Forest'), true)
   assert.equal(validChatTheme('custom:../Forest'), false)
+})
+
+test('writes a complete INI theme and preserves folders with duplicate names', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-theme-create-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const colors = Object.fromEntries([
+    'background', 'panel', 'controls', 'selected', 'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
+    'user_message', 'agent_message', 'code', 'input',
+  ].map(key => [key, '#1122AA']))
+  assert.throws(() => createChatTheme(root, { name: '../Other', colors }), { code: 'UTR-370' })
+  assert.throws(() => createChatTheme(root, { name: 'Moon', colors: { ...colors, text: '#123' } }), { code: 'UTR-371' })
+  const theme = createChatTheme(root, { name: ' Луна ', colors })
+  assert.equal(theme.id, 'custom:Луна')
+  assert.deepEqual(listChatThemes(root), [theme])
+  const path = join(root, 'Луна', 'Луна.ini')
+  assert.match(readFileSync(path, 'utf8'), /agent_message = #1122aa/)
+  assert.throws(() => createChatTheme(root, { name: 'Луна', colors: { ...colors, text: '#000000' } }), { code: 'UTR-372' })
+  assert.deepEqual(listChatThemes(root), [theme])
 })
