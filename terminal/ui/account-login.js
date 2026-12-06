@@ -32,14 +32,13 @@
       const stage = progress.stage
       const codex = account.provider === 'codex'
       const retrying = stage === 'choose' || stage === 'failed'
-      text(title, t(88, { name: account.label }))
-      text(byId('login-provider'), providerLabel(account.provider))
+      text(title, t(88, { name: providerLabel(account.provider) }))
       methods.hidden = !retrying
       oauthButton.hidden = codex
       text(codeButton, t(codex ? 527 : 250))
       meter.hidden = typeof progress.percent !== 'number' || ['ready', 'complete', 'failed'].includes(stage)
       if (!meter.hidden) meter.value = progress.percent
-      let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : progress.deviceCode ? 522 : 524) : stages[stage])
+      let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : 522) : stages[stage])
       if (progress.speed && !meter.hidden) {
         const large = progress.speed >= 1024 * 1024
         const speed = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })
@@ -53,14 +52,15 @@
       else link.removeAttribute('href')
       device.hidden = !progress.deviceCode
       text(byId('login-device-code'), progress.deviceCode || '')
-      text(copy, t(copied ? 43 : 526))
+      copy.title = t(copied ? 43 : 526)
+      copy.setAttribute('aria-label', copy.title)
+      copy.toggleAttribute('data-copied', Boolean(copied))
       entry.hidden = progress.input !== 'code' || submitted
       if (entry.hidden) entry.reset()
       submit.disabled = Boolean(busy || sending)
       error.hidden = !active.error
       text(error, active.error ? errorText(active.error) : '')
       help.hidden = !codex || stage !== 'failed'
-      text(dismiss, t(stage === 'complete' || retrying ? 27 : 12))
       dismiss.disabled = Boolean(busy)
     }
 

@@ -5,18 +5,19 @@
   width: min(100%, 430px); margin: clamp(0px, 8vh, 60px) auto 0; padding: 20px; display: grid; gap: 14px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--utaru-agent, var(--bar-bg));
 }
-.login-card h2 { margin: 3px 0 0; font-size: 19px; overflow-wrap: anywhere; }
+.login-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.login-card h2 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
+#login-dismiss { flex-shrink: 0; }
 .login-card p { margin: 0; }
-#login-provider, #login-stage { color: var(--subtle); }
+#login-stage { color: var(--subtle); }
 #login-methods, #login-device, .login-entry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #login-device code { font-size: 16px; font-weight: 650; letter-spacing: 0.06em; user-select: all; }
-#login-link { justify-self: start; }
+#login-link { justify-self: center; }
 #login-entry { display: grid; gap: 6px; }
 #login-value { flex: 1 1 160px; min-width: 0; }
 #login-progress { width: 100%; height: 8px; accent-color: var(--accent); }
 #login-error { color: var(--danger); }
 #login-device-help { color: var(--accent); justify-self: start; }
-.login-card footer { display: flex; justify-content: flex-end; }
 :root[data-web-chat-theme] #sidebar-resizer,
 #sidebar-resizer:has(+ #workspace #active-session-bar[data-chat]) { margin-inline-end: -3px; }
 #workspace:has(> #web-chat:not([hidden])) > #session-controls {

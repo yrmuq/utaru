@@ -81,18 +81,23 @@
         <div id="empty" data-text="11"></div>
         <section id="login-view" aria-labelledby="login-title" hidden>
           <div class="login-card">
-            <header><span id="login-provider"></span><h2 id="login-title" tabindex="-1"></h2></header>
+            <header>
+              <h2 id="login-title" tabindex="-1"></h2>
+              <button id="login-dismiss" type="button" class="icon-btn" data-title="27">×</button>
+            </header>
             <div id="login-methods" hidden>
               <button id="login-code" type="button" class="action"></button>
               <button id="login-oauth" type="button" class="action" data-text="252"></button>
             </div>
             <progress id="login-progress" max="100" aria-describedby="login-stage" hidden></progress>
             <p id="login-stage" role="status" hidden></p>
+            <a id="login-link" class="action primary" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
             <div id="login-device" hidden>
               <code id="login-device-code"></code>
-              <button id="login-copy-code" type="button" class="action"></button>
+              <button id="login-copy-code" type="button" class="icon-btn">
+                <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
+              </button>
             </div>
-            <a id="login-link" class="action primary" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
             <form id="login-entry" hidden>
               <label for="login-value" data-text="25"></label>
               <div class="login-entry-row">
@@ -103,7 +108,6 @@
             <p id="login-error" role="alert" hidden></p>
             <a id="login-device-help" href="https://learn.chatgpt.com/docs/auth#login-on-headless-devices"
               target="_blank" rel="noopener noreferrer" data-text="528" hidden></a>
-            <footer><button id="login-dismiss" type="button" class="action"></button></footer>
           </div>
         </section>
         <div id="terminal-view" hidden>
@@ -161,7 +165,7 @@
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
-            <span class="copy-status-icon" aria-hidden="true"></span><span class="copy-status-check" aria-hidden="true">✓</span>
+            <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
           </button>
           <button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button>
         </div>

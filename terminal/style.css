@@ -386,12 +386,12 @@ select, input, .action {
 #status { position: absolute; bottom: 12px; right: 12px; max-width: min(390px, calc(100% - 24px)); border: 1px solid var(--border); background: var(--bar-bg); z-index: 20; padding: 8px 12px; border-radius: 6px; font-size: 13px; display: flex; align-items: center; gap: 4px; }
 #status[data-error="true"] { border-color: var(--danger); }
 #status-text { min-width: 0; overflow-wrap: anywhere; margin-inline-end: 4px; }
-.copy-status-icon { position: relative; width: 13px; height: 13px; }
-.copy-status-icon::before, .copy-status-icon::after { content: ''; position: absolute; width: 8px; height: 9px; border: 1px solid currentColor; border-radius: 2px; }
-.copy-status-icon::before { top: 0; right: 0; }
-.copy-status-icon::after { bottom: 0; left: 0; background: var(--bar-bg); }
-.copy-status-check, #copy-status[data-copied] .copy-status-icon { display: none; }
-#copy-status[data-copied] .copy-status-check { display: inline; }
+.copy-icon { position: relative; width: 13px; height: 13px; }
+.copy-icon::before, .copy-icon::after { content: ''; position: absolute; width: 8px; height: 9px; border: 1px solid currentColor; border-radius: 2px; }
+.copy-icon::before { top: 0; right: 0; }
+.copy-icon::after { bottom: 0; left: 0; background: var(--bar-bg); }
+.copy-check, [data-copied] .copy-icon { display: none; }
+[data-copied] .copy-check { display: inline; }
 dialog {
   background: var(--bar-bg); color: var(--bar-fg); border: 1px solid var(--border); border-radius: 10px;
   padding: 16px; width: min(400px, calc((100vw - 28px) / var(--interface-scale))); margin: auto;
