@@ -15,6 +15,7 @@
 #login-value { flex: 1 1 160px; min-width: 0; }
 #login-progress { width: 100%; height: 8px; accent-color: var(--accent); }
 #login-error { color: var(--danger); }
+#login-device-help { color: var(--accent); justify-self: start; }
 .login-card footer { display: flex; justify-content: flex-end; }
 :root[data-web-chat-theme] #sidebar-resizer,
 #sidebar-resizer:has(+ #workspace #active-session-bar[data-chat]) { margin-inline-end: -3px; }

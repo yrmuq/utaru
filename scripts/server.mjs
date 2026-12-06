@@ -15,6 +15,7 @@ import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
+import { accountLoginMethod } from './login-output.mjs'
 import { ProjectDownloads } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts, updateChatTheme } from './chat-appearance.mjs'
@@ -168,8 +169,7 @@ async function startSession(payload, prepared, checkAttempt) {
       const rows = await sandbox.metadata(profile, 'list')
       if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     }
-    const options = { project, writable, mode, view, chat: mode === 'resume' ? chat : null,
-      loginMethod: loginMethod ?? (profile.provider === 'antigravity' ? 'oauth' : 'code') }
+    const options = { project, writable, mode, view, chat: mode === 'resume' ? chat : null, loginMethod }
     return { session: ['new', 'resume'].includes(mode) ? sessions.openChat(profile, options) : sessions.start(profile, options) }
   })
   return result.session
@@ -177,9 +177,9 @@ async function startSession(payload, prepared, checkAttempt) {
 
 function beginLogin(id, method, view = 'cli') {
   const profile = state.profile(id)
-  const loginMethod = method === undefined ? (profile.provider === 'antigravity' ? 'oauth' : 'code') : method
-  if (!['code', 'oauth'].includes(loginMethod)) throw new Fault('UTR-098', 'Choose a sign-in method.')
+  if (method !== undefined && !['code', 'oauth'].includes(method)) throw new Fault('UTR-098', 'Choose a sign-in method.')
   if (!['cli', 'utaru'].includes(view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
+  const loginMethod = accountLoginMethod(profile.provider, view, method)
   const previous = logins.get(id)
   if (previous?.view === 'utaru' && previous.stage === 'ready') loginProgress(id)
   if (['preparing', 'starting', 'cancelling'].includes(previous?.stage) || (previous?.view === 'utaru' && previous.stage === 'ready')) {

@@ -666,17 +666,18 @@ try {
       await api('/api/sessions/login-code', { id: session.id, code: 'http://localhost/?code=fixture-code' })
     })
   }
-  const deviceAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Device' })
-  docker('exec', name, 'touch', '/core/' + deviceAccount.folder + '/.mock-hold-signin')
-  await signInCard(deviceAccount, 'code', ({ deviceCode }) => {
-    assert.equal(deviceCode, 'TEST-CODE')
-    docker('exec', name, 'touch', '/core/' + deviceAccount.folder + '/.mock-device-approved')
-  })
-  const browserAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Browser' })
-  await signInCard(browserAccount, 'oauth', async ({ session, input }) => {
-    assert.equal(input, 'callback')
-    await api('/api/sessions/oauth', { id: session.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' })
-  })
+  for (const loginMethod of ['code', 'oauth']) {
+    const account = await api('/api/profiles', { provider: 'codex', label: 'Utaru Codex ' + loginMethod })
+    docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-hold-signin')
+    await signInCard(account, loginMethod, async ({ authUrl, deviceCode, input, session }) => {
+      assert.equal(session.loginMethod, 'code')
+      assert.equal(authUrl, 'https://auth.openai.com/codex/device')
+      assert.equal(deviceCode, 'TEST-CODE')
+      assert.equal(input, undefined)
+      await api('/api/sessions/oauth', { id: session.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' }, 404)
+      docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-device-approved')
+    })
+  }
 
   const cancelledAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Cancelled' })
   const { attempt: cancelledAttempt } = await api('/api/profiles/login', { profile: cancelledAccount.id, loginMethod: 'oauth', view: 'utaru' })

@@ -10,6 +10,7 @@
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
 - Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
 - Keep account sign-in codes and callback addresses out of chat messages, history, and terminal WebSockets for sign-in cards. Run the provider sign-in in the selected account's sandbox.
+- Use Codex device authorization for the Utaru sign-in card so users can complete sign-in when their browsers cannot reach the container's loopback callback.
 - Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
 - Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
 - Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.

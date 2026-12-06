@@ -4,6 +4,8 @@
     const pane = byId('login-view')
     const title = byId('login-title')
     const methods = byId('login-methods')
+    const codeButton = byId('login-code')
+    const oauthButton = byId('login-oauth')
     const meter = byId('login-progress')
     const message = byId('login-stage')
     const link = byId('login-link')
@@ -13,6 +15,7 @@
     const value = byId('login-value')
     const submit = entry.querySelector('button')
     const error = byId('login-error')
+    const help = byId('login-device-help')
     const dismiss = byId('login-dismiss')
     const stages = { lookup: 520, checking: 80, bootstrap: 81, download: 82, installing: 83,
       starting: 84, ready: 521, verifying: 525, complete: 523 }
@@ -27,10 +30,13 @@
       const { account, progress, busy, sending, copied } = active
       const submitted = active.submitted || progress.submitted
       const stage = progress.stage
+      const codex = account.provider === 'codex'
       const retrying = stage === 'choose' || stage === 'failed'
       text(title, t(88, { name: account.label }))
       text(byId('login-provider'), providerLabel(account.provider))
       methods.hidden = !retrying
+      oauthButton.hidden = codex
+      text(codeButton, t(codex ? 527 : 250))
       meter.hidden = typeof progress.percent !== 'number' || ['ready', 'complete', 'failed'].includes(stage)
       if (!meter.hidden) meter.value = progress.percent
       let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : progress.deviceCode ? 522 : 524) : stages[stage])
@@ -48,13 +54,12 @@
       device.hidden = !progress.deviceCode
       text(byId('login-device-code'), progress.deviceCode || '')
       text(copy, t(copied ? 43 : 526))
-      entry.hidden = !progress.input || submitted
+      entry.hidden = progress.input !== 'code' || submitted
       if (entry.hidden) entry.reset()
-      text(byId('login-label'), t(progress.input === 'callback' ? 254 : 25))
-      if (progress.input === 'callback' && !submitted) text(message, t(253))
       submit.disabled = Boolean(busy || sending)
       error.hidden = !active.error
       text(error, active.error ? errorText(active.error) : '')
+      help.hidden = !codex || stage !== 'failed'
       text(dismiss, t(stage === 'complete' || retrying ? 27 : 12))
       dismiss.disabled = Boolean(busy)
     }
@@ -90,7 +95,7 @@
         flow.error = opening && failure.code === 'UTR-078' ? null : failure
       }
       render()
-      if (opening && flow.progress.stage === 'choose') byId('login-code').focus()
+      if (opening && flow.progress.stage === 'choose') codeButton.focus()
     }
 
     async function start(loginMethod) {
@@ -142,15 +147,14 @@
       event.preventDefault()
       const flow = active
       if (!flow || entry.hidden || submit.disabled) return
-      const { session, input } = flow.progress
+      const { session } = flow.progress
       const secret = value.value.trim()
       entry.reset()
       flow.sending = true
       flow.error = null
       render()
       try {
-        if (input === 'callback') await api('/sessions/oauth', { id: session.id, callback: secret })
-        else await api('/sessions/login-code', { id: session.id, code: secret })
+        await api('/sessions/login-code', { id: session.id, code: secret })
         flow.submitted = true
       } catch (failure) { flow.error = failure }
       flow.sending = false
@@ -163,8 +167,8 @@
       flow.copied = true
       render()
     }
-    byId('login-code').onclick = () => void start('code')
-    byId('login-oauth').onclick = () => void start('oauth')
+    codeButton.onclick = () => void start('code')
+    oauthButton.onclick = () => void start('oauth')
     dismiss.onclick = () => void cancel()
     pane.addEventListener('keydown', event => { if (event.key === 'Escape') void cancel() })
 

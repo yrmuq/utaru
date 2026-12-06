@@ -83,7 +83,7 @@
           <div class="login-card">
             <header><span id="login-provider"></span><h2 id="login-title" tabindex="-1"></h2></header>
             <div id="login-methods" hidden>
-              <button id="login-code" type="button" class="action" data-text="250"></button>
+              <button id="login-code" type="button" class="action"></button>
               <button id="login-oauth" type="button" class="action" data-text="252"></button>
             </div>
             <progress id="login-progress" max="100" aria-describedby="login-stage" hidden></progress>
@@ -94,13 +94,15 @@
             </div>
             <a id="login-link" class="action primary" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
             <form id="login-entry" hidden>
-              <label for="login-value" id="login-label"></label>
+              <label for="login-value" data-text="25"></label>
               <div class="login-entry-row">
                 <input id="login-value" type="password" maxlength="8192" autocomplete="off" required>
                 <button type="submit" class="action" data-text="251"></button>
               </div>
             </form>
             <p id="login-error" role="alert" hidden></p>
+            <a id="login-device-help" href="https://learn.chatgpt.com/docs/auth#login-on-headless-devices"
+              target="_blank" rel="noopener noreferrer" data-text="528" hidden></a>
             <footer><button id="login-dismiss" type="button" class="action"></button></footer>
           </div>
         </section>

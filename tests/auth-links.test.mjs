@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { loginChallenge, loginCode } from '../scripts/login-output.mjs'
+import { accountLoginMethod, loginChallenge, loginCode } from '../scripts/login-output.mjs'
 import '../terminal/ui/auth-text.js'
 
 test('the login helper recognizes both providers without relying on prompt wording', () => {
@@ -17,11 +17,19 @@ test('Utaru extracts only the provider challenge from the sign-in terminal', () 
   const devicePrompt = `Open this link\r\n\x1b[94m${deviceUrl}\x1b[0m\r\nEnter this one-time code\r\n\x1b[94mTEST-CODE\x1b[0m\r\n`
   assert.deepEqual(loginChallenge('codex', 'code', null, devicePrompt), { authUrl: deviceUrl, deviceCode: 'TEST-CODE' })
   assert.deepEqual(loginChallenge('codex', 'code', null, devicePrompt.replace('auth.openai.com', 'other.example')), {})
+  assert.deepEqual(loginChallenge('codex', 'code', 'https://auth.openai.com/oauth/authorize?state=login', ''), {})
   const menu = 'Select login method:\r\n > 1. Google OAuth\x1b[K\x1b[12;3H2. Use a Google Cloud project'
   assert.deepEqual(loginChallenge('antigravity', 'oauth', null, menu), { selectGoogle: true })
   assert.deepEqual(loginChallenge('antigravity', 'code', null, menu), {})
   const google = 'https://accounts.google.com/o/oauth2/auth?client_id=fixture'
   assert.deepEqual(loginChallenge('antigravity', 'oauth', null, `${menu}\r\n${google}\r\n`), { authUrl: google, input: 'code' })
+})
+
+test('the Utaru card uses Codex device authorization for both requests for browser sign-in and code sign-in', () => {
+  assert.equal(accountLoginMethod('codex', 'utaru', 'oauth'), 'code')
+  assert.equal(accountLoginMethod('codex', 'utaru', 'code'), 'code')
+  assert.equal(accountLoginMethod('codex', 'cli', 'oauth'), 'oauth')
+  assert.equal(accountLoginMethod('antigravity', 'utaru', 'oauth'), 'oauth')
 })
 
 test('an authorization code extracted from a callback can only contain one safe token', () => {

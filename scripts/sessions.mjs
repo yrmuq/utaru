@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
 import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
-import { loginChallenge, loginCode } from './login-output.mjs'
+import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
 const idleTimeout = 24 * 60 * 60 * 1000
@@ -65,7 +65,7 @@ export class Sessions {
   }
 
   #refresh(session) {
-    if (session.codexOAuth && !session.loginCard && !session.info.authUrl) {
+    if (session.codexOAuth && !session.info.authUrl) {
       const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
       if (url) session.info.authUrl = url.href
     }
@@ -113,8 +113,9 @@ export class Sessions {
     await this.sandbox.bus(profile)
   }
 
-  start(profile, { project, writable, mode, chat, view, loginMethod = 'code' }) {
+  start(profile, { project, writable, mode, chat, view, loginMethod: requestedMethod }) {
     if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
+    const loginMethod = accountLoginMethod(profile.provider, view, requestedMethod)
     const active = this.list().find(session => session.profile === profile.id &&
       ((mode === 'resume' && session.view !== 'utaru' && session.chat === chat && session.project === project) ||
         (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
@@ -226,13 +227,12 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session?.codexOAuth) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
     this.#refresh(session)
-    const authUrl = session.loginCard ? this.signInChallenge(id)?.authUrl : session.info.authUrl
-    if (!authUrl || session.oauthPending) {
+    if (!session.info.authUrl || session.oauthPending) {
       throw new Fault('UTR-113', 'Wait for Codex to get ready for the browser sign-in.', 409)
     }
     session.oauthPending = true
     try {
-      await forwardOAuthCallback(authUrl, callback)
+      await forwardOAuthCallback(session.info.authUrl, callback)
     } finally {
       session.oauthPending = false
     }

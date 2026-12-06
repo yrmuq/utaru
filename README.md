@@ -42,7 +42,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Input | Action |
 | --- | --- |
 | **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
-| **Sign in** | Choose code or browser OAuth sign-in in the Utaru chat area. The card provides the provider link and any code or callback field needed to finish. |
+| **Sign in** | Open the account card in the Utaru chat area. For Codex, sign in with ChatGPT and enter the one-time code on OpenAI’s page. For Antigravity, choose a sign-in method and paste the authorization code in the card. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
 | Triangle left of an account or project | Collapse or expand its contents. The same control works in **Unassigned**. |
@@ -139,7 +139,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in from the account card. When the Codex browser redirects to a local address it cannot reach, copy the full address into the card's callback field.
+Install or update the official CLIs at runtime. Codex uses [device code sign-in](https://learn.chatgpt.com/docs/auth#login-on-headless-devices) in the Utaru card. Enter the one-time code on OpenAI’s page and Utaru will pick up the result automatically. Device code sign-in must be enabled in ChatGPT security settings or allowed by the workspace administrator. Antigravity accepts its browser authorization code in the Utaru card.
 
 The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
