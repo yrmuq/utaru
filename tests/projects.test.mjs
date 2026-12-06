@@ -16,7 +16,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
-  const preferences = { chatDensity: 'minimal', chatTheme: 'silver', chatTransparentInput: false }
+  const preferences = { chatDensity: 'minimal', chatTheme: 'custom:Forest', chatTransparentInput: false }
   state.savePreferences(preferences)
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)

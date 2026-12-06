@@ -7,6 +7,7 @@ const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
+const chatTheme = window.UtaruChatTheme
 const chatDensityPreference = byId('chat-density-preference')
 const chatTransparentInput = byId('chat-transparent-input')
 const sidebarShowAddButtons = byId('sidebar-show-add-buttons')
@@ -64,7 +65,7 @@ let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
 let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
-let fontFace, fontRequest = 0
+let fontFace, fontRequest = 0, appliedFont = ''
 let selectedAccount, loginAttempt
 let selectedProject
 const remoteRequests = new Set()
@@ -80,8 +81,9 @@ let themeCatalog = {}, themeOptionsKey, previewTheme = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
-let rememberedUtaruTheme = document.documentElement.dataset.webChatTheme
-if (rememberedUtaruTheme) chatThemePreference.value = rememberedUtaruTheme
+let rememberedUtaruTheme = chatTheme.initialTheme
+let customChatThemes, appearanceRequest = 0
+if (chatTheme.builtIn.includes(rememberedUtaruTheme)) chatThemePreference.value = rememberedUtaruTheme
 
 function readChatViewOverrides() {
   try {
@@ -304,7 +306,9 @@ function applyPreferences(prefs = {}) {
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
   if (['cli', 'utaru'].includes(prefs.chatView)) chatViewPreference.value = prefs.chatView
-  if (['dark', 'light', 'silver'].includes(prefs.chatTheme)) rememberUtaruTheme(prefs.chatTheme)
+  if (typeof prefs.chatTheme === 'string' && (chatTheme.builtIn.includes(prefs.chatTheme) || prefs.chatTheme.startsWith('custom:'))) {
+    rememberUtaruTheme(prefs.chatTheme)
+  }
   if (['full', 'compact', 'minimal'].includes(prefs.chatDensity)) {
     chatDensityPreference.value = prefs.chatDensity
     webChat.setDensity(prefs.chatDensity)
@@ -1498,7 +1502,7 @@ function selectSession(id, skipRender = false) {
     connect(id)
   } else if (id) {
     terminal = new window.Terminal({
-      fontFamily: fontFace ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace',
+      fontFamily: selectedFontFamily(),
       fontSize, scrollback: 10000, scrollSensitivity: 2,
       minimumContrastRatio: 6, // xterm halves the minimum for dim text.
     })
@@ -1671,15 +1675,16 @@ function applyTheme() {
   const session = snapshot.sessions.find(item => item.id === active)
   const root = document.documentElement
   if (session?.view === 'utaru' || (!session && rememberedUtaruTheme)) {
-    const theme = session ? chatThemePreference.value : rememberedUtaruTheme
-    root.dataset.theme = theme === 'dark' ? 'dark' : 'light'
-    root.dataset.webChatTheme = theme
+    const theme = rememberedUtaruTheme ?? 'dark'
+    const cached = chatTheme.cachedTheme
+    const custom = customChatThemes ? customChatThemes.get(theme) : cached?.id === theme ? cached : undefined
+    chatTheme.apply(theme, custom)
     root.removeAttribute('data-account-palette')
-    themeButton.textContent = t({ dark: 5, light: 6, silver: 305 }[theme])
+    themeButton.textContent = custom?.name ?? t({ dark: 5, light: 6, silver: 305 }[theme] ?? 5)
     themeButton.disabled = true
     return
   }
-  delete root.dataset.webChatTheme
+  chatTheme.apply()
   const account = profile(session?.profile)
   const isChat = ['new', 'resume'].includes(session?.mode)
   const accountTheme = accountThemes.get(account?.id)
@@ -1817,23 +1822,47 @@ function setSidebar(open) {
 
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
-  rememberedUtaruTheme = chatThemePreference.value = theme
+  rememberedUtaruTheme = theme
+  updateUtaruThemeSelection()
+}
+
+function updateUtaruThemeSelection() {
+  const custom = customChatThemes?.get(rememberedUtaruTheme)
+  chatThemePreference.value = custom || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
+  if (customChatThemes) chatTheme.cache(custom)
+}
+
+function selectedFontFamily() {
+  return fontFace ? `${fontFace.family}, monospace` : '"JetBrains Mono", monospace'
 }
 
 async function applyFont() {
   const request = ++fontRequest
-  const face = font ? new FontFace('Utaru Selected Font', `url("/fonts/${encodeURIComponent(font)}")`) : null
-  if (face) await face.load()
+  const selected = font
+  if (selected === appliedFont) return
+  const face = selected ? new FontFace('UtaruFont' + request, `url("/fonts/${encodeURIComponent(selected)}")`) : null
+  if (face) {
+    try { await face.load() }
+    catch (error) {
+      if (request !== fontRequest) return
+      font = byId('font').value = appliedFont
+      throw error
+    }
+  }
   if (request !== fontRequest) return
   if (fontFace) document.fonts.delete(fontFace)
   fontFace = face
   if (face) document.fonts.add(face)
-  if (terminal) terminal.options.fontFamily = face ? '"Utaru Selected Font", monospace' : '"JetBrains Mono", monospace'
+  appliedFont = selected
+  localStorage.setItem('utaru.font', appliedFont)
+  const family = selectedFontFamily()
+  if (terminal) terminal.options.fontFamily = family
+  webChatPane.style.setProperty('--chat-font-family', family)
+  webChat.fitDraft()
   resizeTerminal()
 }
 
-async function loadFonts() {
-  const files = await api('/fonts')
+async function loadFonts(files) {
   const choices = [['', t(74)], ...files.map(name => [name, name.replace(/\.(woff2?|otf|ttf)$/i, '')])]
   const select = byId('font')
   select.replaceChildren(...choices.map(([value, name]) => {
@@ -1844,6 +1873,25 @@ async function loadFonts() {
   if (!files.includes(font)) font = ''
   select.value = font
   await applyFont()
+}
+
+async function loadAppearance(refresh = false) {
+  const request = ++appearanceRequest
+  const { fonts, themes } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
+  if (request !== appearanceRequest) return
+  customChatThemes = new Map(themes.map(theme => [theme.id, {
+    ...theme, mode: window.UtaruTheme.isDark(theme.colors.background) ? 'dark' : 'light',
+  }]))
+  chatThemePreference.querySelectorAll('[data-custom-theme]').forEach(option => option.remove())
+  for (const theme of customChatThemes.values()) {
+    const option = element('option', '', theme.name)
+    option.value = theme.id
+    option.dataset.customTheme = ''
+    chatThemePreference.append(option)
+  }
+  updateUtaruThemeSelection()
+  applyTheme()
+  await loadFonts(fonts)
 }
 
 byId('sidebar-toggle-btn').onclick = () => {
@@ -2027,6 +2075,7 @@ settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
     positionSettingsPopovers()
     byId('font').focus({ preventScroll: true })
+    void loadAppearance(true).catch(report)
   }
 })
 themeMenu.addEventListener('beforetoggle', event => {
@@ -2120,7 +2169,6 @@ for (const [id, key] of [
 }
 byId('font').onchange = event => {
   font = event.target.value
-  localStorage.setItem('utaru.font', font)
   void applyFont().catch(report)
 }
 byId('font-size').value = fontSize
@@ -2187,7 +2235,7 @@ settingsObserver.observe(sidebar)
 settingsObserver.observe(byId('sidebar-footer'))
 setSidebar(sidebarOpen)
 applyTheme()
-void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadFonts(), loadThemeCatalog(), refresh()])).catch(report)
+void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadAppearance(), loadThemeCatalog(), refresh()])).catch(report)
 statePollTimer = setTimeout(refresh, 4500)
 setInterval(syncAccountTheme, 3000)
 setInterval(renderUsage, 60_000)

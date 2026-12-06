@@ -7,10 +7,10 @@
 #active-session-identity, #active-session-actions { display: contents; }
 #web-chat {
   --chat-dark-user: #303e69;
-  --chat-user: var(--chat-dark-user);
-  --chat-agent: #1b242c;
-  --chat-code: #141d2a;
-  --chat-input: #1a2535;
+  --chat-user: var(--utaru-user, var(--chat-dark-user));
+  --chat-agent: var(--utaru-agent, #1b242c);
+  --chat-code: var(--utaru-code, #141d2a);
+  --chat-input: var(--utaru-input, #1a2535);
   display: flex;
   position: relative;
   flex: 1;
@@ -20,13 +20,14 @@
   min-width: 0;
   margin-inline: auto;
   color: var(--bar-fg);
+  font-family: var(--chat-font-family, "JetBrains Mono", monospace);
   background: var(--terminal-bg);
 }
 :root[data-web-chat-theme="light"] #web-chat {
-  --chat-user: #cfe0fc;
-  --chat-agent: #fff;
-  --chat-code: #edf2fb;
-  --chat-input: #fff;
+  --chat-user: var(--utaru-user, #cfe0fc);
+  --chat-agent: var(--utaru-agent, #fff);
+  --chat-code: var(--utaru-code, #edf2fb);
+  --chat-input: var(--utaru-input, #fff);
 }
 :root[data-web-chat-theme="silver"] {
   --bar-bg: #e1e4e9;
@@ -78,6 +79,7 @@
   background: var(--chat-user);
 }
 .web-message[data-role="agent"] { background: var(--chat-agent); }
+:root[data-web-chat-theme="light"] .web-message[data-role="agent"] { border: 1px solid var(--border); }
 .web-message[data-role="agent"], .web-work-group { inline-size: 75%; }
 .web-message:is([data-role="tool"], [data-role="thought"], [data-role="plan"], [data-role="native"]) {
   border: 1px solid var(--border); padding-block: 8px; color: var(--subtle);
@@ -118,7 +120,7 @@
 .web-message-body :is(h3, h4, h5) { margin-top: 12px; }
 .web-message-body p { white-space: pre-wrap; }
 .web-message-body a { color: var(--accent); }
-.web-message-body code, .web-message-body pre { font-family: "JetBrains Mono", monospace; }
+.web-message-body code, .web-message-body pre { font-family: inherit; }
 .web-message-body code { background: var(--chat-code); padding: 1px 3px; border-radius: 3px; }
 .web-message-body pre { overflow: auto; white-space: pre; padding: 10px 12px; background: var(--chat-code); border-radius: 7px; }
 .web-message-body pre code { padding: 0; }

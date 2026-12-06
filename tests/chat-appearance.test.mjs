@@ -1,0 +1,36 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { listChatFonts, listChatThemes, seedChatFonts, validChatTheme } from '../scripts/chat-appearance.mjs'
+
+test('discovers new fonts and folder-based themes while preserving user font files', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-appearance-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const [packaged, fonts, themes] = ['packaged', 'fonts', 'themes'].map(name => join(root, name))
+  for (const dir of [packaged, fonts, themes]) mkdirSync(dir)
+  writeFileSync(join(packaged, 'Fira Code.woff2'), 'bundled')
+  writeFileSync(join(packaged, 'JetBrains Mono.woff2'), 'bundled')
+  writeFileSync(join(fonts, 'Fira Code.woff2'), 'user copy')
+  seedChatFonts(packaged, fonts)
+  assert.equal(readFileSync(join(fonts, 'Fira Code.woff2'), 'utf8'), 'user copy')
+  assert.equal(readFileSync(join(fonts, 'JetBrains Mono.woff2'), 'utf8'), 'bundled')
+  assert.deepEqual(listChatFonts(fonts, packaged), ['Fira Code.woff2', 'JetBrains Mono.woff2'])
+  assert.deepEqual(listChatThemes(themes), [])
+
+  writeFileSync(join(fonts, 'Custom.OTF'), 'new font')
+  symlinkSync(join(fonts, 'Custom.OTF'), join(fonts, 'Linked.otf'))
+  mkdirSync(join(themes, 'Forest'))
+  mkdirSync(join(themes, 'Invalid'))
+  mkdirSync(join(themes, 'Linked'))
+  writeFileSync(join(themes, 'Forest', 'Forest.ini'), '\uFEFF# Interface\r\nbackground = #18232F\r\ntext = #E0E0E0\r\n')
+  writeFileSync(join(themes, 'Invalid', 'Invalid.ini'), 'background = url(//example.com)')
+  symlinkSync(join(themes, 'Forest', 'Forest.ini'), join(themes, 'Linked', 'Linked.ini'))
+  assert.deepEqual(listChatFonts(fonts, packaged), ['Custom.OTF', 'Fira Code.woff2', 'JetBrains Mono.woff2'])
+  assert.deepEqual(listChatThemes(themes), [
+    { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#e0e0e0' } },
+  ])
+  assert.equal(validChatTheme('custom:Forest'), true)
+  assert.equal(validChatTheme('custom:../Forest'), false)
+})

@@ -170,6 +170,20 @@ try {
   const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
+  docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
+  const initialAppearance = await api('/api/appearance')
+  assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))
+  assert.deepEqual(initialAppearance.themes, [])
+  docker('exec', name, 'sh', '-ec', `
+    cp '/terminal/fonts/Fira Code.woff2' '/terminal/fonts/Test font.woff2'
+    mkdir /terminal/themes/Forest
+    printf '%s\\n' '# Interface' 'background = #18232F' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
+  `)
+  const updatedAppearance = await api('/api/appearance?refresh=1')
+  assert.ok(updatedAppearance.fonts.includes('Test font.woff2'))
+  assert.deepEqual(updatedAppearance.themes, [
+    { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#edf5f0' } },
+  ])
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)

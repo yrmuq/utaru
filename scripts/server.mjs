@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
@@ -16,6 +16,7 @@ import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { fontName, listChatFonts, listChatThemes, seedChatFonts } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -38,10 +39,15 @@ delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 
 const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+const themesDirectory = '/terminal/themes'
+const packagedFonts = join(root, 'terminal/fonts')
 process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
-for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts]) mkdirSync(path, { recursive: true, mode: 0o755 })
+for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts, themesDirectory]) mkdirSync(path, { recursive: true, mode: 0o755 })
+seedChatFonts(packagedFonts, shared.fonts)
+const readAppearance = () => ({ fonts: listChatFonts(shared.fonts, packagedFonts), themes: listChatThemes(themesDirectory) })
+let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
 const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
   ? new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth')) : null
@@ -219,26 +225,18 @@ for (const name of ['i18n', 'theme-colors', 'chat-theme', 'auth-text', 'auth-ass
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
-const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
-
-function fonts() {
-  return [...new Set([shared.fonts, join(root, 'terminal/fonts')].flatMap(directory =>
-    readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isFile() && fontName.test(entry.name))
-      .map(entry => entry.name)))].sort((a, b) => a.localeCompare(b))
-}
-
 function staticFile(path, response) {
   const file = assets.has(path) ? join(root, assets.get(path)) : null
   let candidates = file ? [file] : []
   if (path.startsWith('/fonts/') && fontName.test(path.slice('/fonts/'.length))) {
     const name = path.slice('/fonts/'.length)
-    candidates = [join(shared.fonts, name), join(root, 'terminal/fonts', name)]
+    candidates = [join(shared.fonts, name), join(packagedFonts, name)]
   }
   for (const candidate of candidates) {
     try {
       if (!lstatSync(candidate).isFile()) continue
       response.writeHead(200, {
-        'Content-Type': types[extname(candidate)] || 'application/octet-stream',
+        'Content-Type': types[extname(candidate).toLowerCase()] || 'application/octet-stream',
         'Cache-Control': 'no-cache',
       })
       const stream = createReadStream(candidate)
@@ -321,7 +319,11 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
     }
-    if (method === 'GET' && path === '/api/fonts') return json(response, 200, fonts())
+    if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
+    if (method === 'GET' && path === '/api/appearance') {
+      if (new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1') appearance = readAppearance()
+      return json(response, 200, appearance)
+    }
     const themePath = /^\/api\/profiles\/([a-f0-9-]+)\/theme$/i.exec(path)
     if (themePath && UUID.test(themePath[1]) && (method === 'GET' || method === 'POST')) {
       const id = themePath[1]

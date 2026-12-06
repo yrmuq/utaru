@@ -187,7 +187,7 @@
     }
 
     function showCaret(visible) {
-      input.toggleAttribute('data-caret-visible', visible && Boolean(input.value));
+      input.toggleAttribute('data-caret-visible', visible);
     }
 
     function showElapsed(status, milliseconds) {
@@ -640,7 +640,7 @@
     }
 
     function inputChanged() {
-      showCaret(true);
+      showCaret(Boolean(input.value));
       if (draft) draft.text = input.value;
       fitDraft();
       updateControls();

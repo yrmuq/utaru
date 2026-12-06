@@ -3,6 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { validChatTheme } from './chat-appearance.mjs'
 import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
@@ -292,7 +293,7 @@ export class State {
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
-    if (['dark', 'light', 'silver'].includes(patch.chatTheme)) values.chatTheme = patch.chatTheme
+    if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
     if (typeof patch.chatTransparentInput === 'boolean') values.chatTransparentInput = patch.chatTransparentInput
     const put = this.db.prepare('INSERT INTO preferences VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')

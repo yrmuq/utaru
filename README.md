@@ -52,7 +52,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
 | **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, and interface scale. |
-| **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). The Utaru view uses the same dark, light, and silver themes for both providers. |
+| **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). Utaru offers dark, light, silver, and installed custom themes. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
@@ -117,7 +117,12 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
-| `/terminal/fonts` | Optional shared terminal fonts. |
+| `/terminal/fonts` | Font files used by the CLI terminal and Utaru chat. Set `UTARU_FONTS_PATH` to a host directory, such as `./terminal/fonts`, to manage them from the host. |
+| `/terminal/themes` | Custom themes for the Utaru chat view. Set `UTARU_THEMES_PATH` to a host directory, such as `./terminal/themes`. |
+
+Utaru copies missing bundled fonts into a writable font directory at startup. Add `.woff`, `.woff2`, `.ttf`, or `.otf` files to `/terminal/fonts` and reopen **Settings** to refresh the font list.
+
+Put each custom theme in a folder containing a matching INI file, such as [Forest/Forest.ini](terminal/themes/Forest/Forest.ini). Use `area = #RRGGBB` for colors and start comment lines with `#`. The `background` color determines the light or dark base for omitted areas. Reopen **Settings** to refresh the Utaru theme list and apply edits to the selected theme.
 
 For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
 
