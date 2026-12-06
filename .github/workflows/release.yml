@@ -240,6 +240,7 @@ jobs:
 
   sync:
     needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
