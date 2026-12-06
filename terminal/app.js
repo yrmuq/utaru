@@ -6,9 +6,7 @@ const workspace = byId('terminal-view')
 const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
-const chatThemePreference = byId('chat-theme-preference')
 const chatTheme = window.UtaruChatTheme
-const chatThemeMenu = byId('chat-theme-menu')
 const fontButton = byId('font')
 const fontMenu = byId('font-menu')
 const chatDensityPreference = byId('chat-density-preference')
@@ -81,13 +79,12 @@ const themeMenu = byId('theme-menu')
 const accountThemes = new Map()
 const themeReads = new Map()
 const themeWrites = new Set()
-let themeCatalog = {}, themeOptionsKey, previewTheme = null
+let themeCatalog = {}, themeOptionsKey, themePreview = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
-let customChatThemes, appearanceRequest = 0, previewUtaruTheme = null, editorPalette, appearanceDemo
-const builtInThemeLabels = { dark: 5, light: 6, silver: 305 }
+let customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
 
 function readChatViewOverrides() {
   try {
@@ -341,7 +338,10 @@ function applyPreferences(prefs = {}) {
     setSidebar(prefs.sidebarOpen)
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
-  if (['cli', 'utaru'].includes(prefs.chatView)) chatViewPreference.value = prefs.chatView
+  if (['cli', 'utaru'].includes(prefs.chatView) && chatViewPreference.value !== prefs.chatView) {
+    if (!activeSession()) themeMenu.hidePopover()
+    chatViewPreference.value = prefs.chatView
+  }
   if (typeof prefs.chatTheme === 'string' && (chatTheme.builtIn.includes(prefs.chatTheme) || prefs.chatTheme.startsWith('custom:'))) {
     rememberUtaruTheme(prefs.chatTheme)
   }
@@ -1522,8 +1522,6 @@ function connect(id) {
 function selectSession(id, skipRender = false) {
   if (id === active) return
   themeMenu.hidePopover()
-  previewUtaruTheme = null
-  chatThemeMenu.hidePopover()
   appearanceDemo?.close()
   appearanceDemo = null
   active = id
@@ -1676,6 +1674,10 @@ function themeAccount() {
   return session?.view === 'utaru' ? undefined : profile(session?.profile)
 }
 
+function usesUtaruTheme(session = activeSession()) {
+  return session ? session.view === 'utaru' : chatViewPreference.value === 'utaru'
+}
+
 function themeName(name) {
   return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
 }
@@ -1687,15 +1689,11 @@ function appearancePicker(button, menu, preview, commit) {
   })
 }
 
-const nativeThemePicker = appearancePicker(themeButton, themeMenu, value => {
-  previewTheme = value
-  applyTheme()
-}, value => void changeTheme(value))
-const utaruThemePicker = appearancePicker(chatThemePreference, chatThemeMenu, value => {
-  if (previewUtaruTheme === value) return
-  previewUtaruTheme = value
+const themePicker = appearancePicker(themeButton, themeMenu, value => {
+  if (themePreview === value) return
+  themePreview = value
   refreshAppearancePreview()
-}, selectUtaruTheme)
+}, value => usesUtaruTheme() ? selectUtaruTheme(value) : void changeTheme(value))
 const fontPicker = appearancePicker(fontButton, fontMenu, value => {
   previewFontName = value
   void paintFont(value ?? font).catch(() => {})
@@ -1705,19 +1703,35 @@ function colorGroups(groups) {
   return [[t(259), groups.dark], [t(260), groups.light], ['', groups.adaptive ?? []]]
 }
 
-function renderThemeOptions(account, choices, unknown, selected) {
+function nativeThemeGroups(account, choices, unknown) {
   if (!account) {
-    nativeThemePicker.render([['', [['dark', t(5)], ['light', t(6)], ['auto', t(4)]]]], selected)
-    return
+    return [['', [['dark', t(5)], ['light', t(6)], ['auto', t(4)]]]]
   }
   const groups = { dark: [], light: [], adaptive: [] }
   if (account.provider === 'codex') groups.adaptive.push(['', t(4)])
+  else if (!Object.hasOwn(choices, 'terminal')) groups.adaptive.push(['terminal', t(91)])
   for (const [value, palette] of Object.entries(choices)) {
     const group = palette ? (window.UtaruTheme.isDark(palette[0]) ? 'dark' : 'light') : 'adaptive'
     groups[group].push([value, value === 'terminal' ? t(91) : themeName(value)])
   }
   if (unknown) groups.adaptive.push([unknown, unknown])
-  nativeThemePicker.render(colorGroups(groups), selected)
+  return colorGroups(groups)
+}
+
+function utaruThemeGroups(customThemes) {
+  const groups = { dark: [['dark', t(5)]], light: [['light', t(6)], ['silver', t(305)]] }
+  for (const theme of customThemes) groups[theme.mode].push([theme.id, theme.name])
+  return colorGroups(groups)
+}
+
+function updateThemePicker(key, selected, groups, disabled = false) {
+  if (themeOptionsKey === key) themePicker.select(selected)
+  else {
+    themeOptionsKey = key
+    themePicker.render(groups(), selected)
+  }
+  themeButton.title = themeButton.textContent
+  themeButton.disabled = disabled
 }
 
 function utaruTheme(value) {
@@ -1735,7 +1749,7 @@ function themeWithMode(theme) {
 
 function syncAppearanceDemo() {
   const session = activeSession()
-  const show = Boolean(editorPalette || previewUtaruTheme !== null) && session?.view !== 'utaru'
+  const show = session?.view !== 'utaru' && Boolean(editorPalette || (usesUtaruTheme(session) && themePreview !== null))
   if (show === Boolean(appearanceDemo)) return false
   if (show) {
     appearanceDemo = window.UtaruThemeDemo({ t, receive: webChat.receive })
@@ -1760,27 +1774,27 @@ function refreshAppearancePreview() {
 }
 
 function closeAppearanceDemo() {
-  chatThemeMenu.hidePopover()
+  themeMenu.hidePopover()
   themeEditor.close()
+}
+
+function paintUtaruTheme(theme) {
+  const custom = editorPalette ? themeWithMode({ colors: editorPalette }) : utaruTheme(theme)
+  chatTheme.apply(editorPalette ? 'custom:preview' : theme, custom)
+  document.documentElement.removeAttribute('data-account-palette')
 }
 
 function applyTheme() {
   const session = activeSession()
   const root = document.documentElement
-  if (session?.view === 'utaru' || appearanceDemo || (!session && rememberedUtaruTheme)) {
+  if (usesUtaruTheme(session)) {
     const saved = currentUtaruTheme()
-    const theme = previewUtaruTheme ?? saved
-    const custom = editorPalette ? themeWithMode({ colors: editorPalette }) : utaruTheme(theme)
-    chatTheme.apply(editorPalette ? 'custom:preview' : theme, custom)
-    root.removeAttribute('data-account-palette')
-    themeButton.textContent = utaruTheme(saved)?.name ?? t(builtInThemeLabels[saved] ?? 5)
-    themeButton.setAttribute('aria-label', t(304))
-    themeButton.title = t(304)
-    themeButton.disabled = true
-    themeOptionsKey = undefined
+    const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme ? [chatTheme.cachedTheme] : []
+    const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode }) => [id, mode])])
+    updateThemePicker(key, saved, () => utaruThemeGroups(themes))
+    paintUtaruTheme(themePreview ?? saved)
     return
   }
-  chatTheme.apply()
   const account = profile(session?.profile)
   const isChat = ['new', 'resume'].includes(session?.mode)
   const accountTheme = accountThemes.get(account?.id)
@@ -1788,18 +1802,17 @@ function applyTheme() {
   const choices = themeCatalog[account?.provider] ?? {}
   const selected = account ? accountTheme ?? (account.provider === 'codex' ? '' : 'terminal') : lastChatTheme?.mode ?? globalTheme
   const unknown = account && selected && !Object.hasOwn(choices, selected) && selected !== 'terminal' ? selected : ''
-  const key = JSON.stringify([account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
-  if (themeOptionsKey !== key) {
-    themeOptionsKey = key
-    renderThemeOptions(account, choices, unknown, selected)
-    themeButton.setAttribute('aria-label', account ? t(92, { name: providerLabel(account.provider) }) : t(3))
-    themeButton.title = themeButton.getAttribute('aria-label')
+  const key = JSON.stringify(['cli', account?.provider, unknown, catalog?.code, Boolean(themeCatalog[account?.provider])])
+  updateThemePicker(key, selected, () => nativeThemeGroups(account, choices, unknown),
+    Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id))))
+  if (appearanceDemo) {
+    paintUtaruTheme(currentUtaruTheme())
+    return
   }
-  nativeThemePicker.select(selected)
-  themeButton.disabled = Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id)))
+  chatTheme.apply()
 
-  const displayed = previewTheme ?? selected
-  const remembered = previewTheme === null && (!account || (isChat && !themeReady)) ? lastChatTheme : null
+  const displayed = themePreview ?? selected
+  const remembered = themePreview === null && (!account || (isChat && !themeReady)) ? lastChatTheme : null
   const palette = remembered ? remembered.palette : (Object.hasOwn(choices, displayed) ? choices[displayed] : null)
   const baseTheme = remembered?.mode ?? (account ? globalTheme : displayed)
   const defaultDark = baseTheme === 'dark' || (baseTheme === 'auto' && dark.matches)
@@ -1814,7 +1827,7 @@ function applyTheme() {
       root.style.setProperty('--account-' + name, color)
     }
   }
-  if (isChat && themeReady && previewTheme === null && !themeWrites.has(account.id) &&
+  if (isChat && themeReady && themePreview === null && !themeWrites.has(account.id) &&
       (lastChatTheme?.mode !== mode || lastChatTheme.palette !== palette)) {
     lastChatTheme = { mode, palette }
     localStorage.setItem(lastChatThemeKey, JSON.stringify(lastChatTheme))
@@ -1899,7 +1912,6 @@ async function applyLanguage() {
   webChat.language()
   appearanceDemo?.show()
   themeEditor.language()
-  renderUtaruThemePicker()
   renderFontPicker()
   renderStatus()
   render()
@@ -1921,7 +1933,6 @@ function setSidebar(open) {
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
   rememberedUtaruTheme = theme
-  utaruThemePicker.select(currentUtaruTheme())
   if (customChatThemes) chatTheme.cache(customChatThemes.get(theme))
 }
 
@@ -1929,12 +1940,6 @@ function selectUtaruTheme(theme) {
   rememberUtaruTheme(theme)
   updatePreferences({ chatTheme: theme })
   applyTheme()
-}
-
-function renderUtaruThemePicker() {
-  const groups = { dark: [['dark', t(5)]], light: [['light', t(6)], ['silver', t(305)]] }
-  for (const theme of customChatThemes?.values() ?? []) groups[theme.mode].push([theme.id, theme.name])
-  utaruThemePicker.render(colorGroups(groups), currentUtaruTheme())
 }
 
 function selectedFontFamily() {
@@ -1996,7 +2001,6 @@ async function loadAppearance(refresh = false) {
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
   themeEditor.renderSources()
   availableFonts = fonts
-  renderUtaruThemePicker()
   chatTheme.cache(customChatThemes.get(rememberedUtaruTheme))
   applyTheme()
   if (font && !fonts.includes(font)) {
@@ -2031,7 +2035,6 @@ const themeEditor = window.UtaruThemeEditor({
     const theme = themeWithMode(await api('/appearance/themes', id ? { id, colors } : { name, colors }))
     customChatThemes ??= new Map()
     customChatThemes.set(theme.id, theme)
-    renderUtaruThemePicker()
     selectUtaruTheme(theme.id)
     void loadAppearance().catch(report)
   },
@@ -2194,7 +2197,7 @@ function positionSettingsPopovers() {
   if (devSettingsPopover.matches(':popover-open')) {
     positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
   }
-  for (const [menu, button] of [[themeMenu, themeButton], [chatThemeMenu, chatThemePreference], [fontMenu, fontButton]]) {
+  for (const [menu, button] of [[themeMenu, themeButton], [fontMenu, fontButton]]) {
     if (menu.matches(':popover-open')) positionPopover(menu, button, { maxHeight: 380 })
   }
   if (webChatCommandList.matches(':popover-open')) {
@@ -2253,6 +2256,8 @@ interfaceScaleSelect.onchange = () => {
 }
 chatViewPreference.onchange = () => {
   const view = chatViewPreference.value
+  themeMenu.hidePopover()
+  applyTheme()
   updatePreferences({ chatView: view })
   void switchChat(view, active, false)
 }

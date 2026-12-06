@@ -71,7 +71,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
-| Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
+| **Theme** in **Settings** | Choose an Utaru theme in the Utaru view or a native theme for the active account in CLI. Browse dark themes first, then light and adaptive themes. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
