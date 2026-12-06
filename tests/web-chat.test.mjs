@@ -33,6 +33,39 @@ test('distinguishes a search that found no matches from a failed operation', () 
   assert.equal(item('read-example', 0, { warnings: ['Skipped optional item'] }).warning, true)
 })
 
+test('grants only the requested Codex permission and honors the supported approval scope', () => {
+  let card, reply
+  const instance = {
+    thread: chatId,
+    context: { approve: (id, details, respond) => { card = { ...details, respond } } },
+    rpc: { reply: (id, result) => { reply = { id, result } } },
+  }
+  const request = (method, params) => CodexChat.prototype.request.call(instance, method, { threadId: chatId, ...params }, 'test')
+  const select = id => card.options.some(option => option.id === id)
+  const command = 'item/commandExecution/requestApproval'
+  const session = 'acceptForSession'
+  request(command, { availableDecisions: ['accept', 'decline'] })
+  assert.equal(select(session), false)
+  request(command, { kind: 'humanCommand', availableDecisions: ['accept', session] })
+  assert.equal(select(session), false)
+  request(command, { networkApprovalContext: { host: 'example.test' } })
+  assert.equal(select(session), true)
+  assert.equal(card.title, 'example.test')
+  card.respond(session)
+  assert.deepEqual(reply, { id: 'test', result: { decision: session } })
+  request('item/fileChange/requestApproval', { grantRoot: '/workspace' })
+  assert.equal(select(session), true)
+  const permissions = { network: { enabled: true } }
+  request('item/permissions/requestApproval', { permissions })
+  assert.equal(select(session), true)
+  card.respond(session)
+  assert.deepEqual(reply.result, { permissions, scope: 'session' })
+  card.respond('accept')
+  assert.deepEqual(reply.result, { permissions, scope: 'turn' })
+  card.respond('decline')
+  assert.deepEqual(reply.result, { permissions: {}, scope: 'turn' })
+})
+
 function fixture(provider, { resumeError } = {}) {
   const calls = []
   const approvals = []
@@ -91,7 +124,13 @@ function fixture(provider, { resumeError } = {}) {
           result({ turn: { id: 'turn1' } })
           notify('turn/started', { threadId: chatId, turn: { id: 'turn1' } })
           notify('item/completed', { threadId: chatId, item: { type: 'userMessage', id: 'user', content: params.input } })
-          receive({ id: 'approval', method: 'item/commandExecution/requestApproval', params: { threadId: chatId, command: 'pwd' } })
+          if (params.approvalPolicy === 'never') {
+            notify('turn/completed', { threadId: chatId, turn: { id: 'turn1', status: 'completed' } })
+            break
+          }
+          receive({ id: 'approval', method: 'item/commandExecution/requestApproval', params: {
+            threadId: chatId, command: 'pwd', availableDecisions: ['accept', 'acceptForSession', 'decline', 'cancel'],
+          } })
           finish = () => {
             const thought = { threadId: chatId, itemId: 'thought' }
             notify('item/started', { threadId: chatId, item: { type: 'reasoning', id: thought.itemId, summary: [] } })
@@ -202,6 +241,11 @@ for (const provider of ['codex', 'antigravity']) {
     chat.attach(ws)
     assert.equal(await unread(), false)
     assert.equal(messages[0].taskElapsedMs, null)
+    if (provider === 'codex') {
+      assert.equal(calls[0].params.capabilities.experimentalApi, true)
+      assert.equal(messages[0].settings.mode.current, 'ask')
+      assert.deepEqual(messages[0].settings.mode.values.map(option => option.id), ['ask', 'auto-review', 'never'])
+    }
     assert.deepEqual(messages[0].items.map(item => [item.role, item.text]), [
       ['user', 'Previous question'],
       ...(provider === 'codex' ? [
@@ -232,14 +276,15 @@ for (const provider of ['codex', 'antigravity']) {
     const callsBeforeSettings = calls.length
     await chat.act('settings', { kind: 'model', value: nextModel })
     await chat.act('settings', { kind: 'effort', value: 'low' })
-    if (!codex) await chat.act('settings', { kind: 'mode', value: 'plan' })
+    const nextMode = codex ? 'auto-review' : 'plan'
+    await chat.act('settings', { kind: 'mode', value: nextMode })
     await until(() => messages.at(-1).settings?.effort.current === 'low')
     assert.equal(messages.at(-1).settings.model.current, nextModel)
-    assert.equal(messages.at(-1).settings.mode?.current, codex ? undefined : 'plan')
+    assert.equal(messages.at(-1).settings.mode.current, nextMode)
     assert.equal(calls.length, callsBeforeSettings)
     await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
     now += 2_500
-    await chat.act('answer', { request: 'approval', answer: provider === 'codex' ? 'accept' : 'allowed' })
+    await chat.act('answer', { request: 'approval', answer: codex ? 'acceptForSession' : 'allowed' })
     await until(() => messages.some(packet => packet.items?.some(item => item.role === 'agent' && item.text === 'New reply')))
     const recent = messages.slice(1).flatMap(packet => packet.items ?? [])
     assert.ok(recent.some(item => item.role === 'thought' &&
@@ -269,6 +314,10 @@ for (const provider of ['codex', 'antigravity']) {
     assert.equal(await unread(), false)
     if (provider === 'codex') {
       const turn = calls.find(call => call.method === 'turn/start').params
+      assert.equal(turn.approvalPolicy, 'on-request')
+      assert.equal(turn.approvalsReviewer, 'user')
+      assert.equal(turn.sandboxPolicy, undefined)
+      assert.deepEqual(approvals[0], { decision: 'acceptForSession' })
       assert.equal(turn.model, 'gpt-test')
       assert.equal(turn.effort, 'high')
       assert.match(turn.input[0].text, /attachment/)
@@ -285,6 +334,16 @@ for (const provider of ['codex', 'antigravity']) {
       assert.equal(nextCalls[0].method, 'turn/start')
       assert.equal(nextCalls[0].params.model, nextModel)
       assert.equal(nextCalls[0].params.effort, 'low')
+      assert.equal(nextCalls[0].params.approvalPolicy, 'on-request')
+      assert.equal(nextCalls[0].params.approvalsReviewer, 'auto_review')
+      await chat.act('settings', { kind: 'mode', value: 'never' })
+      await chat.act('answer', { request: 'approval', answer: 'decline' })
+      await until(() => info.status === 'idle')
+      await chat.act('prompt', { text: 'Next message without confirmation requests' })
+      const last = calls.findLast(call => call.method === 'turn/start').params
+      assert.equal(last.approvalPolicy, 'never')
+      assert.equal(last.approvalsReviewer, 'user')
+      await until(() => info.status === 'idle')
     } else {
       assert.deepEqual(nextCalls.map(call => call.method), ['session/set_model', 'session/set_model', 'session/set_mode', 'session/prompt'])
       assert.equal(nextCalls[1].params.modelId, 'gemini-next-low')

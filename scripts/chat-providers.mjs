@@ -12,7 +12,15 @@ const valueOptions = options => (options ?? []).flatMap(option =>
 const selector = (id, label = id) => ({ id, label })
 const commandNames = commands => (commands ?? []).flatMap(command =>
   typeof command?.name === 'string' && /^[a-z0-9_-]+$/i.test(command.name) ? [command.name] : [])
-const permissionChoices = [selector('accept', 'allow'), selector('decline', 'deny'), selector('cancel', 'cancel')]
+const sessionPermissionChoices = [selector('accept', 'allow'), selector('acceptForSession', 'allow for session'),
+  selector('decline', 'deny'), selector('cancel', 'cancel')]
+const permissionChoices = sessionPermissionChoices.filter(option => option.id !== 'acceptForSession')
+const codexApprovalModes = {
+  ask: { label: 'Ask me', approvalPolicy: 'on-request', approvalsReviewer: 'user' },
+  'auto-review': { label: 'Codex auto-review', approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' },
+  never: { label: 'No confirmations', approvalPolicy: 'never', approvalsReviewer: 'user' },
+}
+const codexModeOptions = Object.entries(codexApprovalModes).map(([id, options]) => selector(id, options.label))
 const reportedWarning = item => (item?.warning === true || typeof item?.warning === 'string' && Boolean(item.warning.trim()) ||
   Array.isArray(item?.warnings) && item.warnings.length > 0) || undefined
 
@@ -23,10 +31,13 @@ function noSearchMatches(item) {
 }
 
 export class CodexChat {
+  approvalMode = 'ask'
+
   constructor(sandbox, profile, context) {
     this.context = context
     this.rpc = new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+      experimental: true, // Include the decisions offered for each command approval.
     }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
@@ -38,7 +49,7 @@ export class CodexChat {
     if (!result?.thread?.id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.thread = result.thread.id
     this.context.identify(this.thread)
-    this.context.options({ attachments: { image: true, text: true }, commands: ['compact'] })
+    this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
     if (chat) {
       try { await this.history() }
       catch (error) {
@@ -73,12 +84,14 @@ export class CodexChat {
   }
 
   nextOptions(pending) {
+    const mode = withDefault(codexModeOptions, pending.mode ?? this.approvalMode)
+    if (!this.modelsById) return { mode }
     const modelId = pending.model ?? this.model
-    const model = this.modelsById?.get(modelId)
+    const model = this.modelsById.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
     const effort = modelId === this.model ? this.effort || model?.defaultReasoningEffort : model?.defaultReasoningEffort
     return {
-      model: withDefault(Array.from(this.modelsById?.values() ?? [], item => selector(item.model, item.displayName)), modelId),
+      mode, model: withDefault(Array.from(this.modelsById.values(), item => selector(item.model, item.displayName)), modelId),
       effort: withDefault(efforts, pending.effort ?? effort),
     }
   }
@@ -89,6 +102,8 @@ export class CodexChat {
       this.effort = this.modelsById.get(value).defaultReasoningEffort
     } else if (kind === 'effort' && this.modelsById?.get(this.model)?.supportedReasoningEfforts?.some(row => row.reasoningEffort === value)) {
       this.effort = value
+    } else if (kind === 'mode' && Object.hasOwn(codexApprovalModes, value)) {
+      this.approvalMode = value
     } else throw new Fault('UTR-241', 'This chat option is unavailable.')
     this.updateOptions()
   }
@@ -202,10 +217,14 @@ export class CodexChat {
     if (params?.threadId && params.threadId !== this.thread) {
       return this.rpc.reply(id, undefined, { code: -32602, message: 'Unexpected chat.' })
     }
-    if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
-      const choices = params.availableDecisions?.filter(option => typeof option === 'string')
-      const options = choices?.length ? permissionChoices.filter(option => choices.includes(option.id)) : permissionChoices
-      this.context.approve(id, { title: params.command || params.grantRoot, text: params.reason, options },
+    const fileChange = method === 'item/fileChange/requestApproval'
+    if (method === 'item/commandExecution/requestApproval' || fileChange) {
+      const supported = params.kind === 'humanCommand' ? permissionChoices : sessionPermissionChoices
+      const options = Array.isArray(params.availableDecisions) ? supported.filter(option => params.availableDecisions.includes(option.id)) :
+        fileChange || params.networkApprovalContext ? supported : permissionChoices
+      const { networkApprovalContext, additionalPermissions, command, grantRoot, reason } = params
+      this.context.approve(id, { title: networkApprovalContext?.host || command || grantRoot,
+        text: [reason, additionalPermissions && JSON.stringify(additionalPermissions)].filter(Boolean).join('\n'), options },
         decision => this.rpc.reply(id, { decision }), () => this.rpc.reply(id, { decision: 'cancel' }))
     } else if (method === 'item/tool/requestUserInput' || method === 'tool/requestUserInput') {
       const questions = (params.questions ?? []).map(question => ({
@@ -216,8 +235,11 @@ export class CodexChat {
         answers: Object.fromEntries(questions.map(question => [question.id, { answers: [answers[question.id]] }])),
       }), () => this.rpc.reply(id, { answers: {} }))
     } else if (method === 'item/permissions/requestApproval') {
-      this.context.approve(id, { text: params.reason, title: JSON.stringify(params.permissions), options: permissionChoices },
-        choice => this.rpc.reply(id, { permissions: choice === 'accept' ? params.permissions : {}, scope: 'turn' }),
+      this.context.approve(id, { text: params.reason, title: JSON.stringify(params.permissions), options: sessionPermissionChoices },
+        choice => this.rpc.reply(id, {
+          permissions: choice === 'accept' || choice === 'acceptForSession' ? params.permissions : {},
+          scope: choice === 'acceptForSession' ? 'session' : 'turn',
+        }),
         () => this.rpc.reply(id, { permissions: {}, scope: 'turn' }))
     } else {
       this.rpc.reply(id, undefined, { code: -32601, message: 'This interaction is available in the CLI.' })
@@ -231,8 +253,10 @@ export class CodexChat {
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
+      approvalPolicy, approvalsReviewer,
     }, 45_000)
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
     if (this.turn && this.cancelRequested) await this.cancel()

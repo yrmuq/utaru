@@ -26,7 +26,7 @@
 
 ## Compatibility Workarounds
 
-- Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal, with filesystem isolation inherited from Utaru and the approval policy enabled.
+- Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
 - Send LF for Shift+Enter in Codex and Antigravity chat terminals. The CLIs use it for draft newlines, while the browser terminal can otherwise send the same bytes as the submit key.
 - Register clipboard shortcuts and Shift+Enter in the same xterm keyboard handler. Registering another handler replaces the previous one and can send raw Ctrl+V to Codex.

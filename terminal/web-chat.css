@@ -211,6 +211,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 #web-chat-toolbar select { min-width: 0; max-width: 100%; font-size: 12px; }
 #web-chat-mode { inline-size: 62px; padding-inline: 5px; text-overflow: ellipsis; }
+#web-chat-mode[data-approval-mode] { inline-size: 168px; }
 #web-chat-model { inline-size: 110px; }
 #web-chat-effort { inline-size: 64px; }
 #web-chat-send-controls {

@@ -6,7 +6,8 @@
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
   };
   const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
-  const decisions = { allow: 322, deny: 323, cancel: 27 };
+  const decisions = { allow: 322, deny: 323, cancel: 27, 'allow for session': 504 };
+  const codexApprovalModes = { ask: 501, 'auto-review': 502, never: 503 };
   const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
   const toolLabels = new Map([
@@ -433,12 +434,18 @@
     function selectOptions(kind, select) {
       const option = current?.settings?.[kind];
       const values = option?.values ?? [];
+      const approvalMode = kind === 'mode' && provider === 'codex';
+      if (kind === 'mode') {
+        select.setAttribute('aria-label', t(approvalMode ? 500 : 320));
+        select.toggleAttribute('data-approval-mode', approvalMode);
+      }
+      const labels = approvalMode ? codexApprovalModes : kind === 'effort' ? effortLabels : {};
       const defaultOption = node('option');
       defaultOption.value = '';
       defaultOption.hidden = true;
       defaultOption.disabled = Boolean(option?.current);
       select.replaceChildren(defaultOption, ...values.map(value => {
-        const label = kind === 'effort' && Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
+        const label = Object.hasOwn(labels, value.id) ? t(labels[value.id]) : value.label;
         const entry = node('option', '', label);
         entry.value = value.id;
         return entry;
