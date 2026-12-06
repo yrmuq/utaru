@@ -1,5 +1,5 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
-import { createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
@@ -44,7 +44,10 @@ const packagedFonts = join(root, 'terminal/fonts')
 process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
-for (const path of [shared.projects, shared.skills, shared.utilities, shared.fonts, themesDirectory]) mkdirSync(path, { recursive: true, mode: 0o755 })
+for (const path of [shared.projects, shared.skills, shared.utilities]) mkdirSync(path, { recursive: true, mode: 0o755 })
+for (const path of [shared.fonts, themesDirectory]) {
+  if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
+}
 seedChatFonts(packagedFonts, shared.fonts)
 const readAppearance = () => ({ fonts: listChatFonts(shared.fonts, packagedFonts), themes: listChatThemes(themesDirectory) })
 let appearance = readAppearance()

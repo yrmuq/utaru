@@ -21,8 +21,7 @@ services:
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
       - skills:/skills
-      - "${UTARU_FONTS_PATH:-fonts}:/terminal/fonts"
-      - "${UTARU_THEMES_PATH:-themes}:/terminal/themes"
+      - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
     restart: unless-stopped
 
 volumes:
@@ -30,5 +29,3 @@ volumes:
   projects:
   utilities:
   skills:
-  fonts:
-  themes:

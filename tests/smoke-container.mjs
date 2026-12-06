@@ -135,7 +135,8 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
-  origin = startContainer(name, '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
+  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
+    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -178,6 +179,7 @@ try {
   const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
+  assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
   docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
   const initialAppearance = await api('/api/appearance')
   assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))

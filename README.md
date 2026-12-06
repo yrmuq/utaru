@@ -121,8 +121,7 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
-| `/terminal/fonts` | Font files used by the CLI terminal and Utaru chat. Set `UTARU_FONTS_PATH` to a host directory, such as `./terminal/fonts`, to manage them from the host. |
-| `/terminal/themes` | Custom themes for the Utaru chat view. Set `UTARU_THEMES_PATH` to a host directory, such as `./terminal/themes`. |
+| `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 
 Utaru copies missing bundled fonts into a writable font directory at startup. Add `.woff`, `.woff2`, `.ttf`, or `.otf` files to `/terminal/fonts` and reopen **Settings** to refresh the font list.
 
