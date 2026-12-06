@@ -10,7 +10,7 @@
   --chat-user: var(--utaru-user, var(--chat-dark-user));
   --chat-agent: var(--utaru-agent, #1b242c);
   --chat-code: var(--utaru-code, #141d2a);
-  --chat-input: var(--utaru-input, #1a2535);
+  --chat-input: var(--utaru-input, #17191f);
   --chat-work-font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-code-offset, -2px)));
   --chat-work-title-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-title-offset, -1px)));
   --chat-gutter: 12px;
@@ -157,7 +157,13 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-table th { background: var(--tab-bg); }
 .web-table th:not([align]) { text-align: start; }
 .web-code-block { position: relative; margin-block: 8px; }
-.web-code-block .action { position: absolute; inset-block-start: 5px; inset-inline-end: 6px; }
+.web-code-block > .action { display: block; margin-inline-start: auto; }
+@media (hover: hover) {
+  .web-code-block > .action {
+    position: absolute; inset-block-start: 5px; inset-inline-end: 6px; opacity: 0; pointer-events: none;
+  }
+  .web-code-block:hover > .action, .web-code-block > .action:focus-visible { opacity: 1; pointer-events: auto; }
+}
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-overlay {
