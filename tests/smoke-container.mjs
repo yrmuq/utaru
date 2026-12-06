@@ -200,6 +200,11 @@ try {
   assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /background = #18232f/)
   assert.equal((await api('/api/appearance/themes', { name: 'Midnight', colors }, 409)).code, 'UTR-372')
   assert.deepEqual((await api('/api/appearance')).themes.at(-1), createdTheme)
+  const edit = { id: 'custom:Forest', colors: { ...colors, input: '#225588' } }
+  const editedTheme = await api('/api/appearance/themes', edit)
+  assert.deepEqual(editedTheme, { ...edit, name: 'Forest' })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^# Interface\n[\s\S]*input = #225588/)
+  assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)

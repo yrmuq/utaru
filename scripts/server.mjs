@@ -16,7 +16,7 @@ import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { SharedAuth } from './shared-auth.mjs'
-import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts } from './chat-appearance.mjs'
+import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts, updateChatTheme } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -353,10 +353,11 @@ const server = createServer(async (request, response) => {
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
     const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit : undefined)
     if (path === '/api/appearance/themes') {
-      const theme = createChatTheme(themesDirectory, payload)
+      const editing = payload.id !== undefined
+      const theme = editing ? updateChatTheme(themesDirectory, payload) : createChatTheme(themesDirectory, payload)
       appearance = { ...appearance, themes: [...appearance.themes.filter(item => item.id !== theme.id), theme]
         .sort((a, b) => a.name.localeCompare(b.name)) }
-      return json(response, 201, theme)
+      return json(response, editing ? 200 : 201, theme)
     }
     const resetPath = /^\/api\/usage\/([a-f0-9-]+)\/reset$/i.exec(path)
     if (resetPath && UUID.test(resetPath[1])) {

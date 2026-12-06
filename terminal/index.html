@@ -117,9 +117,9 @@
                   <div id="web-chat-toolbar">
                     <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
                     <input id="web-chat-file-picker" type="file" multiple hidden>
-                    <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
                     <span id="web-chat-draft-command" hidden></span>
                     <div id="web-chat-send-controls">
+                      <select id="web-chat-mode" data-label="320" hidden></select>
                       <select id="web-chat-model" data-label="308"></select>
                       <select id="web-chat-effort" data-label="309"></select>
                       <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
@@ -199,7 +199,7 @@
         <option value="150">150%</option>
       </select>
     </label>
-    <button type="button" class="action" id="open-theme-editor" data-text="412" aria-haspopup="dialog"></button>
+    <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
     <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
   </div>
   <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
@@ -267,11 +267,14 @@
   </div>
   <dialog id="theme-editor" aria-labelledby="theme-editor-title">
     <header id="theme-editor-handle">
-      <h2 id="theme-editor-title" data-text="412"></h2>
+      <h2 id="theme-editor-title" data-text="435"></h2>
       <button type="button" id="theme-editor-close" class="icon-btn" data-title="27">×</button>
     </header>
     <form id="theme-editor-form">
-      <label class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
+      <div id="theme-editor-details">
+        <label class="settings-row"><span data-text="304"></span><select id="theme-editor-source"></select></label>
+        <label id="theme-editor-name-row" class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
+      </div>
       <div id="theme-editor-picker">
         <div id="theme-editor-spectrum" data-label="414" tabindex="0"><span></span></div>
         <input id="theme-editor-hue" type="range" min="0" max="359" data-label="415">

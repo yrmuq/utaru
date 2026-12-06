@@ -121,7 +121,8 @@
 | `UTR-251` | Choose a supported chat view. |
 | `UTR-252` | The chat connection closed. Open the chat to reconnect. |
 | `UTR-370` | The name of a new Utaru theme is invalid. |
-| `UTR-371` | A new theme has missing or invalid hexadecimal colors. |
+| `UTR-371` | A Utaru theme has missing or invalid hexadecimal colors. |
 | `UTR-372` | A file or folder already uses the new theme's name. |
-| `UTR-373` | Could not write the new INI file to the themes directory. |
+| `UTR-373` | Could not write the INI file to the themes directory. |
 | `UTR-374` | The browser could not load the selected chat font. |
+| `UTR-375` | The custom theme to edit could not be found or read. |

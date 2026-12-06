@@ -1994,6 +1994,7 @@ async function loadAppearance(refresh = false) {
   const { fonts, themes } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
   if (request !== appearanceRequest) return
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
+  themeEditor.renderSources()
   availableFonts = fonts
   renderUtaruThemePicker()
   chatTheme.cache(customChatThemes.get(rememberedUtaruTheme))
@@ -2009,8 +2010,7 @@ async function loadAppearance(refresh = false) {
   }
 }
 
-function readEditorPalette() {
-  const theme = currentUtaruTheme()
+function readEditorPalette(theme = currentUtaruTheme()) {
   chatTheme.apply(theme, utaruTheme(theme))
   const root = document.documentElement
   root.removeAttribute('data-account-palette')
@@ -2024,10 +2024,11 @@ function readEditorPalette() {
 
 const themeEditor = window.UtaruThemeEditor({
   t, scale: interfaceScale, errorText,
-  begin: readEditorPalette,
+  themes: () => customChatThemes?.values() ?? [],
+  palette: id => readEditorPalette(id || currentUtaruTheme()),
   preview: colors => { editorPalette = colors; refreshAppearancePreview() },
-  async save(name, colors) {
-    const theme = themeWithMode(await api('/appearance/themes', { name, colors }))
+  async save(id, name, colors) {
+    const theme = themeWithMode(await api('/appearance/themes', id ? { id, colors } : { name, colors }))
     customChatThemes ??= new Map()
     customChatThemes.set(theme.id, theme)
     renderUtaruThemePicker()

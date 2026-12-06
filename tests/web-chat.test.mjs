@@ -16,8 +16,11 @@ const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
 const sentAt = Date.UTC(2026, 11, 4, 21)
 const previousDigest = createHash('sha256').update('Previous question').digest('hex')
 const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: true, defaultReasoningEffort: 'medium',
-  supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
-const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' }]
+  supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] },
+{ model: 'gpt-next', displayName: 'Codex next', defaultReasoningEffort: 'high',
+  supportedReasoningEfforts: [{ reasoningEffort: 'high' }, { reasoningEffort: 'low' }] }]
+const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' },
+  { modelId: 'gemini-next-high', name: 'Next (High)' }, { modelId: 'gemini-next-low', name: 'Next (Low)' }]
 
 test('distinguishes a search that found no matches from a failed operation', () => {
   const item = (command, exitCode, extra = {}) => CodexChat.prototype.item({
@@ -105,9 +108,11 @@ function fixture(provider, { resumeError } = {}) {
           assert.equal(params.sessionId, chatId)
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Previous question' } } })
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Previous reply' } } })
-          result({ models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' } })
+          result({ models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' },
+            modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'plan', name: 'Plan' }] } })
           break
         case 'session/set_model': result({}); break
+        case 'session/set_mode': result({}); break
         case 'session/prompt':
           receive({ id: 'approval', method: 'session/request_permission', params: { sessionId: chatId, toolCall: { title: 'pwd' },
             options: [{ optionId: 'allowed', name: 'Allow', kind: 'allow_once' }] } })
@@ -222,7 +227,16 @@ for (const provider of ['codex', 'antigravity']) {
     chat.attach(waiting)
     assert.equal(messages.at(-1).taskElapsedMs, 1_500)
     waiting.close()
-    await assert.rejects(chat.act('settings', { kind: 'effort', value: 'medium' }), { code: 'UTR-249' })
+    const codex = provider === 'codex'
+    const nextModel = codex ? 'gpt-next' : 'gemini-next'
+    const callsBeforeSettings = calls.length
+    await chat.act('settings', { kind: 'model', value: nextModel })
+    await chat.act('settings', { kind: 'effort', value: 'low' })
+    if (!codex) await chat.act('settings', { kind: 'mode', value: 'plan' })
+    await until(() => messages.at(-1).settings?.effort.current === 'low')
+    assert.equal(messages.at(-1).settings.model.current, nextModel)
+    assert.equal(messages.at(-1).settings.mode?.current, codex ? undefined : 'plan')
+    assert.equal(calls.length, callsBeforeSettings)
     await assert.rejects(chat.act('answer', { request: 'approval', answer: 'invalid' }), { code: 'UTR-248' })
     now += 2_500
     await chat.act('answer', { request: 'approval', answer: provider === 'codex' ? 'accept' : 'allowed' })
@@ -262,6 +276,19 @@ for (const provider of ['codex', 'antigravity']) {
       assert.equal(calls.find(call => call.method === 'session/set_model').params.modelId, 'gemini-neon-high')
       assert.equal(calls.find(call => call.method === 'session/prompt').params.prompt[1].resource.text, 'attachment')
       assert.deepEqual(timings.at(-1).filter((_, index) => index !== 1), [2, now - 14_000, 4_000, true])
+    }
+    const beforeNext = calls.length
+    await chat.act('prompt', { text: 'Follow-up question' })
+    await until(() => info.status === 'waiting')
+    const nextCalls = calls.slice(beforeNext)
+    if (codex) {
+      assert.equal(nextCalls[0].method, 'turn/start')
+      assert.equal(nextCalls[0].params.model, nextModel)
+      assert.equal(nextCalls[0].params.effort, 'low')
+    } else {
+      assert.deepEqual(nextCalls.map(call => call.method), ['session/set_model', 'session/set_model', 'session/set_mode', 'session/prompt'])
+      assert.equal(nextCalls[1].params.modelId, 'gemini-next-low')
+      assert.equal(nextCalls[2].params.modeId, 'plan')
     }
   })
 }

@@ -69,12 +69,18 @@ export class CodexChat {
   }
 
   updateOptions() {
-    const model = this.modelsById.get(this.model)
+    this.context.options(this.nextOptions({}))
+  }
+
+  nextOptions(pending) {
+    const modelId = pending.model ?? this.model
+    const model = this.modelsById?.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
-    this.context.options({
-      model: withDefault([...this.modelsById.values()].map(item => selector(item.model, item.displayName)), this.model),
-      effort: withDefault(efforts, this.effort || model?.defaultReasoningEffort),
-    })
+    const effort = modelId === this.model ? this.effort || model?.defaultReasoningEffort : model?.defaultReasoningEffort
+    return {
+      model: withDefault(Array.from(this.modelsById?.values() ?? [], item => selector(item.model, item.displayName)), modelId),
+      effort: withDefault(efforts, pending.effort ?? effort),
+    }
   }
 
   async setting(kind, value) {
@@ -326,9 +332,8 @@ export class AntigravityChat {
     if (!this.options?.[kind]?.values.some(option => option.id === value)) throw new Fault('UTR-241', 'This chat option is unavailable.')
     const sessionId = this.session
     if (this.variants && (kind === 'model' || kind === 'effort')) {
-      const entries = this.variants.get(kind === 'model' ? value : this.options.model.current) ?? []
-      const desired = kind === 'effort' ? value : this.options.effort.current
-      value = (entries.find(entry => entry.variant === desired) || entries.find(entry => entry.variant === 'medium') || entries[0])?.id
+      value = this.variant(kind === 'model' ? value : this.options.model.current,
+        kind === 'effort' ? value : this.options.effort.current)?.id
       if (!value) throw new Fault('UTR-241', 'This chat option is unavailable.')
       kind = 'model'
     }
@@ -345,6 +350,24 @@ export class AntigravityChat {
       this.modes.currentModeId = value
       this.configure()
     }
+  }
+
+  variant(model, effort) {
+    const entries = this.variants?.get(model) ?? []
+    return entries.find(entry => entry.variant === effort) ?? entries.find(entry => entry.variant === 'medium') ?? entries[0]
+  }
+
+  nextOptions(pending) {
+    const options = { ...this.options }
+    for (const [kind, value] of Object.entries(pending)) {
+      if (options[kind]?.values.some(option => option.id === value)) options[kind] = { ...options[kind], current: value }
+    }
+    if (pending.model && this.variants) {
+      const efforts = (this.variants.get(options.model.current) ?? []).filter(entry => entry.variant).map(entry => selector(entry.variant))
+      const desired = pending.effort ?? this.options.effort.current
+      options.effort = withDefault(efforts, this.variant(options.model.current, desired)?.variant)
+    }
+    return options
   }
 
   event(method, params) {

@@ -5,7 +5,7 @@
     codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'skills', 'mcp', 'permissions', 'compact'],
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
   };
-  const labels = { user: 314, agent: 315, tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
+  const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
   const decisions = { allow: 322, deny: 323, cancel: 27 };
   const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
@@ -117,6 +117,7 @@
     const groups = new Map();
     let density = initialDensity;
     let active, provider, draft, current, localAction, previousApprovals = '', sending = false, settingsKey = '';
+    let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
 
     function isEditor(element) {
@@ -205,6 +206,7 @@
 
     function message(item) {
       const tool = item.role === 'tool';
+      const speaker = item.role === 'user' ? 314 : item.role === 'agent' ? 315 : null;
       const originalTitle = item.title?.trim() || '';
       const titleText = tool ? toolHeading(item, originalTitle, t).replace(/\s+/g, ' ') :
         originalTitle || t(labels[item.role] ?? 13);
@@ -214,7 +216,7 @@
       const hasBody = hasText || titleDetails || item.files?.length;
       const collapsed = hasBody && ['tool', 'thought', 'plan', 'error'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
-      result.hidden = !hasBody && !originalTitle && !tool && item.role !== 'native';
+      result.hidden = !hasBody && (speaker || !originalTitle) && !tool && item.role !== 'native';
       const old = elements.get(item.id);
       if (collapsed) result.open = old?.open || false;
       result.dataset.role = item.role;
@@ -229,7 +231,8 @@
         title.append(name);
       }
       if (item.role === 'native') title.append(cliBadge());
-      result.append(title);
+      if (speaker) result.setAttribute('aria-label', t(speaker));
+      else result.append(title);
       if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
         if (titleDetails) body.append(node('pre', '', item.title));
@@ -430,9 +433,9 @@
     function selectOptions(kind, select) {
       const option = current?.settings?.[kind];
       const values = option?.values ?? [];
-      const defaultOption = node('option', '', kind === 'mode' ? t(328) : '');
+      const defaultOption = node('option');
       defaultOption.value = '';
-      defaultOption.hidden = kind !== 'mode';
+      defaultOption.hidden = true;
       defaultOption.disabled = Boolean(option?.current);
       select.replaceChildren(defaultOption, ...values.map(value => {
         const label = kind === 'effort' && Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
@@ -441,6 +444,7 @@
         return entry;
       }));
       select.value = option?.current || '';
+      select.title = select.selectedOptions[0]?.textContent || select.getAttribute('aria-label');
     }
 
     function updateControls() {
@@ -452,8 +456,8 @@
         for (const [kind, select] of Object.entries(selectors)) selectOptions(kind, select);
         addCommands();
       }
-      for (const [kind, select] of Object.entries(selectors)) select.disabled = !idle || !(settings?.[kind]?.values?.length);
-      byId('mode-label').hidden = !settings?.mode?.values?.length;
+      for (const [kind, select] of Object.entries(selectors)) select.disabled = !settings?.[kind]?.values?.length;
+      selectors.mode.hidden = selectors.mode.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
       const native = slash(input.value);
@@ -557,10 +561,10 @@
       if (before !== current?.info?.status && !localAction) serverChanged();
     }
 
-    async function action(name, payload = {}, id = active?.id) {
+    async function action(name, payload = {}, id = active?.id, runLocal = localAction) {
       if (!id) return false;
       try {
-        if (localAction) return localAction(name, payload);
+        if (runLocal) return runLocal(name, payload);
         await api('/chat/' + name, { id, ...payload });
         return true;
       } catch (error) {
@@ -615,7 +619,9 @@
       }
       sending = true;
       updateControls();
-      const accepted = await (name ? action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
+      const ready = settingsWrite ? await settingsWrite : true;
+      const accepted = ready && active?.id === id && await (name ?
+        action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
         action('prompt', { text, files: saved.files }, id));
       sending = false;
       if (accepted && saved.text === text) {
@@ -638,6 +644,7 @@
       showCaret(false);
       active = session;
       localAction = action;
+      settingsWrite = undefined;
       wrapper.hidden = !session;
       current = null;
       settingsKey = previousApprovals = '';
@@ -751,11 +758,17 @@
     dockResize.observe(cancel);
     for (const [kind, select] of Object.entries(selectors)) {
       select.onchange = () => {
-        if (!select.value) return selectOptions(kind, select);
-        select.disabled = true;
-        void action('settings', { kind, value: select.value }).then(success => {
+        const { value } = select;
+        if (!value) return selectOptions(kind, select);
+        select.title = select.selectedOptions[0].textContent;
+        const id = active?.id;
+        const runLocal = localAction ?? null;
+        const request = Promise.resolve(settingsWrite).then(() => action('settings', { kind, value }, id, runLocal));
+        settingsWrite = request;
+        void request.then(success => {
+          if (settingsWrite !== request) return;
+          settingsWrite = undefined;
           if (!success) selectOptions(kind, select);
-          updateControls();
         });
       };
     }

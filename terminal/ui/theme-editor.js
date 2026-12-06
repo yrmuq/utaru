@@ -29,11 +29,13 @@
     return '#' + channels.map(channel => Math.round((channel + value - chroma) * 255).toString(16).padStart(2, '0')).join('');
   }
 
-  window.UtaruThemeEditor = function ({ t, begin, preview, save, end, errorText, scale }) {
+  window.UtaruThemeEditor = function ({ t, themes, palette, preview, save, end, errorText, scale }) {
     const byId = id => document.getElementById('theme-editor' + id);
     const dialog = byId('');
     const form = byId('-form');
+    const source = byId('-source');
     const name = byId('-name');
+    const nameRow = byId('-name-row');
     const handle = byId('-handle');
     const spectrum = byId('-spectrum');
     const hue = byId('-hue');
@@ -158,18 +160,27 @@
     form.onsubmit = async event => {
       event.preventDefault();
       if (saving) return;
-      saving = submit.disabled = true;
+      saving = submit.disabled = source.disabled = true;
       error.hidden = true;
       try {
-        await save(name.value, { ...colors });
+        await save(source.value, name.value, { ...colors });
         dialog.close();
       } catch (fault) {
         error.textContent = errorText(fault);
         error.hidden = false;
-      } finally { saving = submit.disabled = false; }
+      } finally { saving = submit.disabled = source.disabled = false; }
     };
 
+    function renderSources() {
+      const selected = source.selectedOptions[0];
+      source.replaceChildren(new Option(t(436), ''), ...Array.from(themes(), theme => new Option(theme.name, theme.id)));
+      if (!selected?.value) return;
+      if (dialog.open && ![...source.options].some(option => option.value === selected.value)) source.append(selected);
+      source.value = selected.value;
+    }
+
     function language() {
+      renderSources();
       for (const [key, field] of fields) {
         const area = t(labels[key]) || key;
         field.label.textContent = area;
@@ -177,26 +188,34 @@
       }
     }
 
-    function open() {
-      if (dialog.open) return;
-      colors = begin();
-      name.value = '';
+    function loadSource() {
+      colors = palette(source.value);
+      nameRow.hidden = Boolean(source.value);
+      name.required = !source.value;
       error.hidden = true;
       for (const [key, field] of fields) {
         field.input.value = colors[key];
         field.swatch.style.setProperty('--swatch', colors[key]);
       }
-      language();
       pick('background');
+      preview(colors);
+    }
+    source.onchange = loadSource;
+
+    function open() {
+      if (dialog.open) return;
+      name.value = '';
+      source.value = '';
+      language();
+      loadSource();
       dialog.show();
       const workspace = document.getElementById('workspace').getBoundingClientRect();
       const bounds = dialog.getBoundingClientRect();
       const narrow = matchMedia('(max-width: 680px)').matches;
       position(narrow ? 6 : workspace.left - bounds.width + 18, narrow ? innerHeight - bounds.height - 6 : workspace.top + 12);
       name.focus();
-      preview(colors);
     }
 
-    return { open, close, language };
+    return { open, close, language, renderSources };
   };
 })();

@@ -5,6 +5,7 @@ import { UUID } from './paths.mjs'
 import { AntigravityChat, CodexChat } from './chat-providers.mjs'
 
 const idleTimeout = 24 * 60 * 60_000
+const chatOptions = ['model', 'effort', 'mode']
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
 export const promptLimit = 12 * 1024 * 1024
@@ -32,6 +33,8 @@ class WebChat {
   #changes = new Map()
   #approvals = new Map()
   #settings = {}
+  #nextSettings = {}
+  #applyingSettings
   #viewers = new Set()
   #clients = new Set()
   #timer
@@ -72,6 +75,14 @@ class WebChat {
   options(patch) {
     Object.assign(this.#settings, patch)
     this.#publish()
+  }
+
+  #displaySettings() {
+    const pending = { ...this.#applyingSettings }
+    if (this.#nextSettings.model) delete pending.effort
+    Object.assign(pending, this.#nextSettings)
+    if (!Object.keys(pending).length) return this.#settings
+    return { ...this.#settings, ...this.agent.nextOptions(pending) }
   }
 
   item(id, patch) {
@@ -228,7 +239,7 @@ class WebChat {
   #packet(full, meta = true) {
     return JSON.stringify({ type: 'web-chat', full,
       items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
-        info: this.info, settings: this.#settings, approvals: [...this.#approvals.values()].map(item => item.public),
+        info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
         taskElapsedMs: this.#taskStartedAt === undefined ? null :
           Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
       }) })
@@ -283,15 +294,39 @@ class WebChat {
       try { await this.agent.history(this.#settings.history) } finally { this.loadingHistory = false }
       return
     }
-    if (this.info.status !== 'idle' || this.setting) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (action === 'settings') {
-      this.setting = true
-      try { await this.agent.setting(payload.kind, payload.value) } finally { this.setting = false }
+      const { kind, value } = payload
+      if (!chatOptions.includes(kind) || !this.#displaySettings()[kind]?.values.some(option => option.id === value)) {
+        throw new Fault('UTR-241', 'This chat option is unavailable.')
+      }
+      if (kind === 'model') delete this.#nextSettings.effort
+      this.#nextSettings[kind] = value
+      this.#publish()
       return
     }
+    if (this.info.status !== 'idle' || this.setting) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     const files = action === 'prompt' ? promptInput(payload, this.#settings.attachments) : []
     if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    const pending = this.#applyingSettings = this.#nextSettings
+    this.#nextSettings = {}
+    this.setting = true
+    try {
+      for (const kind of chatOptions) {
+        if (!Object.hasOwn(pending, kind)) continue
+        const value = pending[kind]
+        try {
+          if (value !== this.#settings[kind]?.current) await this.agent.setting(kind, value)
+        } finally { delete pending[kind] }
+      }
+    } catch (error) {
+      this.#nextSettings = { ...pending, ...this.#nextSettings }
+      this.#publish()
+      throw error
+    } finally {
+      this.#applyingSettings = undefined
+      this.setting = false
+    }
     this.working()
     // A turn outlives the HTTP request and the browser tab that started it.
     const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files) : this.agent.command(payload.name, payload.text)
