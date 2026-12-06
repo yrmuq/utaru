@@ -126,3 +126,5 @@
 | `UTR-373` | Could not write the INI file to the themes directory. |
 | `UTR-374` | The browser could not load the selected chat font. |
 | `UTR-375` | The custom theme to edit could not be found or read. |
+| `UTR-376` | Could not save an attachment to the project's downloads directory. |
+| `UTR-377` | Could not open the project's downloads directory. |

@@ -2,6 +2,7 @@
 
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
 - `scripts/chat-appearance.mjs` seeds the shared font directory, discovers fonts and Utaru INI themes, and writes custom theme edits.
+- `scripts/downloads.mjs` stores original chat attachments, resolves file name collisions and moves download folders as part of project operations.
 - `scripts/state.mjs` stores account and project order, project bindings, chat preferences, and Antigravity task timing in SQLite. It assigns provider home names under `/core` and journals project moves and deletions of projects and accounts.
 - `scripts/sandbox.mjs` launches each account as its own Linux user with Landlock restrictions from `scripts/landlock.c`. `scripts/project-access.mjs` applies project ACLs. `scripts/keyring.sh` runs each account's Linux Secret Service.
 - `scripts/history.mjs` reads provider storage and updates Antigravity workspace URIs and Codex SQLite and JSONL histories.

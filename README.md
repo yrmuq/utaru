@@ -57,6 +57,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Theme editor** in **Settings** | Create a custom theme or select an existing one to edit its colors in place. The draggable editor previews changes live and selects the theme on save. With a terminal open or no chat selected, the preview uses a built-in conversation. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Mode, model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. Changes made while the agent is working apply to the next message. |
+| **+** in the Utaru composer | Attach an image or text file. On send, Utaru stores the original in the project's downloads directory and gives the agent its local path. Duplicate names receive a suffix. |
 | **Approval mode** in a Codex conversation | Ask for confirmation, use Codex auto-review, or run without approval prompts. Utaru's workspace isolation applies in every mode. When Codex supports a session grant, its approval card offers **Allow for this session**. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
@@ -123,6 +124,9 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
+| `/downloads` | Original chat attachments in one folder per project. Set `UTARU_DOWNLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_DOWNLOADS_DIR`. |
+
+Renaming a project moves its downloads folder with it. When a project is deleted, Utaru preserves its attachments under `/downloads/.archive/<deletion-id>/<project>` for recovery from the host.
 
 Utaru copies missing bundled fonts into a writable font directory at startup. Add `.woff`, `.woff2`, `.ttf`, or `.otf` files to `/terminal/fonts` and reopen **Settings** to refresh the font list.
 

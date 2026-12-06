@@ -15,6 +15,7 @@ import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
+import { ProjectDownloads } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts, updateChatTheme } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
@@ -45,6 +46,7 @@ process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
 for (const path of [shared.projects, shared.skills, shared.utilities]) mkdirSync(path, { recursive: true, mode: 0o755 })
+shared.downloads = new ProjectDownloads('/downloads')
 for (const path of [shared.fonts, themesDirectory]) {
   if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
 }

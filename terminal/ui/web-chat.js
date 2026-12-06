@@ -76,19 +76,17 @@
   }
 
   function readFile(file, attachments) {
-    if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000) {
-      return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = reject;
-        reader.onload = () => resolve({ name: file.name || 'image', mime: file.type, data: reader.result.split(',')[1] });
-        reader.readAsDataURL(file);
-      });
-    }
-    if (attachments?.text && file.size <= 200_000 && (file.type.startsWith('text/') ||
-        /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name))) {
-      return file.text().then(text => ({ name: file.name, text }));
-    }
-    return Promise.reject();
+    const image = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000;
+    const text = attachments?.text && file.size <= 200_000 && (file.type.startsWith('text/') ||
+      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name));
+    if (!image && !text) return Promise.reject();
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = reject;
+      reader.onload = () => resolve({ name: file.name || 'image', ...(image ? { mime: file.type } : { kind: 'text' }),
+        data: reader.result.split(',')[1] });
+      reader.readAsDataURL(file);
+    });
   }
 
   window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged }) {

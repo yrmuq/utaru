@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { validDownloadName } from './downloads.mjs'
 import { UUID } from './paths.mjs'
 import { AntigravityChat, CodexChat } from './chat-providers.mjs'
 
@@ -15,16 +16,15 @@ function promptInput(payload, attachments) {
   if (typeof text !== 'string' || text.length > 200_000 || !Array.isArray(files) || files.length > 8 ||
       (!text.trim() && !files.length)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
   return files.map(file => {
-    if (typeof file?.name !== 'string' || !file.name.trim() || file.name.length > 240 || /[\p{Cc}]/u.test(file.name)) {
-      throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
-    }
-    const { name, mime } = file
-    if (typeof file.text === 'string' && attachments?.text && file.text.length <= 200_000) return { name, text: file.text }
-    if (attachments?.image && imageTypes.has(mime) && typeof file.data === 'string' && file.data.length <= 7_000_000 &&
-        file.data.length > 0 && file.data.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(file.data)) {
-      return { name, mime, data: file.data }
-    }
-    throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    const invalid = () => new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    if (!validDownloadName(file?.name) || file.name.length > 240) throw invalid()
+    const { name, mime, data, kind, text } = file
+    if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
+    if (typeof data !== 'string' || data.length > 7_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
+    const bytes = Buffer.from(data, 'base64')
+    if (kind === 'text' && attachments?.text && bytes.length <= 200_000) return { name, text: new TextDecoder().decode(bytes), bytes }
+    if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 5_000_000) return { name, mime, data, bytes }
+    throw invalid()
   })
 }
 
@@ -55,6 +55,7 @@ class WebChat {
     this.state = state
     this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
+    this.downloads = sandbox.shared.downloads
     this.lastActivity = Date.now()
     const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
     this.agent = new Agent(sandbox, profile, this)
@@ -326,6 +327,10 @@ class WebChat {
     } finally {
       this.#applyingSettings = undefined
       this.setting = false
+    }
+    if (files.length && this.downloads) {
+      const paths = this.downloads.save(this.info.project, files)
+      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
     }
     this.working()
     // A turn outlives the HTTP request and the browser tab that started it.

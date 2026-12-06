@@ -24,7 +24,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, writable, installer = false }) {
+export function filesystemArgs({ shared, home, runtime, project, downloads, writable, installer = false }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -43,6 +43,7 @@ export function filesystemArgs({ shared, home, runtime, project, writable, insta
     '--write', runtime,
   )
   if (shared.auth) args.push('--read', shared.auth)
+  if (project && downloads) args.push('--read', downloads)
   if (project && writable) args.push('--write', join(shared.projects, project))
   args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
   return args
@@ -140,6 +141,7 @@ export class Sandbox {
 
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
+    const downloads = !options.installer && options.project ? this.shared.downloads?.ensure(options.project) : undefined
     const sharedAuth = !options.installer && this.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
@@ -161,6 +163,7 @@ export class Sandbox {
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
     }
+    if (downloads) environment.push(`UTARU_DOWNLOADS_DIR=${downloads}`)
     if (sharedAuth) {
       environment.push(`UTARU_SHARED_AUTH_DIR=${sharedAuth}`)
       const key = 'credential.https://github.com.helper'
@@ -169,7 +172,7 @@ export class Sandbox {
     if (gitConfig.length) environment.push(`GIT_CONFIG_COUNT=${gitConfig.length}`,
       ...gitConfig.flatMap(([key, value], index) => [`GIT_CONFIG_KEY_${index}=${key}`, `GIT_CONFIG_VALUE_${index}=${value}`]))
     return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
-      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs(options), '--', ...command]
+      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs({ ...options, downloads }), '--', ...command]
   }
 
   #installerOptions() {

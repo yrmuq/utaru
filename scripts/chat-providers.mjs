@@ -5,6 +5,7 @@ import { antigravityModelVariant } from './webhook-models.mjs'
 
 const textContent = blocks => Array.isArray(blocks)
   ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
+const downloadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
 const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
 const valueOptions = options => (options ?? []).flatMap(option =>
   Array.isArray(option.options) ? valueOptions(option.options) :
@@ -249,7 +250,7 @@ export class CodexChat {
 
   async prompt(text, files) {
     const input = []
-    const plain = [text, ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
+    const plain = [text, downloadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
@@ -444,8 +445,9 @@ export class AntigravityChat {
   async prompt(text, files) {
     this.lastMessage = null
     this.planId = undefined
-    this.context.item(this.context.id(), { role: 'user', text, files: files.map(file => file.name) })
-    const prompt = text ? [{ type: 'text', text }] : []
+    const message = [text, downloadedPaths(files)].filter(Boolean).join('\n\n')
+    this.context.item(this.context.id(), { role: 'user', text: message, files: files.map(file => file.name) })
+    const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
       if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
       else if (this.embedded) prompt.push({ type: 'resource', resource: {

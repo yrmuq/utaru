@@ -540,7 +540,9 @@ export class State {
       if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
       if (newName === oldName) return
       this.ensureAvailable(newName)
-      if (exists(join(this.projects, newName))) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+      if (exists(join(this.projects, newName)) || this.sandbox.shared?.downloads?.exists(newName)) {
+        throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+      }
     } else {
       if (oldName !== newName) throw new Fault('UTR-019', 'Type the project’s exact name to confirm deletion.')
       newName = null
@@ -563,6 +565,7 @@ export class State {
     try {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
+      this.sandbox.shared?.downloads?.move(operation)
       for (const profile of this.profiles().filter(profile => !profile.deleting)) {
         await this.sandbox.metadata(profile, action, { oldName, newName })
       }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
@@ -11,6 +11,7 @@ import { WebChats } from '../scripts/web-chats.mjs'
 import { CodexChat } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
 import { State } from '../scripts/state.mjs'
+import { ProjectDownloads } from '../scripts/downloads.mjs'
 
 const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
 const sentAt = Date.UTC(2026, 11, 4, 21)
@@ -197,8 +198,9 @@ for (const provider of ['codex', 'antigravity']) {
     t.mock.method(Date, 'now', () => now)
     const { child, calls, approvals } = fixture(provider)
     const root = mkdtempSync(join(tmpdir(), 'utaru-unread-'))
+    const downloads = new ProjectDownloads(join(root, 'downloads'))
     const sandbox = {
-      shared: { projects: root },
+      shared: { projects: root, downloads },
       metadata: async (_, action) => action === 'list' ? [{ id: chatId, project: 'fixture' }] : [],
       spawnCli(account, args, options) {
         assert.equal(account.provider, provider)
@@ -264,7 +266,11 @@ for (const provider of ['codex', 'antigravity']) {
     assert.equal(messages[0].items.at(-1).durationMs, 12_345)
     await chat.act('settings', { kind: 'effort', value: 'high' })
     assert.equal(messages[0].settings.effort.current, 'medium')
-    await chat.act('prompt', { text: 'New question', files: [{ name: 'note.txt', text: 'attachment' }] })
+    const attachment = Buffer.from('\uFEFFattachment\r\n')
+    const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII='
+    await chat.act('prompt', { text: 'New question', files: [
+      { name: 'note.txt', kind: 'text', data: attachment.toString('base64') }, { name: 'image.png', mime: 'image/png', data: image },
+    ] })
     await until(() => info.status === 'waiting' && messages.some(packet => packet.approvals?.length))
     now += 1_500
     const waiting = new Socket()
@@ -295,6 +301,9 @@ for (const provider of ['codex', 'antigravity']) {
     assert.ok(recent.some(item => item.role === 'boundary' && item.turnId === response.turnId))
     assert.equal(info.status, 'idle')
     assert.equal(messages.at(-1).taskElapsedMs, 4_000)
+    const attachmentPath = join(downloads.path('fixture'), 'note.txt')
+    assert.deepEqual(readFileSync(attachmentPath), attachment)
+    assert.deepEqual(readFileSync(join(downloads.path('fixture'), 'image.png')), Buffer.from(image, 'base64'))
     now += 10_000
     const reopened = new Socket()
     chat.attach(reopened)
@@ -321,9 +330,14 @@ for (const provider of ['codex', 'antigravity']) {
       assert.equal(turn.model, 'gpt-test')
       assert.equal(turn.effort, 'high')
       assert.match(turn.input[0].text, /attachment/)
+      assert.ok(turn.input[0].text.includes(attachmentPath))
+      assert.equal(turn.input[1].url, 'data:image/png;base64,' + image)
     } else {
       assert.equal(calls.find(call => call.method === 'session/set_model').params.modelId, 'gemini-neon-high')
-      assert.equal(calls.find(call => call.method === 'session/prompt').params.prompt[1].resource.text, 'attachment')
+      const { prompt } = calls.find(call => call.method === 'session/prompt').params
+      assert.ok(prompt[0].text.includes(attachmentPath))
+      assert.equal(prompt[1].resource.text, 'attachment\r\n')
+      assert.equal(prompt[2].data, image)
       assert.deepEqual(timings.at(-1).filter((_, index) => index !== 1), [2, now - 14_000, 4_000, true])
     }
     const beforeNext = calls.length

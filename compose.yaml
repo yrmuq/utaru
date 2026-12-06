@@ -22,6 +22,7 @@ services:
       - utilities:/utilities
       - skills:/skills
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
+      - "${UTARU_DOWNLOADS_PATH:-downloads}:/downloads"
     restart: unless-stopped
 
 volumes:
@@ -29,3 +30,4 @@ volumes:
   projects:
   utilities:
   skills:
+  downloads:
