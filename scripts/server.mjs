@@ -136,7 +136,7 @@ async function body(request, webhookRequest = false, maxBytes = webhookRequest ?
   return result
 }
 
-async function startSession(payload, prepared) {
+async function startSession(payload, prepared, checkAttempt) {
   const { mode, chat } = payload
   const view = payload.view ?? 'cli'
   if (!['cli', 'utaru'].includes(view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
@@ -162,6 +162,7 @@ async function startSession(payload, prepared) {
   await sessions.prepare(profile, mode)
   prepared?.()
   const result = await state.serial(async () => {
+    checkAttempt?.()
     const { writable } = verify()
     if (mode === 'resume') {
       const rows = await sandbox.metadata(profile, 'list')
@@ -174,37 +175,74 @@ async function startSession(payload, prepared) {
   return result.session
 }
 
-function beginLogin(id, method) {
+function beginLogin(id, method, view = 'cli') {
   const profile = state.profile(id)
   const loginMethod = method === undefined ? (profile.provider === 'antigravity' ? 'oauth' : 'code') : method
   if (!['code', 'oauth'].includes(loginMethod)) throw new Fault('UTR-098', 'Choose a sign-in method.')
+  if (!['cli', 'utaru'].includes(view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
   const previous = logins.get(id)
-  if (['preparing', 'starting'].includes(previous?.stage)) {
-    if (previous.loginMethod !== loginMethod) {
-      throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+  if (previous?.view === 'utaru' && previous.stage === 'ready') loginProgress(id)
+  if (['preparing', 'starting', 'cancelling'].includes(previous?.stage) || (previous?.view === 'utaru' && previous.stage === 'ready')) {
+    if (previous.loginMethod !== loginMethod || previous.view !== view || previous.stage === 'cancelling') {
+      throw new Fault('UTR-099', 'Close the current sign-in before switching methods.', 409)
     }
-  } else {
-    const login = { stage: 'preparing', loginMethod }
-    logins.set(id, login)
-    void startSession({ profile: id, mode: 'login', loginMethod }, () => { login.stage = 'starting' }).then(session => {
-      accountAuth.forget(id)
-      Object.assign(login, { stage: 'ready', percent: 100, session })
-    }).catch(error => {
-      if (!(error instanceof Fault)) console.error('UTR-077', error.message)
-      Object.assign(login, { stage: 'failed', code: error instanceof Fault ? error.code : 'UTR-077' })
-    })
+    return view === 'utaru' ? { ok: true, attempt: previous.attempt } : { ok: true }
   }
-  return { ok: true }
+  const login = { stage: 'preparing', loginMethod, view, attempt: randomUUID() }
+  logins.set(id, login)
+  const checkAttempt = () => {
+    if (logins.get(id) !== login || login.stage === 'cancelling') {
+      throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+    }
+  }
+  void startSession({ profile: id, mode: 'login', loginMethod, view }, () => {
+    checkAttempt()
+    login.stage = 'starting'
+  }, checkAttempt).then(session => {
+    if (logins.get(id) !== login || login.stage === 'cancelling') return sessions.stopAndWait(session.id)
+    accountAuth.forget(id)
+    Object.assign(login, { stage: 'ready', percent: 100, session })
+  }).catch(error => {
+    if (logins.get(id) !== login || login.stage === 'cancelling') return
+    if (!(error instanceof Fault)) console.error('UTR-077', error.message)
+    Object.assign(login, { stage: 'failed', code: error instanceof Fault ? error.code : 'UTR-077' })
+  })
+  return view === 'utaru' ? { ok: true, attempt: login.attempt } : { ok: true }
+}
+
+async function cancelLogin(id, attempt) {
+  const login = logins.get(id)
+  if (login?.view !== 'utaru' || login.attempt !== attempt) {
+    throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+  }
+  login.stage = 'cancelling'
+  if (login.session) await sessions.stopAndWait(login.session.id)
+  if (logins.get(id) === login) logins.delete(id)
 }
 
 function loginProgress(id) {
   const profile = state.profile(id)
   const login = logins.get(id)
   if (!login) throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
-  if (login.stage === 'starting') return { ...login, percent: 98 }
-  if (login.stage !== 'preparing') return login
-  return sandbox.installProgress(profile.provider) ?? (existsSync(sandbox.binary(profile.provider))
+  const meta = { view: login.view, loginMethod: login.loginMethod, attempt: login.attempt }
+  if (login.view === 'utaru' && login.stage === 'ready') {
+    if (accountAuth.status(profile, true)) {
+      login.stage = 'complete'
+      void sessions.stopAndWait(login.session.id)
+    } else {
+      const challenge = sessions.signInChallenge(login.session.id)
+      if (challenge) return { ...meta, stage: 'ready', session: login.session, ...challenge }
+      login.closedAt ??= Date.now()
+      if (Date.now() - login.closedAt < 10_000) return { ...meta, stage: 'verifying' }
+      Object.assign(login, { stage: 'failed', code: 'UTR-405' })
+    }
+  }
+  if (login.stage === 'starting') return { ...meta, stage: 'starting', percent: 98 }
+  if (login.stage !== 'preparing') return { ...meta, stage: login.stage, percent: login.percent,
+    ...(login.view === 'cli' ? { session: login.session } : {}), code: login.code }
+  const progress = sandbox.installProgress(profile.provider) ?? (existsSync(sandbox.binary(profile.provider))
     ? { stage: 'starting', percent: 95 } : { stage: 'checking', percent: 5 })
+  return { ...meta, ...progress }
 }
 
 const types = {
@@ -228,7 +266,7 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
@@ -386,8 +424,10 @@ const server = createServer(async (request, response) => {
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       await chat.act(path.split('/').at(-1), payload)
     }
-    else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod)
+    else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod, payload.view)
+    else if (path === '/api/profiles/login/cancel') await cancelLogin(payload.profile, payload.attempt)
     else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
+    else if (path === '/api/sessions/login-code') sessions.submitLoginCode(payload.id, payload.code)
     else await state.serial(async () => {
       switch (path) {
         case '/api/profiles': result = state.addProfile(payload.provider, payload.label, payload); break

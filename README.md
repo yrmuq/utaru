@@ -24,7 +24,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 ## Features
 
-- Add multiple Antigravity and Codex accounts. Each account opens its own sign-in terminal after a shared CLI installation, with progress and download speed on first use.
+- Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running.
 - Check account limits and reset times in the usage strip. Click an account to refresh its limits.
@@ -42,7 +42,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Input | Action |
 | --- | --- |
 | **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
-| **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
+| **Sign in** | Choose code or browser OAuth sign-in in the Utaru chat area. The card provides the provider link and any code or callback field needed to finish. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
 | Triangle left of an account or project | Collapse or expand its contents. The same control works in **Unassigned**. |
@@ -139,7 +139,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form.
+Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in from the account card. When the Codex browser redirects to a local address it cannot reach, copy the full address into the card's callback field.
 
 The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
 

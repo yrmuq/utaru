@@ -146,7 +146,7 @@ try {
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
     assert.equal(asset.status, 200)
@@ -374,16 +374,22 @@ try {
       '  printf "%s\\n" "Remote control on for this session."',
       '  sleep 45',
       'elif test "$1" = usage; then',
+      '  if test -f "$HOME/.mock-requires-login" && ! test -f "$HOME/.mock-login"; then echo "Not logged in" >&2; exit 1; fi',
       emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
       'elif test "$1" = models; then',
       '  echo "gemini-4-neon-high      Gemini 4 Neon (High)"',
       '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
       'elif test "$*" = "acp --login"; then',
-      '  echo UTARU_AGY_CODE && sleep 45',
+      '  echo UTARU_AGY_CODE',
+      '  echo "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
+      '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'elif test "$*" = acp; then',
       '  exec /usr/local/bin/node /core/cli/antigravity/.local/bin/mock-acp.mjs',
       'elif test "$#" = 0; then',
-      '  echo UTARU_AGY_OAUTH && sleep 45',
+      '  printf "UTARU_AGY_OAUTH\\nSelect login method:\\n > 1. Google OAuth\\n"',
+      '  IFS= read -r selection && test -z "$selection" || exit 1',
+      '  "${BROWSER}" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
+      '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
@@ -404,7 +410,7 @@ try {
       'elif test "$1" = login; then',
       '  case "$2" in',
       '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
-      '    --device-auth) touch "$CODEX_HOME/.mock-login" ;;',
+      '    --device-auth) printf "https://auth.openai.com/codex/device\\nEnter this one-time code\\nTEST-CODE\\n"; sleep 2; touch "$CODEX_HOME/.mock-login" ;;',
       '    "") exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-oauth.mjs ;;',
       '    *) exit 1 ;;',
       '  esac',
@@ -422,11 +428,13 @@ try {
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
       'import { execFileSync } from "node:child_process"',
+      'import { writeFileSync } from "node:fs"',
       'import { createServer } from "node:http"',
       'const server = createServer((request, response) => {',
       '  if (request.url === "/auth/callback?code=fixture&state=login") {',
       '    response.writeHead(302, { Location: "/success" }).end()',
       '  } else if (request.url === "/success") {',
+      '    writeFileSync(process.env.CODEX_HOME + "/.mock-login", "")',
       '    response.end("Signed in")',
       '    server.close()',
       '  } else response.writeHead(400).end()',
@@ -624,6 +632,48 @@ try {
   assert.equal(login.percent, 100)
   assert.equal(login.session.profile, codex.id)
   await until(async () => (await api('/api/state')).profiles.find(profile => profile.id === codex.id).signedIn, 'signed-in account')
+
+  async function signInCard(profile, loginMethod, expectChallenge) {
+    const path = '/api/profiles/' + profile.id + '/login'
+    const start = () => api('/api/profiles/login', { profile: profile.id, loginMethod, view: 'utaru' })
+    const { attempt } = await start()
+    assert.ok(attempt)
+    assert.equal((await start()).attempt, attempt)
+    const challenge = await until(async () => {
+      const progress = await api(path)
+      return progress.authUrl && progress
+    }, 'Utaru ' + profile.provider + ' ' + loginMethod + ' challenge')
+    const session = (await api('/api/state')).sessions.find(item => item.id === challenge.session.id)
+    assert.equal(session.view, 'utaru')
+    assert.equal(session.authUrl, undefined)
+    assert.equal(session.deviceCode, undefined)
+    await expectChallenge(challenge)
+    await until(async () => (await api(path)).stage === 'complete', 'Utaru sign-in confirmation')
+    await until(async () => !(await api('/api/state')).sessions.some(item => item.id === session.id), 'Utaru sign-in exit')
+  }
+
+  for (const loginMethod of ['code', 'oauth']) {
+    const account = await api('/api/profiles', { provider: 'antigravity', label: 'Utaru Google ' + loginMethod })
+    docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-requires-login')
+    await signInCard(account, loginMethod, async ({ session, input }) => {
+      assert.equal(input, 'code')
+      await api('/api/sessions/login-code', { id: session.id, code: 'http://localhost/?code=first%0Asecond' }, 400)
+      await api('/api/sessions/login-code', { id: session.id, code: 'http://localhost/?code=fixture-code' })
+    })
+  }
+  const deviceAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Device' })
+  await signInCard(deviceAccount, 'code', ({ deviceCode }) => assert.equal(deviceCode, 'TEST-CODE'))
+  const browserAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Browser' })
+  await signInCard(browserAccount, 'oauth', async ({ session, input }) => {
+    assert.equal(input, 'callback')
+    await api('/api/sessions/oauth', { id: session.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' })
+  })
+
+  const cancelledAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Cancelled' })
+  const { attempt: cancelledAttempt } = await api('/api/profiles/login', { profile: cancelledAccount.id, loginMethod: 'oauth', view: 'utaru' })
+  await api('/api/profiles/login/cancel', { profile: cancelledAccount.id, attempt: randomUUID() }, 404)
+  await api('/api/profiles/login/cancel', { profile: cancelledAccount.id, attempt: cancelledAttempt })
+  await api('/api/profiles/' + cancelledAccount.id + '/login', undefined, 404)
 
   const editedAccount = await api('/api/profiles/edit', {
     profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',

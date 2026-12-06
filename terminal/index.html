@@ -21,6 +21,7 @@
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/ui/account-login.js"></script>
   <script defer src="/ui/integrations.js"></script>
   <script defer src="/ui/chat-markup.js"></script>
   <script defer src="/ui/web-chat.js"></script>
@@ -78,6 +79,31 @@
           </header>
         </div>
         <div id="empty" data-text="11"></div>
+        <section id="login-view" aria-labelledby="login-title" hidden>
+          <div class="login-card">
+            <header><span id="login-provider"></span><h2 id="login-title" tabindex="-1"></h2></header>
+            <div id="login-methods" hidden>
+              <button id="login-code" type="button" class="action" data-text="250"></button>
+              <button id="login-oauth" type="button" class="action" data-text="252"></button>
+            </div>
+            <progress id="login-progress" max="100" aria-describedby="login-stage" hidden></progress>
+            <p id="login-stage" role="status" hidden></p>
+            <div id="login-device" hidden>
+              <code id="login-device-code"></code>
+              <button id="login-copy-code" type="button" class="action"></button>
+            </div>
+            <a id="login-link" class="action primary" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+            <form id="login-entry" hidden>
+              <label for="login-value" id="login-label"></label>
+              <div class="login-entry-row">
+                <input id="login-value" type="password" maxlength="8192" autocomplete="off" required>
+                <button type="submit" class="action" data-text="251"></button>
+              </div>
+            </form>
+            <p id="login-error" role="alert" hidden></p>
+            <footer><button id="login-dismiss" type="button" class="action"></button></footer>
+          </div>
+        </section>
         <div id="terminal-view" hidden>
           <div id="terminal-pane"></div>
           <div id="terminal-auth" hidden>
@@ -277,16 +303,6 @@
       <p id="theme-editor-error" role="alert" hidden></p>
       <footer><button type="submit" class="action primary" data-text="14"></button></footer>
     </form>
-  </dialog>
-  <dialog id="login-dialog" aria-labelledby="login-title">
-    <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
-    <h2 id="login-title"></h2>
-    <div id="login-methods">
-      <button id="login-code" type="button" class="action" data-text="250"></button>
-      <button id="login-oauth" type="button" class="action" data-text="252"></button>
-    </div>
-    <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
-    <p id="login-stage" role="status"></p>
   </dialog>
   <dialog id="integrations-dialog" aria-labelledby="integrations-title">
     <h2 id="integrations-title" data-text="220"></h2>

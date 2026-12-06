@@ -5,7 +5,7 @@ if [[ $# != 1 || ( ${url,,} != http://?* && ${url,,} != https://?* ) || $url == 
     exit 1
 fi
 
-if [[ -n ${UTARU_OAUTH_FILE:-} && $url == https://auth.openai.com/oauth/authorize\?* ]]; then
+if [[ -n ${UTARU_OAUTH_FILE:-} && $url == https://* ]]; then
     (umask 077; printf '%s' "$url" > "$UTARU_OAUTH_FILE") || exit 1
 fi
 

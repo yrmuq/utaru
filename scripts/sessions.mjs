@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
 import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
+import { loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
 const idleTimeout = 24 * 60 * 60 * 1000
@@ -64,7 +65,7 @@ export class Sessions {
   }
 
   #refresh(session) {
-    if (session.oauthPath && !session.info.authUrl) {
+    if (session.codexOAuth && !session.loginCard && !session.info.authUrl) {
       const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
       if (url) session.info.authUrl = url.href
     }
@@ -112,34 +113,38 @@ export class Sessions {
     await this.sandbox.bus(profile)
   }
 
-  start(profile, { project, writable, mode, chat, loginMethod = 'code' }) {
+  start(profile, { project, writable, mode, chat, view, loginMethod = 'code' }) {
     if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
-    const active = this.list().find(session => session.profile === profile.id && session.view !== 'utaru' &&
-      ((mode === 'resume' && session.chat === chat && session.project === project) ||
+    const active = this.list().find(session => session.profile === profile.id &&
+      ((mode === 'resume' && session.view !== 'utaru' && session.chat === chat && session.project === project) ||
         (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
         (mode === 'login' && session.mode === 'login')))
     if (active) {
-      if (mode === 'login' && active.loginMethod !== loginMethod) {
-        throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+      if (mode === 'login' && (active.loginMethod !== loginMethod || (active.view === 'utaru') !== (view === 'utaru'))) {
+        throw new Fault('UTR-099', 'Close the current sign-in before switching methods.', 409)
       }
       return active
     }
     const codexOAuth = mode === 'login' && profile.provider === 'codex' && loginMethod === 'oauth'
-    if (codexOAuth && [...this.#running.values()].some(session => session.oauthPath)) {
+    if (codexOAuth && [...this.#running.values()].some(session => session.codexOAuth)) {
       throw new Fault('UTR-111', 'Finish the other Codex browser sign-in first.', 409)
     }
     const id = randomUUID()
     const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
+    const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
+    if (loginCard) info.view = 'utaru'
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
+    const env = { PATH: '/usr/bin:/bin' }
+    if (loginCard) env.UTARU_LOGIN_PTY = '1'
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
-      { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
+      { stdio: ['pipe', 'pipe', 'inherit'], env })
     const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
-      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider,
+      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
       statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
-    if (codexOAuth) session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
+    if (mode === 'login') session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
     process.stdout.on('data', data => {
@@ -184,16 +189,50 @@ export class Sessions {
     return info
   }
 
+  signInChallenge(id) {
+    const session = this.#running.get(id)
+    if (!session?.loginCard) return null
+    const url = readSessionFile(session.oauthPath, session.uid, 8192)
+    const { selectGoogle, ...challenge } = loginChallenge(session.provider, session.info.loginMethod, url,
+      session.buffer.subarray(-32 * 1024).toString('utf8'))
+    if (selectGoogle && !session.googleSelected && session.process.stdin.writable) {
+      session.googleSelected = true
+      this.#loginInput(session, '\r')
+    }
+    if (session.loginSubmitted) {
+      delete challenge.input
+      challenge.submitted = true
+    }
+    return challenge
+  }
+
+  #loginInput(session, input) {
+    session.activity = Date.now()
+    session.process.stdin.write(JSON.stringify({ input: Buffer.from(input).toString('base64') }) + '\n')
+  }
+
+  submitLoginCode(id, value) {
+    const session = this.#running.get(id)
+    if (!session?.loginCard || session.provider !== 'antigravity' || !session.process.stdin.writable ||
+        this.signInChallenge(id)?.input !== 'code') throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+    if (this.updating?.has(session.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
+    const code = loginCode(value)
+    if (!code) throw new Fault('UTR-406', 'Enter a valid authorization code or callback address.')
+    session.loginSubmitted = true
+    this.#loginInput(session, code + '\r')
+  }
+
   async completeOAuth(id, callback) {
     const session = this.#running.get(id)
-    if (!session?.oauthPath) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
+    if (!session?.codexOAuth) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
     this.#refresh(session)
-    if (!session.info.authUrl || session.oauthPending) {
+    const authUrl = session.loginCard ? this.signInChallenge(id)?.authUrl : session.info.authUrl
+    if (!authUrl || session.oauthPending) {
       throw new Fault('UTR-113', 'Wait for Codex to get ready for the browser sign-in.', 409)
     }
     session.oauthPending = true
     try {
-      await forwardOAuthCallback(session.info.authUrl, callback)
+      await forwardOAuthCallback(authUrl, callback)
     } finally {
       session.oauthPending = false
     }
@@ -210,7 +249,7 @@ export class Sessions {
     const chat = this.web?.get(id)
     if (chat) return chat.attach(client)
     const session = this.#running.get(id)
-    if (!session) {
+    if (!session || session.loginCard) {
       client.close(1008, 'UTR-034')
       return
     }

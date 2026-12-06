@@ -32,7 +32,6 @@ const devSettingsPopover = byId('dev-settings-popover')
 const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
-const loginDialog = byId('login-dialog')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
@@ -68,10 +67,10 @@ let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0, fontSelection = 0, appliedFont = '', previewFontName = null, availableFonts = []
 const fontFaces = new Map()
-let selectedAccount, loginAttempt
+let selectedAccount
 let selectedProject
 const remoteRequests = new Set()
-let loginAccount, accountDrag
+let accountDrag
 let projectDropTarget
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
@@ -236,10 +235,13 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
+  changed: () => { applyTheme(); sendChatViewing() }, refresh })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityPreference.value,
-  viewing: () => document.visibilityState === 'visible' && document.hasFocus(), serverChanged: () => void refresh() })
+  viewing: () => !accountLogin.profile() && document.visibilityState === 'visible' && document.hasFocus(),
+  serverChanged: () => void refresh() })
 
 async function refresh() {
   if (loading) {
@@ -715,9 +717,11 @@ function accountForm(account) {
       avatar: form.get('avatar') ?? account?.avatar ?? null,
       accent: form.get('accent'),
     }
+    let created
     if (account) await api('/profiles/edit', { profile: account.id, ...details })
-    else await api('/profiles', { provider: form.get('provider'), ...details })
+    else created = await api('/profiles', { provider: form.get('provider'), ...details })
     await refresh()
+    if (created) chooseLogin(created)
   }, { main: t(account ? 14 : 299), accountForm: true })
 }
 
@@ -839,65 +843,9 @@ function accountAction(action) {
   }
 }
 
-const loginStages = { checking: 80, bootstrap: 81, download: 82, installing: 83, starting: 84, ready: 85 }
-
-function displayLogin(progress) {
-  byId('login-progress').value = progress.percent ?? 0
-  let text = t(loginStages[progress.stage] ?? 84)
-  if (progress.speed) {
-    const bytes = progress.speed
-    const large = bytes >= 1024 * 1024
-    const value = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })
-      .format(bytes / (large ? 1024 * 1024 : 1024))
-    text += ' · ' + t(large ? 86 : 87, { value })
-  }
-  byId('login-stage').textContent = text
-}
-
 function chooseLogin(account) {
-  loginAccount = account
-  byId('login-title').textContent = t(88, { name: providerLabel(account.provider) })
-  byId('login-methods').hidden = false
-  byId('login-progress').hidden = true
-  byId('login-stage').hidden = true
-  loginDialog.showModal()
-  byId('login-code').focus()
-}
-
-async function signIn(loginMethod) {
-  const account = loginAccount
-  if (!account || byId('login-methods').hidden) return
-  const attempt = Symbol()
-  loginAttempt = attempt
-  byId('login-methods').hidden = true
-  byId('login-progress').hidden = false
-  byId('login-stage').hidden = false
-  displayLogin({ stage: 'checking', percent: 5 })
-  const stillOpen = () => loginAttempt === attempt && loginDialog.open
-  try {
-    await api('/profiles/login', { profile: account.id, loginMethod })
-    while (stillOpen()) {
-      const progress = await api('/profiles/' + account.id + '/login')
-      if (!stillOpen()) return
-      if (progress.stage === 'failed') throw Object.assign(new Error(t(13)), { code: progress.code })
-      displayLogin(progress)
-      if (progress.stage === 'ready') {
-        await new Promise(resolve => setTimeout(resolve, 200))
-        if (!stillOpen()) return
-        loginDialog.close()
-        showSession(progress.session)
-        await refresh()
-        return
-      }
-      await new Promise(resolve => setTimeout(resolve, 350))
-    }
-  } catch (error) {
-    if (stillOpen()) {
-      byId('login-progress').hidden = true
-      byId('login-methods').hidden = false
-      byId('login-stage').textContent = errorText(error)
-    }
-  }
+  accountLogin.open(account)
+  if (narrow.matches) setSidebar(false)
 }
 
 async function reorderAccount(id, before) {
@@ -1240,7 +1188,7 @@ function renderAccount(account, projects) {
     }
     if (needsSignIn) {
       const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
-      signInButton.setAttribute('aria-haspopup', 'dialog')
+      signInButton.setAttribute('aria-controls', 'login-view')
       header.append(signInButton)
     }
   } else {
@@ -1358,7 +1306,7 @@ function renderReleases() {
 function render() {
   setIntegrationsEnabled(snapshot.sharedAuth)
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
-    selectSession(snapshot.sessions[0]?.id || null, true)
+    selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
   if (!drag && !accountDrag) {
     const scroll = layout.scrollTop
@@ -1429,6 +1377,7 @@ function render() {
   }
   renderUsage()
   renderReleases()
+  accountLogin.render()
   applyTheme()
   if (pendingChatSwitch) {
     const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
@@ -1442,7 +1391,7 @@ function render() {
 }
 
 function resizeTerminal() {
-  if (appearanceDemo) return
+  if (appearanceDemo || accountLogin.profile()) return
   fit?.fit()
   if (terminal && socket?.readyState === WebSocket.OPEN) {
     socket.send(JSON.stringify({ cols: terminal.cols, rows: terminal.rows }))
@@ -1483,7 +1432,8 @@ function positionTerminalAuth() {
 
 function sendChatViewing() {
   if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ viewing: !appearanceDemo && document.visibilityState === 'visible' && document.hasFocus() }))
+    socket.send(JSON.stringify({ viewing: !appearanceDemo && !accountLogin.profile() &&
+      document.visibilityState === 'visible' && document.hasFocus() }))
   }
 }
 
@@ -1520,6 +1470,9 @@ function connect(id) {
 }
 
 function selectSession(id, skipRender = false) {
+  const session = snapshot.sessions.find(session => session.id === id)
+  if (session?.mode === 'login' && session.view === 'utaru') return chooseLogin(profile(session.profile))
+  if (!skipRender) accountLogin.close()
   if (id === active) return
   themeMenu.hidePopover()
   appearanceDemo?.close()
@@ -1542,7 +1495,6 @@ function selectSession(id, skipRender = false) {
   terminalPane.replaceChildren()
   terminalAuth.style.top = ''
   updateTerminalAuth()
-  const session = snapshot.sessions.find(session => session.id === id)
   const styled = session?.view === 'utaru'
   workspace.hidden = !id || styled
   webChat.show(styled ? session : null, profile(session?.profile))
@@ -1787,7 +1739,7 @@ function paintUtaruTheme(theme) {
 function applyTheme() {
   const session = activeSession()
   const root = document.documentElement
-  if (usesUtaruTheme(session)) {
+  if (accountLogin.profile() || usesUtaruTheme(session)) {
     const saved = currentUtaruTheme()
     const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme ? [chatTheme.cachedTheme] : []
     const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode }) => [id, mode])])
@@ -2060,12 +2012,6 @@ byId('edit-account').onclick = () => accountAction('edit')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')
-byId('login-code').onclick = () => void signIn('code')
-byId('login-oauth').onclick = () => void signIn('oauth')
-byId('login-dismiss').onclick = () => loginDialog.close()
-loginDialog.addEventListener('close', () => {
-  if (!loginDialog.open) loginAttempt = loginAccount = null
-})
 byId('oauth-callback').onsubmit = async event => {
   event.preventDefault()
   const submit = event.currentTarget.querySelector('button')
@@ -2105,7 +2051,6 @@ function closeOnBackdrop(modal, canClose = () => true) {
   modal.addEventListener('close', () => { pressed = false })
 }
 closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogSave.disabled)
-closeOnBackdrop(loginDialog)
 dialog.addEventListener('cancel', event => {
   if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
 })

@@ -71,7 +71,7 @@
 | `UTR-074` | Wait for this account’s tasks before deleting it. |
 | `UTR-075` | Account deletion is in progress. Retry it from the account menu. |
 | `UTR-076` | Account deletion is incomplete. Retry it from the account menu. |
-| `UTR-077` | Could not prepare the sign-in terminal. |
+| `UTR-077` | Could not start sign-in. |
 | `UTR-078` | This sign-in attempt is no longer available. |
 | `UTR-079` | Could not read or save the account theme. |
 | `UTR-080` | Choose a theme supported by this account. |
@@ -92,12 +92,12 @@
 | `UTR-096` | Shared MCP configuration for Antigravity failed. |
 | `UTR-097` | The browser command requires a single HTTP or HTTPS address. |
 | `UTR-098` | Choose a sign-in method. |
-| `UTR-099` | Close the current sign-in terminal before switching methods. |
+| `UTR-099` | Close the current sign-in before switching methods. |
 | `UTR-111` | Finish the other Codex browser sign-in first. |
 | `UTR-112` | Start a Codex browser sign-in first. |
 | `UTR-113` | Wait for Codex to get ready for the browser sign-in. |
 | `UTR-114` | Paste the full callback address for this Codex sign-in. |
-| `UTR-115` | Codex could not complete the browser sign-in. Check its terminal or start again. |
+| `UTR-115` | Codex could not complete the browser sign-in. Try again. |
 | `UTR-116` | GitHub did not return a sign-in code in time. Try again. |
 | `UTR-117` | The account model catalog could not be read. |
 | `UTR-118` | None of the requested models supports the requested configuration on the account. |
@@ -128,3 +128,5 @@
 | `UTR-375` | The custom theme to edit could not be found or read. |
 | `UTR-376` | Could not save an attachment to the project's downloads directory. |
 | `UTR-377` | Could not open the project's downloads directory. |
+| `UTR-405` | The provider’s sign-in process ended before Utaru could confirm authentication. |
+| `UTR-406` | The authorization code or callback address did not contain a valid code. |

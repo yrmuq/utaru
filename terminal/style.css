@@ -451,7 +451,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 }
 .theme-editor-swatch[aria-pressed="true"], #theme-editor-spectrum:focus-visible { outline: 2px solid var(--accent); }
 #theme-editor-error { color: var(--danger); }
-#dialog-close, #login-dismiss { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
+#dialog-close { position: absolute; inset-block-start: 12px; inset-inline-end: 12px; }
 #dialog[data-account-form] h2 { padding-inline-end: 32px; }
 #dialog[data-account-form] footer { justify-content: center; }
 #integrations-dialog { width: min(520px, calc((100vw - 28px) / var(--interface-scale))); }
@@ -466,15 +466,6 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .integration-row strong { margin-right: auto; overflow-wrap: anywhere; }
 .integration-row span { color: var(--subtle); }
 #integration-error { color: var(--danger); }
-#login-progress { display: block; margin: 4px 0 10px; height: 8px; width: 100%; appearance: none; border: 0; border-radius: 5px; overflow: hidden; background: var(--tab-active-bg); }
-#login-progress::-webkit-progress-bar { background: var(--tab-active-bg); }
-#login-progress::-webkit-progress-value { background: #22c55e; transition: width 180ms ease-out; }
-#login-progress::-moz-progress-bar { background: #22c55e; }
-#login-dialog { width: min(300px, calc((100vw - 28px) / var(--interface-scale))); }
-#login-title { padding-inline-end: 32px; }
-#login-stage { min-height: 18px; font-variant-numeric: tabular-nums; }
-#login-methods { display: flex; flex-wrap: wrap; gap: 6px; }
-#login-methods:not([hidden]) ~ #login-stage:not([hidden]) { margin-top: 8px; }
 .auth-bar { position: absolute; right: 12px; top: 12px; z-index: 5; display: flex; align-items: center; gap: 5px; padding: 6px; background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 4px 18px #0006; }
 .auth-bar button { background: var(--tab-bg); color: inherit; border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; }
 #terminal-auth .auth-bar { position: static; flex-wrap: wrap; justify-content: center; max-width: 100%; }
