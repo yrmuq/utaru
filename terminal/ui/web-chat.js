@@ -270,10 +270,13 @@
       const label = t(cooked ? 379 : 378);
       const state = cooked ? (problem ? 'warning' : 'completed') : '';
       const title = group.firstElementChild;
+      group.toggleAttribute('data-working', !cooked);
       const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
-        title.replaceChildren(node('span', '', label));
+        const text = node('span', '', label);
+        if (!cooked) text.title = label;
+        title.replaceChildren(text);
         if (state) title.prepend(outcomeIcon(state));
         if (activity) {
           const indicator = activityDot(activity);
@@ -359,9 +362,13 @@
       if (!active || wrapper.hidden) return;
       const height = dock.offsetHeight + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
+      const interruptWidth = cancel.offsetWidth + 'px';
       if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
       if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
         wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
+      }
+      if (wrapper.style.getPropertyValue('--chat-interrupt-width') !== interruptWidth) {
+        wrapper.style.setProperty('--chat-interrupt-width', interruptWidth);
       }
       if (follow) followLatest();
       updateJump();
@@ -739,6 +746,7 @@
     const dockResize = new ResizeObserver(() => sizeDock());
     dockResize.observe(dock);
     dockResize.observe(scroll);
+    dockResize.observe(cancel);
     for (const [kind, select] of Object.entries(selectors)) {
       select.onchange = () => {
         if (!select.value) return selectOptions(kind, select);

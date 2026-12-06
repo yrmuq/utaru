@@ -267,7 +267,10 @@ select, input, .action {
 .action:hover { border-color: var(--accent); }
 .action.primary { border-color: var(--accent); }
 .action.danger { color: var(--danger); border-color: var(--danger); }
-#workspace { min-width: 0; flex: 1; position: relative; background: var(--terminal-bg); display: flex; flex-direction: column; }
+#workspace {
+  --session-bar-height: 40px;
+  min-width: 0; flex: 1; position: relative; background: var(--terminal-bg); display: flex; flex-direction: column;
+}
 #empty { display: grid; place-items: center; flex: 1; text-align: center; color: var(--subtle); padding: 24px; font-size: 14px; }
 #terminal-view, #session-controls { width: 100%; max-width: var(--terminal-max-width, 830px); margin-inline: auto; }
 #session-controls { flex-shrink: 0; }
@@ -278,7 +281,7 @@ select, input, .action {
   position: relative; z-index: 5; display: grid; flex-shrink: 0; justify-items: center; gap: 6px;
   padding: 6px; min-width: 0; max-height: 50%; overflow: auto;
 }
-#active-session-bar { min-height: 40px; padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); }
+#active-session-bar { min-height: var(--session-bar-height); padding: 0 12px; border-bottom: 1px solid var(--border); background: var(--bar-bg); }
 :is(#active-session-identity, #active-session-tools, #active-session-actions) {
   display: flex; align-items: center; gap: 6px;
 }
