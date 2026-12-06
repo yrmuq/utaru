@@ -11,12 +11,13 @@ export function explicitlySignedOut(error) {
 }
 
 function quotaIssue(error) {
-  const details = [error.code, error.message, error.stderr, error.stdout].filter(Boolean).join('\n')
+  const details = [error.code, error.message, error.stderr, error.stdout, error.rpcData].filter(Boolean).join('\n')
   if (/\b(?:(?:(?:unexpected|unrecogni[sz]ed|unknown|unsupported) (?:option|flag|argument)|no such option|flag provided but not defined)[^\n]*-[\w-]+|invalid value[^\n]*for[^\n]*--[\w-]+|(?:required arguments were not provided|required arguments are missing):\s*\n\s*<?--[\w-]+)/i.test(details)) return 'flags'
+  if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) return 'network'
   if (explicitlySignedOut(error) || /\b(?:HTTP(?: status)?\s+401|401 Unauthorized|token (?:has )?expired|invalid_grant)\b/i.test(details)) return 'auth'
   if (/\b(?:HTTP(?: status)?\s+429|429 Too Many Requests|rate limit exceeded|rate.limited)\b/i.test(details)) return 'rate-limit'
   if (/\b(?:HTTP(?: status)?\s+5\d{2}|50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout))\b/i.test(details)) return 'service'
-  if (/\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|no route to host|DNS (?:lookup|resolution)|(?:could not|failed to) resolve host|connection (?:timed out|reset|refused)|(?:error|failed) (?:trying )?to connect|error sending request|temporary failure in name resolution)\b/i.test(details)) return 'network'
+  if (/\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|no route to host|DNS (?:lookup|resolution)|(?:could not|failed to) resolve host|(?:connection|request) timed out|connection (?:reset|refused)|(?:error|failed) (?:trying )?to connect|error sending request|temporary failure in name resolution)\b/i.test(details)) return 'network'
   return error instanceof SyntaxError ? 'invalid-response' : 'unknown'
 }
 
@@ -88,6 +89,10 @@ export class Usage {
     const pending = this.#query(profile)
       .catch(error => {
         const issue = quotaIssue(error)
+        if (issue === 'unknown') {
+          const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
+          console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
+        }
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined }
       })

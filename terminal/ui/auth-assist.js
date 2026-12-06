@@ -110,12 +110,12 @@
     }
 
     function paint() {
-      if (!copying) copyBtn.textContent = label(23, 'Copy link');
+      copyBtn.textContent = copying ? label(43, 'Copied') : label(23, 'Copy link');
       openBtn.textContent = label(24, 'Open link');
       insertBtn.textContent = label(26, 'Insert');
       dismissBtn.title = label(27, 'Dismiss');
       dismissBtn.setAttribute('aria-label', dismissBtn.title);
-      if (document.activeElement !== input) input.placeholder = label(25, 'Authorization code');
+      input.placeholder = label(25, 'Authorization code');
     }
 
     function dismiss() {

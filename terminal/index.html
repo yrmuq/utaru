@@ -4,31 +4,44 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Utaru</title>
+  <script src="/ui/chat-theme.js"></script>
   <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/web-chat.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
+  <script defer src="/vendor/marked.js"></script>
+  <script defer src="/vendor/purify.js"></script>
   <script defer src="/ui/i18n.js"></script>
   <script defer src="/ui/theme-colors.js"></script>
+  <script defer src="/ui/appearance-menu.js"></script>
+  <script defer src="/ui/theme-editor.js"></script>
+  <script defer src="/ui/theme-demo.js"></script>
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
   <script defer src="/ui/integrations.js"></script>
+  <script defer src="/ui/chat-markup.js"></script>
+  <script defer src="/ui/web-chat.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
   <div id="app">
     <header id="topbar">
       <div id="top-left">
-        <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
-        <span class="brand"><img src="/assets/sheep-logo.png" alt="" width="39" height="39">Utaru</span>
+        <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1"></button>
+        <span class="brand">
+          <button id="brand-logo" type="button" aria-label="Utaru"><img src="/assets/sheep-logo.png" alt="" width="39" height="39"></button>
+          Utaru
+        </span>
       </div>
       <section id="usage-strip" data-label="53" hidden></section>
     </header>
     <div id="usage-issue-popover" popover="manual" role="region">
       <p id="usage-issue-text"></p>
       <a id="usage-issue-link" href="https://github.com/yrmuq/utaru/issues" target="_blank" rel="noopener noreferrer" data-text="266" hidden></a>
+      <button id="usage-issue-retry" class="action" type="button" hidden></button>
     </div>
     <div id="main">
       <aside id="sidebar">
@@ -44,7 +57,10 @@
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
           <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
-          <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+          <div class="sidebar-settings-actions">
+            <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+            <button type="button" class="action" id="open-dev-settings" popovertarget="dev-settings-popover" hidden>Dev</button>
+          </div>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
         </footer>
@@ -52,7 +68,14 @@
       <div id="sidebar-resizer"></div>
       <main id="workspace">
         <div id="session-controls">
-          <header id="active-session-bar" hidden></header>
+          <header id="active-session-bar" hidden>
+            <div id="active-session-identity"></div>
+            <div id="active-session-tools">
+              <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
+                data-text="311" hidden></button>
+              <div id="active-session-actions"></div>
+            </div>
+          </header>
         </div>
         <div id="empty" data-text="11"></div>
         <div id="terminal-view" hidden>
@@ -68,6 +91,45 @@
             </form>
           </div>
         </div>
+        <section id="web-chat" hidden>
+          <div id="web-chat-scroll" tabindex="0" data-label="316">
+            <div id="web-chat-transcript">
+              <button type="button" class="action" id="web-chat-history" data-text="317" hidden></button>
+              <div id="web-chat-items"></div>
+            </div>
+          </div>
+          <div id="web-chat-dock">
+            <div id="web-chat-overlay">
+              <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
+              <button type="button" class="action" id="web-chat-interrupt" hidden>
+                <time id="web-chat-elapsed" data-label="355" hidden></time>
+                <span data-text="313"></span>
+              </button>
+            </div>
+            <div id="web-chat-approvals" hidden></div>
+            <div id="web-chat-controls">
+              <div id="web-chat-input-panel">
+                <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
+                  aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
+                <form id="web-chat-compose">
+                  <div id="web-chat-files" hidden></div>
+                  <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+                  <div id="web-chat-toolbar">
+                    <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
+                    <input id="web-chat-file-picker" type="file" multiple hidden>
+                    <span id="web-chat-draft-command" hidden></span>
+                    <div id="web-chat-send-controls">
+                      <select id="web-chat-mode" data-label="320" hidden></select>
+                      <select id="web-chat-model" data-label="308"></select>
+                      <select id="web-chat-effort" data-label="309"></select>
+                      <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </section>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
@@ -78,11 +140,26 @@
       </main>
     </div>
   </div>
+  <div id="web-chat-command-list" popover></div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
     <label class="settings-row">
-      <span data-text="55"></span>
-      <select id="font"></select>
+      <span data-text="303"></span>
+      <select id="chat-view-preference"><option value="cli">CLI</option><option value="utaru" selected>Utaru</option></select>
     </label>
+    <label class="settings-row">
+      <span data-text="369"></span>
+      <select id="chat-density-preference">
+        <option value="full" data-text="370"></option>
+        <option value="compact" data-text="371" selected></option>
+        <option value="minimal" data-text="372"></option>
+      </select>
+    </label>
+    <div class="settings-row">
+      <span data-text="55"></span>
+      <button id="font" class="action appearance-trigger" type="button" data-label="55"
+        popovertarget="font-menu" aria-haspopup="menu"></button>
+      <div id="font-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="font"></div>
+    </div>
     <label class="settings-row">
       <span data-text="56"></span>
       <input id="font-size" type="number" min="8" max="32" value="13">
@@ -93,14 +170,15 @@
     </label>
     <div class="settings-row">
       <span data-text="3"></span>
-      <button id="theme" class="action" type="button" popovertarget="theme-menu" aria-haspopup="menu" aria-label="Theme"></button>
+      <button id="theme" class="action appearance-trigger" type="button" popovertarget="theme-menu" aria-haspopup="menu" data-label="3"></button>
+      <div id="theme-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="theme"></div>
     </div>
     <label class="settings-row">
       <span data-text="7"></span>
       <select id="language">
         <option value="auto" data-text="4"></option>
-        <option value="en">English</option>
-        <option value="ru">Русский</option>
+        <option value="en" data-text="392">English</option>
+        <option value="ru" data-text="393">Russian</option>
       </select>
     </label>
     <label class="settings-row">
@@ -115,15 +193,47 @@
         <option value="150">150%</option>
       </select>
     </label>
+    <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
+    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+  </div>
+  <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
+    <label class="settings-row">
+      <span data-text="384"></span>
+      <input id="chat-transparent-input" name="chatTransparentInput" type="checkbox" checked>
+    </label>
+    <label class="settings-row">
+      <span data-text="389"></span>
+      <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
+    </label>
     <label class="settings-row">
       <span data-text="297"></span>
-      <input id="header-height" type="number" min="34" max="160" step="1" value="46">
+      <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="46">
     </label>
     <label class="settings-row">
       <span data-text="298"></span>
-      <input id="brand-logo-size" type="number" min="16" max="64" step="1" value="39">
+      <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="39">
     </label>
-    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+    <label class="settings-row">
+      <span data-text="386"></span>
+      <input id="chat-work-title-offset" name="chatWorkTitleOffset" type="number" step="1" value="-1">
+    </label>
+    <label class="settings-row">
+      <span data-text="387"></span>
+      <input id="chat-work-code-offset" name="chatWorkCodeOffset" type="number" step="1" value="-2">
+    </label>
+    <label class="settings-row">
+      <span data-text="409"></span>
+      <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="28">
+    </label>
+    <label class="settings-row">
+      <span data-text="390"></span>
+      <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="75">
+    </label>
+    <label class="settings-row">
+      <span data-text="391"></span>
+      <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="75">
+    </label>
+    <button id="reset-dev-settings" type="button" class="action" data-text="410"></button>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <button type="button" class="icon-btn" id="dialog-close" data-title="27" hidden>×</button>
@@ -137,13 +247,37 @@
       </footer>
     </form>
   </dialog>
-  <div id="account-menu" class="account-menu" popover="manual">
+  <div id="account-menu" class="sidebar-menu" popover="manual">
     <button id="edit-account" type="button" data-text="275"></button>
     <button id="move-account-up" type="button" data-text="257"></button>
     <button id="move-account-down" type="button" data-text="258"></button>
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
-  <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
+  <div id="project-menu" class="sidebar-menu" popover="manual">
+    <button id="edit-project" type="button" data-text="293"></button>
+    <button id="project-remote-toggle" type="button" hidden></button>
+    <a id="project-remote-link" target="_blank" rel="noopener noreferrer" data-text="75" hidden></a>
+    <button id="delete-project" class="danger" type="button" data-text="294"></button>
+  </div>
+  <dialog id="theme-editor" aria-labelledby="theme-editor-title">
+    <header id="theme-editor-handle">
+      <h2 id="theme-editor-title" data-text="435"></h2>
+      <button type="button" id="theme-editor-close" class="icon-btn" data-title="27">×</button>
+    </header>
+    <form id="theme-editor-form">
+      <div id="theme-editor-details">
+        <label class="settings-row"><span data-text="304"></span><select id="theme-editor-source"></select></label>
+        <label id="theme-editor-name-row" class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
+      </div>
+      <div id="theme-editor-picker">
+        <div id="theme-editor-spectrum" data-label="414" tabindex="0"><span></span></div>
+        <input id="theme-editor-hue" type="range" min="0" max="359" data-label="415">
+      </div>
+      <div id="theme-editor-colors"></div>
+      <p id="theme-editor-error" role="alert" hidden></p>
+      <footer><button type="submit" class="action primary" data-text="14"></button></footer>
+    </form>
+  </dialog>
   <dialog id="login-dialog" aria-labelledby="login-title">
     <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
     <h2 id="login-title"></h2>

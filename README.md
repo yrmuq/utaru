@@ -45,23 +45,35 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
-| Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
+| Triangle left of an account or project | Collapse or expand its contents. The same control works in **Unassigned**. |
+| Drag an account header | Move the account above, below, or between other accounts. The account menu also has move controls. |
 | Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
 | Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
-| **Settings** | Set the terminal font, font size and width, theme, language, interface scale, header height, and logo size. |
-| Chat row | Resume the saved chat through its original account. |
+| **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, and interface scale. |
+| **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). Utaru offers dark, light, silver, and installed custom themes. |
+| Font and theme menus | Hover over an option to preview it and select it to keep your choice. |
+| **Theme editor** in **Settings** | Create a custom theme or select an existing one to edit its colors in place. The draggable editor previews changes live and selects the theme on save. With a terminal open or no chat selected, the preview uses a built-in conversation. |
+| **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
+| Mode, model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. Changes made while the agent is working apply to the next message. |
+| **+** in the Utaru composer | Attach an image or text file. On send, Utaru stores the original in the project's downloads directory and gives the agent its local path. Duplicate names receive a suffix. |
+| **Approval mode** in a Codex conversation | Ask for confirmation, use Codex auto-review, or run without approval prompts. Utaru's workspace isolation applies in every mode. When Codex supports a session grant, its approval card offers **Allow for this session**. |
+| **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
+| Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
+| **Stop** above the Utaru composer | Interrupt the current turn. The button displays its elapsed time. |
+| Message formatting in Utaru | Render Markdown with GitHub-style tables, task lists, and strikethrough, alongside sanitized HTML. |
+| **CLI** beside a native command or **Utaru** in the terminal header | Switch the current conversation between views using its existing account and history. A busy chat switches once its current turn ends. |
+| Chat row | Resume the saved chat through its original account. A filled dot marks completed work until you view the chat. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
-| Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. |
+| Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. An unclassified error can be retried from its popover after ten minutes. |
 | Hold a supported Codex usage card for one second or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
-| **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
-| Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
+| Project name | Open its menu to edit project settings, manage Remote Control using the assigned account, or request permanent deletion. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
-| Theme | Browse dark themes first, then light and adaptive themes. Hover to preview and select to save the theme to the active account's CLI settings. |
+| **Theme** in **Settings** | Choose an Utaru theme in the Utaru view or a native theme for the active account in CLI. Browse dark themes first, then light and adaptive themes. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |
 
 Close live project terminals after their work finishes before moving, renaming or deleting the project.
@@ -87,7 +99,7 @@ Stable releases publish a versioned GHCR image and update `latest`. Development 
 
 ### Docker / Self-Hosting
 
-Download [compose.yaml](https://raw.githubusercontent.com/yrmuq/utaru/d80f55ff1a964d4ce83447fe25dd7e68ca89abe8/compose.yaml) and [.env.example](.env.example) to the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file uses a published multi-platform image by tag and manifest digest. Start with:
+Download [compose.yaml](compose.yaml) and [.env.example](.env.example) to the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file uses a published multi-platform image by tag and manifest digest. Start with:
 
 ```sh
 cp .env.example .env
@@ -111,7 +123,14 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
-| `/terminal/fonts` | Optional shared terminal fonts. |
+| `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
+| `/downloads` | Original chat attachments in one folder per project. Set `UTARU_DOWNLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_DOWNLOADS_DIR`. |
+
+Renaming a project moves its downloads folder with it. When a project is deleted, Utaru preserves its attachments under `/downloads/.archive/<deletion-id>/<project>` for recovery from the host.
+
+Utaru copies missing bundled fonts into a writable font directory at startup. Add `.woff`, `.woff2`, `.ttf`, or `.otf` files to `/terminal/fonts` and reopen **Settings** to refresh the font list.
+
+Put each custom theme in a folder containing a matching INI file, such as [Forest/Forest.ini](terminal/themes/Forest/Forest.ini). Use `area = #RRGGBB` for colors and start comment lines with `#`. The `background` color determines the light or dark base for omitted areas. Reopen **Settings** to refresh the Utaru theme list and apply edits to the selected theme.
 
 For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
 
@@ -122,7 +141,7 @@ docker compose up -d
 
 Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form.
 
-The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
+The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 
@@ -174,5 +193,10 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
 | ws | [websockets/ws](https://github.com/websockets/ws) | `MIT` | WebSocket transport for terminal input and output. |
 | Node.js | [nodejs/node](https://github.com/nodejs/node) | `MIT` | JavaScript runtime for the web server and account management. |
+| actionlint | [rhysd/actionlint](https://github.com/rhysd/actionlint) | [MIT](docs/licenses/mit-tools.txt) | Validates GitHub Actions workflows in agent shells. |
+| yq | [mikefarah/yq](https://github.com/mikefarah/yq) | [MIT](docs/licenses/mit-tools.txt) | Reads and edits YAML from agent shells. |
+| ast-grep | [ast-grep/ast-grep](https://github.com/ast-grep/ast-grep) | [MIT](docs/licenses/mit-tools.txt) | Searches and rewrites code by syntax. |
+| websocat | [vi/websocat](https://github.com/vi/websocat) | [MIT](docs/licenses/mit-tools.txt) | Connects to WebSocket endpoints from agent shells. |
+| Hadolint | [hadolint/hadolint](https://github.com/hadolint/hadolint) | [GPL-3.0](docs/licenses/hadolint.txt) | Lints Dockerfiles. |
 | Fira Code | [tonsky/FiraCode](https://github.com/tonsky/FiraCode) | `OFL-1.1` | Bundled terminal font. |
 | JetBrains Mono | [JetBrains/JetBrainsMono](https://github.com/JetBrains/JetBrainsMono) | `OFL-1.1` | Bundled terminal font. |

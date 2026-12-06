@@ -83,6 +83,7 @@ export class RemoteControl {
         if (method === 'turn/started' && params?.turn?.id) record.turns.add(params.turn.id)
         if (method === 'turn/completed' && params?.turn?.id) {
           record.turns.delete(params.turn.id)
+          if (params.turn.status === 'completed') this.state.completeChat({ profile: profile.id, project, chat: params.threadId })
           if (!record.turns.size && record.status === 'disabled') void this.#retire(project, record)
         }
       })

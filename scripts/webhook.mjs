@@ -253,7 +253,15 @@ export class Webhook {
     }
     job.status = job.error ? 'failed' : 'succeeded'
     job.finishedAt = new Date().toISOString()
-    this.#save(job)
+    this.db.exec('BEGIN')
+    try {
+      this.#save(job)
+      if (job.status === 'succeeded') this.state.completeChat({ profile: profile.id, project: job.project, chat: job.conversationId })
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     if (options.callback) {
       job.callbackError = await deliver(options.callback, job, signal)
       job.callbackStatus = job.callbackError ? 'failed' : 'sent'

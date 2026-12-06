@@ -11,6 +11,10 @@ export function supportsReasoning(provider, value) {
   return (provider === 'codex' ? reasoningEfforts : antigravityEfforts).includes(value)
 }
 
+export function antigravityModelVariant(id) {
+  return { base: id.replace(variantPattern, ''), variant: variantPattern.exec(id)?.[1] ?? null }
+}
+
 function familyOf(id) {
   const gptOrGemini = /^(?:gpt|gemini)-(\d+(?:[.-]\d+)*)-([a-z][a-z-]*)$/.exec(id)
   if (gptOrGemini) return { family: gptOrGemini[2], version: gptOrGemini[1].replaceAll('-', '.') }
@@ -48,8 +52,7 @@ async function codexCatalog(sandbox, profile, project) {
 async function antigravityCatalog(sandbox, profile, project) {
   const { stdout } = await sandbox.runCli(profile, ['models'], { project })
   return stdout.split('\n').map(line => line.trim().split(/ {2,}|\t+/)[0]).filter(id => modelPattern.test(id)).map(id => {
-    const variant = variantPattern.exec(id)?.[1] ?? null
-    const base = id.replace(variantPattern, '')
+    const { variant, base } = antigravityModelVariant(id)
     return { id, base, ...familyOf(base), variant, efforts: variant ? [variant] : [] }
   })
 }

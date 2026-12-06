@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { readdirSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -310,6 +310,19 @@ function relocateCodexHome(home) {
 
 export function history(provider, action, payload = {}, home = process.env.HOME) {
   if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
+  if (provider === 'antigravity' && action === 'chat-times') {
+    if (typeof payload.id !== 'string' || !UUID.test(payload.id)) throw new Error('Invalid chat request')
+    const path = join(home, '.gemini', 'antigravity-cli', 'history.jsonl')
+    if (!regular(path)) return []
+    return readFileSync(path, 'utf8').split('\n').flatMap(line => {
+      if (!line.includes(payload.id)) return []
+      let row
+      try { row = JSON.parse(line) } catch { return [] }
+      if (row?.conversationId !== payload.id) return []
+      const digest = typeof row.display === 'string' ? createHash('sha256').update(row.display.trim()).digest('hex') : undefined
+      return [{ digest, sentAt: timestamp(row.timestamp) || undefined }]
+    })
+  }
   const chat = ['chat-title', 'chat-archive', 'chat-delete'].includes(action) ? payload : null
   if ((!chat && !['list', 'rename', 'delete'].includes(action)) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
   if (chat && (typeof chat.id !== 'string' || !UUID.test(chat.id) ||

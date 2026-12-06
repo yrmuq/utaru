@@ -3,6 +3,7 @@ const maxAttempts = 5
 
 export function usageFailure(previous, issue, at = Date.now()) {
   if (issue === 'setup') return { at, issue, unavailable: true, retryAt: at + retryInterval }
+  if (issue === 'unknown') return { at, issue, unavailable: true, manualOnly: true, retryAt: at + retryInterval }
   if (issue !== 'network') return { at, issue, unavailable: true, retryAt: null }
 
   const prior = previous?.issue === 'network' ? previous : null

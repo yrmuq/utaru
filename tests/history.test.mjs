@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -14,6 +15,20 @@ function tempHome(t) {
   t.after(() => rmSync(path, { force: true, recursive: true }))
   return path
 }
+
+test('Antigravity exposes prompt timestamps with digests only for the selected conversation', t => {
+  const home = tempHome(t)
+  const dir = join(home, '.gemini/antigravity-cli')
+  mkdirSync(dir, { recursive: true })
+  const sentAt = Date.UTC(2026, 11, 4, 21)
+  writeFileSync(join(dir, 'history.jsonl'), [
+    { conversationId: neighbor, display: 'Neighbor', timestamp: sentAt },
+    { conversationId: target, display: ' Private prompt ', timestamp: sentAt + 5_000 },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n')
+  assert.deepEqual(history('antigravity', 'chat-times', { id: target }, home), [
+    { digest: createHash('sha256').update('Private prompt').digest('hex'), sentAt: sentAt + 5_000 },
+  ])
+})
 
 test('Antigravity moves workspace URIs and removes archived history from only the selected directory', t => {
   const home = tempHome(t)

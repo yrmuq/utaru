@@ -47,6 +47,10 @@ fi
 if [[ $mode != shell ]]; then
     /usr/bin/python3 /opt/utaru/scripts/session-hook.py prepare "$provider"
 fi
+if [[ $mode == protocol ]]; then
+    shift 4
+    exec "$bin" "$@"
+fi
 if [[ $mode == headless ]]; then
     IFS= read -r schema
     shift 4
