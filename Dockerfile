@@ -14,8 +14,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev l
 COPY scripts/landlock.c /tmp/landlock.c
 RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
-FROM rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 AS actionlint
-FROM mikefarah/yq:4.54.3@sha256:7834187596ad56fd5a81436114e0b0b9dd54c91bb43946d1f7145b2be5f9c3d2 AS yq
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS go-tools
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out go install -trimpath github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 \
+    && CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out go install -trimpath github.com/mikefarah/yq/v4@v4.54.3
 FROM ghcr.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d AS hadolint
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
@@ -46,8 +47,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
-COPY --from=actionlint /usr/local/bin/actionlint /usr/local/bin/actionlint
-COPY --from=yq /usr/bin/yq /usr/local/bin/yq
+COPY --from=go-tools /out/actionlint /out/yq /usr/local/bin/
 COPY --from=hadolint --chmod=0755 /bin/hadolint /usr/local/bin/hadolint
 COPY docs/licenses/mit-tools.txt docs/licenses/hadolint.txt /usr/local/share/doc/utaru/
 COPY LICENSE /usr/local/share/doc/utaru/GPL-3.0.txt
