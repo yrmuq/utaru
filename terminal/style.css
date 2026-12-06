@@ -35,6 +35,10 @@
       width: 34px; height: 28px; border-radius: 6px;
       background: var(--tab-bg); color: var(--bar-fg); border: 1px solid var(--border); cursor: pointer;
     }
+    #sidebar-toggle-btn::before {
+      content: ""; width: 17px; height: 13px; border: 1px solid currentColor; border-radius: 2px;
+      background: linear-gradient(to right, currentColor 50%, transparent 50%);
+    }
     #sidebar-toggle-btn:hover { border-color: var(--accent); }
     #sidebar-toggle-btn[aria-pressed="true"] { border-color: var(--accent); }
 
@@ -304,7 +308,7 @@ select, input, .action {
 .usage-level { display: block; height: 100%; background: var(--provider); }
 #sidebar-footer { flex: 0 0 auto; display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 6px 9px; }
 .sidebar-settings-actions { display: flex; gap: 4px; }
-#open-settings { flex: 1; }
+.sidebar-settings-actions > button { flex: 1 1 0; min-width: 0; }
 #connect-terminal { width: 100%; }
 .cli-version { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-height: 26px; font-size: 11px; }
 .cli-version strong { width: 75px; font-weight: 650; }

@@ -1358,8 +1358,10 @@ function render() {
   actions.replaceChildren()
   webChatCommands.hidden = session?.view !== 'utaru'
   if (session) {
-    const label = sessionLabel(session) + (session.project && !session.writable ? ` · ${t(31)}` : '')
-    identity.append(avatar(profile(session.profile)), element('span', 'active-session-label', label))
+    const owner = profile(session.profile)
+    const label = [owner?.label, session.project, sessionLabel(session, false),
+      session.project && !session.writable && t(31)].filter(Boolean).join(' · ')
+    identity.append(avatar(owner), element('span', 'active-session-label', label))
     if (session.view !== 'utaru') identity.append(activityDot(session.status))
     if (['new', 'resume'].includes(session.mode)) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'

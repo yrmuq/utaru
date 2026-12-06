@@ -186,6 +186,10 @@
       return document.activeElement === input;
     }
 
+    function showCaret(visible) {
+      input.toggleAttribute('data-caret-visible', visible && Boolean(input.value));
+    }
+
     function showElapsed(status, milliseconds) {
       clearInterval(taskTimer);
       const running = isBusy(status);
@@ -636,6 +640,7 @@
     }
 
     function inputChanged() {
+      showCaret(true);
       if (draft) draft.text = input.value;
       fitDraft();
       updateControls();
@@ -660,7 +665,12 @@
       if (accepted && saved.text === text) {
         saved.text = '';
         saved.files = [];
-        if (saved === draft) { input.value = ''; renderFiles(); fitDraft(); }
+        if (saved === draft) {
+          input.value = '';
+          showCaret(false);
+          renderFiles();
+          fitDraft();
+        }
       }
       updateControls();
       if (accepted && jumpOnSend && active?.id === id) jumpToLatest(false);
@@ -669,6 +679,7 @@
 
     function show(session, owner) {
       commandList.hidePopover();
+      showCaret(false);
       active = session;
       wrapper.hidden = !session;
       current = null;
@@ -695,6 +706,8 @@
     }
 
     input.addEventListener('input', inputChanged);
+    input.addEventListener('blur', () => showCaret(false));
+    document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
     window.addEventListener('focus', focusComposer);
     window.addEventListener('resize', fitDraft);
     document.addEventListener('close', event => {
