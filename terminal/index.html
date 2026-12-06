@@ -25,7 +25,10 @@
     <header id="topbar">
       <div id="top-left">
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1">☰</button>
-        <span class="brand"><img src="/assets/sheep-logo.png" alt="" width="39" height="39">Utaru</span>
+        <span class="brand">
+          <button id="brand-logo" type="button" aria-label="Utaru"><img src="/assets/sheep-logo.png" alt="" width="39" height="39"></button>
+          Utaru
+        </span>
       </div>
       <section id="usage-strip" data-label="53" hidden></section>
     </header>
@@ -48,7 +51,10 @@
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
           <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
-          <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+          <div class="sidebar-settings-actions">
+            <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+            <button type="button" class="action" id="open-dev-settings" popovertarget="dev-settings-popover" hidden>Dev</button>
+          </div>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
         </footer>
@@ -147,10 +153,6 @@
       </select>
     </label>
     <label class="settings-row">
-      <span data-text="384"></span>
-      <input id="chat-transparent-input" type="checkbox" checked>
-    </label>
-    <label class="settings-row">
       <span data-text="55"></span>
       <select id="font"></select>
     </label>
@@ -186,6 +188,13 @@
         <option value="150">150%</option>
       </select>
     </label>
+    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+  </div>
+  <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
+    <label class="settings-row">
+      <span data-text="384"></span>
+      <input id="chat-transparent-input" type="checkbox" checked>
+    </label>
     <label class="settings-row">
       <span data-text="297"></span>
       <input id="header-height" type="number" min="34" max="160" step="1" value="46">
@@ -194,7 +203,14 @@
       <span data-text="298"></span>
       <input id="brand-logo-size" type="number" min="16" max="64" step="1" value="39">
     </label>
-    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+    <label class="settings-row">
+      <span data-text="386"></span>
+      <input id="chat-work-title-offset" type="number" step="1" value="-2">
+    </label>
+    <label class="settings-row">
+      <span data-text="387"></span>
+      <input id="chat-work-code-offset" type="number" step="1" value="0">
+    </label>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <button type="button" class="icon-btn" id="dialog-close" data-title="27" hidden>×</button>

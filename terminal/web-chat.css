@@ -85,7 +85,7 @@
 .web-message[data-role="error"] { border: 1px solid var(--danger); color: var(--danger); }
 .web-message header, .web-message summary { display: flex; align-items: center; gap: 8px; font-size: 1em; font-weight: 640; }
 .web-message summary { display: list-item; cursor: pointer; }
-.web-message > summary, .web-message[data-role="tool"] > header, .web-work-group > :is(header, summary) {
+.web-message > summary, .web-message[data-role="tool"] > header {
   font-size: calc(var(--chat-font-size, 13px) - 2px);
 }
 .web-message[data-role="tool"] { padding-block: 4px; }
@@ -105,6 +105,7 @@
 .web-work-group { border: 1px solid var(--border); border-radius: 9px; color: var(--subtle); }
 .web-work-group > :is(header, summary) {
   min-height: 28px; display: flex; align-items: center; gap: 7px; padding: 4px 10px;
+  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-title-offset, -2px)));
 }
 .web-work-group > summary { cursor: pointer; list-style: none; }
 .web-work-group > summary::-webkit-details-marker { display: none; }
@@ -121,6 +122,9 @@
 .web-message-body code { background: var(--chat-code); padding: 1px 3px; border-radius: 3px; }
 .web-message-body pre { overflow: auto; white-space: pre; padding: 10px 12px; background: var(--chat-code); border-radius: 7px; }
 .web-message-body pre code { padding: 0; }
+.web-work-items .web-message-body :is(pre, code) {
+  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-code-offset, 0px)));
+}
 .web-code-block { position: relative; margin-block: 8px; }
 .web-code-block .action { position: absolute; inset-block-start: 5px; inset-inline-end: 6px; }
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
@@ -160,7 +164,7 @@
   font: inherit; font-size: var(--chat-font-size, 13px); color: inherit;
   background: var(--chat-input); border: 1px solid var(--border); border-radius: 8px;
 }
-:root:has(#chat-transparent-input:checked) #web-chat-input { background: transparent; }
+:root:has(#chat-transparent-input:checked) #web-chat-input { background: transparent; border-color: transparent; }
 #web-chat-input:focus { outline: none; }
 #web-chat-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; }
 #web-chat-toolbar label { min-width: 75px; max-width: min(220px, 100%); display: grid; gap: 3px; font-size: 11px; color: var(--subtle); }

@@ -45,15 +45,15 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
-| Drag an account by its grip | Move the account above, below, or between other accounts. The account menu also has move controls. |
+| Triangle left of an account avatar | Collapse or expand the account's projects and chats. |
+| Drag an account header | Move the account above, below, or between other accounts. The account menu also has move controls. |
 | Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
 | Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
-| **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, interface scale, header height, and logo size. |
+| **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, and interface scale. |
 | **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). The Utaru view uses the same dark, light, and silver themes for both providers. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
-| **Transparent message input** in **Settings** | Remove the background fill inside the Utaru message field. This option is enabled by default. |
 | Model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |

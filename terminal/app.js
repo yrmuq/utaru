@@ -12,6 +12,8 @@ const chatTransparentInput = byId('chat-transparent-input')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
+const brandLogo = byId('brand-logo')
+const webChatPane = byId('web-chat')
 const headerHeightInput = byId('header-height')
 const logoSizeInput = byId('brand-logo-size')
 const dialog = byId('dialog')
@@ -21,6 +23,8 @@ const dialogSave = byId('dialog-save')
 const accountMenu = byId('account-menu')
 const settingsButton = byId('open-settings')
 const settingsPopover = byId('settings-popover')
+const devSettingsButton = byId('open-dev-settings')
+const devSettingsPopover = byId('dev-settings-popover')
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const loginDialog = byId('login-dialog')
@@ -1070,18 +1074,34 @@ function renderProject(project) {
 function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
+  const children = element('div', 'account-children')
   const needsSignIn = account && !account.signedIn && !account.deleting
   if (projects.length) group.dataset.hasProjects = ''
   if (account) {
     group.classList.add('account-profile')
     group.style.setProperty('--account-outline', account.accent ?? providerColors[account.provider])
+    const collapsedKey = 'utaru.accountCollapsed.' + account.id
+    children.id = 'account-projects-' + account.id
+    const toggle = control('', t(385, { name: account.label }), () => {
+      setCollapsed(!children.hidden)
+      if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+      else localStorage.removeItem(collapsedKey)
+    }, 'icon-btn account-toggle')
+    const caret = element('span')
+    caret.setAttribute('aria-hidden', 'true')
+    toggle.append(caret)
+    toggle.setAttribute('aria-controls', children.id)
+    const setCollapsed = collapsed => {
+      children.hidden = collapsed
+      toggle.setAttribute('aria-expanded', String(!collapsed))
+    }
+    setCollapsed(localStorage.getItem(collapsedKey) === 'true')
+    header.append(toggle)
     if (snapshot.profiles.length > 1) group.classList.add('account-sortable')
     if (snapshot.profiles.length > 1 && !account.deleting) {
-      const handle = element('span', 'account-grip', '⠿')
-      handle.draggable = true
-      handle.title = t(256, { name: account.label })
-      handle.setAttribute('aria-hidden', 'true')
-      handle.addEventListener('dragstart', event => {
+      header.draggable = true
+      header.title = t(256, { name: account.label })
+      header.addEventListener('dragstart', event => {
         accountDrag = account.id
         accountMenu.hidePopover()
         group.classList.add('account-dragging')
@@ -1089,17 +1109,18 @@ function renderAccount(account, projects) {
         event.dataTransfer.setData('application/x-utaru-account', account.id)
         event.dataTransfer.setDragImage(header, 12, 12)
       })
-      handle.addEventListener('dragend', () => {
+      header.addEventListener('dragend', () => {
         clearAccountDrag()
         render()
       })
-      header.append(handle)
     }
     const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
     identity.dataset.account = account.id
     identity.setAttribute('aria-controls', 'account-menu')
     identity.setAttribute('aria-expanded', String(selectedAccount === account.id && accountMenu.matches(':popover-open')))
-    identity.append(avatar(account), element('span', 'account-name', account.label))
+    const icon = avatar(account)
+    icon.draggable = false
+    identity.append(icon, element('span', 'account-name', account.label))
     header.append(identity)
     if (account.deleting) {
       header.append(element('span', 'account-deleting', t(89)))
@@ -1120,7 +1141,6 @@ function renderAccount(account, projects) {
     header.append(add)
   }
   group.append(header)
-  const children = element('div', 'account-children')
   const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
   for (const session of accountSessions) children.append(renderSession(session))
   if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
@@ -1719,7 +1739,10 @@ function setSidebar(open) {
   sidebar.classList.toggle('collapsed', !open)
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
-  if (!open) settingsPopover.hidePopover()
+  if (!open) {
+    settingsPopover.hidePopover()
+    devSettingsPopover.hidePopover()
+  }
   resizeTerminal()
 }
 
@@ -1893,6 +1916,9 @@ function positionSettingsPopovers() {
   if (settingsPopover.matches(':popover-open')) {
     positionPopover(settingsPopover, settingsButton, { beside: true })
   }
+  if (devSettingsPopover.matches(':popover-open')) {
+    positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
+  }
   if (themeMenu.matches(':popover-open')) {
     positionPopover(themeMenu, themeButton, { maxHeight: 380 })
   }
@@ -1901,7 +1927,27 @@ function positionSettingsPopovers() {
   }
 }
 
+devSettingsButton.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
+let logoClicks = 0
+let lastLogoClick = 0
+document.addEventListener('click', event => {
+  if (!brandLogo.contains(event.target)) {
+    logoClicks = 0
+    return
+  }
+  const now = performance.now()
+  if (now - lastLogoClick > 1000) logoClicks = 0
+  lastLogoClick = now
+  if (++logoClicks !== 5) return
+  logoClicks = 0
+  const enabled = devSettingsButton.hidden
+  devSettingsButton.hidden = !enabled
+  if (!enabled) devSettingsPopover.hidePopover()
+  localStorage.setItem('utaru.devSettings', String(enabled))
+})
+
 webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
+devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('toggle', event => {
   if (event.newState === 'open') {
     positionSettingsPopovers()
@@ -1979,19 +2025,35 @@ logoSizeInput.onchange = () => {
   applyLogoSize(logoSizeInput.value)
   localStorage.setItem('utaru.brandLogoSize', logoSizeInput.value)
 }
+for (const [id, key] of [
+  ['chat-work-title-offset', 'utaru.chatWorkTitleOffset'],
+  ['chat-work-code-offset', 'utaru.chatWorkCodeOffset'],
+]) {
+  const input = byId(id)
+  const apply = value => {
+    const number = Number(value)
+    input.value = value !== '' && Number.isFinite(number) ? Math.round(number) : input.defaultValue
+    webChatPane.style.setProperty('--' + id, input.value + 'px')
+  }
+  apply(localStorage.getItem(key) ?? input.defaultValue)
+  input.onchange = () => {
+    apply(input.value)
+    localStorage.setItem(key, input.value)
+  }
+}
 byId('font').onchange = event => {
   font = event.target.value
   localStorage.setItem('utaru.font', font)
   void applyFont().catch(report)
 }
 byId('font-size').value = fontSize
-byId('web-chat').style.setProperty('--chat-font-size', `${fontSize}px`)
+webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)
 byId('font-size').onchange = event => {
   const size = Number(event.target.value)
   fontSize = Math.round(Math.max(8, Math.min(32, size || 13)))
   event.target.value = fontSize
   localStorage.setItem('utaru.fontSize', String(fontSize))
-  byId('web-chat').style.setProperty('--chat-font-size', `${fontSize}px`)
+  webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)
   webChat.fitDraft()
   if (terminal) terminal.options.fontSize = fontSize
   resizeTerminal()

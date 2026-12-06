@@ -19,7 +19,7 @@
     #topbar, #sidebar, .modal-dialog { user-select: none; }
     #app { display: flex; flex-direction: column; width: 100%; height: 100%; }
     #topbar, #usage-issue-popover, #sidebar, #sidebar-resizer, #active-session-bar, #oauth-callback,
-    #empty, #status, .account-menu, #settings-popover, dialog, .auth-bar, .clipboard-notice {
+    #empty, #status, .account-menu, #settings-popover, #dev-settings-popover, dialog, .auth-bar, .clipboard-notice {
       zoom: var(--interface-scale);
     }
 
@@ -160,6 +160,7 @@
   --warn: var(--account-warn);
 }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
+.brand button { display: grid; border: 0; background: transparent; cursor: pointer; border-radius: 4px; }
 .brand img { width: var(--brand-logo-size); height: var(--brand-logo-size); }
 #sidebar-header { gap: 8px; }
 #sidebar-header { flex-wrap: wrap; }
@@ -174,8 +175,7 @@
 .account[data-drag-over="true"] { border-color: var(--accent); background: var(--tab-active-bg); }
 .account-sortable { margin-bottom: 0; }
 .account-dragging { opacity: .55; }
-.account-grip { color: var(--subtle); cursor: grab; padding-inline: 3px; user-select: none; }
-.account-grip:active { cursor: grabbing; }
+.account-profile:has(.account-children[hidden]) { min-height: 0; }
 .account-drop { height: 12px; border-block: 4px solid transparent; }
 .account-drop.active { background: var(--accent) padding-box; border-radius: 6px; }
 .project-block[data-drop-position] { position: relative; }
@@ -183,6 +183,11 @@
 .project-block[data-drop-position="before"]::after { top: -2px; }
 .project-block[data-drop-position="after"]::after { bottom: -2px; }
 .account-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 7px; }
+.account-header[draggable="true"] { cursor: grab; }
+.account-header[draggable="true"]:active { cursor: grabbing; }
+.account-toggle { width: 18px; height: 22px; color: var(--subtle); }
+.account-toggle > span { width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.account-toggle[aria-expanded="true"] > span { transform: rotate(90deg); }
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
 .account-header .account-add-project { margin-inline-start: auto; flex-shrink: 0; }
@@ -195,14 +200,14 @@
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .account-deleting { font-size: 11px; color: var(--warn); }
 .account-login { padding-block: 4px; white-space: nowrap; }
-.account-menu, #settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
+.account-menu, #settings-popover, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
 .account-menu { padding: 4px; min-width: 160px; }
 #account-menu { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
 .account-menu button { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; }
 .account-menu button:hover { background: var(--tab-active-bg); }
 .account-menu button.danger { color: var(--danger); }
-#settings-popover { width: 300px; padding: 10px; overflow: auto; scrollbar-width: thin; }
-#settings-popover:popover-open { display: grid; gap: 8px; }
+:is(#settings-popover, #dev-settings-popover) { width: 300px; padding: 10px; overflow: auto; scrollbar-width: thin; }
+:is(#settings-popover, #dev-settings-popover):popover-open { display: grid; gap: 8px; }
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
 .settings-row > :is(button, input, select) { width: 100%; min-width: 0; }
 .settings-row > input[type="checkbox"] { width: auto; justify-self: start; accent-color: var(--accent); }
@@ -301,6 +306,8 @@ select, input, .action {
 .usage-track { height: 4px; border-radius: 2px; background: var(--tab-active-bg); border-inline: 1px solid var(--provider); overflow: hidden; }
 .usage-level { display: block; height: 100%; background: var(--provider); }
 #sidebar-footer { flex: 0 0 auto; display: grid; gap: 4px; border-top: 1px solid var(--border); padding: 6px 9px; }
+.sidebar-settings-actions { display: flex; gap: 4px; }
+#open-settings { flex: 1; }
 #connect-terminal { width: 100%; }
 .cli-version { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-height: 26px; font-size: 11px; }
 .cli-version strong { width: 75px; font-weight: 650; }
