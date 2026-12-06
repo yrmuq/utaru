@@ -1058,10 +1058,11 @@ function renderSession(session, project) {
   const label = sessionLabel(session, !ownChat)
   const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
   const unread = session.unread && session.id !== active && session.status === 'idle'
-  pick.append(activityDot(unread ? 'unread' : session.status))
+  const indicators = element('span', 'chat-row-indicators')
+  indicators.append(activityDot(unread ? 'unread' : session.status))
   const owner = profile(session.profile)
-  if (project && isChat && !ownChat && showAllChats && owner?.avatar) pick.append(avatar(owner))
-  pick.append(element('span', 'chat-row-title', label))
+  if (project && isChat && !ownChat && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  pick.append(indicators, element('span', 'chat-row-title', label))
   row.append(pick)
   return row
 }
@@ -1077,10 +1078,11 @@ function renderChat(project, chat) {
     else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
   }, 'chat-row-btn')
   const foreign = chat.profile !== project.profile
-  if (session && session.status !== 'idle') button.append(activityDot(session.status))
-  else if (chat.unread && (!session || session.id !== active)) button.append(activityDot('unread'))
-  if (foreign && showAllChats && owner?.avatar) button.append(avatar(owner))
-  button.append(element('span', 'chat-row-title', title))
+  const indicators = element('span', 'chat-row-indicators')
+  if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
+  else if (chat.unread && (!session || session.id !== active)) indicators.append(activityDot('unread'))
+  if (foreign && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
   }
@@ -1392,7 +1394,9 @@ function render() {
   const header = byId('active-session-bar')
   const identity = byId('active-session-identity')
   const actions = byId('active-session-actions')
+  const chatSession = ['new', 'resume'].includes(session?.mode)
   header.hidden = !session
+  header.toggleAttribute('data-chat', chatSession)
   identity.replaceChildren()
   actions.replaceChildren()
   webChatCommands.hidden = session?.view !== 'utaru'
@@ -1402,7 +1406,7 @@ function render() {
       session.project && !session.writable && t(31)].filter(Boolean).join(' · ')
     identity.append(avatar(owner), element('span', 'active-session-label', label))
     if (session.view !== 'utaru') identity.append(activityDot(session.status))
-    if (['new', 'resume'].includes(session.mode)) {
+    if (chatSession) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
       const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
         () => void switchChat(target), 'action session-view-toggle')

@@ -67,9 +67,11 @@
         <div id="session-controls">
           <header id="active-session-bar" hidden>
             <div id="active-session-identity"></div>
-            <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
-              data-text="311" hidden></button>
-            <div id="active-session-actions"></div>
+            <div id="active-session-tools">
+              <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
+                data-text="311" hidden></button>
+              <div id="active-session-actions"></div>
+            </div>
           </header>
         </div>
         <div id="empty" data-text="11"></div>
@@ -94,13 +96,15 @@
             </div>
           </div>
           <div id="web-chat-dock">
-            <div id="web-chat-approvals" hidden></div>
-            <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
-            <div id="web-chat-controls">
+            <div id="web-chat-overlay">
+              <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
               <button type="button" class="action" id="web-chat-interrupt" hidden>
                 <time id="web-chat-elapsed" data-label="355" hidden></time>
                 <span data-text="313"></span>
               </button>
+            </div>
+            <div id="web-chat-approvals" hidden></div>
+            <div id="web-chat-controls">
               <div id="web-chat-input-panel">
                 <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
                   aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
