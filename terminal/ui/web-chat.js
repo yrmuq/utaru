@@ -474,8 +474,9 @@
     function selectOptions(kind, select) {
       const option = current?.settings?.[kind];
       const values = option?.values ?? [];
-      const defaultOption = node('option', '', t(328));
+      const defaultOption = node('option', '', kind === 'mode' ? t(328) : '');
       defaultOption.value = '';
+      defaultOption.hidden = kind !== 'mode';
       defaultOption.disabled = Boolean(option?.current);
       select.replaceChildren(defaultOption, ...values.map(value => {
         const entry = node('option', '', value.label);

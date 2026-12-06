@@ -19,7 +19,7 @@
     #topbar, #sidebar, .modal-dialog { user-select: none; }
     #app { display: flex; flex-direction: column; width: 100%; height: 100%; }
     #topbar, #usage-issue-popover, #sidebar, #sidebar-resizer, #active-session-bar, #oauth-callback,
-    #empty, #status, .account-menu, #settings-popover, #dev-settings-popover, dialog, .auth-bar, .clipboard-notice {
+    #empty, #status, .sidebar-menu, #settings-popover, #dev-settings-popover, dialog, .auth-bar, .clipboard-notice {
       zoom: var(--interface-scale);
     }
 
@@ -84,21 +84,17 @@
 
     .project-block { margin-bottom: 6px; }
     .project-row {
-      display: flex; align-items: center; gap: 5px; padding: 5px 6px; border-radius: 6px;
+      display: flex; align-items: center; gap: 8px; padding: 5px 7px; border-radius: 6px;
       cursor: pointer; font-size: 13px;
     }
     .project-row:hover { background: var(--tab-bg); }
     .project-row.has-active { font-weight: 600; }
-    .project-caret { width: 12px; text-align: center; font-size: 10px; opacity: 0.7; flex-shrink: 0; }
     .project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
-    .project-actions {
-      margin-left: auto; display: inline-flex; align-items: center; gap: 1px;
-    }
-    .project-actions > * {
+    .project-add-chat {
       opacity: 0; pointer-events: none; transition: opacity 0.12s;
     }
-    .project-row:is(:hover, :focus-within) .project-actions > *,
-    .project-actions > .remote-toggle:is([data-state="enabled"], [data-state="starting"], [data-state="stopping"]) {
+    .project-row:is(:hover, :focus-within) .project-add-chat,
+    :root:has(#sidebar-show-add-buttons:checked) #sidebar :is(.account-add-project, .project-add-chat) {
       opacity: 1; pointer-events: auto;
     }
 
@@ -175,7 +171,7 @@
 .account[data-drag-over="true"] { border-color: var(--accent); background: var(--tab-active-bg); }
 .account-sortable { margin-bottom: 0; }
 .account-dragging { opacity: .55; }
-.account-profile:has(.account-children[hidden]) { min-height: 0; }
+.account:has(.account-children[hidden]) { min-height: 0; }
 .account-drop { height: 12px; border-block: 4px solid transparent; }
 .account-drop.active { background: var(--accent) padding-box; border-radius: 6px; }
 .project-block[data-drop-position] { position: relative; }
@@ -185,9 +181,9 @@
 .account-header { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 5px 7px; }
 .account-header[draggable="true"] { cursor: grab; }
 .account-header[draggable="true"]:active { cursor: grabbing; }
-.account-toggle { width: 18px; height: 22px; color: var(--subtle); }
-.account-toggle > span { width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
-.account-toggle[aria-expanded="true"] > span { transform: rotate(90deg); }
+.tree-toggle { width: 18px; height: 22px; color: var(--subtle); }
+.tree-toggle > span { width: 6px; height: 8px; background: currentColor; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.tree-toggle[aria-expanded="true"] > span { transform: rotate(90deg); }
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
 .account-header .account-add-project { margin-inline-start: auto; flex-shrink: 0; }
@@ -200,12 +196,14 @@
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .account-deleting { font-size: 11px; color: var(--warn); }
 .account-login { padding-block: 4px; white-space: nowrap; }
-.account-menu, #settings-popover, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
-.account-menu { padding: 4px; min-width: 160px; }
-#account-menu { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
-.account-menu button { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; }
-.account-menu button:hover { background: var(--tab-active-bg); }
-.account-menu button.danger { color: var(--danger); }
+.sidebar-menu, #settings-popover, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
+.sidebar-menu { padding: 4px; min-width: 160px; }
+:is(#account-menu, #project-menu) { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
+.sidebar-menu :is(button, a) { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; text-decoration: none; }
+.sidebar-menu :is(button, a):hover { background: var(--tab-active-bg); }
+.sidebar-menu button.danger { color: var(--danger); }
+#project-remote-toggle:is([data-state="starting"], [data-state="stopping"]) { color: var(--warn); }
+#project-remote-toggle[data-state="failed"] { color: var(--danger); }
 :is(#settings-popover, #dev-settings-popover) { width: 300px; padding: 10px; overflow: auto; scrollbar-width: thin; }
 :is(#settings-popover, #dev-settings-popover):popover-open { display: grid; gap: 8px; }
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
@@ -231,8 +229,7 @@
 .badge[data-provider="codex"] { color: #a9dfca; background: #254439; }
 .project-name { border: 0; background: transparent; color: inherit; text-align: left; padding: 4px 0; min-width: 0; }
 .project-row { cursor: grab; padding: 3px 4px; }
-.project-actions { gap: 2px; }
-.project-actions .icon-btn, .account-header .icon-btn { font-size: 12px; }
+.project-row .icon-btn, .account-header .icon-btn { font-size: 12px; }
 .project-children { padding-left: 12px; }
 .chat-row-meta { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-row-btn .avatar { width: 16px; height: 16px; }
@@ -338,14 +335,6 @@ select, input, .action {
 .activity-dot[data-activity="waiting"] { color: var(--warn); background: currentColor; }
 .activity-dot[data-activity="unread"] { color: var(--bar-fg); background: currentColor; }
 .project-name { flex: 1; }
-.project-actions { margin-left: 0; }
-.remote-toggle[data-state="enabled"] { color: var(--accent); background: var(--tab-active-bg); border-color: var(--accent); }
-.remote-toggle[data-state="starting"], .remote-toggle[data-state="stopping"] { color: var(--warn); }
-.remote-toggle[data-state="failed"] { color: var(--danger); }
-.globe { display: inline-block; width: 13px; height: 13px; border: 1px solid currentColor; border-radius: 50%; position: relative; }
-.globe::before, .globe::after { content: ''; position: absolute; }
-.globe::before { inset: -1px 3px; border-inline: 1px solid currentColor; border-radius: 50%; }
-.globe::after { top: 5px; inset-inline: 0; border-top: 1px solid currentColor; }
 [hidden] { display: none !important; }
 #status { position: absolute; bottom: 12px; right: 12px; max-width: min(390px, calc(100% - 24px)); border: 1px solid var(--border); background: var(--bar-bg); z-index: 20; padding: 8px 12px; border-radius: 6px; font-size: 13px; display: flex; align-items: center; gap: 4px; }
 #status[data-error="true"] { border-color: var(--danger); }
@@ -411,5 +400,5 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   .auth-bar { flex-wrap: wrap; }
 }
 @media (hover: none) {
-  .project-actions > * { opacity: 1; pointer-events: auto; }
+  .project-add-chat { opacity: 1; pointer-events: auto; }
 }

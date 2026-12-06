@@ -45,7 +45,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Sign in** | Choose code or browser OAuth sign-in. The sign-in controls appear below the output in the account's authentication terminal. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
 | Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
-| Triangle left of an account avatar | Collapse or expand the account's projects and chats. |
+| Triangle left of an account or project | Collapse or expand its contents. The same control works in **Unassigned**. |
 | Drag an account header | Move the account above, below, or between other accounts. The account menu also has move controls. |
 | Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
 | Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
@@ -63,8 +63,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. An unclassified error can be retried from its popover after ten minutes. |
 | Hold a supported Codex usage card for one second or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
-| **✎** / **×** next to a project | Change the folder name or request permanent deletion. |
-| Globe next to a project | Enable or disable its native Remote Control connection using the assigned account. |
+| Project name | Open its menu to edit project settings, manage Remote Control using the assigned account, or request permanent deletion. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
@@ -129,7 +128,7 @@ docker compose up -d
 
 Install or update the official CLIs at runtime. Both CLIs support code and browser OAuth sign-in. When the Codex browser redirects to a local address it cannot reach, copy the full address into Utaru's sign-in form.
 
-The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. The project globe opens a separate native connection from the assigned account, including when there is no local terminal open. Provider account policies determine availability in the native client.
+The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 

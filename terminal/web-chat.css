@@ -74,7 +74,7 @@
 .web-message-time[data-time="duration"] { margin-block-start: 4px; padding-inline-start: 2px; }
 .web-message { min-width: 0; padding: 12px 14px; border-radius: 11px; overflow-wrap: anywhere; }
 .web-message[data-role="user"] {
-  inline-size: fit-content; max-inline-size: 75%; margin-inline-start: auto; margin-block-end: 6px;
+  inline-size: fit-content; max-inline-size: 75%; margin-inline-start: auto; margin-block-end: 10px;
   background: var(--chat-user);
 }
 .web-message[data-role="agent"] { background: var(--chat-agent); }
@@ -105,7 +105,7 @@
 .web-work-group { border: 1px solid var(--border); border-radius: 9px; color: var(--subtle); }
 .web-work-group > :is(header, summary) {
   min-height: 28px; display: flex; align-items: center; gap: 7px; padding: 4px 10px;
-  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-title-offset, -2px)));
+  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-title-offset, -1px)));
 }
 .web-work-group > summary { cursor: pointer; list-style: none; }
 .web-work-group > summary::-webkit-details-marker { display: none; }
@@ -123,7 +123,7 @@
 .web-message-body pre { overflow: auto; white-space: pre; padding: 10px 12px; background: var(--chat-code); border-radius: 7px; }
 .web-message-body pre code { padding: 0; }
 .web-work-items .web-message-body :is(pre, code) {
-  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-code-offset, 0px)));
+  font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-code-offset, -2px)));
 }
 .web-code-block { position: relative; margin-block: 8px; }
 .web-code-block .action { position: absolute; inset-block-start: 5px; inset-inline-end: 6px; }
@@ -167,6 +167,10 @@
 :root:has(#chat-transparent-input:checked) #web-chat-input { background: transparent; border-color: transparent; }
 #web-chat-input:focus { outline: none; }
 #web-chat-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 7px; }
+#web-chat #web-chat-attach {
+  display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 50%;
+  font-size: 19px; font-weight: 750; line-height: 1;
+}
 #web-chat-toolbar label { min-width: 75px; max-width: min(220px, 100%); display: grid; gap: 3px; font-size: 11px; color: var(--subtle); }
 #web-chat-toolbar select { min-width: 0; max-width: 100%; font-size: 12px; }
 #web-chat-model { inline-size: 110px; }

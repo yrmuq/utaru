@@ -9,6 +9,7 @@ const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
 const chatDensityPreference = byId('chat-density-preference')
 const chatTransparentInput = byId('chat-transparent-input')
+const sidebarShowAddButtons = byId('sidebar-show-add-buttons')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -21,6 +22,9 @@ const dialogClose = byId('dialog-close')
 const dialogCancel = byId('dialog-cancel')
 const dialogSave = byId('dialog-save')
 const accountMenu = byId('account-menu')
+const projectMenu = byId('project-menu')
+const projectRemoteToggle = byId('project-remote-toggle')
+const projectRemoteLink = byId('project-remote-link')
 const settingsButton = byId('open-settings')
 const settingsPopover = byId('settings-popover')
 const devSettingsButton = byId('open-dev-settings')
@@ -62,6 +66,8 @@ let font = localStorage.getItem('utaru.font') || ''
 let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
 let fontFace, fontRequest = 0
 let selectedAccount, loginAttempt
+let selectedProject
+const remoteRequests = new Set()
 let loginAccount, accountDrag
 let projectDropTarget
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
@@ -117,6 +123,16 @@ function control(symbol, title, action, className = 'icon-btn', label = title) {
   node.setAttribute('aria-label', label)
   node.addEventListener('click', action)
   return node
+}
+
+function treeToggle(label, children, expanded, action) {
+  const toggle = control('', label, action, 'icon-btn tree-toggle')
+  const caret = element('span')
+  caret.setAttribute('aria-hidden', 'true')
+  toggle.append(caret)
+  toggle.setAttribute('aria-controls', children.id)
+  toggle.setAttribute('aria-expanded', String(expanded))
+  return toggle
 }
 
 function interfaceScale() {
@@ -662,6 +678,7 @@ function accountForm(account) {
 }
 
 function showAccountMenu(account, button) {
+  projectMenu.hidePopover()
   if (accountMenu.matches(':popover-open')) {
     accountMenu.hidePopover()
     if (selectedAccount === account.id) return
@@ -682,6 +699,84 @@ function showAccountMenu(account, button) {
   accountMenu.style.left = `${left / scale}px`
   accountMenu.style.top = `${top / scale}px`
   accountMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function currentProject() {
+  return snapshot.projects.find(project => project.name === selectedProject)
+}
+
+function projectRemote(name) {
+  return snapshot.remote.find(entry => entry.project === name)
+}
+
+function remoteEnabled(remote) {
+  return remote?.status === 'enabled' || remote?.status === 'starting'
+}
+
+function updateProjectMenu(project) {
+  const remote = projectRemote(project.name)
+  const enabled = remoteEnabled(remote)
+  const label = t({ starting: 63, stopping: 76 }[remote?.status] ?? (enabled ? 62 : 61))
+  projectRemoteToggle.textContent = label
+  projectRemoteToggle.title = remote?.displayName ? `${label} · ${remote.displayName}` : label
+  projectRemoteToggle.dataset.state = remote?.status ?? 'disabled'
+  projectRemoteToggle.setAttribute('aria-pressed', String(enabled))
+  projectRemoteToggle.hidden = !project.profile
+  projectRemoteToggle.disabled = remoteRequests.has(project.name) || remote?.status === 'stopping'
+  const url = project.profile && enabled && remote?.url
+  projectRemoteLink.hidden = !url
+  if (url) projectRemoteLink.href = url
+  else projectRemoteLink.removeAttribute('href')
+}
+
+function syncProjectMenu() {
+  if (!projectMenu.matches(':popover-open')) return
+  const project = currentProject()
+  const button = layout.querySelector(`.project-name[data-project="${CSS.escape(selectedProject)}"]`)
+  if (!project || !button?.getClientRects().length) {
+    projectMenu.hidePopover()
+    return
+  }
+  updateProjectMenu(project)
+  positionPopover(projectMenu, button)
+}
+
+function showProjectMenu(project, button) {
+  if (projectMenu.matches(':popover-open')) {
+    projectMenu.hidePopover()
+    if (selectedProject === project.name) return
+  }
+  accountMenu.hidePopover()
+  selectedProject = project.name
+  updateProjectMenu(project)
+  projectMenu.showPopover()
+  positionPopover(projectMenu, button)
+  byId('edit-project').focus({ preventScroll: true })
+}
+
+function projectAction(action) {
+  const project = currentProject()
+  projectMenu.hidePopover()
+  if (project) action(project)
+}
+
+byId('edit-project').onclick = () => projectAction(projectOptions)
+byId('delete-project').onclick = () => projectAction(deleteProject)
+projectRemoteToggle.onclick = async () => {
+  const project = currentProject()
+  if (!project?.profile || projectRemoteToggle.disabled) return
+  const enabled = !remoteEnabled(projectRemote(project.name))
+  remoteRequests.add(project.name)
+  updateProjectMenu(project)
+  try {
+    await api('/projects/remote', { project: project.name, enabled })
+    await refresh()
+  } catch (error) {
+    report(error)
+  } finally {
+    remoteRequests.delete(project.name)
+    syncProjectMenu()
+  }
 }
 
 function accountAction(action) {
@@ -989,65 +1084,41 @@ function renderProject(project) {
   const block = element('div', 'project-block')
   block.dataset.project = project.name
   const row = element('div', 'project-row')
+  const children = element('div', 'project-children')
+  children.id = 'project-chats-' + encodeURIComponent(project.name)
   row.draggable = true
   row.addEventListener('dragstart', event => {
     drag = project
+    projectMenu.hidePopover()
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-utaru-project', project.name)
   })
   row.addEventListener('dragend', clearProjectDrag)
   const isOpen = expanded.has(project.name)
-  const toggle = control((isOpen ? '▾ ' : '▸ ') + project.name, project.name, () => {
+  const toggle = treeToggle(t(388, { name: project.name }), children, isOpen, () => {
     if (!expanded.delete(project.name)) expanded.add(project.name)
     saveExpanded()
     render()
-  }, 'project-name')
-  toggle.setAttribute('aria-expanded', String(isOpen))
+  })
+  const identity = control(project.name, project.name, event => showProjectMenu(project, event.currentTarget), 'project-name')
+  identity.dataset.project = project.name
+  identity.setAttribute('aria-controls', 'project-menu')
+  identity.setAttribute('aria-expanded', String(selectedProject === project.name && projectMenu.matches(':popover-open')))
   const projectSessions = snapshot.sessions.filter(session => session.project === project.name)
-  const remote = snapshot.remote.find(entry => entry.project === project.name)
+  const remote = projectRemote(project.name)
   const provider = profile(project.profile)?.provider
   const ownStatus = projectSessions.filter(session => session.profile === project.profile).map(session => session.status)
   if (snapshot.jobs.some(job => job.project === project.name && job.profile === project.profile) || remote?.activity === 'working') ownStatus.push('working')
   const activity = ownStatus.includes('waiting') ? 'waiting' : ownStatus.includes('working') ? 'working' : null
-  row.append(toggle)
+  row.append(toggle, identity)
   if (!isOpen && activity && provider) row.append(activityDot(activity))
-  const actions = element('div', 'project-actions')
-  let globe
   if (project.profile) {
-    const enabled = remote?.status === 'enabled' || remote?.status === 'starting'
-    const toggling = { starting: 63, stopping: 76 }
-    const remoteLabel = t(toggling[remote?.status] ?? (enabled ? 62 : 61))
-    globe = control('', remote?.displayName ? `${remoteLabel} · ${remote.displayName}` : remoteLabel, async () => {
-      globe.disabled = true
-      try {
-        await api('/projects/remote', { project: project.name, enabled: !enabled })
-        await refresh()
-      } catch (error) { report(error) } finally { globe.disabled = false }
-    }, 'icon-btn remote-toggle')
-    globe.append(element('span', 'globe'))
-    globe.dataset.state = remote?.status || 'disabled'
-    globe.setAttribute('aria-pressed', String(enabled))
-    globe.disabled = remote?.status === 'stopping'
-    if (enabled && remote?.url) {
-      const link = element('a', 'icon-btn', '↗')
-      link.href = remote.url
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.title = t(75)
-      link.setAttribute('aria-label', link.title)
-      actions.append(link)
-    }
-    actions.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' })))
+    row.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' }),
+      'icon-btn project-add-chat'))
   }
-  actions.append(
-    control('✎', t(293), () => projectOptions(project), 'icon-btn', t(20, { name: project.name })),
-    control('×', t(294), () => deleteProject(project), 'icon-btn danger', t(21, { name: project.name })),
-  )
-  if (globe) actions.append(globe)
-  row.append(actions)
-  block.append(row)
+  children.hidden = !isOpen
+  block.append(row, children)
   if (isOpen) {
-    const children = element('div', 'project-children')
     const chats = project.chats.filter(chat => showAllChats || chat.profile === project.profile)
     for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
     const liveOnly = projectSessions.filter(session => (showAllChats || session.profile === project.profile || session.mode === 'shell') &&
@@ -1066,7 +1137,6 @@ function renderProject(project) {
       for (const chat of archived) archive.append(renderChat(project, chat))
       children.append(archive)
     }
-    block.append(children)
   }
   return block
 }
@@ -1076,27 +1146,21 @@ function renderAccount(account, projects) {
   const header = element('div', 'account-header')
   const children = element('div', 'account-children')
   const needsSignIn = account && !account.signedIn && !account.deleting
+  const accountKey = account?.id ?? 'unassigned'
+  const collapsedKey = 'utaru.accountCollapsed.' + accountKey
+  children.id = 'account-projects-' + accountKey
+  children.hidden = localStorage.getItem(collapsedKey) === 'true'
+  header.append(treeToggle(t(385, { name: account?.label ?? t(17) }), children, !children.hidden, event => {
+    children.hidden = !children.hidden
+    event.currentTarget.setAttribute('aria-expanded', String(!children.hidden))
+    if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+    else localStorage.removeItem(collapsedKey)
+    syncProjectMenu()
+  }))
   if (projects.length) group.dataset.hasProjects = ''
   if (account) {
     group.classList.add('account-profile')
     group.style.setProperty('--account-outline', account.accent ?? providerColors[account.provider])
-    const collapsedKey = 'utaru.accountCollapsed.' + account.id
-    children.id = 'account-projects-' + account.id
-    const toggle = control('', t(385, { name: account.label }), () => {
-      setCollapsed(!children.hidden)
-      if (children.hidden) localStorage.setItem(collapsedKey, 'true')
-      else localStorage.removeItem(collapsedKey)
-    }, 'icon-btn account-toggle')
-    const caret = element('span')
-    caret.setAttribute('aria-hidden', 'true')
-    toggle.append(caret)
-    toggle.setAttribute('aria-controls', children.id)
-    const setCollapsed = collapsed => {
-      children.hidden = collapsed
-      toggle.setAttribute('aria-expanded', String(!collapsed))
-    }
-    setCollapsed(localStorage.getItem(collapsedKey) === 'true')
-    header.append(toggle)
     if (snapshot.profiles.length > 1) group.classList.add('account-sortable')
     if (snapshot.profiles.length > 1 && !account.deleting) {
       header.draggable = true
@@ -1104,6 +1168,7 @@ function renderAccount(account, projects) {
       header.addEventListener('dragstart', event => {
         accountDrag = account.id
         accountMenu.hidePopover()
+        projectMenu.hidePopover()
         group.classList.add('account-dragging')
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('application/x-utaru-account', account.id)
@@ -1272,6 +1337,7 @@ function render() {
     }
     layout.replaceChildren(...actions)
     if (layout.scrollTop !== scroll) layout.scrollTop = scroll
+    syncProjectMenu()
     if (priorFocus) {
       [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus({ preventScroll: true })
     }
@@ -1742,6 +1808,7 @@ function setSidebar(open) {
   if (!open) {
     settingsPopover.hidePopover()
     devSettingsPopover.hidePopover()
+    projectMenu.hidePopover()
   }
   resizeTerminal()
 }
@@ -1876,20 +1943,26 @@ byId('sidebar-resizer').onpointerdown = event => {
 }
 setSidebarWidth(sidebarWidth)
 byId('language').value = localStorage.getItem('utaru.language') || 'auto'
-accountMenu.addEventListener('toggle', event => {
-  for (const identity of layout.querySelectorAll('.account-identity')) {
-    identity.setAttribute('aria-expanded', String(event.newState === 'open' && identity.dataset.account === selectedAccount))
-  }
-})
-document.addEventListener('pointerdown', event => {
-  if (!accountMenu.contains(event.target) && !event.target.closest('.account-identity')) accountMenu.hidePopover()
-})
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || !accountMenu.matches(':popover-open')) return
-  accountMenu.hidePopover()
-  const trigger = [...layout.querySelectorAll('.account-identity')].find(button => button.dataset.account === selectedAccount)
-  trigger?.focus()
-})
+for (const [menu, selector, key, selection] of [
+  [accountMenu, '.account-identity', 'account', () => selectedAccount],
+  [projectMenu, '.project-name', 'project', () => selectedProject],
+]) {
+  menu.addEventListener('toggle', event => {
+    for (const button of layout.querySelectorAll(selector)) {
+      button.setAttribute('aria-expanded', String(event.newState === 'open' && button.dataset[key] === selection()))
+    }
+  })
+  document.addEventListener('pointerdown', event => {
+    if (!menu.contains(event.target) && !event.target.closest(selector)) menu.hidePopover()
+  })
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !menu.matches(':popover-open')) return
+    menu.hidePopover()
+    const trigger = [...layout.querySelectorAll(selector)].find(button => button.dataset[key] === selection())
+    trigger?.focus({ preventScroll: true })
+  })
+}
+layout.addEventListener('scroll', syncProjectMenu, { passive: true })
 function positionPopover(popover, button, { beside = false, maxHeight = Infinity } = {}) {
   const scale = interfaceScale()
   const margin = 8
@@ -2014,6 +2087,8 @@ chatDensityPreference.onchange = () => {
   updatePreferences({ chatDensity: chatDensityPreference.value })
 }
 chatTransparentInput.onchange = () => updatePreferences({ chatTransparentInput: chatTransparentInput.checked })
+sidebarShowAddButtons.checked = localStorage.getItem('utaru.sidebarShowAddButtons') === 'true'
+sidebarShowAddButtons.onchange = () => localStorage.setItem('utaru.sidebarShowAddButtons', String(sidebarShowAddButtons.checked))
 headerHeightInput.onchange = () => {
   preferredHeaderHeight = headerHeightInput.value
   preferredHeaderHeight = applyHeaderHeight()
@@ -2081,6 +2156,7 @@ window.addEventListener('resize', () => {
   applyHeaderHeight()
   if (openUsageIssue) positionUsageIssue()
   positionSettingsPopovers()
+  syncProjectMenu()
 })
 usageStrip.addEventListener('scroll', () => { if (openUsageIssue) positionUsageIssue() })
 usageIssuePopover.addEventListener('pointerenter', () => clearTimeout(usageIssueTimer))

@@ -105,7 +105,7 @@
                   <div id="web-chat-files" hidden></div>
                   <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
                   <div id="web-chat-toolbar">
-                    <button type="button" class="action" id="web-chat-attach" data-title="310">＋</button>
+                    <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
                     <input id="web-chat-file-picker" type="file" multiple hidden>
                     <label id="web-chat-mode-label" hidden><span data-text="320"></span><select id="web-chat-mode"></select></label>
                     <span id="web-chat-draft-command" hidden></span>
@@ -196,6 +196,10 @@
       <input id="chat-transparent-input" type="checkbox" checked>
     </label>
     <label class="settings-row">
+      <span data-text="389"></span>
+      <input id="sidebar-show-add-buttons" type="checkbox">
+    </label>
+    <label class="settings-row">
       <span data-text="297"></span>
       <input id="header-height" type="number" min="34" max="160" step="1" value="46">
     </label>
@@ -205,11 +209,11 @@
     </label>
     <label class="settings-row">
       <span data-text="386"></span>
-      <input id="chat-work-title-offset" type="number" step="1" value="-2">
+      <input id="chat-work-title-offset" type="number" step="1" value="-1">
     </label>
     <label class="settings-row">
       <span data-text="387"></span>
-      <input id="chat-work-code-offset" type="number" step="1" value="0">
+      <input id="chat-work-code-offset" type="number" step="1" value="-2">
     </label>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
@@ -224,13 +228,19 @@
       </footer>
     </form>
   </dialog>
-  <div id="account-menu" class="account-menu" popover="manual">
+  <div id="account-menu" class="sidebar-menu" popover="manual">
     <button id="edit-account" type="button" data-text="275"></button>
     <button id="move-account-up" type="button" data-text="257"></button>
     <button id="move-account-down" type="button" data-text="258"></button>
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
-  <div id="theme-menu" class="account-menu" popover role="menu" aria-labelledby="theme"></div>
+  <div id="project-menu" class="sidebar-menu" popover="manual">
+    <button id="edit-project" type="button" data-text="293"></button>
+    <button id="project-remote-toggle" type="button" hidden></button>
+    <a id="project-remote-link" target="_blank" rel="noopener noreferrer" data-text="75" hidden></a>
+    <button id="delete-project" class="danger" type="button" data-text="294"></button>
+  </div>
+  <div id="theme-menu" class="sidebar-menu" popover role="menu" aria-labelledby="theme"></div>
   <dialog id="login-dialog" aria-labelledby="login-title">
     <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
     <h2 id="login-title"></h2>
