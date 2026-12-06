@@ -9,8 +9,6 @@ const chatViewPreference = byId('chat-view-preference')
 const chatThemePreference = byId('chat-theme-preference')
 const chatTheme = window.UtaruChatTheme
 const chatDensityPreference = byId('chat-density-preference')
-const chatTransparentInput = byId('chat-transparent-input')
-const sidebarShowAddButtons = byId('sidebar-show-add-buttons')
 const sidebar = byId('sidebar')
 const interfaceScaleSelect = byId('interface-scale')
 const topbar = byId('topbar')
@@ -30,6 +28,7 @@ const settingsButton = byId('open-settings')
 const settingsPopover = byId('settings-popover')
 const devSettingsButton = byId('open-dev-settings')
 const devSettingsPopover = byId('dev-settings-popover')
+const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const loginDialog = byId('login-dialog')
@@ -157,18 +156,42 @@ function settingNumber(input, value) {
 function applyHeaderHeight() {
   // Measure the natural height with the preferred minimum lifted.
   topbar.style.setProperty('--header-height', '0px')
-  headerHeightInput.min = Math.ceil(topbar.getBoundingClientRect().height / interfaceScale())
+  headerHeightInput.min = Math.max(34, Math.ceil(topbar.getBoundingClientRect().height / interfaceScale()))
   const height = settingNumber(headerHeightInput, preferredHeaderHeight)
   topbar.style.setProperty('--header-height', height + 'px')
   if (document.activeElement !== headerHeightInput) headerHeightInput.value = height
   return height
 }
 
-function applyLogoSize(value) {
-  const size = settingNumber(logoSizeInput, value)
-  logoSizeInput.value = size
-  topbar.style.setProperty('--brand-logo-size', size + 'px')
-  applyHeaderHeight()
+function devValue(input, value) {
+  if (input.type === 'checkbox') return value === true || value === 'true'
+  const parsed = Number(value)
+  const number = value !== '' && Number.isFinite(parsed) ? Math.round(parsed) : Number(input.defaultValue)
+  const min = input === headerHeightInput ? 34 : Number(input.min || Number.MIN_SAFE_INTEGER)
+  return Math.max(min, Math.min(Number(input.max || Number.MAX_SAFE_INTEGER), number))
+}
+
+function applyDevPreferences(values) {
+  let resizeHeader = false
+  for (const input of devInputs) {
+    if (!Object.hasOwn(values, input.name)) continue
+    const value = devValue(input, values[input.name])
+    localStorage.setItem('utaru.' + input.name, String(value))
+    if (input.type === 'checkbox') input.checked = value
+    else {
+      input.value = value
+      if (input === headerHeightInput) {
+        preferredHeaderHeight = value
+        resizeHeader = true
+      } else if (input === logoSizeInput) {
+        topbar.style.setProperty('--brand-logo-size', value + 'px')
+        resizeHeader = true
+      } else {
+        webChatPane.style.setProperty('--' + input.id, value + (input.id.endsWith('-width') ? '%' : 'px'))
+      }
+    }
+  }
+  if (resizeHeader) applyHeaderHeight()
 }
 
 function setSidebarWidth(width) {
@@ -321,13 +344,16 @@ function applyPreferences(prefs = {}) {
     chatDensityPreference.value = prefs.chatDensity
     webChat.setDensity(prefs.chatDensity)
   }
-  if (typeof prefs.chatTransparentInput === 'boolean') chatTransparentInput.checked = prefs.chatTransparentInput
+  applyDevPreferences(prefs)
   if (!preferenceLoaded) {
     preferenceLoaded = true
     const saved = {}
     if (prefs.expanded === undefined && localStorage.getItem('utaru.expanded')) saved.expanded = [...expanded]
     if (prefs.sidebarWidth === undefined && localStorage.getItem('utaru.sidebarWidth')) saved.sidebarWidth = sidebarWidth
     if (prefs.sidebarOpen === undefined && localStorage.getItem('utaru.sidebarOpen')) saved.sidebarOpen = sidebarOpen
+    for (const [key, value] of Object.entries(legacyDevPreferences)) {
+      if (prefs[key] === undefined) saved[key] = value
+    }
     if (Object.keys(saved).length) updatePreferences(saved)
   }
 }
@@ -2153,50 +2179,26 @@ chatDensityPreference.onchange = () => {
   webChat.setDensity(chatDensityPreference.value)
   updatePreferences({ chatDensity: chatDensityPreference.value })
 }
-chatTransparentInput.onchange = () => updatePreferences({ chatTransparentInput: chatTransparentInput.checked })
-sidebarShowAddButtons.checked = localStorage.getItem('utaru.sidebarShowAddButtons') === 'true'
-sidebarShowAddButtons.onchange = () => localStorage.setItem('utaru.sidebarShowAddButtons', String(sidebarShowAddButtons.checked))
-headerHeightInput.onchange = () => {
-  preferredHeaderHeight = headerHeightInput.value
-  preferredHeaderHeight = applyHeaderHeight()
-  headerHeightInput.value = preferredHeaderHeight
-  localStorage.setItem('utaru.headerHeightPx', headerHeightInput.value)
-}
-applyLogoSize(localStorage.getItem('utaru.brandLogoSize') ?? logoSizeInput.defaultValue)
-logoSizeInput.onchange = () => {
-  applyLogoSize(logoSizeInput.value)
-  localStorage.setItem('utaru.brandLogoSize', logoSizeInput.value)
-}
-for (const [id, key] of [
-  ['chat-work-title-offset', 'utaru.chatWorkTitleOffset'],
-  ['chat-work-code-offset', 'utaru.chatWorkCodeOffset'],
-]) {
-  const input = byId(id)
-  const apply = value => {
-    const number = Number(value)
-    input.value = value !== '' && Number.isFinite(number) ? Math.round(number) : input.defaultValue
-    webChatPane.style.setProperty('--' + id, input.value + 'px')
-  }
-  apply(localStorage.getItem(key) ?? input.defaultValue)
+const legacyDevPreferences = {}
+for (const input of devInputs) {
+  const saved = localStorage.getItem('utaru.' + input.name)
+  if (saved !== null) legacyDevPreferences[input.name] = devValue(input, saved)
   input.onchange = () => {
-    apply(input.value)
-    localStorage.setItem(key, input.value)
+    const patch = { [input.name]: devValue(input, input.type === 'checkbox' ? input.checked : input.value) }
+    applyDevPreferences(patch)
+    updatePreferences(patch)
   }
 }
-for (const [id, key] of [
-  ['chat-user-width', 'utaru.chatUserWidth'],
-  ['chat-agent-width', 'utaru.chatAgentWidth'],
-]) {
-  const input = byId(id)
-  const apply = value => {
-    input.value = settingNumber(input, value)
-    webChatPane.style.setProperty('--' + id, input.value + '%')
-  }
-  apply(localStorage.getItem(key) ?? input.defaultValue)
-  input.onchange = () => {
-    apply(input.value)
-    localStorage.setItem(key, input.value)
-  }
+if (legacyDevPreferences.headerHeightPx === undefined && previousHeaderInset >= 1 && previousHeaderInset <= 18) {
+  legacyDevPreferences.headerHeightPx = devValue(headerHeightInput, preferredHeaderHeight)
+}
+applyDevPreferences(legacyDevPreferences)
+byId('reset-dev-settings').onclick = () => {
+  const defaults = Object.fromEntries(devInputs.map(input => [
+    input.name, input.type === 'checkbox' ? input.defaultChecked : Number(input.defaultValue),
+  ]))
+  applyDevPreferences(defaults)
+  updatePreferences(defaults)
 }
 byId('font').onchange = event => {
   font = event.target.value

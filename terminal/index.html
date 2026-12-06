@@ -11,13 +11,15 @@
   <link rel="stylesheet" href="/web-chat.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
+  <script defer src="/vendor/marked.js"></script>
+  <script defer src="/vendor/purify.js"></script>
   <script defer src="/ui/i18n.js"></script>
   <script defer src="/ui/theme-colors.js"></script>
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
   <script defer src="/ui/integrations.js"></script>
-  <script defer src="/ui/chat-table.js"></script>
+  <script defer src="/ui/chat-markup.js"></script>
   <script defer src="/ui/web-chat.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -194,36 +196,41 @@
   <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
     <label class="settings-row">
       <span data-text="384"></span>
-      <input id="chat-transparent-input" type="checkbox" checked>
+      <input id="chat-transparent-input" name="chatTransparentInput" type="checkbox" checked>
     </label>
     <label class="settings-row">
       <span data-text="389"></span>
-      <input id="sidebar-show-add-buttons" type="checkbox">
+      <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
     </label>
     <label class="settings-row">
       <span data-text="297"></span>
-      <input id="header-height" type="number" min="34" max="160" step="1" value="46">
+      <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="46">
     </label>
     <label class="settings-row">
       <span data-text="298"></span>
-      <input id="brand-logo-size" type="number" min="16" max="64" step="1" value="39">
+      <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="39">
     </label>
     <label class="settings-row">
       <span data-text="386"></span>
-      <input id="chat-work-title-offset" type="number" step="1" value="-1">
+      <input id="chat-work-title-offset" name="chatWorkTitleOffset" type="number" step="1" value="-1">
     </label>
     <label class="settings-row">
       <span data-text="387"></span>
-      <input id="chat-work-code-offset" type="number" step="1" value="-2">
+      <input id="chat-work-code-offset" name="chatWorkCodeOffset" type="number" step="1" value="-2">
+    </label>
+    <label class="settings-row">
+      <span data-text="409"></span>
+      <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="28">
     </label>
     <label class="settings-row">
       <span data-text="390"></span>
-      <input id="chat-user-width" type="number" min="1" max="100" step="1" value="75">
+      <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="75">
     </label>
     <label class="settings-row">
       <span data-text="391"></span>
-      <input id="chat-agent-width" type="number" min="1" max="100" step="1" value="75">
+      <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="75">
     </label>
+    <button id="reset-dev-settings" type="button" class="action" data-text="410"></button>
   </div>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <button type="button" class="icon-btn" id="dialog-close" data-title="27" hidden>×</button>

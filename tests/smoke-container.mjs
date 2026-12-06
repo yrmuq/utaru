@@ -144,6 +144,13 @@ try {
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js']) {
+    assert.ok(markup.includes(`src="${script}"`))
+    const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
+    assert.equal(asset.status, 200)
+    assert.match(asset.headers.get('content-type'), /javascript/)
+    await asset.arrayBuffer()
+  }
   for (const [path, file, format] of [
     ['/favicon.ico', 'favicon.ico', 'image/x-icon'],
     ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],

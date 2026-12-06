@@ -13,6 +13,14 @@ const selector = (id, label = id) => ({ id, label })
 const commandNames = commands => (commands ?? []).flatMap(command =>
   typeof command?.name === 'string' && /^[a-z0-9_-]+$/i.test(command.name) ? [command.name] : [])
 const permissionChoices = [selector('accept', 'allow'), selector('decline', 'deny'), selector('cancel', 'cancel')]
+const reportedWarning = item => (item?.warning === true || typeof item?.warning === 'string' && Boolean(item.warning.trim()) ||
+  Array.isArray(item?.warnings) && item.warnings.length > 0) || undefined
+
+function noSearchMatches(item) {
+  if (item.exitCode !== 1 || typeof item.command !== 'string') return false
+  const command = item.command.trimStart().replace(/^(?:[\w./-]+\/)?(?:bash|zsh|sh)\s+-[il]*c\s+["']?/, '').trimStart()
+  return /^(?:[\w./-]+\/)?(?:rg|grep)(?=\s|$)/.test(command) && !/[|;&\n]/.test(command)
+}
 
 export class CodexChat {
   constructor(sandbox, profile, context) {
@@ -125,20 +133,24 @@ export class CodexChat {
     if (item.type === 'plan') return { role: 'plan', text: item.text || '' }
     if (item.type === 'commandExecution') {
       const action = item.commandActions?.length === 1 ? item.commandActions[0].type : undefined
+      const noMatches = noSearchMatches(item)
       return { role: 'tool', kind: ['read', 'search', 'listFiles'].includes(action) ? action : 'execute',
-        title: item.command, text: item.aggregatedOutput, status: item.exitCode ? 'failed' : item.status }
+        title: item.command, text: item.aggregatedOutput, status: noMatches ? 'completed' : item.exitCode ? 'failed' : item.status,
+        ...(noMatches || reportedWarning(item) ? { warning: true } : {}) }
     }
     if (item.type === 'fileChange') return { role: 'tool', kind: 'edit', title: (item.changes ?? []).map(change => change.path).join(', '),
-      text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status }
+      text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status,
+      ...(reportedWarning(item) ? { warning: true } : {}) }
     if (item.type === 'mcpToolCall') {
       const output = item.result?.content?.filter(block => block?.type === 'text' &&
         (block.annotations?.audience?.includes('user') ?? true))
       return { role: 'tool', kind: 'mcp', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
-        status: item.error || item.result?.isError ? 'failed' : item.status, text: item.error?.message || textContent(output) }
+        status: item.error || item.result?.isError ? 'failed' : item.status, text: item.error?.message || textContent(output),
+        ...(reportedWarning(item) || reportedWarning(item.result) ? { warning: true } : {}) }
     }
     if (['dynamicToolCall', 'webSearch', 'imageView', 'imageGeneration', 'collabAgentToolCall', 'contextCompaction'].includes(item.type)) {
       return { role: 'tool', kind: item.type, title: [item.server, item.tool || item.query || item.path].filter(Boolean).join(' · '),
-        status: item.status }
+        status: item.status, ...(reportedWarning(item) ? { warning: true } : {}) }
     }
     return null
   }
@@ -354,7 +366,7 @@ export class AntigravityChat {
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
         this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
-          ...(text && { text }), status: update.status })
+          ...(text && { text }), status: update.status, warning: reportedWarning(update) })
       }
     } else if (type === 'plan') {
       this.planId ??= this.context.id()

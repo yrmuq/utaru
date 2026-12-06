@@ -8,6 +8,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { WebChats } from '../scripts/web-chats.mjs'
+import { CodexChat } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
 import { State } from '../scripts/state.mjs'
 
@@ -17,6 +18,17 @@ const previousDigest = createHash('sha256').update('Previous question').digest('
 const codexModels = [{ model: 'gpt-test', displayName: 'Codex test', isDefault: true, defaultReasoningEffort: 'medium',
   supportedReasoningEfforts: [{ reasoningEffort: 'medium' }, { reasoningEffort: 'high' }] }]
 const agyModels = [{ modelId: 'gemini-neon-medium', name: 'Neon (Medium)' }, { modelId: 'gemini-neon-high', name: 'Neon (High)' }]
+
+test('distinguishes a search that found no matches from a failed operation', () => {
+  const item = (command, exitCode, extra = {}) => CodexChat.prototype.item({
+    id: 'tool', type: 'commandExecution', command, exitCode, status: 'completed', ...extra,
+  })
+  assert.equal(item('rg example', 1).status, 'completed')
+  assert.equal(item('rg example', 1).warning, true)
+  assert.equal(item('rg example', 2).status, 'failed')
+  assert.equal(item('rg example && test -f required', 1).status, 'failed')
+  assert.equal(item('read-example', 0, { warnings: ['Skipped optional item'] }).warning, true)
+})
 
 function fixture(provider, { resumeError } = {}) {
   const calls = []

@@ -87,8 +87,8 @@
   border: 1px solid var(--border); padding-block: 8px; color: var(--subtle);
 }
 .web-message[data-role="error"] { border: 1px solid var(--danger); color: var(--danger); }
-.web-message header, .web-message summary { display: flex; align-items: center; gap: 8px; font-size: 1em; font-weight: 640; }
-.web-message summary { display: list-item; cursor: pointer; }
+.web-message > :is(header, summary) { display: flex; align-items: center; gap: 8px; font-size: 1em; font-weight: 640; }
+.web-message > summary { display: list-item; cursor: pointer; }
 .web-message > summary, .web-message[data-role="tool"] > header {
   font-size: max(1px, calc(1em - 2px));
 }
@@ -100,15 +100,19 @@
 .web-message[data-role="tool"][open] > summary::after { transform: rotate(90deg); }
 .web-tool-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .web-tool-outcome {
-  display: grid; place-items: center; flex: 0 0 14px; height: 14px;
-  background: #184c31; color: #e2ffec; border-radius: 50%; font-size: 10px; font-weight: 750;
+  display: grid; place-items: center; flex: 0 0 14px; inline-size: 14px; block-size: 14px;
+  background: #184c31; color: #e2ffec; border-radius: 50%;
+}
+.web-tool-outcome::before {
+  content: ""; inline-size: 7px; block-size: 4px; border: solid currentColor; border-width: 0 0 1.5px 1.5px;
+  transform: translateY(-1px) rotate(-45deg);
 }
 .web-tool-outcome[data-outcome="failed"] { background: #79252a; }
-.web-tool-outcome[data-outcome="failed"]::before { content: ""; width: 7px; height: 2px; background: #fff; }
+.web-tool-outcome[data-outcome="failed"]::before { block-size: 2px; border: 0; background: #fff; transform: none; }
 .web-tool-outcome[data-outcome="warning"] { background: #e3b346; color: #281e06; }
 .web-work-group { border: 1px solid var(--border); border-radius: 9px; color: var(--subtle); }
 .web-work-group > :is(header, summary) {
-  min-height: 28px; display: flex; align-items: center; gap: 7px; padding: 4px 10px;
+  min-block-size: var(--chat-work-row-height, 28px); display: flex; align-items: center; gap: 7px; padding: 4px 10px;
   font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-title-offset, -1px)));
 }
 .web-work-group > summary { cursor: pointer; list-style: none; }
@@ -123,7 +127,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-message-body p, .web-message-body ul, .web-message-body ol { margin-block: 7px; }
 .web-message-body :is(ul, ol) { padding-inline-start: 1.3em; }
 .web-message-body :is(h3, h4, h5) { margin-top: 12px; }
-.web-message-body p { white-space: pre-wrap; }
+.web-message-body blockquote { margin-block: 8px; padding-inline-start: 10px; border-inline-start: 3px solid var(--border); }
+.web-message-body hr { margin-block: 10px; border: 0; border-top: 1px solid var(--border); }
+.web-message-body img { max-inline-size: 100%; block-size: auto; vertical-align: middle; }
+.web-message-body input[type="checkbox"] { accent-color: var(--accent); margin-inline-end: 4px; }
+.web-message-body details > summary { cursor: pointer; }
 .web-message-body a { color: var(--accent); }
 .web-message-body code, .web-message-body pre { font-family: inherit; font-size: inherit; }
 .web-message-body code { background: var(--chat-code); padding: 1px 3px; border-radius: 3px; }
@@ -133,13 +141,14 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-table table { inline-size: 100%; border-collapse: collapse; }
 .web-table :is(th, td) { min-inline-size: 5em; border: 1px solid var(--border); padding: 4px 8px; vertical-align: top; }
 .web-table th { background: var(--tab-bg); }
+.web-table th:not([align]) { text-align: start; }
 .web-code-block { position: relative; margin-block: 8px; }
 .web-code-block .action { position: absolute; inset-block-start: 5px; inset-inline-end: 6px; }
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-elapsed { font-variant-numeric: tabular-nums; }
 #web-chat #web-chat-interrupt {
-  display: flex; align-items: center; gap: 8px; margin: 0 auto 8px; padding: 3px 8px;
+  display: flex; align-items: center; gap: 8px; margin: 0 0 8px auto; padding: 3px 8px;
   background: #eda149; border-color: #9c5413; color: #281505;
 }
 #web-chat #web-chat-interrupt:hover { background: #ffb763; }

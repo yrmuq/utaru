@@ -49,109 +49,13 @@
     return result;
   }
 
-  function inline(root, text) {
-    const tokens = /\x60([^\x60\n]+)\x60|\*\*([^*\n]+)\*\*|\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()\x60]+)/g;
-    let offset = 0;
-    for (const match of text.matchAll(tokens)) {
-      root.append(text.slice(offset, match.index));
-      if (match[1]) root.append(node('code', '', match[1]));
-      else if (match[2]) root.append(node('strong', '', match[2]));
-      else {
-        const url = match[4] || match[5];
-        const link = node('a', '', match[3] || url);
-        link.href = url;
-        link.target = '_blank';
-        link.rel = 'noopener noreferrer';
-        root.append(link);
-      }
-      offset = match.index + match[0].length;
-    }
-    root.append(text.slice(offset));
-  }
-
-  function prose(root, lines) {
-    if (!lines.length) return;
-    const text = lines.join('\n');
-    const title = /^(#{1,6}) (.*)$/.exec(text);
-    const ordered = lines.every(line => /^\s*\d+[.)] /.test(line));
-    const unordered = lines.every(line => /^\s*[-+*] /.test(line));
-    if (ordered || unordered) {
-      const list = node(ordered ? 'ol' : 'ul');
-      for (const line of lines) {
-        const item = node('li');
-        inline(item, line.replace(/^\s*(?:\d+[.)]|[-+*]) /, ''));
-        list.append(item);
-      }
-      root.append(list);
-      return;
-    }
-    const item = node(title ? 'h' + Math.min(5, title[1].length + 2) : 'p');
-    inline(item, title ? title[2] : text);
-    root.append(item);
-  }
-
-  function table(root, { headers, alignment, rows }) {
-    const wrapper = node('div', 'web-table');
-    const result = node('table');
-    const head = node('thead');
-    const body = node('tbody');
-    const row = (values, tag) => {
-      const tr = node('tr');
-      for (const [index, value] of values.entries()) {
-        const cell = node(tag);
-        if (tag === 'th') cell.scope = 'col';
-        cell.style.textAlign = alignment[index];
-        inline(cell, value);
-        tr.append(cell);
-      }
-      return tr;
-    };
-    head.append(row(headers, 'th'));
-    for (const values of rows) body.append(row(values, 'td'));
-    result.append(head, body);
-    wrapper.append(result);
-    root.append(wrapper);
-  }
-
-  function markdown(root, text, copy, plain) {
-    if (plain) {
-      root.append(node('pre', '', text));
-      return;
-    }
-    for (const [index, section] of text.split(/^\x60\x60\x60[^\n]*\n?/m).entries()) {
-      if (index % 2) {
-        const code = section.replace(/\n$/, '');
-        const block = node('div', 'web-code-block');
-        const pre = node('pre');
-        pre.append(node('code', '', code));
-        block.append(pre, copy(code));
-        root.append(block);
-        continue;
-      }
-      for (const paragraph of section.split(/\n{2,}/).filter(Boolean)) {
-        const lines = paragraph.trim().split('\n');
-        let start = 0;
-        for (let index = 0; index + 1 < lines.length;) {
-          const parsed = window.UtaruChatTable.read(lines, index);
-          if (!parsed) {
-            index++;
-            continue;
-          }
-          prose(root, lines.slice(start, index));
-          table(root, parsed);
-          start = index = parsed.end;
-        }
-        prose(root, lines.slice(start));
-      }
-    }
-  }
-
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
   const isBusy = status => status === 'working' || status === 'waiting';
   const isFailure = status => ['failed', 'declined', 'interrupted', 'cancelled'].includes(status);
-  const hasProblem = item => item.role === 'error' || isFailure(item.status);
+  const hasWarning = item => item.warning || item.status === 'completed_with_warnings';
+  const hasProblem = item => item.role === 'error' || isFailure(item.status) || hasWarning(item);
 
   function durationParts(seconds) {
     return { hours: Math.floor(seconds / 3600), minutes: Math.floor(seconds / 60) % 60, seconds: seconds % 60 };
@@ -316,16 +220,10 @@
       result.dataset.role = item.role;
       const title = node(collapsed ? 'summary' : 'header', '', tool ? '' : titleText);
       if (tool) {
-        const outcome = hasProblem(item) ? 'failed' :
-          item.status === 'completed' || (!item.status && acknowledgement) ? 'completed' : '';
-        if (outcome) {
-          const icon = node('span', 'web-tool-outcome', outcome === 'completed' ? '✓' : '');
-          icon.dataset.outcome = outcome;
-          icon.setAttribute('role', 'img');
-          icon.setAttribute('aria-label', t(outcome === 'completed' ? 353 : 354));
-          icon.title = icon.getAttribute('aria-label');
-          title.append(icon);
-        }
+        const outcome = isFailure(item.status) ? 'failed' :
+          item.status === 'completed' || item.status === 'completed_with_warnings' || (!item.status && acknowledgement) ?
+            (hasWarning(item) ? 'warning' : 'completed') : '';
+        if (outcome) title.append(outcomeIcon(outcome));
         const name = node('span', 'web-tool-name', titleText.length > 72 ? titleText.slice(0, 71) + '…' : titleText);
         if (originalTitle.length <= 160) name.title = originalTitle;
         title.append(name);
@@ -335,7 +233,7 @@
       if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
         if (titleDetails) body.append(node('pre', '', item.title));
-        if (hasText) markdown(body, item.text, copy, tool);
+        if (hasText) body.append(tool || item.role === 'error' ? node('pre', '', item.text) : window.UtaruChatMarkup(item.text, copy));
         result.append(body);
       }
       if (item.files?.length) {
@@ -351,6 +249,15 @@
       return row;
     }
 
+    function outcomeIcon(outcome) {
+      const icon = node('span', 'web-tool-outcome');
+      icon.dataset.outcome = outcome;
+      icon.setAttribute('role', 'img');
+      icon.title = t({ completed: 353, failed: 354, warning: 411 }[outcome]);
+      icon.setAttribute('aria-label', icon.title);
+      return icon;
+    }
+
     function workGroup(key, children, cooked, problem, activity) {
       const tag = children.length ? 'details' : 'article';
       let group = groups.get(key);
@@ -361,20 +268,13 @@
         groups.set(key, group);
       }
       const label = t(cooked ? 379 : 378);
-      const state = problem ? 'warning' : cooked ? 'completed' : '';
+      const state = cooked ? (problem ? 'warning' : 'completed') : '';
       const title = group.firstElementChild;
       const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
         title.replaceChildren(node('span', '', label));
-        if (state) {
-          const icon = node('span', 'web-tool-outcome', problem ? '!' : '✓');
-          icon.dataset.outcome = state;
-          icon.setAttribute('role', 'img');
-          icon.setAttribute('aria-label', t(problem ? 380 : 353));
-          if (activity) title.append(icon);
-          else title.prepend(icon);
-        }
+        if (state) title.prepend(outcomeIcon(state));
         if (activity) {
           const indicator = activityDot(activity);
           if (activity === 'working') indicator.setAttribute('aria-hidden', 'true');
