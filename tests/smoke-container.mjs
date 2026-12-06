@@ -224,6 +224,8 @@ try {
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')),
     { verbosity: 'high' })
   docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf ss lsof shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'command -v gh'), '/usr/local/bin/gh')
+  assert.match(docker('exec', name, 'git', 'config', '--system', '--get-all', 'credential.https://github.com.helper'), /!\/usr\/bin\/gh auth git-credential/)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
     mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex

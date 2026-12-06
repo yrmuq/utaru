@@ -38,7 +38,7 @@
       text(codeButton, t(codex ? 527 : 250))
       meter.hidden = typeof progress.percent !== 'number' || ['ready', 'complete', 'failed'].includes(stage)
       if (!meter.hidden) meter.value = progress.percent
-      let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : 522) : stages[stage])
+      let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : progress.deviceCode ? 522 : 524) : stages[stage])
       if (progress.speed && !meter.hidden) {
         const large = progress.speed >= 1024 * 1024
         const speed = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })

@@ -4,6 +4,7 @@
 .login-card {
   width: min(100%, 430px); margin: clamp(0px, 8vh, 60px) auto 0; padding: 20px; display: grid; gap: 14px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--utaru-agent, var(--bar-bg));
+  --copy-icon-bg: var(--utaru-agent, var(--bar-bg));
 }
 .login-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .login-card h2 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
