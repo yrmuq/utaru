@@ -3,6 +3,12 @@ name: Stable release
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      resume_run:
+        description: Run ID of a stable release that failed during publication
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -13,6 +19,7 @@ concurrency:
 
 jobs:
   changes:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     outputs:
       program: ${{ steps.diff.outputs.program }}
@@ -85,19 +92,83 @@ jobs:
       revision: ${{ needs.version.outputs.revision }}
       stage: true
 
+  resume:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      revision: ${{ steps.release.outputs.revision }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the failed release and its source
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.resume_run }}
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID"
+          merge=$(gh api "$run" | jq -er --arg repo "$GITHUB_REPOSITORY" '
+            select(.path == ".github/workflows/release.yml" and .event == "push" and .head_branch == "main"
+              and .head_repository.full_name == $repo and .conclusion == "failure")
+            | .head_sha | select(test("^[0-9a-f]{40}$"))')
+          gh api "$run/jobs?per_page=100" | jq -e '
+            any(.jobs[]; .name == "publish" and .conclusion == "failure") and
+            ([.jobs[] | select(.conclusion == "success") | .name] | contains([
+              "version", "build / build (amd64, ubuntu-24.04)", "build / build (arm64, ubuntu-24.04-arm)",
+              "scan / repository", "scan / image (amd64, ubuntu-24.04)", "scan / image (arm64, ubuntu-24.04-arm)"
+            ]))'
+          git merge-base --is-ancestor "$merge" "$GITHUB_SHA"
+          revision=$(git log --format=%H --fixed-strings --grep="Utaru-Release-Merge: $merge" "$merge..$GITHUB_SHA")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse "$revision^")" = "$merge"
+          version=$(git show "$revision:VERSION")
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.0$ ]]
+          test "$(git show -s --format=%s "$revision")" = "Release v$version"
+          test "$(git show "$GITHUB_SHA:VERSION")" = "$version"
+          test "$(GITHUB_OUTPUT=/dev/stdout bash .github/scripts/changes.sh "$revision" "$GITHUB_SHA")" = 'program=false'
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.resume_run }}
+          pattern: digest-*
+          merge-multiple: true
+          path: digests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-amd64
+          path: digests/amd64
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-arm64
+          path: digests/arm64
+          if-no-files-found: error
+
   scan:
-    needs: [version, build]
+    needs: [version, build, resume]
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.resume.result == 'success') }}
     uses: ./.github/workflows/trivy.yml
     permissions:
       contents: read
       packages: read
     with:
-      revision: ${{ needs.version.outputs.revision }}
+      revision: ${{ needs.version.outputs.revision || needs.resume.outputs.revision }}
       staged: true
       gate: true
 
   publish:
-    needs: [version, build, scan]
+    needs: [version, resume, scan]
+    if: ${{ !cancelled() && needs.scan.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -106,8 +177,11 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       IMAGE: ghcr.io/${{ github.repository }}
-      REVISION: ${{ needs.version.outputs.revision }}
-      VERSION: ${{ needs.version.outputs.version }}
+      REVISION: ${{ needs.version.outputs.revision || needs.resume.outputs.revision }}
+      VERSION: ${{ needs.version.outputs.version || needs.resume.outputs.version }}
+      EXPECTED_MAIN: ${{ needs.version.outputs.revision || github.sha }}
+    outputs:
+      revision: ${{ steps.publish.outputs.revision }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -121,9 +195,10 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
       - name: Publish the tested digests
+        id: publish
         run: |
           set -euo pipefail
-          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$REVISION"
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
           tag="v$VERSION"
           amd64=$(cat digests/amd64)
           arm64=$(cat digests/arm64)
@@ -140,27 +215,31 @@ jobs:
             test "${index_digest:-$digest}" = "$digest"
             index_digest=$digest
           done
+          docker logout ghcr.io
+          test "$(docker buildx imagetools inspect "$IMAGE:$tag" --format '{{json .Manifest}}' | jq -er .digest)" = "$index_digest"
+          for arch in amd64 arm64; do
+            ref="$IMAGE@$(cat "digests/$arch")"
+            docker pull --platform "linux/$arch" "$ref"
+            docker image inspect "$ref" --format '{{json .}}' |
+              jq -e --arg arch "$arch" --arg revision "$REVISION" --arg version "$VERSION" --arg source "https://github.com/$GH_REPO" '
+                .Os == "linux" and .Architecture == $arch and (.Config.Labels |
+                  ."org.opencontainers.image.source" == $source and ."org.opencontainers.image.revision" == $revision
+                  and ."org.opencontainers.image.version" == $version and ."org.opencontainers.image.licenses" == "GPL-3.0")'
+          done
+          test "$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
           if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
             gh release create "$tag" --target "$REVISION" --title "$tag" --latest --generate-notes
           fi
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$REVISION"
           gh release view "$tag" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"
-          docker logout ghcr.io
-          for arch in amd64 arm64; do
-            docker pull --platform "linux/$arch" "$IMAGE:v$VERSION"
-            labels=$(docker image inspect --platform "linux/$arch" "$IMAGE:v$VERSION" --format '{{json .Config.Labels}}')
-            jq -e --arg revision "$REVISION" --arg version "$VERSION" --arg source "https://github.com/$GH_REPO" '
-              ."org.opencontainers.image.source" == $source and ."org.opencontainers.image.revision" == $revision
-              and ."org.opencontainers.image.version" == $version and ."org.opencontainers.image.licenses" == "GPL-3.0"
-            ' <<< "$labels"
-          done
           printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create --tag "$IMAGE:latest" "$IMAGE@$index_digest"
           test "$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{json .Manifest}}' | jq -er .digest)" = "$index_digest"
+          echo "revision=$EXPECTED_MAIN" >> "$GITHUB_OUTPUT"
 
   sync:
-    needs: [version, publish]
+    needs: publish
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -168,11 +247,11 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
-      REVISION: ${{ needs.version.outputs.revision }}
+      REVISION: ${{ needs.publish.outputs.revision }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.version.outputs.revision }}
+          ref: ${{ needs.publish.outputs.revision }}
           fetch-depth: 0
           persist-credentials: true
       - name: Merge the released commit back into dev
