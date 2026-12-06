@@ -441,6 +441,13 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   .chat-row-actions { opacity: 1; }
   .auth-bar { flex-wrap: wrap; }
 }
+@media (max-width: 430px) {
+  #active-session-bar[data-chat] { --session-cap-inset: 10px; gap: 4px; }
+  #active-session-bar[data-chat] #active-session-identity { padding-inline-start: 7px; }
+  #active-session-bar[data-chat] #active-session-tools { padding-inline-end: 7px; }
+  #active-session-bar[data-chat] :is(#active-session-identity, #active-session-tools, #active-session-actions) { gap: 4px; }
+  #active-session-bar[data-chat] .action { padding-inline: 5px; }
+}
 @media (hover: none) {
   .project-add-chat { opacity: 1; pointer-events: auto; }
 }
