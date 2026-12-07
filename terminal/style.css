@@ -5,9 +5,13 @@
       --tab-bg: #242424;
       --tab-active-bg: #333333;
       --accent: #5c9aff;
+      --accent-fg: #111319;
       --danger: #f38ba8;
+      --danger-fg: #111319;
       --ok: #22c55e;
+      --ok-fg: #111319;
       --warn: #f59e0b;
+      --warn-fg: #111319;
       --border: #383838;
       --sidebar-w: 300px;
       --sidebar-width: clamp(200px, var(--sidebar-w), min(560px, calc((100vw - 200px) / var(--interface-scale))));
@@ -134,6 +138,10 @@
   --border: #343844;
   --bar-fg: #e4e6ed;
   --accent: #a4baff;
+  --accent-fg: #111319;
+  --ok-fg: #111319;
+  --warn-fg: #111319;
+  --danger-fg: #111319;
   --subtle: #a2aab9;
 }
 :root[data-theme="light"] {
@@ -145,21 +153,28 @@
   --border: #c9d0df;
   --bar-fg: #20283a;
   --accent: #2e509c;
+  --accent-fg: #ffffff;
   --subtle: #545d70;
   --danger: #a81e40;
+  --danger-fg: #ffffff;
   --warn: #87540d;
+  --warn-fg: #ffffff;
+  --ok-fg: #111319;
 }
 :root[data-account-palette] {
   --terminal-bg: var(--account-background);
   --bar-fg: var(--account-foreground);
   --accent: var(--account-accent);
+  --accent-fg: var(--account-accent-fg, #ffffff);
   --bar-bg: var(--account-bar);
   --tab-bg: var(--account-tab);
   --tab-active-bg: var(--account-active);
   --border: var(--account-border);
   --subtle: var(--account-subtle);
   --danger: var(--account-danger);
+  --danger-fg: var(--account-danger-fg, #ffffff);
   --warn: var(--account-warn);
+  --warn-fg: var(--account-warn-fg, #ffffff);
 }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
 .brand button { display: grid; border: 0; background: transparent; cursor: pointer; border-radius: 4px; }
@@ -266,8 +281,8 @@
 .account-children { padding: 0 calc(var(--tree-arrow-base) / 2) 3px; }
 .account-empty { margin: 0 8px 8px; font-size: 11px; color: var(--subtle); }
 .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: var(--tab-active-bg); color: var(--accent); font-size: 10px; font-weight: 700; flex-shrink: 0; }
-.badge[data-provider="antigravity"] { color: #ceaeff; background: #392b50; }
-.badge[data-provider="codex"] { color: #a9dfca; background: #254439; }
+.badge[data-provider="antigravity"] { color: var(--utaru-accent-fg, var(--accent-fg, #ffffff)); background: var(--utaru-accent, var(--accent)); }
+.badge[data-provider="codex"] { color: var(--ok-fg, #111319); background: var(--ok); }
 .project-name { border: 0; background: transparent; color: inherit; text-align: left; padding: 4px 0; min-width: 0; }
 .project-row .icon-btn, .account-header .icon-btn { font-size: 12px; }
 .project-children .project-no-chats { padding-inline-start: 20px; }
@@ -390,9 +405,9 @@ select, input, .action {
 .cli-version-actions { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .app-version { --provider: var(--accent); border-top: 1px solid var(--border); }
 .version { color: var(--subtle); font-variant-numeric: tabular-nums; }
-.cli-update { display: inline-flex; align-items: center; gap: 4px; min-width: 0; min-height: 20px; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; background: #c4ee8f; color: #233510; border-color: #9dc56b; }
+.cli-update { display: inline-flex; align-items: center; gap: 4px; min-width: 0; min-height: 20px; padding: 2px 4px; font-size: 11px; font-variant-numeric: tabular-nums; background: var(--ok); color: var(--ok-fg, #111319); border-color: color-mix(in srgb, var(--ok) 72%, #000); }
 .cli-update span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cli-update:not(:disabled):hover { background: #d3f6ad; border-color: #8eb659; }
+.cli-update:not(:disabled):hover { background: color-mix(in srgb, var(--ok) 84%, #fff); border-color: color-mix(in srgb, var(--ok) 65%, #000); }
 .cli-update-progress { flex: 1 1 64px; min-width: 0; max-width: 108px; height: 8px; accent-color: var(--provider); }
 .activity-dot { width: 8px; height: 8px; border: 1px solid currentColor; flex: 0 0 8px; border-radius: 50%; color: var(--subtle); }
 .activity-dot[data-activity="working"] {

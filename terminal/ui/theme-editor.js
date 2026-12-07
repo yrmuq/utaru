@@ -10,21 +10,21 @@
     status: 552,
     menu: 546,
     approval: 553,
+    input: 430,
+    code: 429,
+    accent: 422,
+    warning: 425,
+    success: 424,
+    error: 426,
+    accent_old: 572,
     controls: 418,
     selected: 419,
     text: 420,
     muted: 421,
-    accent: 422,
     border: 423,
-    success: 424,
-    warning: 425,
-    error: 426,
-    user_message: 427,
     agent_message: 428,
-    code: 429,
-    input: 430,
   };
-  const firstUnreviewed = 'controls';
+  const firstUnreviewed = 'accent_old';
   const validImageName = /\.(?:png|jpe?g|webp|gif|avif)$/i;
   const maxImageBytes = 5 * 1024 * 1024;
 

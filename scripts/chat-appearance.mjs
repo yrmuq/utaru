@@ -10,8 +10,8 @@ export const themeImageName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:png|jpe?g|we
 export const soundCategories = ['done', 'attention', 'error']
 export const themeColors = [
   'background', 'header', 'sidebar', 'windows', 'status', 'menu', 'controls', 'selected',
-  'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
-  'user_message', 'agent_message', 'approval', 'code', 'input',
+  'text', 'muted', 'accent', 'accent_old', 'border', 'success', 'warning', 'error',
+  'agent_message', 'approval', 'code', 'input',
 ]
 export const builtInThemeNames = ['Dark', 'Light', 'Silver']
 const soundSegment = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*$/u
@@ -24,15 +24,15 @@ const imageLimit = 5 * 1024 * 1024
 const fallbackDark = {
   background: '#111319', header: '#17191f', sidebar: '#17191f', windows: '#17191f', status: '#17191f',
   menu: '#17191f', controls: '#1e2129', selected: '#29303c', text: '#e4e6ed', muted: '#a2aab9',
-  accent: '#a4baff', border: '#343844', success: '#22c55e', warning: '#f59e0b', error: '#f38ba8',
-  user_message: '#303e69', agent_message: '#1b242c', approval: '#1b242c', code: '#141d2a', input: '#17191f',
+  accent: '#303e69', accent_old: '#a4baff', border: '#343844', success: '#22c55e', warning: '#f59e0b', error: '#f38ba8',
+  agent_message: '#1b242c', approval: '#1b242c', code: '#141d2a', input: '#17191f',
 }
 
 const fallbackLight = {
   background: '#fafbff', header: '#f1f3f8', sidebar: '#f1f3f8', windows: '#f1f3f8', status: '#f1f3f8',
   menu: '#f1f3f8', controls: '#e7eaf3', selected: '#dce5fc', text: '#20283a', muted: '#545d70',
-  accent: '#2e509c', border: '#c9d0df', success: '#22c55e', warning: '#87540d', error: '#a81e40',
-  user_message: '#cfe0fc', agent_message: '#ffffff', approval: '#ffffff', code: '#edf2fb', input: '#ffffff',
+  accent: '#cfe0fc', accent_old: '#2e509c', border: '#c9d0df', success: '#22c55e', warning: '#87540d', error: '#a81e40',
+  agent_message: '#ffffff', approval: '#ffffff', code: '#edf2fb', input: '#ffffff',
 }
 
 export function validChatTheme(theme) {
@@ -120,17 +120,30 @@ function safeThemeImageFile(folder, fileName) {
   }
 }
 
-function resolvePalette(rawColors, tone, bases, legacyPanel) {
+function resolvePalette(rawColors, tone, bases, legacy) {
   const base = tone === 'White' ? (bases?.light ?? fallbackLight) : (bases?.dark ?? fallbackDark)
   const resolved = {}
   const background = rawColors.background ?? base.background
   const input = rawColors.input ?? base.input
+  const { legacyPanel, legacyUserMessage, isLegacy } = legacy ?? {}
   for (const field of themeColors) {
-    if (rawColors[field]) resolved[field] = rawColors[field]
-    else if (legacyPanel && ['header', 'sidebar', 'windows', 'status'].includes(field)) resolved[field] = legacyPanel
-    else if (field === 'agent_message') resolved[field] = background
-    else if (field === 'menu') resolved[field] = input
-    else resolved[field] = base[field]
+    if (field === 'accent' && isLegacy && !legacyUserMessage && rawColors.accent) {
+      resolved[field] = base.accent
+    } else if (field === 'accent' && legacyUserMessage) {
+      resolved[field] = legacyUserMessage
+    } else if (field === 'accent_old' && isLegacy && !rawColors.accent_old && rawColors.accent) {
+      resolved[field] = rawColors.accent
+    } else if (rawColors[field]) {
+      resolved[field] = rawColors[field]
+    } else if (legacyPanel && ['header', 'sidebar', 'windows', 'status'].includes(field)) {
+      resolved[field] = legacyPanel
+    } else if (field === 'agent_message') {
+      resolved[field] = background
+    } else if (field === 'menu') {
+      resolved[field] = input
+    } else {
+      resolved[field] = base[field]
+    }
   }
   return resolved
 }
@@ -146,6 +159,7 @@ function readTheme(folder, fileName) {
     const colors = {}
     let tone = null
     let legacyPanel = null
+    let legacyUserMessage = null
     let backgroundImage = null
     let backgroundMode = null
     for (const rawLine of source.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -169,6 +183,9 @@ function readTheme(folder, fileName) {
       } else if (key === 'panel') {
         if (!hexColor.test(value)) return null
         legacyPanel = value.toLowerCase()
+      } else if (key === 'user_message') {
+        if (!hexColor.test(value)) return null
+        legacyUserMessage = value.toLowerCase()
       } else if (colorNames.has(key)) {
         if (!hexColor.test(value)) return null
         colors[key] = value.toLowerCase()
@@ -177,11 +194,11 @@ function readTheme(folder, fileName) {
       }
     }
     if (!colors.background && !Object.keys(colors).length) return null
-    const legacy = !tone || Boolean(legacyPanel)
+    const legacy = !tone || Boolean(legacyPanel) || Boolean(legacyUserMessage) || !colors.accent_old
     const image = backgroundImage && safeThemeImageFile(folder, backgroundImage)
       ? { file: backgroundImage, mode: backgroundMode ?? 'stretch' }
       : null
-    return { tone, legacy, legacyPanel, colors, backgroundImage: image, source, stat }
+    return { tone, legacy, legacyPanel, legacyUserMessage, colors, backgroundImage: image, source, stat }
   } catch (error) {
     if (['ENOENT', 'EACCES', 'ELOOP', 'ENOTDIR'].includes(error.code)) return null
     throw error
@@ -238,7 +255,11 @@ export function listChatThemes(directory, builtInThemes = null) {
       tone: theme.tone,
       mode,
       legacy: theme.legacy,
-      colors: resolvePalette(theme.colors, effectiveTone, bases, theme.legacyPanel),
+      colors: resolvePalette(theme.colors, effectiveTone, bases, {
+        isLegacy: theme.legacy,
+        legacyPanel: theme.legacyPanel,
+        legacyUserMessage: theme.legacyUserMessage,
+      }),
       backgroundImage: theme.backgroundImage
         ? { ...theme.backgroundImage, url: `/theme-images/custom/${encodedTheme}/${encodeURIComponent(theme.backgroundImage.file)}` }
         : null,
@@ -441,7 +462,7 @@ export function updateChatTheme(directory, input) {
         continue
       }
       const key = match[1].toLowerCase()
-      if (key === 'panel') continue
+      if (key === 'panel' || key === 'user_message') continue
       if (key === 'theme') {
         if (!hasThemeLine) {
           updatedLines.push(`theme = ${tone}`)

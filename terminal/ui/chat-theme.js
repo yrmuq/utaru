@@ -14,19 +14,36 @@
     selected: '--tab-active-bg',
     text: '--bar-fg',
     muted: '--subtle',
-    accent: '--accent',
+    accent: '--utaru-accent',
+    accent_old: '--accent',
     border: '--border',
     success: '--ok',
     warning: '--warn',
     error: '--danger',
-    user_message: '--utaru-user',
     agent_message: '--utaru-agent',
     approval: '--utaru-approval',
     code: '--utaru-code',
     input: '--utaru-input',
   };
+  const contrastTargets = {
+    accent: '--utaru-accent-fg',
+    accent_old: '--accent-fg',
+    success: '--ok-fg',
+    warning: '--warn-fg',
+    error: '--danger-fg',
+  };
   const safeImageUrl = /^(?:\/theme-images\/(?:built-in|custom)\/[^"'()\\\s]+\/[^"'()\\\s]+|data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i;
   let initialTheme, cachedTheme, cachedValue, customApplied = false;
+
+  function contrastInk(hex) {
+    if (typeof hex !== 'string' || !/^#[0-9a-f]{6}$/i.test(hex)) return null;
+    const [r, g, b] = [1, 3, 5].map(offset => {
+      const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
+      return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179 ? '#ffffff' : '#111319';
+  }
+
   try {
     const saved = localStorage.getItem('utaru.chatTheme');
     if (builtIn.includes(saved) || saved?.startsWith('custom:')) initialTheme = saved;
@@ -58,6 +75,11 @@
         if (typeof color === 'string' && /^#[0-9a-f]{6}$/i.test(color)) root.style.setProperty(property, color);
         else root.style.removeProperty(property);
       }
+      for (const [region, property] of Object.entries(contrastTargets)) {
+        const ink = contrastInk(custom?.colors?.[region]);
+        if (ink) root.style.setProperty(property, ink);
+        else root.style.removeProperty(property);
+      }
       const bgUrl = custom?.backgroundImage?.url;
       if (typeof bgUrl === 'string' && safeImageUrl.test(bgUrl)) {
         const tile = custom.backgroundImage.mode === 'tile';
@@ -82,6 +104,6 @@
     } catch { /* The running interface can still use the theme. */ }
   }
 
-  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, properties, apply, cache };
+  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, properties, contrastInk, apply, cache };
   if (initialTheme) apply(initialTheme, cachedTheme);
 })();

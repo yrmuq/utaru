@@ -1881,8 +1881,13 @@ function applyTheme() {
   root.dataset.theme = mode
   root.toggleAttribute('data-account-palette', Boolean(palette))
   if (palette) {
-    for (const [name, color] of Object.entries(window.UtaruTheme.interfaceColors(palette))) {
+    const colors = window.UtaruTheme.interfaceColors(palette)
+    for (const [name, color] of Object.entries(colors)) {
       root.style.setProperty('--account-' + name, color)
+      if (['accent', 'danger', 'warn'].includes(name)) {
+        const ink = chatTheme.contrastInk(color)
+        if (ink) root.style.setProperty('--account-' + name + '-fg', ink)
+      }
     }
   }
   if (isChat && themeReady && themePreview === null && !themeWrites.has(account.id) &&
@@ -2097,7 +2102,6 @@ function readEditorPalette(theme = currentUtaruTheme()) {
   const pageStyle = getComputedStyle(root)
   const chatStyle = getComputedStyle(webChatPane)
   const chatRegions = {
-    user_message: '--chat-user',
     agent_message: '--chat-agent',
     approval: '--chat-approval',
     code: '--chat-code',
@@ -2108,7 +2112,11 @@ function readEditorPalette(theme = currentUtaruTheme()) {
     chatRegions[field]
       ? chatStyle.getPropertyValue(chatRegions[field]).trim()
       : (pageStyle.getPropertyValue(css).trim() ||
-          (field === 'menu' ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim() : pageStyle.getPropertyValue('--bar-bg').trim())),
+          (field === 'accent'
+            ? chatStyle.getPropertyValue('--chat-user').trim()
+            : field === 'menu'
+              ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
+              : pageStyle.getPropertyValue('--bar-bg').trim())),
   ]))
   return {
     tone: root.dataset.theme === 'light' ? 'White' : 'Black',
