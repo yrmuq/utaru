@@ -7,7 +7,19 @@
   };
   const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
   const decisions = { allow: 322, deny: 323, cancel: 27, 'allow for session': 504 };
-  const codexApprovalModes = { ask: 501, 'auto-review': 502, never: 503 };
+  const modeLabels = {
+    ask: 501, default: 501,
+    'auto-review': 502, auto: 502,
+    never: 503,
+    'accept-edits': 538,
+    plan: 539,
+  };
+  const modeTones = {
+    'auto-review': 'auto', auto: 'auto',
+    'accept-edits': 'edits',
+    plan: 'plan',
+    never: 'free',
+  };
   const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
   const toolLabels = new Map([
@@ -105,11 +117,13 @@
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
     const commandList = byId('command-list');
+    const modeButton = byId('mode');
+    const modeList = byId('mode-list');
     const attach = byId('attach');
     const send = byId('send');
     const cancel = byId('interrupt');
     const files = byId('files');
-    const selectors = { model: byId('model'), effort: byId('effort'), mode: byId('mode') };
+    const selectors = { model: byId('model'), effort: byId('effort') };
     const drafts = new Map();
     const records = new Map();
     const elements = new Map();
@@ -175,6 +189,56 @@
         if (await window.TerminalClipboard.copy(text, action)) action.textContent = t(43);
       });
       return action;
+    }
+
+    function messageCopy(text) {
+      const action = node('button', 'icon-btn web-message-copy');
+      action.type = 'button';
+      action.title = t(540);
+      action.setAttribute('aria-label', action.title);
+      const icon = node('span', 'copy-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      const check = node('span', 'copy-check', '✓');
+      check.setAttribute('aria-hidden', 'true');
+      action.append(icon, check);
+      let timer;
+      action.onclick = async () => {
+        if (!await window.TerminalClipboard.copy(text, action)) return;
+        clearTimeout(timer);
+        action.dataset.copied = 'true';
+        action.title = t(43);
+        action.setAttribute('aria-label', action.title);
+        timer = setTimeout(() => {
+          delete action.dataset.copied;
+          action.title = t(540);
+          action.setAttribute('aria-label', action.title);
+        }, 1500);
+      };
+      return action;
+    }
+
+    function shieldIcon(modeId) {
+      const tone = modeTones[modeId] ?? 'neutral';
+      const wrap = node('span', 'web-mode-shield');
+      wrap.dataset.modeTone = tone;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M12 3l7 3v5.5c0 4.6-3 8.6-7 9.9-4-1.3-7-5.3-7-9.9V6l7-3z');
+      path.setAttribute('fill', 'currentColor');
+      path.setAttribute('fill-opacity', '0.16');
+      path.setAttribute('stroke', 'currentColor');
+      path.setAttribute('stroke-width', '1.9');
+      path.setAttribute('stroke-linejoin', 'round');
+      svg.append(path);
+      wrap.append(svg);
+      if (tone === 'auto') {
+        const badge = node('span', 'web-mode-badge', 'A');
+        badge.setAttribute('aria-hidden', 'true');
+        wrap.append(badge);
+      }
+      return wrap;
     }
 
     function timestamp(item) {
@@ -248,11 +312,21 @@
         result.append(node('p', 'web-message-files', names.join(' · ')));
       }
       if (result.hidden) return result;
+      const copyBtn = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
       const time = timestamp(item);
-      if (!time) return result;
+      if (!time && !copyBtn) return result;
       const row = node('div', 'web-message-row');
-      if (item.role === 'user') row.append(time, result);
-      else row.append(result, time);
+      if (item.role === 'user') {
+        const stack = node('div', 'web-user-stack');
+        stack.append(result);
+        if (copyBtn) stack.append(copyBtn);
+        if (time) row.append(time, stack);
+        else row.append(stack);
+      } else {
+        row.append(result);
+        if (copyBtn) row.append(copyBtn);
+        if (time) row.append(time);
+      }
       return row;
     }
 
@@ -434,15 +508,41 @@
       commandList.append(shell);
     }
 
+    function modeText(value) {
+      return Object.hasOwn(modeLabels, value.id) ? t(modeLabels[value.id]) : value.label;
+    }
+
+    function renderModeMenu() {
+      const option = current?.settings?.mode;
+      const values = option?.values ?? [];
+      const currentId = option?.current || '';
+      const activeOption = values.find(item => item.id === currentId);
+      const heading = t(provider === 'codex' ? 500 : 320);
+      const label = activeOption ? `${heading}: ${modeText(activeOption)}` : heading;
+      modeButton.title = label;
+      modeButton.setAttribute('aria-label', label);
+      modeButton.replaceChildren(shieldIcon(currentId));
+      modeButton.disabled = !values.length;
+      modeButton.hidden = !values.length;
+      modeList.setAttribute('aria-label', heading);
+      modeList.replaceChildren(...values.map(value => {
+        const entry = node('button', 'web-mode-option');
+        entry.type = 'button';
+        if (value.id === currentId) entry.setAttribute('aria-current', 'true');
+        entry.append(shieldIcon(value.id), node('span', '', modeText(value)));
+        entry.onclick = () => {
+          modeList.hidePopover();
+          if (value.id !== currentId) applySetting('mode', value.id, renderModeMenu);
+        };
+        return entry;
+      }));
+      if (!values.length) modeList.hidePopover();
+    }
+
     function selectOptions(kind, select) {
       const option = current?.settings?.[kind];
       const values = option?.values ?? [];
-      const approvalMode = kind === 'mode' && provider === 'codex';
-      if (kind === 'mode') {
-        select.setAttribute('aria-label', t(approvalMode ? 500 : 320));
-        select.toggleAttribute('data-approval-mode', approvalMode);
-      }
-      const labels = approvalMode ? codexApprovalModes : kind === 'effort' ? effortLabels : {};
+      const labels = kind === 'effort' ? effortLabels : {};
       const defaultOption = node('option');
       defaultOption.value = '';
       defaultOption.hidden = true;
@@ -464,10 +564,12 @@
       if (key !== settingsKey) {
         settingsKey = key;
         for (const [kind, select] of Object.entries(selectors)) selectOptions(kind, select);
+        renderModeMenu();
         addCommands();
       }
       for (const [kind, select] of Object.entries(selectors)) select.disabled = !settings?.[kind]?.values?.length;
-      selectors.mode.hidden = selectors.mode.disabled;
+      modeButton.disabled = !settings?.mode?.values?.length;
+      modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
       const native = slash(input.value);
@@ -654,6 +756,7 @@
 
     function show(session, owner, action) {
       commandList.hidePopover();
+      modeList.hidePopover();
       showCaret(false);
       active = session;
       localAction = action;
@@ -769,20 +872,24 @@
     dockResize.observe(dock);
     dockResize.observe(scroll);
     dockResize.observe(cancel);
+    function applySetting(kind, value, revert) {
+      const id = active?.id;
+      const runLocal = localAction ?? null;
+      const request = Promise.resolve(settingsWrite).then(() => action('settings', { kind, value }, id, runLocal));
+      settingsWrite = request;
+      void request.then(success => {
+        if (settingsWrite !== request) return;
+        settingsWrite = undefined;
+        if (!success) revert();
+      });
+    }
+
     for (const [kind, select] of Object.entries(selectors)) {
       select.onchange = () => {
         const { value } = select;
         if (!value) return selectOptions(kind, select);
         select.title = select.selectedOptions[0].textContent;
-        const id = active?.id;
-        const runLocal = localAction ?? null;
-        const request = Promise.resolve(settingsWrite).then(() => action('settings', { kind, value }, id, runLocal));
-        settingsWrite = request;
-        void request.then(success => {
-          if (settingsWrite !== request) return;
-          settingsWrite = undefined;
-          if (!success) selectOptions(kind, select);
-        });
+        applySetting(kind, value, () => selectOptions(kind, select));
       };
     }
     return { show, receive, fitDraft, setDensity: value => {

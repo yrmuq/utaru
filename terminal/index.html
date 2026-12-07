@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1c1c1c">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -159,7 +159,8 @@
                     <input id="web-chat-file-picker" type="file" multiple hidden>
                     <span id="web-chat-draft-command" hidden></span>
                     <div id="web-chat-send-controls">
-                      <select id="web-chat-mode" data-label="320" hidden></select>
+                      <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
+                        data-label="320" hidden></button>
                       <select id="web-chat-model" data-label="308"></select>
                       <select id="web-chat-effort" data-label="309"></select>
                       <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
@@ -181,6 +182,7 @@
     </div>
   </div>
   <div id="web-chat-command-list" popover></div>
+  <div id="web-chat-mode-list" popover></div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
     <label class="settings-row">
       <span data-text="303"></span>

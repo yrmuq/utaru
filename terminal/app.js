@@ -32,6 +32,8 @@ const devSettingsPopover = byId('dev-settings-popover')
 const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
+const webChatMode = byId('web-chat-mode')
+const webChatModeList = byId('web-chat-mode-list')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
@@ -2208,6 +2210,9 @@ function positionSettingsPopovers() {
   if (webChatCommandList.matches(':popover-open')) {
     positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
   }
+  if (webChatModeList.matches(':popover-open')) {
+    positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
+  }
 }
 
 devSettingsButton.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
@@ -2230,6 +2235,7 @@ document.addEventListener('click', event => {
 })
 
 webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
+webChatModeList.addEventListener('toggle', positionSettingsPopovers)
 devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 settingsPopover.addEventListener('toggle', event => {
