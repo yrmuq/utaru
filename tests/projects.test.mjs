@@ -49,6 +49,15 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
     chatInputToolbarGap: 10, chatInputSideGap: 18,
   })
+  state.savePreferences({
+    sidebarShowAddButtons: null, headerHeightPx: null, brandLogoSize: null,
+    chatWorkTitleOffset: null, chatWorkCodeOffset: null, chatWorkRowHeight: null,
+    chatUserWidth: null, chatAgentWidth: null, chatInputRadius: null,
+    chatInputBottomMargin: null, chatInputTopGap: null, chatInputToolbarGap: null, chatInputSideGap: null,
+  })
+  state.db.close()
+  state = new State(root, root, {}, {})
+  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'custom:Forest' })
 })
 
 test('preserves the existing account order during migration and persists reordered accounts', t => {

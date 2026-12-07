@@ -182,6 +182,23 @@ function applyDevPreferences(values) {
   let resizeHeader = false
   for (const input of devInputs) {
     if (!Object.hasOwn(values, input.name)) continue
+    if (values[input.name] === null) {
+      localStorage.removeItem('utaru.' + input.name)
+      if (input.type === 'checkbox') input.checked = input.defaultChecked
+      else {
+        input.value = input.defaultValue
+        if (input === headerHeightInput) {
+          preferredHeaderHeight = Number(input.defaultValue)
+          resizeHeader = true
+        } else if (input === logoSizeInput) {
+          topbar.style.removeProperty('--brand-logo-size')
+          resizeHeader = true
+        } else {
+          webChatPane.style.removeProperty('--' + input.id)
+        }
+      }
+      continue
+    }
     const value = devValue(input, values[input.name])
     localStorage.setItem('utaru.' + input.name, String(value))
     if (input.type === 'checkbox') input.checked = value
@@ -2322,11 +2339,10 @@ if (legacyDevPreferences.headerHeightPx === undefined && previousHeaderInset >= 
 }
 applyDevPreferences(legacyDevPreferences)
 byId('reset-dev-settings').onclick = () => {
-  const defaults = Object.fromEntries(devInputs.map(input => [
-    input.name, input.type === 'checkbox' ? input.defaultChecked : Number(input.defaultValue),
-  ]))
-  applyDevPreferences(defaults)
-  updatePreferences(defaults)
+  for (const input of devInputs) delete legacyDevPreferences[input.name]
+  const cleared = Object.fromEntries(devInputs.map(input => [input.name, null]))
+  applyDevPreferences(cleared)
+  updatePreferences(cleared)
 }
 byId('font-size').value = fontSize
 webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)

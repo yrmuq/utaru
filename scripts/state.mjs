@@ -289,6 +289,7 @@ export class State {
 
   savePreferences(patch) {
     const values = {}
+    const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
@@ -296,7 +297,8 @@ export class State {
     if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
     for (const key of ['sidebarShowAddButtons']) {
-      if (typeof patch[key] === 'boolean') values[key] = patch[key]
+      if (patch[key] === null) cleared.push(key)
+      else if (typeof patch[key] === 'boolean') values[key] = patch[key]
     }
     for (const key of ['soundWorkDone', 'soundNeedsInput', 'soundTaskError']) {
       if (validSoundChoice(patch[key])) values[key] = patch[key]
@@ -310,7 +312,12 @@ export class State {
       ['chatWorkTitleOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
       ['chatWorkCodeOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
     ]) {
-      if (Number.isFinite(patch[key])) values[key] = Math.round(Math.max(min, Math.min(max, patch[key])))
+      if (patch[key] === null) cleared.push(key)
+      else if (Number.isFinite(patch[key])) values[key] = Math.round(Math.max(min, Math.min(max, patch[key])))
+    }
+    if (cleared.length) {
+      const placeholders = cleared.map(() => '?').join(', ')
+      this.db.prepare(`DELETE FROM preferences WHERE key IN (${placeholders})`).run(...cleared)
     }
     const entries = Object.entries(values)
     if (entries.length) {
