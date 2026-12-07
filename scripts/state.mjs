@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { validChatTheme } from './chat-appearance.mjs'
+import { validChatTheme, validSoundChoice } from './chat-appearance.mjs'
 import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
@@ -298,9 +298,13 @@ export class State {
     for (const key of ['chatTransparentInput', 'sidebarShowAddButtons']) {
       if (typeof patch[key] === 'boolean') values[key] = patch[key]
     }
+    for (const key of ['soundWorkDone', 'soundNeedsInput', 'soundTaskError']) {
+      if (validSoundChoice(patch[key])) values[key] = patch[key]
+    }
     for (const [key, min, max] of [
       ['headerHeightPx', 34, 160], ['brandLogoSize', 16, 64], ['chatWorkRowHeight', 22, 100],
       ['chatUserWidth', 1, 100], ['chatAgentWidth', 1, 100],
+      ['soundWorkDoneVolume', 0, 100], ['soundNeedsInputVolume', 0, 100], ['soundTaskErrorVolume', 0, 100],
       ['chatWorkTitleOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
       ['chatWorkCodeOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
     ]) {

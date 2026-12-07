@@ -223,6 +223,10 @@
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
 .settings-row > :is(button, input, select) { width: 100%; min-width: 0; }
 .settings-row > input[type="checkbox"] { width: auto; justify-self: start; accent-color: var(--accent); }
+.settings-section { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.sound-volume-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sound-volume-control input[type="range"] { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
+.sound-volume-control span { min-width: 34px; text-align: end; color: var(--subtle); font-variant-numeric: tabular-nums; }
 .appearance-menu { width: max-content; min-width: min(180px, calc((100vw - 16px) / var(--interface-scale))); overflow: auto; scrollbar-width: thin; }
 /* The menus already scale with their Settings container. */
 #settings-popover .appearance-menu { zoom: 1; }

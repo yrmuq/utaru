@@ -235,13 +235,15 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+const chatSounds = window.UtaruChatSounds({ t, updatePreferences })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { applyTheme(); sendChatViewing() }, refresh })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityPreference.value,
   viewing: () => !accountLogin.profile() && document.visibilityState === 'visible' && document.hasFocus(),
-  serverChanged: () => void refresh() })
+  serverChanged: () => void refresh(),
+  onSoundEvent: session => chatSounds.notify(session) })
 
 async function refresh() {
   if (loading) {
@@ -263,6 +265,7 @@ async function refresh() {
         closeUsageIssue()
       }
       applyPreferences(next.preferences)
+      chatSounds.observeSessions(next.sessions)
       refreshUsage(previous)
       render()
     } else {
@@ -352,6 +355,7 @@ function applyPreferences(prefs = {}) {
     webChat.setDensity(prefs.chatDensity)
   }
   applyDevPreferences(prefs)
+  chatSounds.applyPreferences(prefs)
   if (!preferenceLoaded) {
     preferenceLoaded = true
     const saved = {}
@@ -1862,6 +1866,7 @@ async function applyLanguage() {
   window.TerminalAuth?.refresh()
   window.TerminalClipboard?.localizeNotice()
   webChat.language()
+  chatSounds.language()
   appearanceDemo?.show()
   themeEditor.language()
   renderFontPicker()
@@ -1948,8 +1953,9 @@ function renderFontPicker() {
 
 async function loadAppearance(refresh = false) {
   const request = ++appearanceRequest
-  const { fonts, themes } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
+  const { fonts, themes, sounds } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
   if (request !== appearanceRequest) return
+  chatSounds.setSounds(sounds)
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
   themeEditor.renderSources()
   availableFonts = fonts

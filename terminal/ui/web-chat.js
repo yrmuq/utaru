@@ -89,7 +89,7 @@
     });
   }
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged }) {
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
@@ -538,7 +538,10 @@
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
       if (packet.info || packet.settings || packet.approvals) current = { ...current, ...packet };
-      if (packet.info) showElapsed(packet.info.status, packet.taskElapsedMs);
+      if (packet.info) {
+        onSoundEvent?.(packet.info);
+        showElapsed(packet.info.status, packet.taskElapsedMs);
+      }
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
       const follow = nearBottom();

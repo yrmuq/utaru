@@ -18,7 +18,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectDownloads } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
-import { createChatTheme, fontName, listChatFonts, listChatThemes, seedChatFonts, updateChatTheme } from './chat-appearance.mjs'
+import { createChatTheme, fontName, listChatFonts, listChatSounds, listChatThemes, seedChatFonts, soundName, updateChatTheme } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -43,6 +43,7 @@ delete process.env.UTARU_WEB_USER
 const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
 const packagedFonts = join(root, 'terminal/fonts')
+const packagedSounds = join(root, 'terminal/sounds')
 process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
@@ -52,7 +53,11 @@ for (const path of [shared.fonts, themesDirectory]) {
   if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
 }
 seedChatFonts(packagedFonts, shared.fonts)
-const readAppearance = () => ({ fonts: listChatFonts(shared.fonts, packagedFonts), themes: listChatThemes(themesDirectory) })
+const readAppearance = () => ({
+  fonts: listChatFonts(shared.fonts, packagedFonts),
+  themes: listChatThemes(themesDirectory),
+  sounds: listChatSounds(packagedSounds),
+})
 let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
 const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
@@ -250,6 +255,7 @@ const types = {
   '.js': 'application/javascript; charset=utf-8', '.ini': 'text/plain; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
+  '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.webm': 'audio/webm',
   '.webp': 'image/webp', '.png': 'image/png', '.ico': 'image/x-icon',
 }
 const assets = new Map([
@@ -266,7 +272,7 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
@@ -276,6 +282,8 @@ function staticFile(path, response) {
   if (path.startsWith('/fonts/') && fontName.test(path.slice('/fonts/'.length))) {
     const name = path.slice('/fonts/'.length)
     candidates = [join(shared.fonts, name), join(packagedFonts, name)]
+  } else if (path.startsWith('/sounds/') && soundName.test(path.slice('/sounds/'.length))) {
+    candidates = [join(packagedSounds, path.slice('/sounds/'.length))]
   }
   for (const candidate of candidates) {
     try {

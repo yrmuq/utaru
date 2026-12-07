@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 
 export const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
+export const soundName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:wav|mp3|ogg|m4a|webm)$/iu
 const themeName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,79}$/u
 const colorLine = /^([a-z_]+)\s*=\s*(#[0-9a-f]{6})$/i
 const colorNames = new Set([
@@ -15,6 +16,10 @@ const colorNames = new Set([
 export function validChatTheme(theme) {
   return ['dark', 'light', 'silver'].includes(theme) ||
     (typeof theme === 'string' && theme.startsWith('custom:') && themeName.test(theme.slice(7)))
+}
+
+export function validSoundChoice(sound) {
+  return sound === 'none' || (typeof sound === 'string' && soundName.test(sound))
 }
 
 function entries(directory) {
@@ -35,10 +40,18 @@ export function seedChatFonts(packagedFonts, sharedFonts) {
   }
 }
 
-export function listChatFonts(...directories) {
+function listFiles(pattern, ...directories) {
   return [...new Set(directories.flatMap(directory => entries(directory)
-    .filter(entry => entry.isFile() && fontName.test(entry.name)).map(entry => entry.name)))]
+    .filter(entry => entry.isFile() && pattern.test(entry.name)).map(entry => entry.name)))]
     .sort((a, b) => a.localeCompare(b))
+}
+
+export function listChatFonts(...directories) {
+  return listFiles(fontName, ...directories)
+}
+
+export function listChatSounds(...directories) {
+  return listFiles(soundName, ...directories)
 }
 
 function readTheme(path) {

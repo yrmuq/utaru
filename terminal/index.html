@@ -24,6 +24,7 @@
   <script defer src="/ui/account-login.js"></script>
   <script defer src="/ui/integrations.js"></script>
   <script defer src="/ui/chat-markup.js"></script>
+  <script defer src="/ui/chat-sounds.js"></script>
   <script defer src="/ui/web-chat.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -225,6 +226,41 @@
         <option value="150">150%</option>
       </select>
     </label>
+    <div class="settings-section">
+      <label class="settings-row">
+        <span data-text="532"></span>
+        <select id="sound-done"></select>
+      </label>
+      <label class="settings-row">
+        <span data-text="533"></span>
+        <div class="sound-volume-control">
+          <input id="sound-done-volume" type="range" min="0" max="100" step="1" value="70">
+          <span id="sound-done-volume-value">70%</span>
+        </div>
+      </label>
+      <label class="settings-row">
+        <span data-text="534"></span>
+        <select id="sound-waiting"></select>
+      </label>
+      <label class="settings-row">
+        <span data-text="535"></span>
+        <div class="sound-volume-control">
+          <input id="sound-waiting-volume" type="range" min="0" max="100" step="1" value="70">
+          <span id="sound-waiting-volume-value">70%</span>
+        </div>
+      </label>
+      <label class="settings-row">
+        <span data-text="536"></span>
+        <select id="sound-error"></select>
+      </label>
+      <label class="settings-row">
+        <span data-text="537"></span>
+        <div class="sound-volume-control">
+          <input id="sound-error-volume" type="range" min="0" max="100" step="1" value="70">
+          <span id="sound-error-volume-value">70%</span>
+        </div>
+      </label>
+    </div>
     <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
     <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
   </div>

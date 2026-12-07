@@ -48,6 +48,9 @@ class WebChat {
   #finalAgent
   #userCount = 0
   #previousPrompt
+  #turnEdited = false
+  #cancelled = false
+  #soundSeq = 0
 
   constructor(sandbox, state, profile, options) {
     this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
@@ -95,6 +98,9 @@ class WebChat {
     }
     if (this.info.status !== 'idle') {
       next.turnId ??= this.#taskId
+      if (next.turnId === this.#taskId && next.role === 'tool' && next.kind === 'edit') {
+        this.#turnEdited = true
+      }
       if (next.turnId === this.#taskId && next.role === 'user') {
         next.sentAt ??= this.#taskStartedAt
         if (!previous) {
@@ -130,6 +136,7 @@ class WebChat {
       this.#taskFinishedAt = undefined
       this.#taskId = this.id()
       this.#lastAgent = this.#finalAgent = this.#previousPrompt = undefined
+      this.#turnEdited = this.#cancelled = false
     }
     this.info.status = this.#approvals.size ? 'waiting' : 'working'
     this.lastActivity = now
@@ -149,9 +156,16 @@ class WebChat {
       if (completed && final) this.item(final, { final: true, durationMs })
       this.item(this.#taskId, { role: 'boundary', turnId: this.#taskId, turnOutcome: completed ? 'completed' : 'failed' })
       this.#rememberPrompt(durationMs, completed)
+      if (completed && !this.#cancelled && this.#turnEdited) this.#emitSound('done')
+      else if (!completed && !this.#cancelled) this.#emitSound('error')
     }
+    this.#turnEdited = this.#cancelled = false
     if (active && completed) this.state.completeChat(this.info)
     this.#publish()
+  }
+
+  #emitSound(kind) {
+    this.info.soundEvent = { seq: ++this.#soundSeq, kind }
   }
 
   #rememberPrompt(durationMs, completed) {
@@ -201,7 +215,9 @@ class WebChat {
 
   approve(id, details, respond, cancel) {
     const key = String(id)
+    const fresh = !this.#approvals.has(key)
     this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel })
+    if (fresh) this.#emitSound('waiting')
     this.working()
   }
 
@@ -284,6 +300,7 @@ class WebChat {
     if (action === 'answer') return this.answer(payload)
     if (action === 'cancel') {
       if (this.info.status === 'idle') return
+      this.#cancelled = true
       for (const approval of this.#approvals.values()) approval.cancel()
       this.#approvals.clear()
       this.working()
