@@ -311,22 +311,15 @@
         const names = item.files.map(file => file?.type === 'image' ? t(365) : file);
         result.append(node('p', 'web-message-files', names.join(' · ')));
       }
-      if (result.hidden) return result;
-      const copyBtn = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
-      const time = timestamp(item);
-      if (!time && !copyBtn) return result;
-      const row = node('div', 'web-message-row');
-      if (item.role === 'user') {
-        const stack = node('div', 'web-user-stack');
-        stack.append(result);
-        if (copyBtn) stack.append(copyBtn);
-        if (time) row.append(time, stack);
-        else row.append(stack);
-      } else {
-        row.append(result);
-        if (copyBtn) row.append(copyBtn);
-        if (time) row.append(time);
+      if ((item.role === 'user' || item.role === 'agent') && hasText) {
+        result.append(messageCopy(item.text));
       }
+      if (result.hidden) return result;
+      const time = timestamp(item);
+      if (!time) return result;
+      const row = node('div', 'web-message-row');
+      if (item.role === 'user') row.append(time, result);
+      else row.append(result, time);
       return row;
     }
 
@@ -548,7 +541,8 @@
       defaultOption.hidden = true;
       defaultOption.disabled = Boolean(option?.current);
       select.replaceChildren(defaultOption, ...values.map(value => {
-        const label = Object.hasOwn(labels, value.id) ? t(labels[value.id]) : value.label;
+        const label = kind === 'model' ? (globalThis.UtaruModelLabel?.(value.label || value.id) ?? value.label) :
+          Object.hasOwn(labels, value.id) ? t(labels[value.id]) : value.label;
         const entry = node('option', '', label);
         entry.value = value.id;
         return entry;
