@@ -27,9 +27,11 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   state.savePreferences(preferences)
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
+  state.saveChatMode(chat, 'never')
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), preferences)
+  assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
   state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47' })

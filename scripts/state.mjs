@@ -58,6 +58,11 @@ export class State {
         digest TEXT NOT NULL, sentAt INTEGER NOT NULL, durationMs INTEGER, completed INTEGER,
         PRIMARY KEY (profile, conversation, ordinal)
       );
+      CREATE TABLE IF NOT EXISTS web_chat_modes(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, mode TEXT NOT NULL,
+        PRIMARY KEY (profile, conversation)
+      );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
@@ -342,6 +347,18 @@ export class State {
       .run(profile, project, chat, ordinal, digest, sentAt, durationMs ?? null, completed === undefined ? null : Number(completed))
   }
 
+  chatMode({ profile, chat }) {
+    if (!profile || !chat) return null
+    return this.db.prepare('SELECT mode FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)?.mode ?? null
+  }
+
+  saveChatMode({ profile, project, chat }, mode) {
+    if (!profile || !project || !chat || typeof mode !== 'string' || !mode) return
+    this.db.prepare(`INSERT INTO web_chat_modes VALUES (?, ?, ?, ?)
+      ON CONFLICT(profile, conversation) DO UPDATE SET project = excluded.project, mode = excluded.mode`)
+      .run(profile, project, chat, mode)
+  }
+
   async editChat(action, { project, profile, id, title, archived, confirm }) {
     this.project(project)
     this.ensureAvailable(project)
@@ -365,6 +382,7 @@ export class State {
     if (action === 'chat-delete') {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -591,11 +609,13 @@ export class State {
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

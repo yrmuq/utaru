@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { test } from 'node:test'
-import { listChatSounds, validSoundChoice } from '../scripts/chat-appearance.mjs'
+import { listNotificationSounds, validSoundChoice } from '../scripts/chat-appearance.mjs'
 import { WebChats } from '../scripts/web-chats.mjs'
 import { State } from '../scripts/state.mjs'
 import '../terminal/ui/chat-sounds.js'
@@ -52,16 +52,18 @@ function fakeSandbox(directory) {
 }
 
 test('lists packaged notification sounds and validates sound choices', () => {
-  const sounds = listChatSounds(new URL('../terminal/sounds', import.meta.url).pathname)
-  assert.equal(sounds.length, 10)
-  for (const name of ['chime.wav', 'bell.wav', 'ping.wav', 'pulse.wav', 'spark.wav',
-    'error.wav', 'alert.wav', 'buzz.wav', 'drop.wav', 'thud.wav']) {
-    assert.ok(sounds.includes(name), 'Missing sound ' + name)
+  const sounds = listNotificationSounds(new URL('../terminal/sounds', import.meta.url).pathname)
+  for (const category of ['done', 'attention', 'error']) {
+    assert.equal(sounds[category].length, 10, `Expected 10 sounds for ${category}`)
   }
+  assert.ok(sounds.done.includes('notifications/done/chime.wav'))
+  assert.ok(sounds.attention.includes('notifications/attention/bell.wav'))
+  assert.ok(sounds.error.includes('notifications/error/error.wav'))
   assert.equal(validSoundChoice('none'), true)
-  assert.equal(validSoundChoice('chime.wav'), true)
+  assert.equal(validSoundChoice('notifications/done/chime.wav'), true)
   assert.equal(validSoundChoice('../chime.wav'), false)
-  assert.equal(validSoundChoice('bad/chime.wav'), false)
+  assert.equal(validSoundChoice('/notifications/done/chime.wav'), false)
+  assert.equal(validSoundChoice('notifications/../chime.wav'), false)
   assert.equal(validSoundChoice('evil.js'), false)
 })
 
@@ -144,13 +146,17 @@ test('UtaruChatSounds deduplicates background and foreground events and saves so
       },
     })
 
-    sounds.setSounds(['bell.wav', 'chime.wav', 'error.wav'])
+    sounds.setSounds({
+      done: ['notifications/done/chime.wav'],
+      attention: ['notifications/attention/bell.wav'],
+      error: ['notifications/error/error.wav'],
+    })
     sounds.applyPreferences({
-      soundWorkDone: 'chime.wav',
+      soundWorkDone: 'notifications/done/chime.wav',
       soundWorkDoneVolume: 80,
-      soundNeedsInput: 'bell.wav',
+      soundNeedsInput: 'notifications/attention/bell.wav',
       soundNeedsInputVolume: 50,
-      soundTaskError: 'error.wav',
+      soundTaskError: 'notifications/error/error.wav',
       soundTaskErrorVolume: 100,
     })
 
@@ -165,7 +171,7 @@ test('UtaruChatSounds deduplicates background and foreground events and saves so
     // New background event plays once; duplicate poll is ignored.
     sounds.observeSessions([{ id: 's1', soundEvent: { seq: 3, kind: 'waiting' } }])
     sounds.notify({ id: 's1', soundEvent: { seq: 3, kind: 'waiting' } })
-    assert.deepEqual(played, [{ file: 'bell.wav', volume: 0.5 }])
+    assert.deepEqual(played, [{ file: 'notifications/attention/bell.wav', volume: 0.5 }])
 
     // Changing selection and volume saves preferences and plays a preview.
     elements.get('sound-error-volume').value = '40'
@@ -174,8 +180,8 @@ test('UtaruChatSounds deduplicates background and foreground events and saves so
     elements.get('sound-done').onchange()
     sounds.observeSessions([{ id: 's2', soundEvent: { seq: 1, kind: 'done' } }])
     assert.deepEqual(played, [
-      { file: 'bell.wav', volume: 0.5 },
-      { file: 'error.wav', volume: 0.4 },
+      { file: 'notifications/attention/bell.wav', volume: 0.5 },
+      { file: 'notifications/error/error.wav', volume: 0.4 },
     ])
     assert.deepEqual(savedPatches, [
       { soundTaskErrorVolume: 40 },
@@ -191,14 +197,14 @@ test('State.savePreferences validates and stores sound preferences', () => {
   try {
     const state = new State(directory, directory, { refreshSkillsAccess: async () => {} }, { list: () => [] })
     const saved = state.savePreferences({
-      soundWorkDone: 'chime.wav',
+      soundWorkDone: 'notifications/done/chime.wav',
       soundNeedsInput: 'none',
       soundTaskError: '../bad.wav',
       soundWorkDoneVolume: 150,
       soundNeedsInputVolume: -10,
       soundTaskErrorVolume: 42.6,
     })
-    assert.equal(saved.soundWorkDone, 'chime.wav')
+    assert.equal(saved.soundWorkDone, 'notifications/done/chime.wav')
     assert.equal(saved.soundNeedsInput, 'none')
     assert.equal(saved.soundTaskError, undefined)
     assert.equal(saved.soundWorkDoneVolume, 100)

@@ -3,7 +3,7 @@
 (() => {
   const clamp = (value, max = 1) => Math.min(Math.max(value, 0), max);
   const labels = {
-    background: 416, panel: 417, controls: 418, selected: 419, text: 420, muted: 421, accent: 422, border: 423,
+    background: 416, panel: 417, menu: 546, controls: 418, selected: 419, text: 420, muted: 421, accent: 422, border: 423,
     success: 424, warning: 425, error: 426, user_message: 427, agent_message: 428, code: 429, input: 430,
   };
 

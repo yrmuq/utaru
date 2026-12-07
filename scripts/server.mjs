@@ -18,7 +18,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectDownloads } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
-import { createChatTheme, fontName, listChatFonts, listChatSounds, listChatThemes, seedChatFonts, soundName, updateChatTheme } from './chat-appearance.mjs'
+import { createChatTheme, fontName, listChatFonts, listChatThemes, listNotificationSounds, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -56,7 +56,7 @@ seedChatFonts(packagedFonts, shared.fonts)
 const readAppearance = () => ({
   fonts: listChatFonts(shared.fonts, packagedFonts),
   themes: listChatThemes(themesDirectory),
-  sounds: listChatSounds(packagedSounds),
+  sounds: listNotificationSounds(packagedSounds),
 })
 let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
@@ -285,8 +285,11 @@ function staticFile(path, response) {
   if (path.startsWith('/fonts/') && fontName.test(path.slice('/fonts/'.length))) {
     const name = path.slice('/fonts/'.length)
     candidates = [join(shared.fonts, name), join(packagedFonts, name)]
-  } else if (path.startsWith('/sounds/') && soundName.test(path.slice('/sounds/'.length))) {
-    candidates = [join(packagedSounds, path.slice('/sounds/'.length))]
+  } else if (path.startsWith('/sounds/')) {
+    try {
+      const relative = decodeURIComponent(path.slice('/sounds/'.length))
+      if (validSoundPath(relative)) candidates = [join(packagedSounds, relative)]
+    } catch { /* Ignore malformed sound paths. */ }
   }
   for (const candidate of candidates) {
     try {

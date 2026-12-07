@@ -211,13 +211,20 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   background: #eda149; border-color: #9c5413; color: #281505;
 }
 #web-chat #web-chat-interrupt:hover { background: #ffb763; }
-#web-chat-controls { position: relative; flex-shrink: 0; }
+#web-chat-controls { position: relative; z-index: 1; flex-shrink: 0; }
 #web-chat-input-panel {
   position: relative; display: flex; flex-direction: column;
   margin-block-end: var(--chat-input-bottom-margin, 17px); padding-block-end: 10px;
   background: var(--chat-input); border: 1px solid var(--border);
   border-radius: var(--chat-input-radius, 30px);
 }
+#web-chat-input-panel::before {
+  content: ""; position: absolute; z-index: -1; pointer-events: none;
+  left: -6px; right: -6px; top: 50%;
+  bottom: calc(-1 * var(--chat-input-bottom-margin, 17px) - 4px);
+  background: var(--terminal-bg);
+}
+:root[data-web-chat-theme="silver"] #web-chat-input-panel::before { background: #edeff3; }
 #web-chat-resizer {
   position: absolute; z-index: 1; inset: -4px 8px auto; height: 8px;
   cursor: ns-resize; touch-action: none;
@@ -282,7 +289,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
 #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
-  gap: 4px; overflow: auto; padding: 6px; background: var(--bar-bg); color: var(--bar-fg);
+  gap: 4px; overflow: auto; padding: 6px; background: var(--menu-bg, var(--bar-bg)); color: var(--bar-fg);
   border: 1px solid var(--border); border-radius: 7px;
   box-shadow: 0 6px 22px #0004;
 }
@@ -297,7 +304,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-menu-option:hover { background: var(--tab-active-bg); border-color: var(--accent); }
 .web-menu-option[aria-current="true"] { background: var(--tab-active-bg); font-weight: 650; }
 .web-menu-option .web-mode-shield { width: 15px; height: 15px; flex-shrink: 0; }
-.web-menu-option .web-mode-badge { background: var(--bar-bg); }
+.web-menu-option .web-mode-badge { background: var(--menu-bg, var(--bar-bg)); }
 .web-menu-option:is(:hover, [aria-current="true"]) .web-mode-badge { background: var(--tab-active-bg); }
 .web-effort-trigger {
   justify-content: space-between; margin-top: 2px; padding-top: 7px;

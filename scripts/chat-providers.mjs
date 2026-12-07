@@ -42,8 +42,9 @@ export class CodexChat {
     }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
-  async open(chat) {
+  async open(chat, savedMode) {
     await this.rpc.ready
+    if (savedMode && Object.hasOwn(codexApprovalModes, savedMode)) this.approvalMode = savedMode
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
@@ -290,7 +291,7 @@ export class AntigravityChat {
       respond: (method, params, id) => this.request(method, params, id) })
   }
 
-  async open(chat) {
+  async open(chat, savedMode) {
     const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
       clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
@@ -310,6 +311,10 @@ export class AntigravityChat {
     this.context.identify(this.session)
     if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
+    if (savedMode && this.options?.mode?.values?.some(option => option.id === savedMode) &&
+        this.options.mode.current !== savedMode) {
+      try { await this.setting('mode', savedMode) } catch { /* Fall back to the CLI's default mode. */ }
+    }
   }
 
   configure(params) {

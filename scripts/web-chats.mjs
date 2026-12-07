@@ -73,6 +73,8 @@ class WebChat {
     if (typeof chat !== 'string' || !UUID.test(chat)) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     if (this.info.chat && this.info.chat !== chat) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
     this.info.chat = chat
+    const pendingMode = this.#nextSettings.mode ?? this.#applyingSettings?.mode
+    if (pendingMode) this.state.saveChatMode?.(this.info, pendingMode)
     this.#publish()
   }
 
@@ -290,7 +292,8 @@ class WebChat {
   }
 
   async load() {
-    await this.agent.open(this.info.chat)
+    const savedMode = this.info.chat ? this.state.chatMode?.(this.info) : null
+    await this.agent.open(this.info.chat, savedMode)
     this.loaded = true
   }
 
@@ -319,6 +322,7 @@ class WebChat {
       }
       if (kind === 'model') delete this.#nextSettings.effort
       this.#nextSettings[kind] = value
+      if (kind === 'mode' && this.info.chat) this.state.saveChatMode?.(this.info, value)
       this.#publish()
       return
     }

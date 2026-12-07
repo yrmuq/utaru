@@ -6,10 +6,12 @@ import { Fault } from './fault.mjs'
 
 export const fontName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:woff2?|otf|ttf)$/iu
 export const soundName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:wav|mp3|ogg|m4a|webm)$/iu
+export const soundCategories = ['done', 'attention', 'error']
+const soundSegment = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*$/u
 const themeName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]{0,79}$/u
 const colorLine = /^([a-z_]+)\s*=\s*(#[0-9a-f]{6})$/i
 const colorNames = new Set([
-  'background', 'panel', 'controls', 'selected', 'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
+  'background', 'panel', 'menu', 'controls', 'selected', 'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
   'user_message', 'agent_message', 'code', 'input',
 ])
 
@@ -18,8 +20,15 @@ export function validChatTheme(theme) {
     (typeof theme === 'string' && theme.startsWith('custom:') && themeName.test(theme.slice(7)))
 }
 
+export function validSoundPath(sound) {
+  if (typeof sound !== 'string' || !sound || sound.includes('..') || sound.startsWith('/')) return false
+  const parts = sound.split('/')
+  if (parts.length > 4) return false
+  return parts.slice(0, -1).every(part => soundSegment.test(part)) && soundName.test(parts[parts.length - 1])
+}
+
 export function validSoundChoice(sound) {
-  return sound === 'none' || (typeof sound === 'string' && soundName.test(sound))
+  return sound === 'none' || validSoundPath(sound)
 }
 
 function entries(directory) {
@@ -52,6 +61,13 @@ export function listChatFonts(...directories) {
 
 export function listChatSounds(...directories) {
   return listFiles(soundName, ...directories)
+}
+
+export function listNotificationSounds(directory) {
+  return Object.fromEntries(soundCategories.map(category => [
+    category,
+    listFiles(soundName, join(directory, 'notifications', category)).map(file => `notifications/${category}/${file}`),
+  ]))
 }
 
 function readTheme(path) {
@@ -87,11 +103,13 @@ export function listChatThemes(directory) {
 }
 
 function themePalette(colors) {
-  if (!colors || typeof colors !== 'object' || Object.keys(colors).length !== colorNames.size ||
-      [...colorNames].some(key => typeof colors[key] !== 'string' || !/^#[0-9a-f]{6}$/i.test(colors[key]))) {
+  const input = colors && typeof colors === 'object' ? { ...colors } : null
+  if (input && input.menu === undefined && typeof input.panel === 'string') input.menu = input.panel
+  if (!input || Object.keys(input).length !== colorNames.size ||
+      [...colorNames].some(key => typeof input[key] !== 'string' || !/^#[0-9a-f]{6}$/i.test(input[key]))) {
     throw new Fault('UTR-371', 'Choose a six-digit hexadecimal color for every theme field.')
   }
-  return Object.fromEntries([...colorNames].map(key => [key, colors[key].toLowerCase()]))
+  return Object.fromEntries([...colorNames].map(key => [key, input[key].toLowerCase()]))
 }
 
 export function createChatTheme(directory, input) {

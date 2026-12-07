@@ -365,3 +365,50 @@ for (const provider of ['codex', 'antigravity']) {
     }
   })
 }
+
+for (const [provider, desiredMode] of [['codex', 'never'], ['antigravity', 'plan']]) {
+  test(`${provider} restores the saved shield mode after reopening a chat`, async t => {
+    const root = mkdtempSync(join(tmpdir(), `utaru-mode-persist-${provider}-`))
+    let sandbox = { shared: { projects: root }, spawnCli: () => fixture(provider).child }
+    const sessions = new Sessions(sandbox)
+    let state = new State(root, root, sandbox, sessions)
+    const profile = state.addProfile(provider, 'Test')
+    state.create('fixture', profile.id)
+    let chats = new WebChats(sandbox, state)
+    t.after(() => {
+      chats.close()
+      sessions.close()
+      state.db.close()
+      rmSync(root, { force: true, recursive: true })
+    })
+
+    const firstInfo = await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    const firstChat = chats.get(firstInfo.id)
+    await firstChat.act('settings', { kind: 'mode', value: desiredMode })
+    assert.equal(state.chatMode({ profile: profile.id, chat: chatId }), desiredMode)
+    chats.close()
+    state.db.close()
+
+    const f2 = fixture(provider)
+    sandbox = { shared: { projects: root }, spawnCli: () => f2.child }
+    state = new State(root, root, sandbox, sessions)
+    chats = new WebChats(sandbox, state)
+    const resumedInfo = await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    const resumedChat = chats.get(resumedInfo.id)
+    const messages = []
+    class Socket extends EventEmitter {
+      readyState = 1
+      send(message) { messages.push(JSON.parse(message)) }
+      close() { this.readyState = 3; this.emit('close') }
+    }
+    resumedChat.attach(new Socket())
+    assert.equal(messages[0].settings.mode.current, desiredMode)
+    if (provider === 'antigravity') {
+      assert.ok(f2.calls.some(call => call.method === 'session/set_mode' && call.params.modeId === desiredMode))
+    } else {
+      await resumedChat.act('prompt', { text: 'Test restored policy' })
+      const start = f2.calls.find(call => call.method === 'turn/start').params
+      assert.equal(start.approvalPolicy, 'never')
+    }
+  })
+}

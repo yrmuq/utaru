@@ -1,13 +1,17 @@
 'use strict';
 
-window.UtaruAppearanceMenu = function ({ button, menu, position, preview, commit }) {
+window.UtaruAppearanceMenu = function ({ button, menu, position, preview = () => {}, commit, action }) {
   const options = () => [...menu.querySelectorAll('button[data-value]')];
+  const speakerSvg = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
 
   function select(value) {
     for (const option of options()) {
       const selected = option.dataset.value === value;
       option.setAttribute('aria-checked', String(selected));
-      if (selected) button.textContent = option.textContent;
+      if (selected) {
+        button.textContent = option.textContent;
+        button.title = option.textContent;
+      }
     }
   }
 
@@ -35,7 +39,25 @@ window.UtaruAppearanceMenu = function ({ button, menu, position, preview, commit
         option.textContent = name;
         option.onpointerenter = event => { if (event.pointerType === 'mouse') preview(id); };
         option.onclick = () => { menu.hidePopover(); commit(id); };
-        wrapper.append(option);
+        if (action && (!action.show || action.show(id))) {
+          const row = document.createElement('div');
+          row.className = 'appearance-option-row';
+          const previewButton = document.createElement('button');
+          previewButton.type = 'button';
+          previewButton.className = 'icon-btn appearance-preview-sound';
+          previewButton.innerHTML = speakerSvg;
+          const labelText = typeof action.label === 'function' ? action.label() : (action.label || name);
+          previewButton.title = labelText;
+          previewButton.setAttribute('aria-label', `${labelText}: ${name}`);
+          previewButton.onclick = event => {
+            event.stopPropagation();
+            action.onClick(id);
+          };
+          row.append(option, previewButton);
+          wrapper.append(row);
+        } else {
+          wrapper.append(option);
+        }
       }
       if (label) contents.append(wrapper);
     }

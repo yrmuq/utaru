@@ -217,7 +217,7 @@
   margin-inline: 4px 12px; padding-block: 4px; white-space: nowrap;
 }
 .sidebar-menu, #settings-popover, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
-.sidebar-menu { padding: 4px; min-width: 160px; }
+.sidebar-menu { padding: 4px; min-width: 160px; background: var(--menu-bg, var(--bar-bg)); }
 :is(#account-menu, #project-menu) { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
 .sidebar-menu :is(button, a) { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; text-decoration: none; }
 .sidebar-menu :is(button, a):hover { background: var(--tab-active-bg); }
@@ -233,6 +233,15 @@
 .sound-volume-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sound-volume-control input[type="range"] { flex: 1; min-width: 0; padding: 0; border: 0; background: transparent; accent-color: var(--accent); }
 .sound-volume-control span { min-width: 34px; text-align: end; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.sound-picker-control { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.sound-picker-control .sound-preview-btn { width: 26px; height: 26px; padding: 0; flex-shrink: 0; display: grid; place-items: center; }
+.sound-picker-control .appearance-trigger { flex: 1; min-width: 0; }
+.appearance-option-row { display: flex; align-items: center; gap: 4px; }
+.appearance-option-row > button[data-value] { flex: 1; min-width: 0; }
+.sidebar-menu .appearance-option-row > .appearance-preview-sound {
+  width: 26px; height: 26px; padding: 0; flex-shrink: 0; display: grid; place-items: center; color: var(--subtle);
+}
+.sidebar-menu .appearance-option-row > .appearance-preview-sound:hover { color: var(--bar-fg); background: var(--tab-active-bg); }
 .appearance-menu { width: max-content; min-width: min(180px, calc((100vw - 16px) / var(--interface-scale))); overflow: auto; scrollbar-width: thin; }
 /* The menus already scale with their Settings container. */
 #settings-popover .appearance-menu { zoom: 1; }

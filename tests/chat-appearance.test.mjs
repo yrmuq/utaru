@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createChatTheme, listChatFonts, listChatThemes, seedChatFonts, updateChatTheme, validChatTheme } from '../scripts/chat-appearance.mjs'
 
 const colors = Object.fromEntries([
-  'background', 'panel', 'controls', 'selected', 'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
+  'background', 'panel', 'menu', 'controls', 'selected', 'text', 'muted', 'accent', 'border', 'success', 'warning', 'error',
   'user_message', 'agent_message', 'code', 'input',
 ].map(key => [key, '#1122AA']))
 

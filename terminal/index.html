@@ -188,18 +188,18 @@
     <div id="web-chat-effort-list" popover></div>
   </div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
-    <label class="settings-row">
+    <div class="settings-row">
       <span data-text="303"></span>
-      <select id="chat-view-preference"><option value="cli">CLI</option><option value="utaru" selected>Utaru</option></select>
-    </label>
-    <label class="settings-row">
+      <button id="chat-view-preference" class="action appearance-trigger" type="button"
+        popovertarget="chat-view-menu" aria-haspopup="menu" data-label="303"></button>
+      <div id="chat-view-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-view-preference"></div>
+    </div>
+    <div class="settings-row">
       <span data-text="369"></span>
-      <select id="chat-density-preference">
-        <option value="full" data-text="370"></option>
-        <option value="compact" data-text="371" selected></option>
-        <option value="minimal" data-text="372"></option>
-      </select>
-    </label>
+      <button id="chat-density-preference" class="action appearance-trigger" type="button"
+        popovertarget="chat-density-menu" aria-haspopup="menu" data-label="369"></button>
+      <div id="chat-density-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-density-preference"></div>
+    </div>
     <div class="settings-row">
       <span data-text="55"></span>
       <button id="font" class="action appearance-trigger" type="button" data-label="55"
@@ -219,31 +219,28 @@
       <button id="theme" class="action appearance-trigger" type="button" popovertarget="theme-menu" aria-haspopup="menu" data-label="3"></button>
       <div id="theme-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="theme"></div>
     </div>
-    <label class="settings-row">
+    <div class="settings-row">
       <span data-text="7"></span>
-      <select id="language">
-        <option value="auto" data-text="4"></option>
-        <option value="en" data-text="392">English</option>
-        <option value="ru" data-text="393">Russian</option>
-      </select>
-    </label>
-    <label class="settings-row">
+      <button id="language" class="action appearance-trigger" type="button"
+        popovertarget="language-menu" aria-haspopup="menu" data-label="7"></button>
+      <div id="language-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="language"></div>
+    </div>
+    <div class="settings-row">
       <span data-text="262"></span>
-      <select id="interface-scale">
-        <option value="80">80%</option>
-        <option value="90">90%</option>
-        <option value="100" selected>100%</option>
-        <option value="110">110%</option>
-        <option value="120">120%</option>
-        <option value="130">130%</option>
-        <option value="150">150%</option>
-      </select>
-    </label>
+      <button id="interface-scale" class="action appearance-trigger" type="button"
+        popovertarget="interface-scale-menu" aria-haspopup="menu" data-label="262"></button>
+      <div id="interface-scale-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="interface-scale"></div>
+    </div>
     <div class="settings-section">
-      <label class="settings-row">
+      <div class="settings-row">
         <span data-text="532"></span>
-        <select id="sound-done"></select>
-      </label>
+        <div class="sound-picker-control">
+          <button type="button" class="icon-btn sound-preview-btn" id="sound-done-play" data-title="547"></button>
+          <button type="button" class="action appearance-trigger" id="sound-done"
+            popovertarget="sound-done-menu" aria-haspopup="menu" data-label="532"></button>
+        </div>
+        <div id="sound-done-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-done"></div>
+      </div>
       <label class="settings-row">
         <span data-text="533"></span>
         <div class="sound-volume-control">
@@ -251,10 +248,15 @@
           <span id="sound-done-volume-value">70%</span>
         </div>
       </label>
-      <label class="settings-row">
+      <div class="settings-row">
         <span data-text="534"></span>
-        <select id="sound-waiting"></select>
-      </label>
+        <div class="sound-picker-control">
+          <button type="button" class="icon-btn sound-preview-btn" id="sound-waiting-play" data-title="547"></button>
+          <button type="button" class="action appearance-trigger" id="sound-waiting"
+            popovertarget="sound-waiting-menu" aria-haspopup="menu" data-label="534"></button>
+        </div>
+        <div id="sound-waiting-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-waiting"></div>
+      </div>
       <label class="settings-row">
         <span data-text="535"></span>
         <div class="sound-volume-control">
@@ -262,10 +264,15 @@
           <span id="sound-waiting-volume-value">70%</span>
         </div>
       </label>
-      <label class="settings-row">
+      <div class="settings-row">
         <span data-text="536"></span>
-        <select id="sound-error"></select>
-      </label>
+        <div class="sound-picker-control">
+          <button type="button" class="icon-btn sound-preview-btn" id="sound-error-play" data-title="547"></button>
+          <button type="button" class="action appearance-trigger" id="sound-error"
+            popovertarget="sound-error-menu" aria-haspopup="menu" data-label="536"></button>
+        </div>
+        <div id="sound-error-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-error"></div>
+      </div>
       <label class="settings-row">
         <span data-text="537"></span>
         <div class="sound-volume-control">

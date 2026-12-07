@@ -6,12 +6,25 @@ const workspace = byId('terminal-view')
 const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
 const chatViewPreference = byId('chat-view-preference')
+const chatViewMenu = byId('chat-view-menu')
 const chatTheme = window.UtaruChatTheme
 const fontButton = byId('font')
 const fontMenu = byId('font-menu')
 const chatDensityPreference = byId('chat-density-preference')
+const chatDensityMenu = byId('chat-density-menu')
 const sidebar = byId('sidebar')
+const languageButton = byId('language')
+const languageMenu = byId('language-menu')
 const interfaceScaleSelect = byId('interface-scale')
+const interfaceScaleMenu = byId('interface-scale-menu')
+const soundDoneMenu = byId('sound-done-menu')
+const soundWaitingMenu = byId('sound-waiting-menu')
+const soundErrorMenu = byId('sound-error-menu')
+const scaleChoices = ['80', '90', '100', '110', '120', '130', '150']
+let chatViewValue = 'utaru'
+let chatDensityValue = 'compact'
+let languageValue = localStorage.getItem('utaru.language') || 'auto'
+let interfaceScaleValue = scaleChoices.includes(localStorage.getItem('utaru.interfaceScale')) ? localStorage.getItem('utaru.interfaceScale') : '100'
 const topbar = byId('topbar')
 const brandLogo = byId('brand-logo')
 const webChatPane = byId('web-chat')
@@ -145,7 +158,7 @@ function treeToggle(label, children, expanded, action) {
 }
 
 function interfaceScale() {
-  return Number(interfaceScaleSelect.value) / 100
+  return Number(interfaceScaleValue) / 100
 }
 
 function applyInterfaceScale() {
@@ -260,12 +273,12 @@ async function api(path, body, signal) {
 }
 
 const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
-const chatSounds = window.UtaruChatSounds({ t, updatePreferences })
+const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { applyTheme(); sendChatViewing() }, refresh })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
-  initialDensity: chatDensityPreference.value,
+  initialDensity: chatDensityValue,
   viewing: () => !accountLogin.profile() && document.visibilityState === 'visible' && document.hasFocus(),
   serverChanged: () => void refresh(),
   onSoundEvent: session => chatSounds.notify(session) })
@@ -368,15 +381,17 @@ function applyPreferences(prefs = {}) {
     setSidebar(prefs.sidebarOpen)
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
-  if (['cli', 'utaru'].includes(prefs.chatView) && chatViewPreference.value !== prefs.chatView) {
+  if (['cli', 'utaru'].includes(prefs.chatView) && chatViewValue !== prefs.chatView) {
     if (!activeSession()) themeMenu.hidePopover()
-    chatViewPreference.value = prefs.chatView
+    chatViewValue = prefs.chatView
+    chatViewPicker.select(chatViewValue)
   }
   if (typeof prefs.chatTheme === 'string' && (chatTheme.builtIn.includes(prefs.chatTheme) || prefs.chatTheme.startsWith('custom:'))) {
     rememberUtaruTheme(prefs.chatTheme)
   }
   if (['full', 'compact', 'minimal'].includes(prefs.chatDensity)) {
-    chatDensityPreference.value = prefs.chatDensity
+    chatDensityValue = prefs.chatDensity
+    chatDensityPicker.select(chatDensityValue)
     webChat.setDensity(prefs.chatDensity)
   }
   applyDevPreferences(prefs)
@@ -1572,7 +1587,7 @@ async function start(payload) {
   status(() => t(42))
   try {
     if (['new', 'resume'].includes(payload.mode)) {
-      payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewPreference.value
+      payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewValue
     }
     const result = await api('/sessions/start', payload)
     if (payload.chat) chatNativeFallback.delete(payload.profile + '/' + payload.chat)
@@ -1662,18 +1677,56 @@ function themeAccount() {
 }
 
 function usesUtaruTheme(session = activeSession()) {
-  return session ? session.view === 'utaru' : chatViewPreference.value === 'utaru'
+  return session ? session.view === 'utaru' : chatViewValue === 'utaru'
 }
 
 function themeName(name) {
   return name.replace(/(^|[- ])([a-z])/g, (_, separator, first) => (separator ? ' ' : '') + first.toUpperCase())
 }
 
+function positionAppearanceMenu(menu, button) {
+  positionSubmenu(menu, button, settingsPopover, 380)
+}
+
 function appearancePicker(button, menu, preview, commit) {
   return window.UtaruAppearanceMenu({
-    button, menu, preview, commit,
+    button, menu, preview: preview ?? (() => {}), commit,
     position: () => positionAppearanceMenu(menu, button),
   })
+}
+
+const chatViewPicker = appearancePicker(chatViewPreference, chatViewMenu, null, view => {
+  chatViewValue = view
+  chatViewPicker.select(view)
+  themeMenu.hidePopover()
+  applyTheme()
+  updatePreferences({ chatView: view })
+  void switchChat(view, active, false)
+})
+const chatDensityPicker = appearancePicker(chatDensityPreference, chatDensityMenu, null, density => {
+  chatDensityValue = density
+  chatDensityPicker.select(density)
+  webChat.setDensity(density)
+  updatePreferences({ chatDensity: density })
+})
+const languagePicker = appearancePicker(languageButton, languageMenu, null, value => {
+  languageValue = value
+  languagePicker.select(value)
+  localStorage.setItem('utaru.language', value)
+  void applyLanguage().catch(report)
+})
+const interfaceScalePicker = appearancePicker(interfaceScaleSelect, interfaceScaleMenu, null, value => {
+  interfaceScaleValue = value
+  interfaceScalePicker.select(value)
+  localStorage.setItem('utaru.interfaceScale', value)
+  applyInterfaceScale()
+})
+
+function renderSettingsMenus() {
+  chatViewPicker.render([['', [['cli', 'CLI'], ['utaru', 'Utaru']]]], chatViewValue)
+  chatDensityPicker.render([['', [['full', t(370)], ['compact', t(371)], ['minimal', t(372)]]]], chatDensityValue)
+  languagePicker.render([['', [['auto', t(4)], ['en', t(392)], ['ru', t(393)]]]], languageValue)
+  interfaceScalePicker.render([['', scaleChoices.map(value => [value, value + '%'])]], interfaceScaleValue)
 }
 
 const themePicker = appearancePicker(themeButton, themeMenu, value => {
@@ -1881,7 +1934,7 @@ async function loadThemeCatalog() {
 
 async function applyLanguage() {
   const request = ++languageRequest
-  const selected = byId('language').value
+  const selected = languageValue
   const russian = selected === 'ru' || (selected === 'auto' && navigator.language.toLowerCase().startsWith('ru'))
   english ??= window.TerminalI18n.parseCatalog(await fetch('/languages/English.ini').then(response => response.text()))
   if (russian) russianCatalog ??= window.TerminalI18n.parseCatalog(await fetch('/languages/Russian.ini').then(response => response.text()))
@@ -1900,6 +1953,7 @@ async function applyLanguage() {
   chatSounds.language()
   appearanceDemo?.show()
   themeEditor.language()
+  renderSettingsMenus()
   renderFontPicker()
   renderStatus()
   render()
@@ -2012,7 +2066,8 @@ function readEditorPalette(theme = currentUtaruTheme()) {
   const chatStyle = getComputedStyle(webChatPane)
   const chatRegions = { user_message: '--chat-user', agent_message: '--chat-agent', code: '--chat-code', input: '--chat-input' }
   return Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
-    field, chatRegions[field] ? chatStyle.getPropertyValue(chatRegions[field]).trim() : pageStyle.getPropertyValue(css).trim(),
+    field, chatRegions[field] ? chatStyle.getPropertyValue(chatRegions[field]).trim() :
+      (pageStyle.getPropertyValue(css).trim() || (field === 'menu' ? pageStyle.getPropertyValue('--bar-bg').trim() : '')),
   ]))
 }
 
@@ -2130,7 +2185,6 @@ byId('sidebar-resizer').onpointerdown = event => {
   }
 }
 setSidebarWidth(sidebarWidth)
-byId('language').value = localStorage.getItem('utaru.language') || 'auto'
 for (const [menu, selector, key, selection] of [
   [accountMenu, '.account-identity', 'account', () => selectedAccount],
   [projectMenu, '.project-name', 'project', () => selectedProject],
@@ -2223,7 +2277,12 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
 }
 
 function positionAppearanceMenus() {
-  for (const [menu, button] of [[themeMenu, themeButton], [fontMenu, fontButton]]) {
+  for (const [menu, button] of [
+    [themeMenu, themeButton], [fontMenu, fontButton],
+    [chatViewMenu, chatViewPreference], [chatDensityMenu, chatDensityPreference],
+    [languageMenu, languageButton], [interfaceScaleMenu, interfaceScaleSelect],
+    [soundDoneMenu, byId('sound-done')], [soundWaitingMenu, byId('sound-waiting')], [soundErrorMenu, byId('sound-error')],
+  ]) {
     if (menu.matches(':popover-open')) positionSubmenu(menu, button, settingsPopover, 380)
   }
 }
@@ -2292,14 +2351,6 @@ settingsPopover.addEventListener('toggle', event => {
     void loadAppearance(true).catch(report)
   }
 })
-byId('language').onchange = event => {
-  localStorage.setItem('utaru.language', event.target.value)
-  void applyLanguage().catch(report)
-}
-const savedInterfaceScale = localStorage.getItem('utaru.interfaceScale')
-if ([...interfaceScaleSelect.options].some(option => option.value === savedInterfaceScale)) {
-  interfaceScaleSelect.value = savedInterfaceScale
-}
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')
 chatFilter.setAttribute('aria-pressed', String(showAllChats))
@@ -2308,21 +2359,6 @@ chatFilter.onclick = () => {
   localStorage.setItem('utaru.showAllChats', String(showAllChats))
   chatFilter.setAttribute('aria-pressed', String(showAllChats))
   render()
-}
-interfaceScaleSelect.onchange = () => {
-  localStorage.setItem('utaru.interfaceScale', interfaceScaleSelect.value)
-  applyInterfaceScale()
-}
-chatViewPreference.onchange = () => {
-  const view = chatViewPreference.value
-  themeMenu.hidePopover()
-  applyTheme()
-  updatePreferences({ chatView: view })
-  void switchChat(view, active, false)
-}
-chatDensityPreference.onchange = () => {
-  webChat.setDensity(chatDensityPreference.value)
-  updatePreferences({ chatDensity: chatDensityPreference.value })
 }
 const legacyDevPreferences = {}
 for (const input of devInputs) {

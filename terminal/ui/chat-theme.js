@@ -4,7 +4,7 @@
   const root = document.documentElement;
   const builtIn = ['dark', 'light', 'silver'];
   const properties = {
-    background: '--terminal-bg', panel: '--bar-bg', controls: '--tab-bg', selected: '--tab-active-bg',
+    background: '--terminal-bg', panel: '--bar-bg', menu: '--menu-bg', controls: '--tab-bg', selected: '--tab-active-bg',
     text: '--bar-fg', muted: '--subtle', accent: '--accent', border: '--border',
     success: '--ok', warning: '--warn', error: '--danger',
     user_message: '--utaru-user', agent_message: '--utaru-agent', code: '--utaru-code', input: '--utaru-input',
