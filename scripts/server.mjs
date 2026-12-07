@@ -16,7 +16,7 @@ import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
-import { ProjectDownloads, validDownloadName } from './downloads.mjs'
+import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
   resolveThemeImagePath, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
@@ -50,7 +50,7 @@ process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
 for (const path of [shared.projects, shared.skills, shared.utilities]) mkdirSync(path, { recursive: true, mode: 0o755 })
-shared.downloads = new ProjectDownloads('/downloads')
+shared.uploads = new ProjectUploads('/uploads')
 for (const path of [shared.fonts, themesDirectory]) {
   if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
 }
@@ -66,10 +66,8 @@ const readAppearance = () => {
 }
 let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
-const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
-  ? new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth')) : null
-if (integrations) shared.auth = integrations.runtime
-delete process.env.UTARU_SHARED_AUTH
+const integrations = new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth'))
+shared.auth = integrations.runtime
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
@@ -324,7 +322,6 @@ function staticFile(path, response) {
 }
 
 async function integrationRequest(path, request, response) {
-  if (!integrations) throw new Fault('UTR-082', 'Shared integrations are disabled.', 404)
   if (request.method === 'GET') {
     if (path === '/api/integrations') return json(response, 200, await integrations.status())
     if (path === '/api/integrations/oauth/callback') {
@@ -338,7 +335,7 @@ async function integrationRequest(path, request, response) {
     }
   }
   if (request.method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
-  const payload = await body(request)
+  const payload = await body(request, false, 64 * 1024)
   switch (path) {
     case '/api/integrations/github/login': integrations.github.login(); break
     case '/api/integrations/github/logout': await integrations.github.logout(); break
@@ -350,6 +347,10 @@ async function integrationRequest(path, request, response) {
     }
     case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
     case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
+    case '/api/integrations/ssh/add': return json(response, 201, integrations.addSsh(payload))
+    case '/api/integrations/ssh/remove': integrations.removeSsh(payload.name); break
+    case '/api/integrations/secrets/add': return json(response, 201, integrations.addSecret(payload))
+    case '/api/integrations/secrets/remove': integrations.removeSecret(payload.name); break
     default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
   }
   return json(response, 200, { ok: true })
@@ -390,15 +391,15 @@ const server = createServer(async (request, response) => {
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
-        appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
+        appRelease: appRelease.status(), sharedAuth: true })
     }
-    if (method === 'GET' && path.startsWith('/api/downloads/')) {
-      const parts = path.slice('/api/downloads/'.length).split('/')
-      if (parts.length !== 2 || !validProject(parts[0]) || !validDownloadName(parts[1])) {
+    if (method === 'GET' && path.startsWith('/api/uploads/')) {
+      const parts = path.slice('/api/uploads/'.length).split('/')
+      if (parts.length !== 2 || !validProject(parts[0]) || !validUploadName(parts[1])) {
         throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       }
       state.project(parts[0])
-      const image = shared.downloads.readImage(parts[0], parts[1])
+      const image = shared.uploads.readImage(parts[0], parts[1])
       if (!image) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       response.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600' })
       response.end(image.bytes)

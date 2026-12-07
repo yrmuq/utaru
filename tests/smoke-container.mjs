@@ -136,7 +136,7 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
   origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
-    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
+    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/')).status, 401)
   const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
@@ -244,8 +244,8 @@ try {
   `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
-    docker('exec', name, 'install', '-d', '-m', '0755', '/downloads/' + folder)
-    docker('exec', name, 'sh', '-ec', `echo ${folder} > /downloads/${folder}/seed`)
+    docker('exec', name, 'install', '-d', '-m', '0755', '/uploads/' + folder)
+    docker('exec', name, 'sh', '-ec', `echo ${folder} > /uploads/${folder}/seed`)
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
@@ -276,8 +276,8 @@ try {
     'UTARU_HEREDOC_OK')
 
   await terminal(operator.id, 'one', 'shell', null,
-    'test "$(cat "$UTARU_DOWNLOADS_DIR/seed")" = one && ! touch "$UTARU_DOWNLOADS_DIR/write" 2>/dev/null && ! cat /downloads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_DOWNLOADS_%s\\n" OK',
-    'UTARU_DOWNLOADS_OK')
+    'test "$(cat "$UTARU_UPLOADS_DIR/seed")" = one && ! touch "$UTARU_UPLOADS_DIR/write" 2>/dev/null && ! cat /uploads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_UPLOADS_%s\\n" OK',
+    'UTARU_UPLOADS_OK')
 
   const toolChecks = [
     'actionlint -version',
@@ -576,12 +576,12 @@ try {
     assert.equal(saved.view, 'utaru')
     assert.equal(saved.writable, owner.id === codex.id)
     if (owner.id === operator.id) {
-      assert.equal(docker('exec', name, 'cat', '/downloads/one moved/seed'), 'one')
+      assert.equal(docker('exec', name, 'cat', '/uploads/one moved/seed'), 'one')
       const file = Buffer.from([0xef, 0xbb, 0xbf, 65, 13, 10])
       await api('/api/chat/prompt', { id: saved.id, files: [{ name: 'note.txt', kind: 'text', data: file.toString('base64') }] })
       await until(async () => (await api('/api/state')).sessions.some(session =>
         session.id === saved.id && session.status === 'idle'), 'attachment turn completes')
-      assert.equal(docker('exec', name, 'base64', '/downloads/one moved/note.txt'), file.toString('base64'))
+      assert.equal(docker('exec', name, 'base64', '/uploads/one moved/note.txt'), file.toString('base64'))
     }
     const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
     assert.equal(cli.chat, chat)

@@ -21,7 +21,7 @@ function mockClient() {
 
 function fakeSandbox(directory) {
   return {
-    shared: { projects: directory, downloads: null },
+    shared: { projects: directory, uploads: null },
     spawnCli() {
       const stdin = new PassThrough()
       const stdout = new PassThrough()

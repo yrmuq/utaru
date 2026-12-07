@@ -57,7 +57,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Theme editor** in **Settings** | Create a custom theme or select an existing one to edit its colors in place. The draggable editor previews changes live and selects the theme on save. With a terminal open or no chat selected, the preview uses a built-in conversation. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Mode, model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. Changes made while the agent is working apply to the next message. |
-| **+** in the Utaru composer | Attach an image or text file. On send, Utaru stores the original in the project's downloads directory and gives the agent its local path. Duplicate names receive a suffix. |
+| **+** in the Utaru composer | Attach an image or text file. On send, Utaru stores the original in the project's uploads directory and gives the agent its local path. Duplicate names receive a suffix. |
 | **Approval mode** in a Codex conversation | Ask for confirmation, use Codex auto-review, or run without approval prompts. Utaru's workspace isolation applies in every mode. When Codex supports a session grant, its approval card offers **Allow for this session**. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
@@ -124,13 +124,13 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
-| `/downloads` | Original chat attachments in one folder per project. Set `UTARU_DOWNLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_DOWNLOADS_DIR`. |
+| `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
 
-Renaming a project moves its downloads folder with it. When a project is deleted, Utaru preserves its attachments under `/downloads/.archive/<deletion-id>/<project>` for recovery from the host.
+Renaming a project moves its uploads folder with it. When a project is deleted, Utaru preserves its attachments under `/uploads/.archive/<deletion-id>/<project>` for recovery from the host.
 
 Utaru copies missing bundled fonts into a writable font directory at startup. Add `.woff`, `.woff2`, `.ttf`, or `.otf` files to `/terminal/fonts` and reopen **Settings** to refresh the font list.
 
-Put each custom theme in a folder containing a matching INI file, such as [Forest/Forest.ini](terminal/themes/Forest/Forest.ini). Use `area = #RRGGBB` for colors and start comment lines with `#`. The `background` color determines the light or dark base for omitted areas. Reopen **Settings** to refresh the Utaru theme list and apply edits to the selected theme.
+Put each custom theme in a folder containing a matching INI file under `/terminal/themes/<Name>/<Name>.ini` starting with `theme = Black` or `theme = White`. Omitted colors resolve from the chosen dark/light base, and optional `background_image` / `background_mode` (`stretch` or `tile`) lines apply a theme background image. Reopen **Settings** to refresh the Utaru theme list.
 
 For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
 
@@ -145,11 +145,16 @@ The sidebar lists the installed CLI versions. Utaru checks for new versions afte
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
 
-### Shared integrations
+### Shared integrations & Vault
 
-Set `UTARU_SHARED_AUTH=true` in the Compose environment and recreate the container. Open **Integrations** in the sidebar and choose **Sign in to GitHub**. When the code appears, open the GitHub link and enter it there. The shared GitHub login is used by `gh` and Git over HTTPS on `github.com`. Shared MCP entries use an `utaru-` prefix in both CLIs.
+Open **Settings → Vault** to configure credentials shared across all Utaru accounts without exposing secrets inside agent sandboxes:
 
-Every existing and future Utaru account can use these integrations with the permissions granted at sign-in. Credentials are stored in `/core/shared-auth`. Open a new CLI session or stop and resume the current session to load a changed MCP list. Local MCP commands run inside the calling account’s sandbox.
+- **Authorized apps (GitHub):** Sign in to GitHub via device code so `gh` and Git over HTTPS on `github.com` work across every account.
+- **MCP:** Add local or remote Streamable HTTP MCP servers (exposed with the `utaru-` prefix). Utaru automatically handles OAuth/Bearer auth and transparently recovers expired remote MCP sessions.
+- **SSH:** Save host connections using either a password or a private key (with optional passphrase). Agents run commands via `utaru-ssh list` and `utaru-ssh <name> "<command>"` without ever seeing the password or key.
+- **Secrets & tokens:** Save API keys or bearer tokens and execute HTTP(S) calls via `utaru-secret list` and `utaru-secret request <name> ...` with host-side substitution and response redaction.
+
+Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox.
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
 

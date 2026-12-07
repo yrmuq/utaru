@@ -11,7 +11,7 @@ import { WebChats } from '../scripts/web-chats.mjs'
 import { CodexChat } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
 import { State } from '../scripts/state.mjs'
-import { ProjectDownloads } from '../scripts/downloads.mjs'
+import { ProjectUploads } from '../scripts/uploads.mjs'
 
 const chatId = '93e8c472-cfee-40dc-bba0-719abcbc53f9'
 const sentAt = Date.UTC(2026, 11, 4, 21)
@@ -198,9 +198,9 @@ for (const provider of ['codex', 'antigravity']) {
     t.mock.method(Date, 'now', () => now)
     const { child, calls, approvals } = fixture(provider)
     const root = mkdtempSync(join(tmpdir(), 'utaru-unread-'))
-    const downloads = new ProjectDownloads(join(root, 'downloads'))
+    const uploads = new ProjectUploads(join(root, 'uploads'))
     const sandbox = {
-      shared: { projects: root, downloads },
+      shared: { projects: root, uploads },
       metadata: async (_, action) => action === 'list' ? [{ id: chatId, project: 'fixture' }] : [],
       spawnCli(account, args, options) {
         assert.equal(account.provider, provider)
@@ -301,9 +301,9 @@ for (const provider of ['codex', 'antigravity']) {
     assert.ok(recent.some(item => item.role === 'boundary' && item.turnId === response.turnId))
     assert.equal(info.status, 'idle')
     assert.equal(messages.at(-1).taskElapsedMs, 4_000)
-    const attachmentPath = join(downloads.path('fixture'), 'note.txt')
+    const attachmentPath = join(uploads.path('fixture'), 'note.txt')
     assert.deepEqual(readFileSync(attachmentPath), attachment)
-    assert.deepEqual(readFileSync(join(downloads.path('fixture'), 'image.png')), Buffer.from(image, 'base64'))
+    assert.deepEqual(readFileSync(join(uploads.path('fixture'), 'image.png')), Buffer.from(image, 'base64'))
     now += 10_000
     const reopened = new Socket()
     chat.attach(reopened)

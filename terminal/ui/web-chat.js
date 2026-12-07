@@ -62,9 +62,9 @@
     return result;
   }
 
-  const safeDownloadUrl = /^\/api\/downloads\/[^/]+\/[^/]+$/;
+  const safeUploadUrl = /^\/api\/uploads\/[^/]+\/[^/]+$/;
   const safeDataImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-  const isSafeImageUrl = url => typeof url === 'string' && (safeDownloadUrl.test(url) || safeDataImage.test(url));
+  const isSafeImageUrl = url => typeof url === 'string' && (safeUploadUrl.test(url) || safeDataImage.test(url));
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);

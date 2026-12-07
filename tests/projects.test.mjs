@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
-import { ProjectDownloads } from '../scripts/downloads.mjs'
+import { ProjectUploads } from '../scripts/uploads.mjs'
 
 test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-chat-preferences-'))
@@ -140,11 +140,11 @@ test('assigns a project once and recovers a cross-account rename before deleting
   t.after(() => rmSync(root, { force: true, recursive: true }))
   const projects = join(root, 'projects')
   mkdirSync(projects)
-  const downloads = new ProjectDownloads(join(root, 'downloads'))
+  const uploads = new ProjectUploads(join(root, 'uploads'))
   const chats = new Map()
   let locked = true
   let offlineOnce = true
-  const sandbox = { shared: { downloads }, async metadata(profile, action, { oldName, newName } = {}) {
+  const sandbox = { shared: { uploads }, async metadata(profile, action, { oldName, newName } = {}) {
     const rows = chats.get(profile.id)
     if (action === 'list') return rows
     if (action === 'rename' && profile.provider === 'codex' && offlineOnce) {
@@ -162,7 +162,7 @@ test('assigns a project once and recovers a cross-account rename before deleting
   chats.set(agy.id, [{ project: 'mako', id: 'agy', archived: true }])
   chats.set(codex.id, [{ project: 'mako', id: 'codex', archived: false }])
   mkdirSync(join(projects, 'mako'))
-  downloads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
+  uploads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
 
   assert.equal((await state.list()).projects[0].profile, null)
   assert.throws(() => state.bind('mako', agy.id), { code: 'UTR-015' })
@@ -178,7 +178,7 @@ test('assigns a project once and recovers a cross-account rename before deleting
   const pending = (await state.list()).pending
   assert.equal(pending.length, 1)
   assert.deepEqual(readdirSync(projects), ['new name'])
-  assert.equal(readFileSync(join(downloads.path('new name'), 'notes.txt'), 'utf8'), 'keep')
+  assert.equal(readFileSync(join(uploads.path('new name'), 'notes.txt'), 'utf8'), 'keep')
   await state.retry(pending[0].id)
   const renamed = (await state.list()).projects
   assert.deepEqual(renamed[0].chats.map(chat => chat.project), ['new name', 'new name'])
@@ -187,16 +187,16 @@ test('assigns a project once and recovers a cross-account rename before deleting
   await state.mutate('delete', 'new name', 'new name')
   assert.deepEqual(readdirSync(projects), [])
   assert.deepEqual(Array.from(chats.values()), [[], []])
-  assert.equal(downloads.exists('new name'), false)
-  const archive = join(downloads.root, '.archive')
+  assert.equal(uploads.exists('new name'), false)
+  const archive = join(uploads.root, '.archive')
   assert.equal(readFileSync(join(archive, readdirSync(archive)[0], 'new name', 'notes.txt'), 'utf8'), 'keep')
-  assert.deepEqual(readdirSync(downloads.ensure('new name')), [])
+  assert.deepEqual(readdirSync(uploads.ensure('new name')), [])
 })
 
 test('stores original attachment bytes without overwriting existing names or following links', t => {
-  const root = mkdtempSync(join(tmpdir(), 'utaru-downloads-'))
+  const root = mkdtempSync(join(tmpdir(), 'utaru-uploads-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
-  const store = new ProjectDownloads(join(root, 'downloads'))
+  const store = new ProjectUploads(join(root, 'uploads'))
   const folder = store.ensure('demo')
   const outside = join(root, 'protected.txt')
   const bytes = Buffer.from([0xef, 0xbb, 0xbf, 65, 13, 10, 0xff])
@@ -211,7 +211,7 @@ test('stores original attachment bytes without overwriting existing names or fol
   assert.throws(() => store.save('alias', [upload]), { code: 'UTR-377' })
   assert.throws(() => store.save('demo', [upload, { name: '../protected.txt', bytes }]), { code: 'UTR-245' })
   assert.deepEqual(readdirSync(folder).sort(), ['source (2).txt', 'source (3).txt', 'source.txt'])
-  assert.equal(new ProjectDownloads(store.root).ensure('demo'), folder)
+  assert.equal(new ProjectUploads(store.root).ensure('demo'), folder)
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
   store.save('demo', [{ name: 'pic.png', bytes: png }])
   symlinkSync(outside, join(folder, 'evil.png'))
@@ -230,9 +230,9 @@ test('only the assigned current project has a writable Landlock rule', () => {
   assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
   assert.ok(!owned.includes('/source'))
-  const downloadArgs = filesystemArgs({ ...args, downloads: '/downloads/my project', writable: true })
-  assert.deepEqual(downloadArgs.slice(downloadArgs.indexOf('/downloads/my project') - 1),
-    ['--read', '/downloads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
+  const uploadArgs = filesystemArgs({ ...args, uploads: '/uploads/my project', writable: true })
+  assert.deepEqual(uploadArgs.slice(uploadArgs.indexOf('/uploads/my project') - 1),
+    ['--read', '/uploads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
 })
 
 test('moves existing account homes into provider-numbered folders without changing project links', t => {

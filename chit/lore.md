@@ -4,7 +4,7 @@
 - Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.
 - Filter project chat history by the assigned account in the sidebar. The all-accounts toggle reveals chat histories from previous assignments without changing ownership or webhook routing.
 - Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Prevent reassignment, rename and deletion while the affected project has live terminals so stale rules cannot be used.
-- Give each project session read-only access to that project's downloads folder. Preserve a deleted project's attachments outside the paths granted to active sessions so reusing its name cannot expose old uploads.
+- Give each project session read-only access to that project's uploads folder. Preserve a deleted project's attachments outside the paths granted to active sessions so reusing its name cannot expose old uploads.
 - A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
 - Deleting an account requires its exact display name. It removes the account's local home, credentials and automation history, and unassigns its projects while preserving their folders. Never reissue a deleted account's UID.
 - Download official provider executables at runtime. Keep executable packages outside published image layers.
@@ -25,7 +25,7 @@
 - Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator.
 - Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
 - Switch chat views by resuming the same provider conversation ID in its original account and workspace. Complete the active turn before switching, and keep the original view available if the new connection fails.
-- Shared integrations are opt-in and grant all account UIDs access to the configured MCP and GitHub identities. Keep provider logins and keyrings per account. Run shared local MCP commands in the calling account’s sandbox.
+- Shared integrations and the credential vault are always enabled and grant all account UIDs access to configured MCP servers, GitHub identities, SSH connections, and API secrets without exposing passwords, keys, or token values inside account sandboxes. Local MCP commands run in the calling account’s sandbox.
 
 ## Compatibility Workarounds
 

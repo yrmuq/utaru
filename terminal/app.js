@@ -39,7 +39,14 @@ const projectMenu = byId('project-menu')
 const projectRemoteToggle = byId('project-remote-toggle')
 const projectRemoteLink = byId('project-remote-link')
 const settingsButton = byId('open-settings')
-const settingsPopover = byId('settings-popover')
+const settingsDialog = byId('settings-dialog')
+const settingsHandle = byId('settings-dialog-handle')
+const settingsBody = byId('settings-dialog-body')
+const settingsTabMain = byId('settings-tab-main')
+const settingsTabVault = byId('settings-tab-vault')
+const settingsPanelMain = byId('settings-panel-main')
+const settingsPanelVault = byId('settings-panel-vault')
+const settingsClose = byId('settings-dialog-close')
 const devSettingsButton = byId('open-dev-settings')
 const devSettingsPopover = byId('dev-settings-popover')
 const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
@@ -276,7 +283,7 @@ async function api(path, body, signal) {
   return value
 }
 
-const setIntegrationsEnabled = window.UtaruIntegrations({ api, t, errorText })
+const integrationsUi = window.UtaruIntegrations({ api, t, errorText, openVaultTab: () => openSettingsDialog('vault') })
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { applyTheme(); sendChatViewing() }, refresh })
@@ -957,7 +964,7 @@ function terminalProjects() {
 function connectTerminal() {
   const projects = terminalProjects().sort((a, b) => a.name.localeCompare(b.name))
   if (!projects.length) return
-  settingsPopover.hidePopover()
+  closeSettingsDialog()
   const choices = element('div', 'terminal-projects')
   for (const project of projects) {
     const option = element('button', 'action', project.name)
@@ -1357,7 +1364,7 @@ function renderReleases() {
 }
 
 function render() {
-  setIntegrationsEnabled(snapshot.sharedAuth)
+  integrationsUi.checkCallback()
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
@@ -1690,7 +1697,7 @@ function themeName(name) {
 }
 
 function positionAppearanceMenu(menu, button) {
-  positionSubmenu(menu, button, settingsPopover, 380)
+  positionSubmenu(menu, button, settingsDialog, 380)
 }
 
 function appearancePicker(button, menu, preview, commit) {
@@ -1989,7 +1996,6 @@ function setSidebar(open) {
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
-    settingsPopover.hidePopover()
     devSettingsPopover.hidePopover()
     projectMenu.hidePopover()
   }
@@ -2145,7 +2151,7 @@ const themeEditor = window.UtaruThemeEditor({
   },
 })
 byId('open-theme-editor').onclick = () => {
-  settingsPopover.hidePopover()
+  closeSettingsDialog()
   themeEditor.open()
 }
 
@@ -2331,20 +2337,102 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
   menu.style.top = `${top / scale}px`
 }
 
-function positionAppearanceMenus() {
-  for (const [menu, button] of [
+function appearanceMenus() {
+  return [
     [themeMenu, themeButton], [fontMenu, fontButton],
     [chatViewMenu, chatViewPreference], [chatDensityMenu, chatDensityPreference],
     [languageMenu, languageButton], [interfaceScaleMenu, interfaceScaleSelect],
     [soundDoneMenu, byId('sound-done')], [soundWaitingMenu, byId('sound-waiting')], [soundErrorMenu, byId('sound-error')],
-  ]) {
-    if (menu.matches(':popover-open')) positionSubmenu(menu, button, settingsPopover, 380)
+  ]
+}
+
+function hideAppearanceMenus() {
+  for (const [menu] of appearanceMenus()) {
+    if (menu.matches(':popover-open')) menu.hidePopover()
   }
 }
 
+function positionAppearanceMenus() {
+  for (const [menu, button] of appearanceMenus()) {
+    if (menu.matches(':popover-open')) positionSubmenu(menu, button, settingsDialog, 380)
+  }
+}
+
+let settingsDrag = null
+function clampSettingsDialog(x, y) {
+  const scale = interfaceScale()
+  const bounds = settingsDialog.getBoundingClientRect()
+  const left = 6 + Math.min(Math.max(x - 6, 0), Math.max(0, innerWidth - bounds.width - 12))
+  const top = 6 + Math.min(Math.max(y - 6, 0), Math.max(0, innerHeight - bounds.height - 12))
+  settingsDialog.style.left = `${left / scale}px`
+  settingsDialog.style.top = `${top / scale}px`
+}
+
+function selectSettingsTab(tab) {
+  const isVault = tab === 'vault'
+  if (isVault) hideAppearanceMenus()
+  settingsTabMain.setAttribute('aria-selected', String(!isVault))
+  settingsTabVault.setAttribute('aria-selected', String(isVault))
+  settingsPanelMain.hidden = isVault
+  settingsPanelVault.hidden = !isVault
+  integrationsUi.setActive(settingsDialog.open && isVault)
+}
+
+function openSettingsDialog(tab = 'main') {
+  const wasOpen = settingsDialog.open
+  if (!wasOpen) {
+    settingsDialog.show()
+    const bounds = settingsDialog.getBoundingClientRect()
+    clampSettingsDialog((innerWidth - bounds.width) / 2, (innerHeight - bounds.height) / 2)
+    void loadAppearance(true).catch(report)
+  }
+  selectSettingsTab(tab)
+  settingsBody.scrollTop = 0
+  if (tab === 'main') fontButton.focus({ preventScroll: true })
+  else settingsTabVault.focus({ preventScroll: true })
+}
+
+function closeSettingsDialog() {
+  if (!settingsDialog.open) return
+  hideAppearanceMenus()
+  integrationsUi.setActive(false)
+  settingsDialog.close()
+  if (!settingsButton.closest('[hidden], .collapsed')) settingsButton.focus({ preventScroll: true })
+}
+
+settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : openSettingsDialog('main'))
+settingsClose.onclick = closeSettingsDialog
+settingsTabMain.onclick = () => selectSettingsTab('main')
+settingsTabVault.onclick = () => selectSettingsTab('vault')
+settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
+settingsDialog.addEventListener('close', () => {
+  hideAppearanceMenus()
+  integrationsUi.setActive(false)
+})
+window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && settingsDialog.open && !document.querySelector(':popover-open, dialog[open]:not(#settings-dialog)') &&
+      !event.defaultPrevented) {
+    event.preventDefault()
+    closeSettingsDialog()
+  }
+})
+settingsHandle.onpointerdown = event => {
+  if (event.button !== 0 || !event.isPrimary || event.target.closest('button')) return
+  hideAppearanceMenus()
+  const bounds = settingsDialog.getBoundingClientRect()
+  settingsDrag = { id: event.pointerId, x: event.clientX - bounds.left, y: event.clientY - bounds.top }
+  settingsHandle.setPointerCapture(event.pointerId)
+  event.preventDefault()
+}
+settingsHandle.onpointermove = event => {
+  if (event.pointerId === settingsDrag?.id) clampSettingsDialog(event.clientX - settingsDrag.x, event.clientY - settingsDrag.y)
+}
+settingsHandle.onlostpointercapture = () => { settingsDrag = null }
+
 function positionSettingsPopovers() {
-  if (settingsPopover.matches(':popover-open')) {
-    positionPopover(settingsPopover, settingsButton, { beside: true })
+  if (settingsDialog.open) {
+    const bounds = settingsDialog.getBoundingClientRect()
+    clampSettingsDialog(bounds.left, bounds.top)
   }
   if (devSettingsPopover.matches(':popover-open')) {
     positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
@@ -2398,14 +2486,7 @@ webChatModelList.addEventListener('scroll', () => {
   }
 }, { passive: true })
 devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
-settingsPopover.addEventListener('scroll', positionAppearanceMenus, { passive: true })
-settingsPopover.addEventListener('toggle', event => {
-  if (event.newState === 'open') {
-    positionSettingsPopovers()
-    fontButton.focus({ preventScroll: true })
-    void loadAppearance(true).catch(report)
-  }
-})
+settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')
 chatFilter.setAttribute('aria-pressed', String(showAllChats))

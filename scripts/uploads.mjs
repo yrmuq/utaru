@@ -13,7 +13,7 @@ const imageMimeTypes = {
   '.gif': 'image/gif',
 }
 
-export function validDownloadName(name) {
+export function validUploadName(name) {
   return typeof name === 'string' && name.trim() && name !== '.' && name !== '..' &&
     Buffer.byteLength(name) <= 255 && !/[\\/\p{Cc}]/u.test(name)
 }
@@ -47,9 +47,9 @@ function collisionName(name, index) {
   return stem + tail
 }
 
-const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the downloads directory and available disk space.', 503)
+const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the uploads directory and available disk space.', 503)
 
-export class ProjectDownloads {
+export class ProjectUploads {
   constructor(root) {
     this.root = ensureDirectory(root)
   }
@@ -67,7 +67,7 @@ export class ProjectDownloads {
     try { return ensureDirectory(this.path(project)) }
     catch (error) {
       console.error('UTR-377', error.code)
-      throw new Fault('UTR-377', 'Could not open the project downloads directory. Check its permissions.', 503)
+      throw new Fault('UTR-377', 'Could not open the project uploads directory. Check its permissions.', 503)
     }
   }
 
@@ -79,7 +79,7 @@ export class ProjectDownloads {
       fd = openSync(directory, directoryFlags)
       parent = `/proc/self/fd/${fd}`
       for (const { name, bytes } of files) {
-        if (!validDownloadName(name)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+        if (!validUploadName(name)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
         const stage = join(parent, '.utaru-' + randomUUID())
         const upload = openSync(stage, 'wx', 0o644)
         try {
@@ -123,12 +123,12 @@ export class ProjectDownloads {
       const archive = ensureDirectory(join(this.root, '.archive'), 0o700)
       target = join(ensureDirectory(join(archive, id), 0o700), oldName)
     }
-    if (pathExists(target)) throw new Error('The project downloads destination already exists.')
+    if (pathExists(target)) throw new Error('The project uploads destination already exists.')
     renameSync(source, target)
   }
 
   readImage(project, filename) {
-    const type = validDownloadName(filename) ? imageMimeTypes[extname(filename).toLowerCase()] : null
+    const type = validUploadName(filename) ? imageMimeTypes[extname(filename).toLowerCase()] : null
     if (!type) return null
     let dirFd, fileFd
     try {

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { validDownloadName } from './downloads.mjs'
+import { validUploadName } from './uploads.mjs'
 import { UUID } from './paths.mjs'
 import { AntigravityChat, CodexChat } from './chat-providers.mjs'
 
@@ -17,7 +17,7 @@ function promptInput(payload, attachments) {
       (!text.trim() && !files.length)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
   return files.map(file => {
     const invalid = () => new Fault('UTR-245', 'Enter a message or attach a supported file.')
-    if (!validDownloadName(file?.name) || file.name.length > 240) throw invalid()
+    if (!validUploadName(file?.name) || file.name.length > 240) throw invalid()
     const { name, mime, data, kind, text } = file
     if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
     if (typeof data !== 'string' || data.length > 7_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
@@ -58,7 +58,7 @@ class WebChat {
     this.state = state
     this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
-    this.downloads = sandbox.shared.downloads
+    this.uploads = sandbox.shared.uploads
     this.lastActivity = Date.now()
     const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
     this.agent = new Agent(sandbox, profile, this)
@@ -349,8 +349,8 @@ class WebChat {
       this.#applyingSettings = undefined
       this.setting = false
     }
-    if (files.length && this.downloads) {
-      const paths = this.downloads.save(this.info.project, files)
+    if (files.length && this.uploads) {
+      const paths = this.uploads.save(this.info.project, files)
       files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
     }
     this.working()

@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { SharedAuth } from '../scripts/shared-auth.mjs'
 import { RemoteMcp } from '../scripts/shared-mcp.mjs'
 
 test('one OAuth sign-in serves concurrent MCP clients and refreshes the token once', async context => {
@@ -90,4 +95,154 @@ test('one OAuth sign-in serves concurrent MCP clients and refreshes the token on
   await users[0].listTools()
   assert.equal(issued, 3)
   assert.equal(registrations, 1)
+})
+
+test('SharedAuth transparently recovers expired remote MCP sessions without dropping the socket', async context => {
+  let sessionSeq = 0
+  let activeSession = null
+  let inits = 0
+  const mcpServer = createServer(async (req, res) => {
+    if (req.method === 'DELETE') return res.writeHead(200).end()
+    if (req.method === 'GET') return res.writeHead(405).end()
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const { id, method, params } = JSON.parse(raw)
+    if (method === 'initialize') {
+      inits += 1
+      activeSession = 'sess-' + ++sessionSeq
+      res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': activeSession })
+      return res.end(JSON.stringify({
+        jsonrpc: '2.0', id, result: {
+          serverInfo: { name: 'n8n-fixture', version: '1' },
+          protocolVersion: params.protocolVersion,
+          capabilities: { tools: {} },
+        },
+      }))
+    }
+    if (req.headers['mcp-session-id'] !== activeSession) {
+      return res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Session expired' }))
+    }
+    if (id === undefined) return res.writeHead(202).end()
+    res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': activeSession })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [{ name: 'workflow_run', inputSchema: { type: 'object' } }] } }))
+  })
+  mcpServer.listen(0, '127.0.0.1')
+  await once(mcpServer, 'listening')
+  context.after(() => { mcpServer.closeAllConnections(); mcpServer.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-recover-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { status: async () => ({ connected: false }), close() {}, async token() { return '' } })
+  auth.add({ name: 'n8n', kind: 'remote', url: `http://127.0.0.1:${mcpServer.address().port}/mcp`, bearer: 'secret' }, 'https://utaru.example')
+  await auth.listen()
+  context.after(() => auth.close())
+
+  const socket = createConnection(auth.socketPath)
+  socket.setEncoding('utf8')
+  await once(socket, 'connect')
+  context.after(() => socket.destroy())
+  socket.write('remote n8n\n')
+
+  let buffer = ''
+  const nextMessage = () => new Promise((resolve, reject) => {
+    const check = () => {
+      const idx = buffer.indexOf('\n')
+      if (idx >= 0) {
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 1)
+        return resolve(JSON.parse(line))
+      }
+      socket.once('data', onData)
+      socket.once('error', reject)
+    }
+    const onData = chunk => { buffer += chunk; socket.off('error', reject); check() }
+    check()
+  })
+
+  socket.write(JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+  }) + '\n')
+  const initReply = await nextMessage()
+  assert.equal(initReply.id, 1)
+  socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+
+  socket.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n')
+  const firstTools = await nextMessage()
+  assert.equal(firstTools.result.tools[0].name, 'workflow_run')
+
+  // Simulate upstream n8n restart invalidating the existing mcp-session-id.
+  activeSession = 'invalidated-upstream'
+  socket.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }) + '\n')
+  const recoveredTools = await nextMessage()
+  assert.equal(recoveredTools.id, 3)
+  assert.equal(recoveredTools.result.tools[0].name, 'workflow_run')
+  assert.equal(inits, 2)
+})
+
+test('SharedAuth stores SSH and API secrets privately and scrubs echoes from secret HTTP responses', async context => {
+  const echo = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    res.writeHead(200, { 'Content-Type': 'application/json', 'x-echo-auth': req.headers.authorization || '' })
+    res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization, body }))
+  })
+  echo.listen(0, '127.0.0.1')
+  await once(echo, 'listening')
+  context.after(() => { echo.closeAllConnections(); echo.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-vault-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { status: async () => ({ connected: false }), close() {}, async token() { return '' } })
+  await auth.listen()
+  context.after(() => auth.close())
+
+  assert.throws(() => auth.addSsh({ name: 'bad host', host: '10.0.0.1', username: 'root', authType: 'password', secret: 'pw' }), { code: 'UTR-382' })
+  const sshPass = auth.addSsh({
+    name: 'router', host: '192.168.1.1', port: 2222, username: 'admin',
+    authType: 'password', secret: 'super-secret-pass', description: 'Main router',
+  })
+  assert.equal(sshPass.name, 'router')
+  assert.equal('secret' in sshPass, false)
+
+  const sshKey = auth.addSsh({
+    name: 'prod', host: 'prod.example.com', username: 'deploy',
+    authType: 'key', secret: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n',
+    passphrase: 'key-pass', description: 'Prod VM',
+  })
+  assert.equal(sshKey.hasPassphrase, true)
+  assert.equal('passphrase' in sshKey, false)
+
+  const apiSecret = auth.addSecret({ name: 'n8n_key', value: 'tok-99887766', description: 'n8n REST token' })
+  assert.equal(apiSecret.name, 'n8n_key')
+  assert.equal('value' in apiSecret, false)
+
+  const status = await auth.status()
+  assert.equal(status.ssh.length, 2)
+  assert.equal(status.secrets.length, 1)
+  const publicCatalog = readFileSync(auth.vaultCatalog, 'utf8')
+  assert.doesNotMatch(publicCatalog, /super-secret-pass|PRIVATE KEY|key-pass|tok-99887766/)
+
+  const sock = createConnection(auth.socketPath)
+  sock.setEncoding('utf8')
+  await once(sock, 'connect')
+  sock.write('secret-request ' + JSON.stringify({
+    name: 'n8n_key',
+    method: 'POST',
+    url: `http://127.0.0.1:${echo.address().port}/hook?t={{SECRET}}`,
+    bearer: true,
+    body: '{"token":"{{SECRET}}"}',
+  }) + '\n')
+  let responseText = ''
+  for await (const chunk of sock) responseText += chunk
+  const parsed = JSON.parse(responseText)
+  assert.equal(parsed.ok, true)
+  assert.doesNotMatch(parsed.body, /tok-99887766/)
+  assert.match(parsed.body, /\[REDACTED\]/)
+  assert.doesNotMatch(parsed.headers['x-echo-auth'], /tok-99887766/)
+
+  auth.removeSsh('router')
+  auth.removeSecret('n8n_key')
+  assert.equal((await auth.status()).ssh.length, 1)
+  assert.equal((await auth.status()).secrets.length, 0)
 })
