@@ -29,7 +29,9 @@ test('the Utaru card uses Codex device authorization for both requests for brows
   assert.equal(accountLoginMethod('codex', 'utaru', 'oauth'), 'code')
   assert.equal(accountLoginMethod('codex', 'utaru', 'code'), 'code')
   assert.equal(accountLoginMethod('codex', 'cli', 'oauth'), 'oauth')
+  assert.equal(accountLoginMethod('antigravity', 'utaru'), 'code')
   assert.equal(accountLoginMethod('antigravity', 'utaru', 'oauth'), 'oauth')
+  assert.equal(accountLoginMethod('antigravity', 'cli'), 'oauth')
 })
 
 test('an authorization code extracted from a callback can only contain one safe token', () => {

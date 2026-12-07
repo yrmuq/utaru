@@ -3,7 +3,7 @@ const codePattern = /^[A-Za-z0-9._~+/%=-]{6,2048}$/
 
 export function accountLoginMethod(provider, view, requested) {
   if (provider === 'codex' && view === 'utaru') return 'code'
-  return requested ?? (provider === 'antigravity' ? 'oauth' : 'code')
+  return requested ?? (view === 'utaru' || provider !== 'antigravity' ? 'code' : 'oauth')
 }
 
 function officialUrl(provider, value) {

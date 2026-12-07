@@ -80,27 +80,26 @@
         const progress = await api('/profiles/' + flow.account.id + '/login')
         if (active !== flow || flow.busy) return
         if (opening && (progress.view !== 'utaru' || progress.stage === 'failed' || progress.stage === 'complete')) {
-          flow.progress = { stage: 'choose' }
-        } else {
-          flow.progress = progress
-          if (progress.stage === 'failed') flow.error = { code: progress.code }
-          else if (progress.stage === 'complete') {
-            flow.error = null
-            void refresh()
-          } else flow.timer = setTimeout(() => void poll(flow), 550)
+          return start('code')
         }
+        flow.progress = progress
+        if (progress.stage === 'failed') flow.error = { code: progress.code }
+        else if (progress.stage === 'complete') {
+          flow.error = null
+          void refresh()
+        } else flow.timer = setTimeout(() => void poll(flow), 550)
       } catch (failure) {
         if (active !== flow || flow.busy) return
-        flow.progress = { stage: 'choose' }
-        flow.error = opening && failure.code === 'UTR-078' ? null : failure
+        if (opening && failure.code === 'UTR-078') return start('code')
+        flow.progress = { stage: 'failed' }
+        flow.error = failure
       }
       render()
-      if (opening && flow.progress.stage === 'choose') codeButton.focus()
     }
 
     async function start(loginMethod) {
       const flow = active
-      if (!flow || methods.hidden) return
+      if (!flow || flow.busy) return
       flow.error = null
       flow.submitted = flow.copied = false
       flow.progress = { stage: 'checking', percent: 5 }
@@ -115,7 +114,7 @@
       } catch (failure) {
         if (active !== flow) return
         flow.busy = false
-        flow.progress = { stage: 'choose' }
+        flow.progress = { stage: 'failed' }
         flow.error = failure
       }
       render()

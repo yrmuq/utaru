@@ -942,13 +942,15 @@
     let effortHoverTimer;
     function showEffortSubmenu() {
       clearTimeout(effortHoverTimer);
-      if (!effortTrigger.hidden && !effortList.matches(':popover-open')) effortList.showPopover();
+      if (effortTrigger.hidden) return;
+      if (!effortList.matches(':popover-open')) effortList.showPopover();
+      effortList.dispatchEvent(new CustomEvent('submenu-position'));
     }
     function hideEffortSubmenuSoon() {
       clearTimeout(effortHoverTimer);
       effortHoverTimer = setTimeout(() => {
         if (!effortTrigger.matches(':hover') && !effortList.matches(':hover')) effortList.hidePopover();
-      }, 140);
+      }, 200);
     }
     effortTrigger.onclick = () => {
       if (isMobileDevice() && effortList.matches(':popover-open')) effortList.hidePopover();
@@ -956,10 +958,10 @@
     };
     for (const target of [effortTrigger, effortList]) {
       target.addEventListener('pointerenter', event => {
-        if (event.pointerType === 'mouse') showEffortSubmenu();
+        if (event.pointerType !== 'touch') showEffortSubmenu();
       });
       target.addEventListener('pointerleave', event => {
-        if (event.pointerType === 'mouse') hideEffortSubmenuSoon();
+        if (event.pointerType !== 'touch') hideEffortSubmenuSoon();
       });
     }
     modelList.addEventListener('toggle', event => {

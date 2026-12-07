@@ -1,8 +1,9 @@
 /* Keep the resize handle over the sidebar boundary without reserving a gap. */
 #workspace:has(> #login-view:not([hidden])) > :is(#empty, #session-controls, #terminal-view, #web-chat) { display: none; }
 #login-view { flex: 1; min-height: 0; overflow: auto; padding: 24px; color: var(--bar-fg); }
+#login-view:not([hidden]) { display: flex; }
 .login-card {
-  width: min(100%, 430px); margin: clamp(0px, 8vh, 60px) auto 0; padding: 20px; display: grid; gap: 14px;
+  width: min(100%, 430px); margin: auto; padding: 20px; display: grid; gap: 14px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--utaru-agent, var(--bar-bg));
   --copy-icon-bg: var(--utaru-agent, var(--bar-bg));
 }
@@ -12,6 +13,7 @@
 .login-card p { margin: 0; }
 #login-stage { color: var(--subtle); }
 #login-methods, #login-device, .login-entry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#login-device { justify-content: center; }
 #login-device code { font-size: 16px; font-weight: 650; letter-spacing: 0.06em; user-select: all; }
 #login-link { justify-self: center; }
 #login-entry { display: grid; gap: 6px; }
@@ -278,6 +280,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   border: 1px solid var(--border); border-radius: 7px;
   box-shadow: 0 6px 22px #0004;
 }
+#web-chat-model-list #web-chat-effort-list { zoom: 1; }
 #web-chat-command-list:popover-open, #web-chat-mode-list:popover-open,
 #web-chat-model-list:popover-open, #web-chat-effort-list:popover-open { display: grid; }
 #web-chat-model-items { display: grid; gap: 4px; }

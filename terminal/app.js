@@ -2169,20 +2169,28 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   popover.style.top = `${Math.max(margin, top) / scale}px`
 }
 
-function positionSubmenu(menu, button, parentPopover, maxHeight = 380) {
+function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBottom = false } = {}) {
   if (narrow.matches) return centerPopover(menu, maxHeight)
   const scale = interfaceScale()
   const margin = 8
-  const gap = 6
+  const gap = 4
   const parent = parentPopover.getBoundingClientRect()
   const anchor = button.getBoundingClientRect()
   if (anchor.top >= parent.bottom || anchor.bottom <= parent.top) {
     menu.hidePopover()
     return
   }
-  const rowTop = Math.max(anchor.top, parent.top)
-  const top = Math.max(margin, Math.min(rowTop, innerHeight - margin - 96 * scale))
-  menu.style.maxHeight = `${Math.min(maxHeight, (innerHeight - top - margin) / scale)}px`
+  let top
+  if (alignBottom) {
+    const bottom = Math.max(margin + 96 * scale, Math.min(parent.bottom, innerHeight - margin))
+    menu.style.maxHeight = `${Math.min(maxHeight, (bottom - margin) / scale)}px`
+    const { height } = menu.getBoundingClientRect()
+    top = Math.max(margin, bottom - height)
+  } else {
+    const rowTop = Math.max(anchor.top, parent.top)
+    top = Math.max(margin, Math.min(rowTop, innerHeight - margin - 96 * scale))
+    menu.style.maxHeight = `${Math.min(maxHeight, (innerHeight - top - margin) / scale)}px`
+  }
   const { width } = menu.getBoundingClientRect()
   const rightSide = parent.right + gap
   const leftSide = parent.left - gap - width
@@ -2220,7 +2228,7 @@ function positionSettingsPopovers() {
     positionPopover(webChatModelList, webChatModel, { maxHeight: 360 })
   }
   if (webChatEffortList.matches(':popover-open')) {
-    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320)
+    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 }
 
@@ -2247,8 +2255,15 @@ webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
 webChatModeList.addEventListener('toggle', positionSettingsPopovers)
 webChatModelList.addEventListener('toggle', positionSettingsPopovers)
 webChatEffortList.addEventListener('toggle', positionSettingsPopovers)
+webChatEffortList.addEventListener('submenu-position', () => {
+  if (webChatEffortList.matches(':popover-open')) {
+    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
+  }
+})
 webChatModelList.addEventListener('scroll', () => {
-  if (webChatEffortList.matches(':popover-open')) positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320)
+  if (webChatEffortList.matches(':popover-open')) {
+    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
+  }
 }, { passive: true })
 devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('scroll', positionAppearanceMenus, { passive: true })
