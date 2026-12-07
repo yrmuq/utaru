@@ -110,7 +110,7 @@
     const jump = byId('jump');
     const input = byId('input');
     const resizer = byId('resizer');
-    const form = byId('compose');
+    const form = byId('input-panel');
     const history = byId('history');
     const confirmation = byId('approvals');
     const elapsed = byId('elapsed');

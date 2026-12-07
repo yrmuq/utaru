@@ -199,6 +199,7 @@ function applyDevPreferences(values) {
     }
   }
   if (resizeHeader) applyHeaderHeight()
+  if (typeof webChat !== 'undefined') webChat.fitDraft()
 }
 
 function setSidebarWidth(width) {
@@ -1201,11 +1202,6 @@ function renderAccount(account, projects) {
     } else if (snapshot.unavailable.includes(account.id)) {
       header.append(control('!', t(36), () => report({ code: 'UTR-018' })))
     }
-    if (needsSignIn) {
-      const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
-      signInButton.setAttribute('aria-controls', 'login-view')
-      header.append(signInButton)
-    }
   } else {
     header.append(avatar(null), element('h2', '', t(17)))
   }
@@ -1215,6 +1211,11 @@ function renderAccount(account, projects) {
     header.append(add)
   }
   group.append(header)
+  if (needsSignIn) {
+    const signInButton = control(t(37), t(37), () => chooseLogin(account), 'action account-login')
+    signInButton.setAttribute('aria-controls', 'login-view')
+    group.append(signInButton)
+  }
   const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
   for (const session of accountSessions) children.append(renderSession(session))
   if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
@@ -2173,7 +2174,7 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
   if (narrow.matches) return centerPopover(menu, maxHeight)
   const scale = interfaceScale()
   const margin = 8
-  const gap = 4
+  const gap = alignBottom ? 1 : 4
   const parent = parentPopover.getBoundingClientRect()
   const anchor = button.getBoundingClientRect()
   if (anchor.top >= parent.bottom || anchor.bottom <= parent.top) {

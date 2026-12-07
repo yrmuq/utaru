@@ -149,26 +149,24 @@
             </div>
             <div id="web-chat-approvals" hidden></div>
             <div id="web-chat-controls">
-              <div id="web-chat-input-panel">
+              <form id="web-chat-input-panel">
                 <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
                   aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
-                <form id="web-chat-compose">
-                  <div id="web-chat-files" hidden></div>
-                  <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
-                  <div id="web-chat-toolbar">
-                    <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
-                    <input id="web-chat-file-picker" type="file" multiple hidden>
-                    <span id="web-chat-draft-command" hidden></span>
-                    <div id="web-chat-send-controls">
-                      <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
-                        data-label="320" hidden></button>
-                      <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
-                        data-label="308" hidden></button>
-                      <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
-                    </div>
+                <div id="web-chat-files" hidden></div>
+                <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+                <div id="web-chat-toolbar">
+                  <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
+                  <input id="web-chat-file-picker" type="file" multiple hidden>
+                  <span id="web-chat-draft-command" hidden></span>
+                  <div id="web-chat-send-controls">
+                    <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
+                      data-label="320" hidden></button>
+                    <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
+                      data-label="308" hidden></button>
+                    <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
                   </div>
-                </form>
-              </div>
+                </div>
+              </form>
             </div>
           </div>
         </section>
@@ -281,12 +279,28 @@
   </div>
   <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
     <label class="settings-row">
-      <span data-text="384"></span>
-      <input id="chat-transparent-input" name="chatTransparentInput" type="checkbox" checked>
-    </label>
-    <label class="settings-row">
       <span data-text="389"></span>
       <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
+    </label>
+    <label class="settings-row">
+      <span data-text="541"></span>
+      <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="10">
+    </label>
+    <label class="settings-row">
+      <span data-text="542"></span>
+      <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="13">
+    </label>
+    <label class="settings-row">
+      <span data-text="543"></span>
+      <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="14">
+    </label>
+    <label class="settings-row">
+      <span data-text="544"></span>
+      <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="10">
+    </label>
+    <label class="settings-row">
+      <span data-text="545"></span>
+      <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="18">
     </label>
     <label class="settings-row">
       <span data-text="297"></span>

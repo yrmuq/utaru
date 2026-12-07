@@ -295,7 +295,7 @@ export class State {
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
     if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
-    for (const key of ['chatTransparentInput', 'sidebarShowAddButtons']) {
+    for (const key of ['sidebarShowAddButtons']) {
       if (typeof patch[key] === 'boolean') values[key] = patch[key]
     }
     for (const key of ['soundWorkDone', 'soundNeedsInput', 'soundTaskError']) {
@@ -304,6 +304,8 @@ export class State {
     for (const [key, min, max] of [
       ['headerHeightPx', 34, 160], ['brandLogoSize', 16, 64], ['chatWorkRowHeight', 22, 100],
       ['chatUserWidth', 1, 100], ['chatAgentWidth', 1, 100],
+      ['chatInputRadius', 0, 48], ['chatInputBottomMargin', 0, 120],
+      ['chatInputTopGap', 0, 80], ['chatInputToolbarGap', 0, 80], ['chatInputSideGap', 0, 120],
       ['soundWorkDoneVolume', 0, 100], ['soundNeedsInputVolume', 0, 100], ['soundTaskErrorVolume', 0, 100],
       ['chatWorkTitleOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
       ['chatWorkCodeOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],

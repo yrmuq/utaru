@@ -209,7 +209,13 @@
 .account-identity { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; }
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .account-deleting { font-size: 11px; color: var(--warn); }
-.account-login { padding-block: 4px; white-space: nowrap; }
+.account:has(> .account-login) { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; }
+.account:has(> .account-login) > .account-header { grid-column: 1; grid-row: 1; }
+.account:has(> .account-login) > .account-children { grid-column: 1; grid-row: 2; }
+.account-login {
+  grid-column: 2; grid-row: 1 / -1; align-self: center;
+  margin-inline: 4px 12px; padding-block: 4px; white-space: nowrap;
+}
 .sidebar-menu, #settings-popover, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--bar-fg); background: var(--bar-bg); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
 .sidebar-menu { padding: 4px; min-width: 160px; }
 :is(#account-menu, #project-menu) { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
