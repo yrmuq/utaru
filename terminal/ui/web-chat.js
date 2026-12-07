@@ -145,6 +145,10 @@
       return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
     }
 
+    function syncEnterHint() {
+      input.enterKeyHint = isMobileDevice() ? 'enter' : 'send';
+    }
+
     function focusComposer(force = false) {
       if (!force && isMobileDevice()) return false;
       const focused = document.activeElement;
@@ -771,7 +775,6 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
-      const jumpOnSend = !jump.hidden;
       if (name && draft.files.length) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
@@ -794,7 +797,10 @@
         }
       }
       updateControls();
-      if (accepted && jumpOnSend && active?.id === id) jumpToLatest(false);
+      if (accepted && active?.id === id) {
+        jumpToLatest(false);
+        requestAnimationFrame(() => { if (active?.id === id) followLatest(); });
+      }
       if (active?.id === id) focusComposer();
     }
 
@@ -827,6 +833,7 @@
       renderTimeline();
       renderApprovals();
       updateControls();
+      syncEnterHint();
       fitDraft();
       focusComposer();
     }
@@ -835,7 +842,10 @@
     input.addEventListener('blur', () => showCaret(false));
     document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
     window.addEventListener('focus', focusComposer);
-    window.addEventListener('resize', fitDraft);
+    window.addEventListener('resize', () => {
+      syncEnterHint();
+      fitDraft();
+    });
     document.addEventListener('close', event => {
       if (event.target.matches('dialog')) requestAnimationFrame(focusComposer);
     }, true);
@@ -859,10 +869,11 @@
       inputChanged();
     });
     input.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        void submit();
-      }
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      const shouldSubmit = isMobileDevice() ? event.shiftKey : !event.shiftKey;
+      if (!shouldSubmit) return;
+      event.preventDefault();
+      void submit();
     });
     input.addEventListener('paste', event => {
       const pasted = event.clipboardData?.files;
