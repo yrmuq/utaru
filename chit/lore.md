@@ -12,7 +12,7 @@
 - Keep account sign-in codes and callback addresses out of chat messages, history, and terminal WebSockets for sign-in cards. Run the provider sign-in in the selected account's sandbox.
 - Use Codex device authorization for the Utaru sign-in card so users can complete sign-in when their browsers cannot reach the container's loopback callback.
 - Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
-- Keep header usage aligned with the sidebar's configured right edge, including while the sidebar is collapsed.
+- Keep header usage aligned with the sidebar's configured right edge on desktop (`> 680px`), including while the sidebar is collapsed; on narrow mobile viewports (`<= 680px`), place header usage directly beside the title instead.
 - Retry quota automatically only for connection failures. Exhausted connection retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
 - In CLI view, use each account's native CLI theme as the source for the interface theme and persist selections in the provider's config. The Utaru chat view has one separate theme preference for both providers.

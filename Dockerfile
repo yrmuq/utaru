@@ -57,7 +57,7 @@ COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
 RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
 COPY terminal/ terminal/
-COPY assets/favicon.ico assets/favicon-large.ico assets/sheep-logo.png assets/
+COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/
 COPY languages/ languages/
 COPY tmux.conf /etc/tmux.conf
 COPY scripts/codex-hooks.json /etc/codex/hooks.json

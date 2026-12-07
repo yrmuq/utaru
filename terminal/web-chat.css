@@ -184,6 +184,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   }
   .web-code-block:hover > .action, .web-code-block > .action:focus-visible { opacity: 1; pointer-events: auto; }
 }
+@media (hover: none) {
+  .web-code-block > .action {
+    position: absolute; inset-block-start: 5px; inset-inline-end: 6px; opacity: 0.9; pointer-events: auto;
+  }
+}
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-overlay {
@@ -258,4 +263,10 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   #web-chat { --chat-gutter: 9px; }
   #web-chat-compose, #web-chat-approvals { padding-inline: 9px; }
   .web-message { padding: 9px 10px; }
+  #web-chat-toolbar { gap: 6px; }
+  #web-chat-send-controls { flex: 1 1 0; min-width: 0; }
+  #web-chat-mode, #web-chat-mode[data-approval-mode], #web-chat-model, #web-chat-effort {
+    inline-size: auto; min-width: 0; flex: 1 1 0;
+  }
+  #web-chat-input { font-size: max(16px, var(--chat-font-size, 16px)); }
 }

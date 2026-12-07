@@ -435,6 +435,7 @@ function positionUsageIssue() {
   const scale = interfaceScale()
   const bounds = anchor.getBoundingClientRect()
   usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
+  if (narrow.matches) return centerPopover(usageIssuePopover)
   const width = usageIssuePopover.getBoundingClientRect().width
   const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
   usageIssuePopover.style.left = `${left / scale}px`
@@ -472,11 +473,14 @@ function usageIssueButton(account, issue) {
   button.dataset.severity = issue === 'flags' ? 'error' : 'warning'
   button.setAttribute('aria-controls', usageIssuePopover.id)
   button.setAttribute('aria-expanded', String(openUsageIssue?.id === account.id))
-  button.addEventListener('pointerenter', () => {
+  button.addEventListener('pointerenter', event => {
+    if (event.pointerType !== 'mouse') return
     clearTimeout(usageIssueTimer)
     show(false)
   })
-  button.addEventListener('pointerleave', hideUsageIssueSoon)
+  button.addEventListener('pointerleave', event => {
+    if (event.pointerType === 'mouse') hideUsageIssueSoon()
+  })
   button.addEventListener('blur', event => {
     if (!usageIssuePopover.contains(event.relatedTarget)) hideUsageIssueSoon()
   })
@@ -1877,6 +1881,7 @@ async function applyLanguage() {
 function setSidebar(open) {
   sidebarOpen = open
   sidebar.classList.toggle('collapsed', !open)
+  byId('sidebar-backdrop').hidden = !open || !narrow.matches
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
@@ -2119,7 +2124,21 @@ for (const [menu, selector, key, selection] of [
   })
 }
 layout.addEventListener('scroll', syncProjectMenu, { passive: true })
+function centerPopover(popover, maxHeight = Infinity) {
+  const scale = interfaceScale()
+  const margin = 12
+  const vw = visualViewport?.width ?? innerWidth
+  const vh = visualViewport?.height ?? innerHeight
+  const ox = visualViewport?.offsetLeft ?? 0
+  const oy = visualViewport?.offsetTop ?? 0
+  popover.style.maxHeight = `${Math.min(maxHeight, (vh - margin * 2) / scale)}px`
+  const { width, height } = popover.getBoundingClientRect()
+  popover.style.left = `${(ox + Math.max(margin, (vw - width) / 2)) / scale}px`
+  popover.style.top = `${(oy + Math.max(margin, (vh - height) / 2)) / scale}px`
+}
+
 function positionPopover(popover, button, { beside = false, maxHeight = Infinity } = {}) {
+  if (narrow.matches) return centerPopover(popover, maxHeight)
   const scale = interfaceScale()
   const margin = 8
   const gap = 6
@@ -2142,6 +2161,7 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
 }
 
 function positionAppearanceMenu(menu, button) {
+  if (narrow.matches) return centerPopover(menu, 380)
   const scale = interfaceScale()
   const margin = 8
   const gap = 6
@@ -2302,10 +2322,49 @@ window.addEventListener('focus', sendChatViewing)
 window.addEventListener('blur', sendChatViewing)
 window.addEventListener('resize', () => {
   applyHeaderHeight()
+  applyMobileViewport()
   if (openUsageIssue) positionUsageIssue()
   positionSettingsPopovers()
   syncProjectMenu()
 })
+function applyMobileViewport() {
+  if (narrow.matches && visualViewport) {
+    document.documentElement.style.setProperty('--app-height', `${Math.round(visualViewport.height)}px`)
+  } else {
+    document.documentElement.style.removeProperty('--app-height')
+  }
+}
+visualViewport?.addEventListener('resize', () => {
+  applyMobileViewport()
+  if (openUsageIssue) positionUsageIssue()
+  positionSettingsPopovers()
+  resizeTerminal()
+})
+narrow.addEventListener('change', () => {
+  applyMobileViewport()
+  setSidebar(sidebarOpen)
+  if (openUsageIssue) positionUsageIssue()
+  positionSettingsPopovers()
+})
+byId('sidebar-backdrop').onclick = () => { if (narrow.matches) setSidebar(false) }
+let sidebarSwipe = null
+sidebar.addEventListener('touchstart', event => {
+  if (!narrow.matches || !sidebarOpen || event.touches.length !== 1) return
+  const touch = event.touches[0]
+  sidebarSwipe = { x: touch.clientX, y: touch.clientY }
+}, { passive: true })
+sidebar.addEventListener('touchend', event => {
+  if (!sidebarSwipe || !narrow.matches || !sidebarOpen || !event.changedTouches.length) {
+    sidebarSwipe = null
+    return
+  }
+  const touch = event.changedTouches[0]
+  const dx = touch.clientX - sidebarSwipe.x
+  const dy = touch.clientY - sidebarSwipe.y
+  sidebarSwipe = null
+  if (dx < -50 && Math.abs(dx) > Math.abs(dy) * 1.5) setSidebar(false)
+}, { passive: true })
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {})
 usageStrip.addEventListener('scroll', () => { if (openUsageIssue) positionUsageIssue() })
 usageIssuePopover.addEventListener('pointerenter', () => clearTimeout(usageIssueTimer))
 usageIssuePopover.addEventListener('pointerleave', hideUsageIssueSoon)
@@ -2331,6 +2390,7 @@ new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(u
 const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)
 settingsObserver.observe(byId('sidebar-footer'))
+applyMobileViewport()
 setSidebar(sidebarOpen)
 applyTheme()
 void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadAppearance(), loadThemeCatalog(), refresh()])).catch(report)

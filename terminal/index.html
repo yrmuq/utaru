@@ -2,10 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1c1c1c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Utaru">
   <title>Utaru</title>
   <script src="/ui/chat-theme.js"></script>
   <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/web-chat.css">
@@ -67,6 +73,7 @@
           <div id="app-version"></div>
         </footer>
       </aside>
+      <div id="sidebar-backdrop" hidden></div>
       <div id="sidebar-resizer"></div>
       <main id="workspace">
         <div id="session-controls">

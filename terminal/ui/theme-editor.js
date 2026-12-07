@@ -212,7 +212,10 @@
       const workspace = document.getElementById('workspace').getBoundingClientRect();
       const bounds = dialog.getBoundingClientRect();
       const narrow = matchMedia('(max-width: 680px)').matches;
-      position(narrow ? 6 : workspace.left - bounds.width + 18, narrow ? innerHeight - bounds.height - 6 : workspace.top + 12);
+      position(
+        narrow ? Math.max(6, (innerWidth - bounds.width) / 2) : workspace.left - bounds.width + 18,
+        narrow ? Math.max(6, (innerHeight - bounds.height) / 2) : workspace.top + 12,
+      );
       name.focus();
     }
 
