@@ -40,6 +40,7 @@ const usageIssueRetry = byId('usage-issue-retry')
 const usagePolicy = import('/ui/usage-policy.js')
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
+const coarse = matchMedia('(pointer: coarse)')
 const expanded = new Set(JSON.parse(localStorage.getItem('utaru.expanded') || '[]'))
 const archives = new Set()
 const quotas = new Map()
@@ -1481,6 +1482,7 @@ function selectSession(id, skipRender = false) {
   const session = snapshot.sessions.find(session => session.id === id)
   if (session?.mode === 'login' && session.view === 'utaru') return chooseLogin(profile(session.profile))
   if (!skipRender) accountLogin.close()
+  if (!skipRender && narrow.matches && session) setSidebar(false)
   if (id === active) return
   themeMenu.hidePopover()
   appearanceDemo?.close()
@@ -1535,13 +1537,14 @@ function selectSession(id, skipRender = false) {
     window.TerminalClipboard.attach(terminal, session?.mode === 'new' || session?.mode === 'resume')
     connect(id)
     resizeTerminal()
-    terminal.focus()
+    if (!narrow.matches && !coarse.matches) terminal.focus()
   }
   void syncAccountTheme()
   if (!skipRender) render()
 }
 
 async function start(payload) {
+  if (narrow.matches && ['new', 'resume', 'shell'].includes(payload.mode)) setSidebar(false)
   status(() => t(42))
   try {
     if (['new', 'resume'].includes(payload.mode)) {

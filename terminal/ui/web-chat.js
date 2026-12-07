@@ -123,7 +123,12 @@
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
     }
 
-    function focusComposer() {
+    function isMobileDevice() {
+      return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
+    }
+
+    function focusComposer(force = false) {
+      if (!force && isMobileDevice()) return false;
       const focused = document.activeElement;
       if (!active || !viewing() || document.querySelector('dialog[open], :popover-open') ||
           (focused !== input && ((isEditor(focused) && focused.getClientRects().length) || confirmation.contains(focused)))) return false;
@@ -694,12 +699,12 @@
     document.addEventListener('click', event => {
       if (event.detail && !event.defaultPrevented && !document.getSelection()?.toString() &&
           !event.target.closest('button, a[href], summary, input, textarea, select, [contenteditable], [tabindex]:not(#web-chat-scroll)')) {
-        focusComposer();
+        focusComposer(form.contains(event.target));
       }
     });
     document.addEventListener('keydown', event => {
       if (event.target === input || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
-          event.key.length !== 1 || (event.key === ' ' && event.target.closest?.('button, summary')) || !focusComposer()) return;
+          event.key.length !== 1 || (event.key === ' ' && event.target.closest?.('button, summary')) || !focusComposer(true)) return;
       event.preventDefault();
       input.setRangeText(event.key, input.selectionStart, input.selectionEnd, 'end');
       inputChanged();
