@@ -34,6 +34,10 @@ const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
 const webChatModeList = byId('web-chat-mode-list')
+const webChatModel = byId('web-chat-model')
+const webChatModelList = byId('web-chat-model-list')
+const webChatEffortTrigger = byId('web-chat-effort-trigger')
+const webChatEffortList = byId('web-chat-effort-list')
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
@@ -2165,24 +2169,23 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   popover.style.top = `${Math.max(margin, top) / scale}px`
 }
 
-function positionAppearanceMenu(menu, button) {
-  if (narrow.matches) return centerPopover(menu, 380)
+function positionSubmenu(menu, button, parentPopover, maxHeight = 380) {
+  if (narrow.matches) return centerPopover(menu, maxHeight)
   const scale = interfaceScale()
   const margin = 8
   const gap = 6
-  const maxHeight = 380
-  const settings = settingsPopover.getBoundingClientRect()
+  const parent = parentPopover.getBoundingClientRect()
   const anchor = button.getBoundingClientRect()
-  if (anchor.top >= settings.bottom || anchor.bottom <= settings.top) {
+  if (anchor.top >= parent.bottom || anchor.bottom <= parent.top) {
     menu.hidePopover()
     return
   }
-  const rowTop = Math.max(anchor.top, settings.top)
+  const rowTop = Math.max(anchor.top, parent.top)
   const top = Math.max(margin, Math.min(rowTop, innerHeight - margin - 96 * scale))
   menu.style.maxHeight = `${Math.min(maxHeight, (innerHeight - top - margin) / scale)}px`
   const { width } = menu.getBoundingClientRect()
-  const rightSide = settings.right + gap
-  const leftSide = settings.left - gap - width
+  const rightSide = parent.right + gap
+  const leftSide = parent.left - gap - width
   const opensRight = rightSide + width <= innerWidth - margin
   if (!opensRight && leftSide < margin) {
     positionPopover(menu, button, { maxHeight })
@@ -2195,7 +2198,7 @@ function positionAppearanceMenu(menu, button) {
 
 function positionAppearanceMenus() {
   for (const [menu, button] of [[themeMenu, themeButton], [fontMenu, fontButton]]) {
-    if (menu.matches(':popover-open')) positionAppearanceMenu(menu, button)
+    if (menu.matches(':popover-open')) positionSubmenu(menu, button, settingsPopover, 380)
   }
 }
 
@@ -2212,6 +2215,12 @@ function positionSettingsPopovers() {
   }
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
+  }
+  if (webChatModelList.matches(':popover-open')) {
+    positionPopover(webChatModelList, webChatModel, { maxHeight: 360 })
+  }
+  if (webChatEffortList.matches(':popover-open')) {
+    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320)
   }
 }
 
@@ -2236,6 +2245,11 @@ document.addEventListener('click', event => {
 
 webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
 webChatModeList.addEventListener('toggle', positionSettingsPopovers)
+webChatModelList.addEventListener('toggle', positionSettingsPopovers)
+webChatEffortList.addEventListener('toggle', positionSettingsPopovers)
+webChatModelList.addEventListener('scroll', () => {
+  if (webChatEffortList.matches(':popover-open')) positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320)
+}, { passive: true })
 devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
 settingsPopover.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 settingsPopover.addEventListener('toggle', event => {

@@ -495,11 +495,11 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   #sidebar-resizer { display: none; }
   .chat-row-actions { opacity: 1; }
   .auth-bar { flex-wrap: wrap; }
-  :is(#settings-popover, #dev-settings-popover, #account-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, .appearance-menu) {
+  :is(#settings-popover, #dev-settings-popover, #account-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, .appearance-menu) {
     max-width: calc((100vw - 24px) / var(--interface-scale));
   }
   :is(#settings-popover, #dev-settings-popover) { width: min(340px, calc((100vw - 24px) / var(--interface-scale))); }
-  :is(#settings-popover, #dev-settings-popover, #account-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, .appearance-menu)::backdrop {
+  :is(#settings-popover, #dev-settings-popover, #account-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, .appearance-menu)::backdrop {
     background: #090a0d78;
   }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select {

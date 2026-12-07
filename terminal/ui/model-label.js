@@ -1,4 +1,11 @@
 (function () {
+  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  const versionOrder = new Intl.Collator('en', { numeric: true });
+  const weakTier2 = /\b(?:nano|lite|mini|micro|haiku)\b/i;
+  const weakTier1 = /\b(?:flash|fast|spark)\b/i;
+  const strongTier1 = /\b(?:pro|plus)\b/i;
+  const strongTier2 = /\b(?:opus|max|ultra|hydrogen)\b/i;
+
   function capitalize(word) {
     if (!word) return '';
     if (word === word.toUpperCase() && word.length <= 3) return word;
@@ -9,7 +16,7 @@
     return text.split(/[\s_-]+/).filter(Boolean).map(capitalize).join(' ');
   }
 
-  globalThis.UtaruModelLabel = function formatModelLabel(raw) {
+  function formatModelLabel(raw) {
     if (typeof raw !== 'string') return '';
     const text = raw.trim();
     if (!text) return '';
@@ -33,5 +40,46 @@
       return `${prefix} ${rest.replaceAll('-', '.')}`;
     }
     return titleWords(rest) || text;
-  };
+  }
+
+  function modelTier(text) {
+    let score = 0;
+    if (weakTier2.test(text)) score -= 2;
+    else if (weakTier1.test(text)) score -= 1;
+    if (strongTier2.test(text)) score += 2;
+    else if (strongTier1.test(text)) score += 1;
+    return score;
+  }
+
+  function modelVersion(text) {
+    return /\b(\d+(?:\.\d+)*)\b/.exec(text)?.[1] ?? '';
+  }
+
+  function sortModels(models) {
+    return models.map((entry, index) => {
+      const formatted = formatModelLabel(entry.label || entry.id);
+      const source = `${formatted} ${entry.id ?? ''}`;
+      return {
+        entry,
+        index,
+        tier: modelTier(source),
+        version: modelVersion(formatted) || modelVersion(String(entry.id ?? '').replaceAll('-', '.')),
+      };
+    }).sort((a, b) => (b.tier - a.tier) ||
+      versionOrder.compare(b.version, a.version) ||
+      (a.index - b.index))
+      .map(item => item.entry);
+  }
+
+  function sortEfforts(efforts) {
+    return efforts.map((entry, index) => {
+      const rank = effortOrder.indexOf(entry.id);
+      return { entry, index, rank: rank === -1 ? -1 : rank };
+    }).sort((a, b) => (b.rank - a.rank) || (a.index - b.index))
+      .map(item => item.entry);
+  }
+
+  globalThis.UtaruModelLabel = formatModelLabel;
+  globalThis.UtaruSortModels = sortModels;
+  globalThis.UtaruSortEfforts = sortEfforts;
 })();

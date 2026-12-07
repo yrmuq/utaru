@@ -257,8 +257,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   padding: 0 1px; border-radius: 2px; background: var(--chat-input);
 }
 #web-chat-toolbar select { min-width: 0; max-width: 100%; font-size: 12px; }
-#web-chat-model { inline-size: 110px; }
-#web-chat-effort { inline-size: 64px; }
+#web-chat #web-chat-model {
+  border: 0; background: transparent; color: var(--bar-fg); border-radius: 6px; padding: 5px 8px;
+  font-size: 12px; max-width: min(260px, 58vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#web-chat #web-chat-model:hover { background: var(--tab-active-bg); color: var(--accent); }
 #web-chat-send-controls {
   display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin-inline-start: auto;
 }
@@ -269,22 +272,29 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 #web-chat-files { display: flex; gap: 5px; margin-block-end: 6px; flex-wrap: wrap; }
 .web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
-#web-chat-command-list, #web-chat-mode-list {
+#web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
   gap: 4px; overflow: auto; padding: 6px; background: var(--bar-bg); color: var(--bar-fg);
   border: 1px solid var(--border); border-radius: 7px;
   box-shadow: 0 6px 22px #0004;
 }
-#web-chat-command-list:popover-open, #web-chat-mode-list:popover-open { display: grid; }
-.web-mode-option {
+#web-chat-command-list:popover-open, #web-chat-mode-list:popover-open,
+#web-chat-model-list:popover-open, #web-chat-effort-list:popover-open { display: grid; }
+#web-chat-model-items { display: grid; gap: 4px; }
+.web-menu-option {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; padding: 5px 8px;
   border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--bar-fg); font-size: 12px;
 }
-.web-mode-option:hover { background: var(--tab-active-bg); border-color: var(--accent); }
-.web-mode-option[aria-current="true"] { background: var(--tab-active-bg); font-weight: 650; }
-.web-mode-option .web-mode-shield { width: 15px; height: 15px; flex-shrink: 0; }
-.web-mode-option .web-mode-badge { background: var(--bar-bg); }
-.web-mode-option:is(:hover, [aria-current="true"]) .web-mode-badge { background: var(--tab-active-bg); }
+.web-menu-option:hover { background: var(--tab-active-bg); border-color: var(--accent); }
+.web-menu-option[aria-current="true"] { background: var(--tab-active-bg); font-weight: 650; }
+.web-menu-option .web-mode-shield { width: 15px; height: 15px; flex-shrink: 0; }
+.web-menu-option .web-mode-badge { background: var(--bar-bg); }
+.web-menu-option:is(:hover, [aria-current="true"]) .web-mode-badge { background: var(--tab-active-bg); }
+.web-effort-trigger {
+  justify-content: space-between; margin-top: 2px; padding-top: 7px;
+  border-top: 1px solid var(--border); border-top-left-radius: 0; border-top-right-radius: 0;
+}
+.web-submenu-arrow { color: var(--subtle); font-size: 11px; margin-inline-start: 10px; }
 .web-command { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 4px; font-size: 12px; }
 .web-cli-badge { font: 600 11px "JetBrains Mono", monospace; padding: 3px 6px; white-space: nowrap; }
 .session-view-toggle { white-space: nowrap; flex-shrink: 0; }
@@ -295,8 +305,6 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   .web-message:has(> .web-message-copy) { padding-block-end: 6px; }
   #web-chat-toolbar { gap: 6px; }
   #web-chat-send-controls { flex: 1 1 0; min-width: 0; }
-  #web-chat-model, #web-chat-effort {
-    inline-size: auto; min-width: 0; flex: 1 1 0;
-  }
+  #web-chat #web-chat-model { max-width: none; flex: 0 1 auto; min-width: 0; }
   #web-chat-input { font-size: max(16px, var(--chat-font-size, 16px)); }
 }

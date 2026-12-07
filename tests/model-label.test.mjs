@@ -19,3 +19,30 @@ test('formats Codex and Antigravity model names into short readable labels', () 
   assert.equal(format('gpt-next'), 'Next')
   assert.equal(format('o3'), 'o3')
 })
+
+test('sorts models and reasoning levels from strongest at top to weakest at bottom', () => {
+  const sortedModels = globalThis.UtaruSortModels([
+    { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash Lite' },
+    { id: 'gemini-3-flash', label: 'Gemini 3 Flash' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen' },
+    { id: 'gemini-3.5-pro', label: 'Gemini 3.5 Pro' },
+    { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+  ])
+  assert.deepEqual(sortedModels.map(m => m.id), [
+    'gemini-4-hydrogen',
+    'gemini-3.5-pro',
+    'gemini-3.1-pro',
+    'gemini-4-neon',
+    'gemini-3-flash',
+    'gemini-2.5-flash-lite',
+  ])
+
+  const sortedEfforts = globalThis.UtaruSortEfforts([
+    { id: 'low', label: 'low' },
+    { id: 'high', label: 'high' },
+    { id: 'medium', label: 'medium' },
+    { id: 'xhigh', label: 'xhigh' },
+  ])
+  assert.deepEqual(sortedEfforts.map(e => e.id), ['xhigh', 'high', 'medium', 'low'])
+})

@@ -162,8 +162,8 @@
                     <div id="web-chat-send-controls">
                       <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
                         data-label="320" hidden></button>
-                      <select id="web-chat-model" data-label="308"></select>
-                      <select id="web-chat-effort" data-label="309"></select>
+                      <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
+                        data-label="308" hidden></button>
                       <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
                     </div>
                   </div>
@@ -184,6 +184,11 @@
   </div>
   <div id="web-chat-command-list" popover></div>
   <div id="web-chat-mode-list" popover></div>
+  <div id="web-chat-model-list" popover>
+    <div id="web-chat-model-items"></div>
+    <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
+    <div id="web-chat-effort-list" popover></div>
+  </div>
   <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
     <label class="settings-row">
       <span data-text="303"></span>
