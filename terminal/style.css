@@ -469,6 +469,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 }
 #theme-editor-hue { width: 100%; padding: 0; cursor: ew-resize; }
 #theme-editor-colors { display: grid; align-content: start; gap: 3px; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.theme-editor-divider {
+  margin: 6px 0 3px; padding-bottom: 3px; border-bottom: 1px solid var(--border);
+  font-size: 11px; font-weight: 650; color: var(--subtle);
+}
 .theme-editor-row { display: grid; grid-template-columns: minmax(0, 1fr) 24px 86px; align-items: center; gap: 7px; }
 #theme-editor .theme-editor-row label { font-size: 12px; }
 .theme-editor-row input { width: 100%; font-family: monospace; }

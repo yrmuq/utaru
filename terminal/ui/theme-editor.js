@@ -9,6 +9,7 @@
     windows: 551,
     status: 552,
     menu: 546,
+    approval: 553,
     controls: 418,
     selected: 419,
     text: 420,
@@ -20,10 +21,10 @@
     error: 426,
     user_message: 427,
     agent_message: 428,
-    approval: 553,
     code: 429,
     input: 430,
   };
+  const firstUnreviewed = 'controls';
   const validImageName = /\.(?:png|jpe?g|webp|gif|avif)$/i;
   const maxImageBytes = 5 * 1024 * 1024;
 
@@ -107,7 +108,10 @@
       paintPicker();
     }
 
-    for (const key of Object.keys(window.UtaruChatTheme.properties)) {
+    const divider = document.createElement('div');
+    divider.className = 'theme-editor-divider';
+    for (const key of Object.keys(labels)) {
+      if (key === firstUnreviewed) byId('-colors').append(divider);
       const row = document.createElement('div');
       row.className = 'theme-editor-row';
       const label = document.createElement('label');
@@ -292,6 +296,7 @@
     function language() {
       renderSources();
       renderSelectOptions();
+      divider.textContent = t(554);
       for (const [key, field] of fields) {
         const area = t(labels[key]) || key;
         field.label.textContent = area;
