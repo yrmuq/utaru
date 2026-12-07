@@ -103,7 +103,7 @@ let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
-let customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
+let builtInChatThemes, customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
 
 function readChatViewOverrides() {
   try {
@@ -165,6 +165,7 @@ function applyInterfaceScale() {
   document.documentElement.style.setProperty('--interface-scale', interfaceScale())
   applyHeaderHeight()
   positionSettingsPopovers()
+  if (typeof webChat !== 'undefined') webChat.sizeDock()
 }
 
 function settingNumber(input, value) {
@@ -229,7 +230,10 @@ function applyDevPreferences(values) {
     }
   }
   if (resizeHeader) applyHeaderHeight()
-  if (typeof webChat !== 'undefined') webChat.fitDraft()
+  if (typeof webChat !== 'undefined') {
+    webChat.fitDraft()
+    webChat.sizeDock()
+  }
 }
 
 function setSidebarWidth(width) {
@@ -543,6 +547,7 @@ function renderUsage() {
     const data = quotas.get(account.id)
     const card = data?.unavailable ? element('div', 'usage-card') :
       control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
+    if (!data?.unavailable) card.removeAttribute('title')
     card.dataset.usageAccount = account.id
     card.style.setProperty('--provider', account.accent ?? providerColors[account.provider])
     if (account.provider === 'codex' && !data?.unavailable && Number.isSafeInteger(data?.availableResets)) {
@@ -605,7 +610,7 @@ function attachUsageReset(card, account) {
     showUsageReset(account, data.availableResets)
   }
   card.setAttribute('aria-keyshortcuts', 'Shift+Enter')
-  card.title += ' · ' + t(289)
+  card.setAttribute('aria-label', `${card.getAttribute('aria-label') || ''} · ${t(289)}`)
   card.addEventListener('pointerdown', event => {
     if (event.pointerType !== 'mouse' || event.button !== 0) return
     opened = false
@@ -1759,9 +1764,15 @@ function nativeThemeGroups(account, choices, unknown) {
 }
 
 function utaruThemeGroups(customThemes) {
-  const groups = { dark: [['dark', t(5)]], light: [['light', t(6)], ['silver', t(305)]] }
-  for (const theme of customThemes) groups[theme.mode].push([theme.id, theme.name])
-  return colorGroups(groups)
+  const groups = { dark: [['dark', t(5)]], light: [['light', t(6)], ['silver', t(305)]], legacy: [] }
+  for (const theme of customThemes) {
+    if (theme.legacy) {
+      groups.legacy.push([theme.id, theme.name, { disabled: true, legacy: true, legacyTitle: t(569) }])
+    } else {
+      groups[theme.mode].push([theme.id, theme.name])
+    }
+  }
+  return [...colorGroups(groups), [t(567), groups.legacy]]
 }
 
 function updateThemePicker(key, selected, groups, disabled = false) {
@@ -1776,15 +1787,22 @@ function updateThemePicker(key, selected, groups, disabled = false) {
 
 function utaruTheme(value) {
   const cached = chatTheme.cachedTheme
-  return customChatThemes ? customChatThemes.get(value) : cached?.id === value ? cached : undefined
+  if (customChatThemes?.has(value)) return customChatThemes.get(value)
+  if (builtInChatThemes?.has(value)) return builtInChatThemes.get(value)
+  return cached?.id === value ? cached : undefined
 }
 
 function currentUtaruTheme() {
+  const custom = customChatThemes?.get(rememberedUtaruTheme)
+  if (custom) return custom.legacy ? 'dark' : rememberedUtaruTheme
   return utaruTheme(rememberedUtaruTheme) || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
 }
 
 function themeWithMode(theme) {
-  return { ...theme, mode: window.UtaruTheme.isDark(theme.colors.background) ? 'dark' : 'light' }
+  const mode = theme.mode === 'light' || theme.tone === 'White' ? 'light'
+    : theme.mode === 'dark' || theme.tone === 'Black' ? 'dark'
+    : (window.UtaruTheme.isDark(theme.colors?.background || '#111319') ? 'dark' : 'light')
+  return { ...theme, tone: theme.tone ?? (mode === 'light' ? 'White' : 'Black'), mode }
 }
 
 function syncAppearanceDemo() {
@@ -1819,7 +1837,7 @@ function closeAppearanceDemo() {
 }
 
 function paintUtaruTheme(theme) {
-  const custom = editorPalette ? themeWithMode({ colors: editorPalette }) : utaruTheme(theme)
+  const custom = editorPalette ? editorPalette : utaruTheme(theme)
   chatTheme.apply(editorPalette ? 'custom:preview' : theme, custom)
   document.documentElement.removeAttribute('data-account-palette')
 }
@@ -1829,8 +1847,8 @@ function applyTheme() {
   const root = document.documentElement
   if (accountLogin.profile() || usesUtaruTheme(session)) {
     const saved = currentUtaruTheme()
-    const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme ? [chatTheme.cachedTheme] : []
-    const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode }) => [id, mode])])
+    const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme?.id?.startsWith('custom:') ? [chatTheme.cachedTheme] : []
+    const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode, legacy }) => [id, mode, Boolean(legacy)])])
     updateThemePicker(key, saved, () => utaruThemeGroups(themes))
     paintUtaruTheme(themePreview ?? saved)
     return
@@ -1976,7 +1994,7 @@ function setSidebar(open) {
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
   rememberedUtaruTheme = theme
-  if (customChatThemes) chatTheme.cache(customChatThemes.get(theme))
+  if (customChatThemes || builtInChatThemes) chatTheme.cache(utaruTheme(theme))
 }
 
 function selectUtaruTheme(theme) {
@@ -2039,13 +2057,19 @@ function renderFontPicker() {
 
 async function loadAppearance(refresh = false) {
   const request = ++appearanceRequest
-  const { fonts, themes, sounds } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
+  const { fonts, builtInThemes = [], themes, sounds } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
   if (request !== appearanceRequest) return
   chatSounds.setSounds(sounds)
+  builtInChatThemes = new Map(builtInThemes.map(theme => [theme.id, themeWithMode(theme)]))
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
   themeEditor.renderSources()
   availableFonts = fonts
-  chatTheme.cache(customChatThemes.get(rememberedUtaruTheme))
+  if (customChatThemes.get(rememberedUtaruTheme)?.legacy) {
+    rememberUtaruTheme('dark')
+    updatePreferences({ chatTheme: 'dark' })
+  } else {
+    chatTheme.cache(utaruTheme(rememberedUtaruTheme))
+  }
   applyTheme()
   if (font && !fonts.includes(font)) {
     font = ''
@@ -2059,25 +2083,48 @@ async function loadAppearance(refresh = false) {
 }
 
 function readEditorPalette(theme = currentUtaruTheme()) {
-  chatTheme.apply(theme, utaruTheme(theme))
+  const existing = utaruTheme(theme)
+  if (existing) {
+    return {
+      tone: existing.tone ?? (existing.mode === 'light' ? 'White' : 'Black'),
+      colors: { ...existing.colors },
+      backgroundImage: existing.backgroundImage ?? null,
+    }
+  }
+  chatTheme.apply(theme, existing)
   const root = document.documentElement
   root.removeAttribute('data-account-palette')
   const pageStyle = getComputedStyle(root)
   const chatStyle = getComputedStyle(webChatPane)
-  const chatRegions = { user_message: '--chat-user', agent_message: '--chat-agent', code: '--chat-code', input: '--chat-input' }
-  return Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
-    field, chatRegions[field] ? chatStyle.getPropertyValue(chatRegions[field]).trim() :
-      (pageStyle.getPropertyValue(css).trim() || (field === 'menu' ? pageStyle.getPropertyValue('--bar-bg').trim() : '')),
+  const chatRegions = {
+    user_message: '--chat-user',
+    agent_message: '--chat-agent',
+    approval: '--chat-approval',
+    code: '--chat-code',
+    input: '--chat-input',
+  }
+  const colors = Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
+    field,
+    chatRegions[field]
+      ? chatStyle.getPropertyValue(chatRegions[field]).trim()
+      : (pageStyle.getPropertyValue(css).trim() ||
+          (field === 'menu' ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim() : pageStyle.getPropertyValue('--bar-bg').trim())),
   ]))
+  return {
+    tone: root.dataset.theme === 'light' ? 'White' : 'Black',
+    colors,
+    backgroundImage: null,
+  }
 }
 
 const themeEditor = window.UtaruThemeEditor({
   t, scale: interfaceScale, errorText,
   themes: () => customChatThemes?.values() ?? [],
   palette: id => readEditorPalette(id || currentUtaruTheme()),
-  preview: colors => { editorPalette = colors; refreshAppearancePreview() },
-  async save(id, name, colors) {
-    const theme = themeWithMode(await api('/appearance/themes', id ? { id, colors } : { name, colors }))
+  preview: value => { editorPalette = value; refreshAppearancePreview() },
+  async save({ id, name, tone, colors, backgroundImage }) {
+    const payload = id ? { id, tone, colors, backgroundImage } : { name, tone, colors, backgroundImage }
+    const theme = themeWithMode(await api('/appearance/themes', payload))
     customChatThemes ??= new Map()
     customChatThemes.set(theme.id, theme)
     selectUtaruTheme(theme.id)

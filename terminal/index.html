@@ -376,6 +376,19 @@
       <div id="theme-editor-details">
         <label class="settings-row"><span data-text="304"></span><select id="theme-editor-source"></select></label>
         <label id="theme-editor-name-row" class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
+        <label class="settings-row"><span data-text="555"></span><select id="theme-editor-tone"></select></label>
+        <label class="settings-row"><span data-text="558"></span><input id="theme-editor-bg-enabled" type="checkbox"></label>
+        <div id="theme-editor-bg-fields" hidden>
+          <label class="settings-row"><span data-text="559"></span><select id="theme-editor-bg-mode"></select></label>
+          <div class="settings-row">
+            <span data-text="562"></span>
+            <div class="theme-editor-upload">
+              <button type="button" id="theme-editor-bg-pick" class="action" data-text="563"></button>
+              <span id="theme-editor-bg-name"></span>
+              <input id="theme-editor-bg-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif,image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+            </div>
+          </div>
+        </div>
       </div>
       <div id="theme-editor-picker">
         <div id="theme-editor-spectrum" data-label="414" tabindex="0"><span></span></div>

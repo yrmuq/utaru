@@ -465,9 +465,20 @@
       const height = dock.offsetHeight + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const formRect = form.getBoundingClientRect();
+      const formRadius = parseFloat(getComputedStyle(form).borderBottomLeftRadius) || 0;
+      const formZoom = parseFloat(getComputedStyle(form).zoom) || 1;
+      const cornerHeight = Math.min(formRadius * formZoom, formRect.height * 0.5);
+      const bottomClip = (wrapperRect.height && formRect.height
+        ? Math.max(0, Math.ceil(wrapperRect.bottom - (formRect.bottom - cornerHeight) + 2))
+        : 0) + 'px';
       if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
       if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
         wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
+      }
+      if (wrapper.style.getPropertyValue('--chat-scroll-bottom-clip') !== bottomClip) {
+        wrapper.style.setProperty('--chat-scroll-bottom-clip', bottomClip);
       }
       if (wrapper.style.getPropertyValue('--chat-interrupt-width') !== interruptWidth) {
         wrapper.style.setProperty('--chat-interrupt-width', interruptWidth);
@@ -987,6 +998,7 @@
     dockResize.observe(dock);
     dockResize.observe(scroll);
     dockResize.observe(cancel);
+    dockResize.observe(form);
     function applySetting(kind, value, revert) {
       const option = current?.settings?.[kind];
       const previous = option?.current;
@@ -1039,7 +1051,7 @@
         effortList.hidePopover();
       }
     });
-    return { show, receive, fitDraft, setDensity: value => {
+    return { show, receive, fitDraft, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

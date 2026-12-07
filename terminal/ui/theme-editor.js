@@ -3,9 +3,29 @@
 (() => {
   const clamp = (value, max = 1) => Math.min(Math.max(value, 0), max);
   const labels = {
-    background: 416, panel: 417, menu: 546, controls: 418, selected: 419, text: 420, muted: 421, accent: 422, border: 423,
-    success: 424, warning: 425, error: 426, user_message: 427, agent_message: 428, code: 429, input: 430,
+    background: 416,
+    header: 549,
+    sidebar: 550,
+    windows: 551,
+    status: 552,
+    menu: 546,
+    controls: 418,
+    selected: 419,
+    text: 420,
+    muted: 421,
+    accent: 422,
+    border: 423,
+    success: 424,
+    warning: 425,
+    error: 426,
+    user_message: 427,
+    agent_message: 428,
+    approval: 553,
+    code: 429,
+    input: 430,
   };
+  const validImageName = /\.(?:png|jpe?g|webp|gif|avif)$/i;
+  const maxImageBytes = 5 * 1024 * 1024;
 
   function toHsv(hex) {
     const [red, green, blue] = hex.slice(1).match(/../g).map(value => parseInt(value, 16) / 255);
@@ -36,13 +56,29 @@
     const source = byId('-source');
     const name = byId('-name');
     const nameRow = byId('-name-row');
+    const tone = byId('-tone');
+    const bgEnabled = byId('-bg-enabled');
+    const bgFields = byId('-bg-fields');
+    const bgMode = byId('-bg-mode');
+    const bgPick = byId('-bg-pick');
+    const bgFile = byId('-bg-file');
+    const bgName = byId('-bg-name');
     const handle = byId('-handle');
     const spectrum = byId('-spectrum');
     const hue = byId('-hue');
     const error = byId('-error');
     const submit = form.querySelector('button[type="submit"]');
     const fields = new Map();
-    let colors, selected, hsv, drag, saving = false;
+    let colors, selected, hsv, drag, pendingImage = null, saving = false;
+
+    function emitPreview() {
+      if (!colors) return;
+      const mode = tone.value === 'White' ? 'light' : 'dark';
+      const backgroundImage = bgEnabled.checked && pendingImage?.url
+        ? { file: pendingImage.fileName, mode: bgMode.value, url: pendingImage.url }
+        : null;
+      preview({ tone: tone.value, mode, colors: { ...colors }, backgroundImage });
+    }
 
     function paintPicker() {
       hue.value = hsv.hue;
@@ -61,7 +97,7 @@
     function setColor(key, value) {
       colors[key] = value;
       fields.get(key).swatch.style.setProperty('--swatch', value);
-      preview(colors);
+      emitPreview();
     }
 
     function applyPicker() {
@@ -99,6 +135,49 @@
       byId('-colors').append(row);
       fields.set(key, { label, swatch, input });
     }
+
+    tone.onchange = emitPreview;
+    bgEnabled.onchange = () => {
+      bgFields.hidden = !bgEnabled.checked;
+      error.hidden = true;
+      emitPreview();
+    };
+    bgMode.onchange = () => {
+      if (pendingImage) pendingImage.mode = bgMode.value;
+      emitPreview();
+    };
+    bgPick.onclick = () => bgFile.click();
+    bgFile.onchange = () => {
+      const file = bgFile.files?.[0];
+      bgFile.value = '';
+      if (!file) return;
+      if (!validImageName.test(file.name) || file.size > maxImageBytes) {
+        error.textContent = t(565);
+        error.hidden = false;
+        return;
+      }
+      const reader = new FileReader();
+      reader.onerror = () => {
+        error.textContent = t(565);
+        error.hidden = false;
+      };
+      reader.onload = () => {
+        const result = String(reader.result || '');
+        const comma = result.indexOf(',');
+        if (comma < 0) return;
+        pendingImage = {
+          fileName: file.name,
+          mode: bgMode.value,
+          data: result.slice(comma + 1),
+          url: result,
+        };
+        bgName.textContent = file.name;
+        bgName.title = file.name;
+        error.hidden = true;
+        emitPreview();
+      };
+      reader.readAsDataURL(file);
+    };
 
     hue.oninput = () => { hsv.hue = Number(hue.value); applyPicker(); };
     const selectPoint = event => {
@@ -160,27 +239,59 @@
     form.onsubmit = async event => {
       event.preventDefault();
       if (saving) return;
-      saving = submit.disabled = source.disabled = true;
+      if (bgEnabled.checked && !pendingImage?.fileName) {
+        error.textContent = t(566);
+        error.hidden = false;
+        return;
+      }
+      saving = submit.disabled = source.disabled = tone.disabled = true;
       error.hidden = true;
       try {
-        await save(source.value, name.value, { ...colors });
+        await save({
+          id: source.value,
+          name: name.value,
+          tone: tone.value,
+          colors: { ...colors },
+          backgroundImage: bgEnabled.checked
+            ? {
+                enabled: true,
+                fileName: pendingImage.fileName,
+                mode: bgMode.value,
+                ...(pendingImage.data ? { data: pendingImage.data } : {}),
+              }
+            : { enabled: false },
+        });
         dialog.close();
       } catch (fault) {
         error.textContent = errorText(fault);
         error.hidden = false;
-      } finally { saving = submit.disabled = source.disabled = false; }
+      } finally { saving = submit.disabled = source.disabled = tone.disabled = false; }
     };
 
     function renderSources() {
-      const selected = source.selectedOptions[0];
-      source.replaceChildren(new Option(t(436), ''), ...Array.from(themes(), theme => new Option(theme.name, theme.id)));
-      if (!selected?.value) return;
-      if (dialog.open && ![...source.options].some(option => option.value === selected.value)) source.append(selected);
-      source.value = selected.value;
+      const selectedOption = source.selectedOptions[0];
+      source.replaceChildren(
+        new Option(t(436), ''),
+        ...Array.from(themes(), theme => new Option(theme.legacy ? `${theme.name} (${t(568)})` : theme.name, theme.id)),
+      );
+      if (!selectedOption?.value) return;
+      if (dialog.open && ![...source.options].some(option => option.value === selectedOption.value)) source.append(selectedOption);
+      source.value = selectedOption.value;
+    }
+
+    function renderSelectOptions() {
+      const currentTone = tone.value || 'Black';
+      tone.replaceChildren(new Option(t(556), 'Black'), new Option(t(557), 'White'));
+      tone.value = currentTone;
+      const currentMode = bgMode.value || 'stretch';
+      bgMode.replaceChildren(new Option(t(560), 'stretch'), new Option(t(561), 'tile'));
+      bgMode.value = currentMode;
+      if (!pendingImage?.fileName) bgName.textContent = t(564);
     }
 
     function language() {
       renderSources();
+      renderSelectOptions();
       for (const [key, field] of fields) {
         const area = t(labels[key]) || key;
         field.label.textContent = area;
@@ -189,16 +300,38 @@
     }
 
     function loadSource() {
-      colors = palette(source.value);
+      const loaded = palette(source.value);
+      colors = loaded.colors;
       nameRow.hidden = Boolean(source.value);
       name.required = !source.value;
+      tone.value = loaded.tone === 'White' ? 'White' : 'Black';
+      if (loaded.backgroundImage?.file) {
+        pendingImage = {
+          fileName: loaded.backgroundImage.file,
+          mode: loaded.backgroundImage.mode || 'stretch',
+          url: loaded.backgroundImage.url,
+          data: null,
+        };
+        bgEnabled.checked = true;
+        bgFields.hidden = false;
+        bgMode.value = pendingImage.mode;
+        bgName.textContent = pendingImage.fileName;
+        bgName.title = pendingImage.fileName;
+      } else {
+        pendingImage = null;
+        bgEnabled.checked = false;
+        bgFields.hidden = true;
+        bgMode.value = 'stretch';
+        bgName.textContent = t(564);
+        bgName.title = '';
+      }
       error.hidden = true;
       for (const [key, field] of fields) {
         field.input.value = colors[key];
         field.swatch.style.setProperty('--swatch', colors[key]);
       }
       pick('background');
-      preview(colors);
+      emitPreview();
     }
     source.onchange = loadSource;
 

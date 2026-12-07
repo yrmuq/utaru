@@ -183,29 +183,33 @@ try {
   docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
   const initialAppearance = await api('/api/appearance')
   assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))
+  assert.deepEqual(initialAppearance.builtInThemes.map(item => item.id), ['dark', 'light', 'silver'])
   assert.deepEqual(initialAppearance.themes, [])
+  const silverBg = await fetch(origin + '/theme-images/built-in/Silver/silver.png', { headers: { Authorization: authenticate } })
+  assert.equal(silverBg.status, 200)
+  assert.equal(silverBg.headers.get('content-type'), 'image/png')
   docker('exec', name, 'sh', '-ec', `
     cp '/terminal/fonts/Fira Code.woff2' '/terminal/fonts/Test font.woff2'
     mkdir /terminal/themes/Forest
-    printf '%s\\n' '# Interface' 'background = #18232F' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
+    printf '%s\\n' '# Interface' 'background = #18232F' 'panel = #202E38' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
   `)
   const updatedAppearance = await api('/api/appearance?refresh=1')
   assert.ok(updatedAppearance.fonts.includes('Test font.woff2'))
-  assert.deepEqual(updatedAppearance.themes, [
-    { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#edf5f0' } },
-  ])
-  const example = readFileSync(new URL('../terminal/themes/Forest/Forest.ini', import.meta.url), 'utf8')
-  const colors = Object.fromEntries([...example.matchAll(/^(\w+) = (#[\da-f]{6})$/gim)]
-    .map(([, field, color]) => [field, color.toLowerCase()]))
-  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', colors }, 201)
-  assert.deepEqual(createdTheme, { id: 'custom:Midnight', name: 'Midnight', colors })
-  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /background = #18232f/)
-  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', colors }, 409)).code, 'UTR-372')
+  assert.equal(updatedAppearance.themes.length, 1)
+  assert.equal(updatedAppearance.themes[0].id, 'custom:Forest')
+  assert.equal(updatedAppearance.themes[0].legacy, true)
+  const colors = { ...initialAppearance.builtInThemes[0].colors, background: '#18232f', text: '#edf5f0' }
+  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', tone: 'Black', colors }, 201)
+  assert.deepEqual(createdTheme, {
+    id: 'custom:Midnight', name: 'Midnight', tone: 'Black', mode: 'dark', legacy: false, colors, backgroundImage: null,
+  })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /^theme = Black\nbackground = #18232f/)
+  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', tone: 'Black', colors }, 409)).code, 'UTR-372')
   assert.deepEqual((await api('/api/appearance')).themes.at(-1), createdTheme)
-  const edit = { id: 'custom:Forest', colors: { ...colors, input: '#225588' } }
+  const edit = { id: 'custom:Forest', tone: 'Black', colors: { ...colors, input: '#225588' } }
   const editedTheme = await api('/api/appearance/themes', edit)
-  assert.deepEqual(editedTheme, { ...edit, name: 'Forest' })
-  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^# Interface\n[\s\S]*input = #225588/)
+  assert.deepEqual(editedTheme, { ...edit, mode: 'dark', legacy: false, name: 'Forest', backgroundImage: null })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^theme = Black\n# Interface\n[\s\S]*input = #225588/)
   assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)

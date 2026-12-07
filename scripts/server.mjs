@@ -18,7 +18,8 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectDownloads, validDownloadName } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
-import { createChatTheme, fontName, listChatFonts, listChatThemes, listNotificationSounds, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
+import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
+  resolveThemeImagePath, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
@@ -42,6 +43,7 @@ delete process.env.UTARU_WEB_USER
 
 const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
+const packagedThemes = join(root, 'terminal/built-in-themes')
 const packagedFonts = join(root, 'terminal/fonts')
 const packagedSounds = join(root, 'terminal/sounds')
 process.umask(0o077)
@@ -53,11 +55,15 @@ for (const path of [shared.fonts, themesDirectory]) {
   if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
 }
 seedChatFonts(packagedFonts, shared.fonts)
-const readAppearance = () => ({
-  fonts: listChatFonts(shared.fonts, packagedFonts),
-  themes: listChatThemes(themesDirectory),
-  sounds: listNotificationSounds(packagedSounds),
-})
+const readAppearance = () => {
+  const builtInThemes = listBuiltInThemes(packagedThemes)
+  return {
+    fonts: listChatFonts(shared.fonts, packagedFonts),
+    builtInThemes,
+    themes: listChatThemes(themesDirectory, builtInThemes),
+    sounds: listNotificationSounds(packagedSounds),
+  }
+}
 let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
 const integrations = process.env.UTARU_SHARED_AUTH?.trim().toLowerCase() === 'true'
@@ -256,7 +262,8 @@ const types = {
   '.json': 'application/json; charset=utf-8', '.webmanifest': 'application/manifest+json; charset=utf-8',
   '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf', '.otf': 'font/otf',
   '.wav': 'audio/wav', '.mp3': 'audio/mpeg', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.webm': 'audio/webm',
-  '.webp': 'image/webp', '.png': 'image/png', '.ico': 'image/x-icon',
+  '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif', '.avif': 'image/avif', '.ico': 'image/x-icon',
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
@@ -290,6 +297,13 @@ function staticFile(path, response) {
       const relative = decodeURIComponent(path.slice('/sounds/'.length))
       if (validSoundPath(relative)) candidates = [join(packagedSounds, relative)]
     } catch { /* Ignore malformed sound paths. */ }
+  } else if (path.startsWith('/theme-images/')) {
+    const parts = path.slice('/theme-images/'.length).split('/')
+    if (parts.length === 3 && (parts[0] === 'built-in' || parts[0] === 'custom')) {
+      const baseDir = parts[0] === 'built-in' ? packagedThemes : themesDirectory
+      const resolved = resolveThemeImagePath(baseDir, parts[1], parts[2])
+      if (resolved) candidates = [resolved.path]
+    }
   }
   for (const candidate of candidates) {
     try {
@@ -420,7 +434,8 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
-    const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit : undefined)
+    const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit :
+      path === '/api/appearance/themes' ? 8 * 1024 * 1024 : undefined)
     if (path === '/api/appearance/themes') {
       const editing = payload.id !== undefined
       const theme = editing ? updateChatTheme(themesDirectory, payload) : createChatTheme(themesDirectory, payload)
