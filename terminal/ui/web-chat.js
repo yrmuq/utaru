@@ -62,6 +62,9 @@
     return result;
   }
 
+  const safeDownloadUrl = /^\/api\/downloads\/[^/]+\/[^/]+$/;
+  const safeDataImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+  const isSafeImageUrl = url => typeof url === 'string' && (safeDownloadUrl.test(url) || safeDataImage.test(url));
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
@@ -316,8 +319,25 @@
         result.append(body);
       }
       if (item.files?.length) {
-        const names = item.files.map(file => file?.type === 'image' ? t(365) : file);
-        result.append(node('p', 'web-message-files', names.join(' · ')));
+        const previews = [];
+        const names = [];
+        for (const file of item.files) {
+          if (file?.type === 'image' && isSafeImageUrl(file.url)) {
+            const img = node('img', 'web-message-preview');
+            img.src = file.url;
+            img.alt = file.name || t(365);
+            img.title = file.name || t(365);
+            previews.push(img);
+          } else {
+            names.push(file?.type === 'image' ? (file.name || t(365)) : file);
+          }
+        }
+        if (previews.length) {
+          const box = node('div', 'web-message-previews');
+          box.append(...previews);
+          result.append(box);
+        }
+        if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
       }
       if ((item.role === 'user' || item.role === 'agent') && hasText) {
         result.append(messageCopy(item.text));
@@ -742,7 +762,16 @@
         const chip = node('span', 'web-file');
         const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
         remove.setAttribute('aria-label', t(331, { name: file.name }));
-        chip.append(node('span', '', file.name), remove);
+        if (file.mime && file.data) {
+          chip.classList.add('is-image');
+          const thumb = node('img', 'web-file-preview');
+          thumb.src = `data:${file.mime};base64,${file.data}`;
+          thumb.alt = file.name;
+          thumb.title = file.name;
+          chip.append(thumb, remove);
+        } else {
+          chip.append(node('span', '', file.name), remove);
+        }
         return chip;
       }));
     }
@@ -879,12 +908,41 @@
       const pasted = event.clipboardData?.files;
       if (pasted?.length) { event.preventDefault(); void addFiles(pasted); }
     });
-    form.ondragover = event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); };
+    let dragDepth = 0;
+    function setDropping(dropping) {
+      if (dropping) form.dataset.dropping = 'true';
+      else delete form.dataset.dropping;
+    }
+    form.ondragenter = event => {
+      if (attach.disabled || !event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      dragDepth++;
+      setDropping(true);
+    };
+    form.ondragover = event => {
+      if (attach.disabled || !event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      setDropping(true);
+    };
+    form.ondragleave = event => {
+      if (!dragDepth) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth || !form.contains(event.relatedTarget)) {
+        dragDepth = 0;
+        setDropping(false);
+      }
+    };
     form.ondrop = event => {
-      if (!event.dataTransfer.files.length) return;
+      dragDepth = 0;
+      setDropping(false);
+      if (attach.disabled || !event.dataTransfer?.files?.length) return;
       event.preventDefault();
       void addFiles(event.dataTransfer.files);
     };
+    window.addEventListener('dragend', () => {
+      dragDepth = 0;
+      setDropping(false);
+    });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
     attach.onclick = () => picker.click();
     picker.onchange = () => { void addFiles(picker.files); picker.value = ''; };

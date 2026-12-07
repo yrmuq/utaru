@@ -9,14 +9,14 @@ import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
 import { WebChats, promptLimit } from './web-chats.mjs'
 import { State } from './state.mjs'
-import { AVATARS, PROVIDERS, UUID } from './paths.mjs'
+import { AVATARS, PROVIDERS, UUID, validProject } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
 import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
-import { ProjectDownloads } from './downloads.mjs'
+import { ProjectDownloads, validDownloadName } from './downloads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { createChatTheme, fontName, listChatFonts, listChatThemes, listNotificationSounds, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
@@ -377,6 +377,18 @@ const server = createServer(async (request, response) => {
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: Boolean(integrations) })
+    }
+    if (method === 'GET' && path.startsWith('/api/downloads/')) {
+      const parts = path.slice('/api/downloads/'.length).split('/')
+      if (parts.length !== 2 || !validProject(parts[0]) || !validDownloadName(parts[1])) {
+        throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+      }
+      state.project(parts[0])
+      const image = shared.downloads.readImage(parts[0], parts[1])
+      if (!image) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+      response.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600' })
+      response.end(image.bytes)
+      return
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
     if (method === 'GET' && path === '/api/appearance') {

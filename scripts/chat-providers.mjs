@@ -6,6 +6,38 @@ import { antigravityModelVariant } from './webhook-models.mjs'
 const textContent = blocks => Array.isArray(blocks)
   ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
 const downloadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
+const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const imageExt = /\.(?:png|jpe?g|webp|gif)$/i
+const dataImageUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+
+function downloadImageUrl(project, filePath) {
+  if (typeof filePath !== 'string' || !project) return null
+  const prefix = `/downloads/${project}/`
+  if (!filePath.startsWith(prefix)) return null
+  const name = filePath.slice(prefix.length)
+  if (!name || name.includes('/') || !imageExt.test(name)) return null
+  return `/api/downloads/${encodeURIComponent(project)}/${encodeURIComponent(name)}`
+}
+
+function promptAttachmentFiles(project, files) {
+  return files.map(file => {
+    if (!file.data) return file.name
+    const url = downloadImageUrl(project, file.path) ?? `data:${file.mime};base64,${file.data}`
+    return { type: 'image', name: file.name, url }
+  })
+}
+
+function textDownloadImages(project, text) {
+  if (typeof text !== 'string' || !project) return []
+  const found = []
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^"([^"]+)" → "(\/downloads\/[^"]+)"$/.exec(line.trim())
+    if (!match) continue
+    const url = downloadImageUrl(project, match[2])
+    if (url) found.push({ type: 'image', name: match[1], url })
+  }
+  return found
+}
 const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
 const valueOptions = options => (options ?? []).flatMap(option =>
   Array.isArray(option.options) ? valueOptions(option.options) :
@@ -146,8 +178,23 @@ export class CodexChat {
 
   item(item) {
     if (!item?.id) return null
-    if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
-      files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => ({ type: 'image' })) }
+    if (item.type === 'userMessage') {
+      const text = textContent(item.content)
+      const fromText = textDownloadImages(this.context.info.project, text)
+      let textIndex = 0
+      const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
+        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
+          return { type: 'image', url: block.url }
+        }
+        if (block.type === 'localImage') {
+          const url = downloadImageUrl(this.context.info.project, block.path)
+          if (url) return { type: 'image', name: block.path.split('/').pop(), url }
+        }
+        const matched = fromText[textIndex++]
+        return matched ?? { type: 'image' }
+      })
+      return { role: 'user', text, files: files.length ? files : fromText }
+    }
     if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
@@ -411,8 +458,18 @@ export class AntigravityChat {
         this.lastMessage?.role === role ? this.lastMessage.id : this.context.id()
       if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
-      if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
-      else if (update.content?.type === 'image') this.context.item(id, { role, files: [{ type: 'image' }] })
+      if (update.content?.type === 'text') {
+        this.context.append(id, role, update.content.text)
+        if (role === 'user') {
+          const fromText = textDownloadImages(this.context.info.project, update.content.text)
+          if (fromText.length) this.context.item(id, { role, files: fromText })
+        }
+      } else if (update.content?.type === 'image') {
+        const image = typeof update.content.data === 'string' && imageMimes.has(update.content.mimeType)
+          ? { type: 'image', url: `data:${update.content.mimeType};base64,${update.content.data}` }
+          : { type: 'image' }
+        this.context.item(id, { role, files: [image] })
+      }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (type === 'tool_call') this.lastMessage = null
       const text = (update.content ?? []).map(item => item.type === 'diff'
@@ -451,7 +508,7 @@ export class AntigravityChat {
     this.lastMessage = null
     this.planId = undefined
     const message = [text, downloadedPaths(files)].filter(Boolean).join('\n\n')
-    this.context.item(this.context.id(), { role: 'user', text: message, files: files.map(file => file.name) })
+    this.context.item(this.context.id(), { role: 'user', text: message, files: promptAttachmentFiles(this.context.info.project, files) })
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
       if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })

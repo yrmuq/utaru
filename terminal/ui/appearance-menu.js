@@ -67,14 +67,40 @@ window.UtaruAppearanceMenu = function ({ button, menu, position, preview = () =>
     if (menu.matches(':popover-open')) position();
   }
 
+  let syncOpening = false;
+  button.addEventListener('click', event => {
+    event.preventDefault();
+    if (menu.matches(':popover-open')) {
+      menu.hidePopover();
+      return;
+    }
+    syncOpening = true;
+    menu.style.visibility = 'hidden';
+    try {
+      menu.showPopover();
+      position();
+    } finally {
+      menu.style.visibility = '';
+      syncOpening = false;
+    }
+    (menu.querySelector('[aria-checked="true"]') ?? options()[0])?.focus({ preventScroll: true });
+  });
+
   menu.addEventListener('pointerleave', event => { if (event.pointerType === 'mouse') preview(null); });
   menu.addEventListener('beforetoggle', event => {
-    if (event.newState === 'closed') preview(null);
+    if (event.newState === 'open' && !syncOpening) menu.style.visibility = 'hidden';
+    if (event.newState === 'closed') {
+      menu.style.visibility = '';
+      preview(null);
+    }
   });
   menu.addEventListener('toggle', event => {
     if (event.newState !== 'open') return;
     position();
-    (menu.querySelector('[aria-checked="true"]') ?? options()[0])?.focus();
+    menu.style.visibility = '';
+    if (!menu.contains(document.activeElement)) {
+      (menu.querySelector('[aria-checked="true"]') ?? options()[0])?.focus({ preventScroll: true });
+    }
   });
   menu.addEventListener('keydown', event => {
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;

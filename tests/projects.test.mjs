@@ -212,6 +212,13 @@ test('stores original attachment bytes without overwriting existing names or fol
   assert.throws(() => store.save('demo', [upload, { name: '../protected.txt', bytes }]), { code: 'UTR-245' })
   assert.deepEqual(readdirSync(folder).sort(), ['source (2).txt', 'source (3).txt', 'source.txt'])
   assert.equal(new ProjectDownloads(store.root).ensure('demo'), folder)
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  store.save('demo', [{ name: 'pic.png', bytes: png }])
+  symlinkSync(outside, join(folder, 'evil.png'))
+  assert.deepEqual(store.readImage('demo', 'pic.png'), { bytes: png, type: 'image/png' })
+  assert.equal(store.readImage('demo', 'source (2).txt'), null)
+  assert.equal(store.readImage('demo', 'evil.png'), null)
+  assert.equal(store.readImage('demo', '../pic.png'), null)
 })
 
 test('only the assigned current project has a writable Landlock rule', () => {

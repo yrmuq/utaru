@@ -1,11 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { validProject } from './paths.mjs'
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the downloads directory and available disk space.', 503)
+const imageMimeTypes = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
 
 export function validDownloadName(name) {
   return typeof name === 'string' && name.trim() && name !== '.' && name !== '..' &&
@@ -40,6 +46,8 @@ function collisionName(name, index) {
   while (Buffer.byteLength(stem + tail) > 255) stem = Array.from(stem).slice(0, -1).join('')
   return stem + tail
 }
+
+const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the downloads directory and available disk space.', 503)
 
 export class ProjectDownloads {
   constructor(root) {
@@ -117,5 +125,24 @@ export class ProjectDownloads {
     }
     if (pathExists(target)) throw new Error('The project downloads destination already exists.')
     renameSync(source, target)
+  }
+
+  readImage(project, filename) {
+    const type = validDownloadName(filename) ? imageMimeTypes[extname(filename).toLowerCase()] : null
+    if (!type) return null
+    let dirFd, fileFd
+    try {
+      dirFd = openSync(this.path(project), directoryFlags)
+      fileFd = openSync(`/proc/self/fd/${dirFd}/${filename}`, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const stat = fstatSync(fileFd)
+      if (!stat.isFile() || stat.size <= 0 || stat.size > 6_000_000) return null
+      return { bytes: readFileSync(fileFd), type }
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES'].includes(error.code)) return null
+      throw error
+    } finally {
+      if (fileFd !== undefined) closeSync(fileFd)
+      if (dirFd !== undefined) closeSync(dirFd)
+    }
   }
 }

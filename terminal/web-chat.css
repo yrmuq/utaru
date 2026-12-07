@@ -200,6 +200,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   }
 }
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
+.web-message-previews { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; }
+.web-message-preview {
+  display: block; max-width: 60px; max-height: 60px; width: auto; height: auto;
+  border-radius: 7px; border: 1px solid var(--border);
+}
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-overlay {
   position: absolute; inset: auto 0 calc(100% + var(--chat-overlay-gap));
@@ -285,8 +290,25 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   padding: 0; border: 0; border-radius: 50%; background: var(--chat-dark-user); color: #fff;
   font-size: 20px; line-height: 1;
 }
-#web-chat-files { display: flex; gap: 5px; padding: 10px 16px 0; flex-wrap: wrap; }
+#web-chat-input-panel[data-dropping="true"] { border-color: var(--accent); }
+#web-chat-input-panel[data-dropping="true"] > :not(#web-chat-drop-hint) { visibility: hidden; }
+#web-chat-drop-hint { display: none; }
+#web-chat-input-panel[data-dropping="true"] > #web-chat-drop-hint {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none; padding: 12px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  text-align: center; color: var(--bar-fg);
+}
+.web-drop-plus { font-size: 28px; font-weight: 700; line-height: 1; color: var(--accent); }
+#web-chat-files { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; align-items: center; }
 .web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.web-file.is-image { position: relative; padding: 0; border-radius: 7px; overflow: hidden; }
+.web-file-preview { display: block; max-width: 60px; max-height: 60px; width: auto; height: auto; }
+.web-file.is-image .icon-btn {
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; border-radius: 50%;
+  background: color-mix(in srgb, var(--terminal-bg) 78%, transparent); color: var(--bar-fg);
+  font-size: 12px; line-height: 1;
+}
+.web-file.is-image .icon-btn:hover { background: var(--terminal-bg); }
 #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
   gap: 4px; overflow: auto; padding: 6px; background: var(--menu-bg, var(--bar-bg)); color: var(--bar-fg);
