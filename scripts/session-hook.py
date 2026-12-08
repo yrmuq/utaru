@@ -58,15 +58,14 @@ def prepare_skills(provider):
         if provider == "antigravity":
             config = home / ".gemini" / "config"
             sync_shared_mcp(config)
-            ensure_vault_skill("antigravity")
             old_links = [config / "skills"]
         else:
             # The image exposes /skills through the admin discovery path.
             old_links = [home / ".agents" / "skills", Path(os.environ["CODEX_HOME"]) / "skills"]
-            ensure_vault_skill("codex")
         for path in old_links:
             if path.is_symlink() and path.readlink() == shared:
                 path.unlink()
+        ensure_vault_skill(provider)
 
 
 def account_theme(provider, values):

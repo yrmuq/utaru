@@ -264,7 +264,7 @@ try {
   ])
   const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
-    { path: '/personal-skills' }, { path: '/skills' },
+    { path: '/personal-skills' }, { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
   ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
@@ -334,7 +334,7 @@ try {
     "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
   await terminal(codex.id, 'one', 'shell', null,
     "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
     'UTARU_DETACH_OK')
