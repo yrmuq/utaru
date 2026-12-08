@@ -4,13 +4,13 @@
 #login-view:not([hidden]) { display: flex; }
 .login-card {
   width: min(100%, 430px); margin: auto; padding: 20px; display: grid; gap: 14px;
-  border: 1px solid var(--border); border-radius: 12px; background: var(--window-bg, var(--bar-bg));
+  border: 1px solid var(--border); border-radius: 12px; background: var(--window-bg, var(--bar-bg)); color: var(--window-fg, var(--bar-fg));
 }
 .login-card header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .login-card h2 { margin: 0; font-size: 19px; overflow-wrap: anywhere; }
 #login-dismiss { flex-shrink: 0; }
 .login-card p { margin: 0; }
-#login-stage { color: var(--subtle); }
+#login-stage { color: var(--window-muted, var(--subtle)); }
 #login-methods, #login-device, .login-entry-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 #login-device { justify-content: center; }
 #login-device code { font-size: 16px; font-weight: 650; letter-spacing: 0.06em; user-select: all; }
@@ -74,16 +74,11 @@
 }
 :root[data-web-chat-theme="silver"] #web-chat {
   --chat-user: var(--utaru-accent, #ccdaf1);
-  --utaru-accent-fg: #111319;
+  --utaru-accent-fg: #20232a;
   --chat-agent: var(--utaru-agent, #fbfcfe);
   --chat-approval: var(--utaru-approval, #fbfcfe);
   --chat-code: var(--utaru-code, #e5e9f0);
   --chat-input: var(--utaru-input, #fafbfd);
-}
-:root[data-web-chat-theme="silver"] #session-controls .session-view-toggle,
-:root[data-web-chat-theme="silver"] #web-chat .action {
-  background: linear-gradient(#fdfdfe, #edf0f5 48%, #d7dce5 50%, #e9ebf1);
-  border-color: #9da7b7;
 }
 #web-chat-scroll {
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
@@ -123,15 +118,15 @@
 .web-message:has(> .web-message-copy) { padding-block-end: 8px; }
 .web-message[data-role="user"] {
   inline-size: fit-content; max-inline-size: var(--chat-user-width, 75%); margin-inline-start: auto; margin-block-end: 10px;
-  background: var(--chat-user);
+  background: var(--chat-user); color: var(--utaru-accent-fg, var(--bar-fg));
 }
 .web-message-copy {
   display: inline-flex; margin-block-start: 6px; margin-inline-start: -4px;
   background: transparent; border: 0; color: color-mix(in srgb, currentColor 65%, transparent);
 }
 .web-message-copy:hover { background: transparent; border-color: transparent; color: currentColor; }
-.web-message[data-role="agent"] { background: var(--chat-agent); }
-:root[data-web-chat-theme="light"] .web-message[data-role="agent"] { border: 1px solid var(--border); }
+.web-message[data-role="agent"] { background: var(--chat-agent); color: var(--agent-fg, var(--bar-fg)); }
+:root[data-agent-bordered] .web-message[data-role="agent"] { border: 1px solid var(--border); }
 .web-message[data-role="agent"], .web-work-group { inline-size: var(--chat-agent-width, 75%); }
 .web-message:is([data-role="tool"], [data-role="thought"], [data-role="plan"], [data-role="native"]) {
   border: 1px solid var(--border); padding-block: 8px; color: var(--subtle);
@@ -191,13 +186,13 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-message-body details > summary { cursor: pointer; }
 .web-message-body a { color: var(--accent); }
 .web-message-body code, .web-message-body pre { font-family: inherit; font-size: inherit; }
-.web-message-body code { background: var(--chat-code); padding: 1px 3px; border-radius: 3px; }
-.web-message-body pre { overflow: auto; white-space: pre; padding: 10px 12px; background: var(--chat-code); border-radius: 7px; }
+.web-message-body code { background: var(--chat-code); color: var(--code-fg, var(--bar-fg)); padding: 1px 3px; border-radius: 3px; }
+.web-message-body pre { overflow: auto; white-space: pre; padding: 10px 12px; background: var(--chat-code); color: var(--code-fg, var(--bar-fg)); border-radius: 7px; }
 .web-message-body pre code { padding: 0; }
 .web-table { margin-block: 8px; max-inline-size: 100%; overflow-x: auto; }
 .web-table table { inline-size: 100%; border-collapse: collapse; }
 .web-table :is(th, td) { min-inline-size: 5em; border: 1px solid var(--border); padding: 4px 8px; vertical-align: top; }
-.web-table th { background: var(--tab-bg); }
+.web-table th { background: var(--tab-bg); color: var(--controls-fg, var(--bar-fg)); }
 .web-table th:not([align]) { text-align: start; }
 .web-code-block { position: relative; margin-block: 8px; }
 .web-code-block > .action { display: block; margin-inline-start: auto; }
@@ -213,6 +208,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   }
 }
 .web-message-files { color: var(--subtle); font-size: .92em; margin-block-start: 5px; }
+.web-message[data-role="user"] .web-message-files { color: var(--utaru-accent-muted, var(--subtle)); }
+.web-message[data-role="agent"] .web-message-files { color: var(--agent-muted, var(--subtle)); }
 .web-message-previews { display: flex; flex-wrap: wrap; gap: 6px; margin-block-start: 6px; }
 .web-message-preview {
   display: block; max-width: 60px; max-height: 60px; width: auto; height: auto;
@@ -226,14 +223,14 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-elapsed { font-variant-numeric: tabular-nums; }
 #web-chat #web-chat-interrupt {
   grid-area: 1 / 3; justify-self: end; display: flex; align-items: center; gap: 8px; padding: 3px 8px; white-space: nowrap;
-  background: var(--warn); border-color: color-mix(in srgb, var(--warn) 68%, #000); color: var(--warn-fg, #111319);
+  background: var(--warn); border-color: color-mix(in srgb, var(--warn) 68%, #000); color: var(--warn-fg, #20283a);
 }
 #web-chat #web-chat-interrupt:hover { background: color-mix(in srgb, var(--warn) 84%, #fff); }
 #web-chat-controls { position: relative; z-index: 1; flex-shrink: 0; }
 #web-chat-input-panel {
   position: relative; display: flex; flex-direction: column;
   margin-block-end: var(--chat-input-bottom-margin, 17px); padding-block-end: 10px;
-  background: var(--chat-input); border: 1px solid var(--border);
+  background: var(--chat-input); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border);
   border-radius: var(--chat-input-radius, 30px);
 }
 #web-chat-resizer {
@@ -249,8 +246,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   grid-area: 1 / 2;
   display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border-radius: 50%;
 }
-.web-approval { border: 1px solid var(--warn); background: var(--chat-approval); border-radius: 8px; padding: 10px; }
-.web-approval p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.web-approval { border: 1px solid var(--warn); background: var(--chat-approval); color: var(--approval-fg, var(--bar-fg)); border-radius: 8px; padding: 10px; }
+.web-approval p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--approval-muted, var(--subtle)); }
 .web-approval label { display: grid; margin: 5px 0; gap: 4px; }
 .web-approval-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-block-start: 8px; }
 #web-chat-input {
@@ -261,29 +258,30 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   font: inherit; font-size: var(--chat-font-size, 13px); color: inherit; caret-color: transparent;
   background: transparent; border: 0; border-radius: 0;
 }
+#web-chat-input::placeholder { color: var(--input-muted, var(--subtle)); opacity: 1; }
 #web-chat-input[data-caret-visible] { caret-color: currentColor; }
 #web-chat-input:focus { outline: none; }
 #web-chat-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-inline: 16px; }
 #web-chat #web-chat-attach, #web-chat #web-chat-mode {
   display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
-  background: transparent;
+  background: transparent; color: var(--input-fg, var(--bar-fg));
 }
 #web-chat #web-chat-attach { font-size: 19px; font-weight: 750; line-height: 1; }
 #web-chat #web-chat-attach:hover { background: var(--tab-active-bg); color: var(--accent); }
 #web-chat #web-chat-mode:hover { background: var(--tab-active-bg); }
 .web-mode-shield { position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px; }
 .web-mode-shield svg { width: 100%; height: 100%; }
-.web-mode-shield:is([data-mode-tone="neutral"], [data-mode-tone="auto"]) { color: var(--bar-fg); }
+.web-mode-shield:is([data-mode-tone="neutral"], [data-mode-tone="auto"]) { color: var(--input-fg, var(--bar-fg)); }
 .web-mode-shield[data-mode-tone="edits"] { color: var(--ok); }
 .web-mode-shield[data-mode-tone="plan"] { color: var(--accent); }
 .web-mode-shield[data-mode-tone="free"] { color: var(--warn); }
 .web-mode-badge {
   position: absolute; right: -2px; bottom: -2px; font-size: 9px; font-weight: 800; line-height: 1;
-  padding: 0 1px; border-radius: 2px; background: var(--chat-input);
+  padding: 0 1px; border-radius: 2px; background: var(--chat-input); color: var(--input-fg, var(--bar-fg));
 }
 #web-chat-toolbar select { min-width: 0; max-width: 100%; font-size: 12px; }
 #web-chat #web-chat-model {
-  border: 0; background: transparent; color: var(--bar-fg); border-radius: 6px; padding: 5px 8px;
+  border: 0; background: transparent; color: var(--input-fg, var(--bar-fg)); border-radius: 6px; padding: 5px 8px;
   font-size: 12px; max-width: min(260px, 58vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 #web-chat #web-chat-model:hover { background: var(--tab-active-bg); color: var(--accent); }
@@ -292,7 +290,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 #web-chat #web-chat-send {
   display: grid; place-items: center; inline-size: 30px; block-size: 30px; flex-shrink: 0;
-  padding: 0; border: 0; border-radius: 50%; background: var(--chat-user); color: var(--utaru-accent-fg, #ffffff);
+  padding: 0; border: 0; border-radius: 50%; background: var(--chat-user); color: var(--utaru-accent-fg, var(--bar-fg));
   font-size: 20px; line-height: 1;
 }
 #web-chat-input-panel[data-dropping="true"] { border-color: var(--accent); }
@@ -301,11 +299,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-input-panel[data-dropping="true"] > #web-chat-drop-hint {
   position: absolute; inset: 0; z-index: 2; pointer-events: none; padding: 12px;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
-  text-align: center; color: var(--bar-fg);
+  text-align: center; color: var(--input-fg, var(--bar-fg));
 }
 .web-drop-plus { font-size: 28px; font-weight: 700; line-height: 1; color: var(--accent); }
 #web-chat-files { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; align-items: center; }
-.web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.web-file { display: flex; align-items: center; gap: 3px; padding-inline: 6px 2px; background: var(--chat-input); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
 .web-file.is-image { position: relative; padding: 0; border-radius: 7px; overflow: hidden; }
 .web-file-preview { display: block; max-width: 60px; max-height: 60px; width: auto; height: auto; }
 .web-file.is-image .icon-btn {
@@ -316,7 +314,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-file.is-image .icon-btn:hover { background: transparent; border-color: transparent; color: var(--danger); opacity: 0.8; }
 #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
-  gap: 4px; overflow: auto; padding: 6px; background: var(--menu-bg, var(--utaru-input, var(--bar-bg))); color: var(--bar-fg);
+  gap: 4px; overflow: auto; padding: 6px; background: var(--menu-bg, var(--utaru-input, var(--bar-bg))); color: var(--menu-fg, var(--bar-fg));
   border: 1px solid var(--border); border-radius: 7px;
   box-shadow: 0 6px 22px #0004;
 }
@@ -326,18 +324,19 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-model-items { display: grid; gap: 4px; }
 .web-menu-option {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; padding: 5px 8px;
-  border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--bar-fg); font-size: 12px;
+  border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--menu-fg, var(--bar-fg)); font-size: 12px;
 }
-.web-menu-option:hover { background: var(--tab-active-bg); border-color: var(--accent); }
-.web-menu-option[aria-current="true"] { background: var(--tab-active-bg); font-weight: 650; }
+.web-menu-option:hover { background: var(--tab-active-bg); border-color: var(--accent); color: var(--selected-fg, var(--bar-fg)); }
+.web-menu-option[aria-current="true"] { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); font-weight: 650; }
 .web-menu-option .web-mode-shield { width: 15px; height: 15px; flex-shrink: 0; }
-.web-menu-option .web-mode-badge { background: var(--menu-bg, var(--utaru-input, var(--bar-bg))); }
-.web-menu-option:is(:hover, [aria-current="true"]) .web-mode-badge { background: var(--tab-active-bg); }
+.web-menu-option .web-mode-shield:is([data-mode-tone="neutral"], [data-mode-tone="auto"]) { color: inherit; }
+.web-menu-option .web-mode-badge { background: var(--menu-bg, var(--utaru-input, var(--bar-bg))); color: var(--menu-fg, var(--bar-fg)); }
+.web-menu-option:is(:hover, [aria-current="true"]) .web-mode-badge { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
 .web-effort-trigger {
   justify-content: space-between; margin-top: 2px; padding-top: 7px;
   border-top: 1px solid var(--border); border-top-left-radius: 0; border-top-right-radius: 0;
 }
-.web-submenu-arrow { color: var(--subtle); font-size: 11px; margin-inline-start: 10px; }
+.web-submenu-arrow { color: var(--menu-muted, var(--subtle)); font-size: 11px; margin-inline-start: 10px; }
 .web-command { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-inline: 4px; font-size: 12px; }
 .web-cli-badge { font: 600 11px "JetBrains Mono", monospace; padding: 3px 6px; white-space: nowrap; }
 .session-view-toggle { white-space: nowrap; flex-shrink: 0; }

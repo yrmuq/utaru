@@ -2117,11 +2117,18 @@ function readEditorPalette(theme = currentUtaruTheme()) {
     code: '--chat-code',
     input: '--chat-input',
   }
+  const typographyDefaults = {
+    light_text: '#e4e6ed',
+    dark_text: '#20283a',
+    light_muted: '#a2aab9',
+    dark_muted: '#545d70',
+  }
   const colors = Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
     field,
     chatRegions[field]
       ? chatStyle.getPropertyValue(chatRegions[field]).trim()
       : (pageStyle.getPropertyValue(css).trim() ||
+          typographyDefaults[field] ||
           (field === 'accent'
             ? chatStyle.getPropertyValue('--chat-user').trim()
             : field === 'menu'

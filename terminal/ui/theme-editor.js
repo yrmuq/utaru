@@ -12,19 +12,21 @@
     approval: 553,
     input: 430,
     code: 429,
+    agent_message: 428,
     accent: 422,
     warning: 425,
     success: 424,
     error: 426,
-    accent_old: 572,
-    controls: 418,
-    selected: 419,
-    text: 420,
-    muted: 421,
+    light_text: 604,
+    dark_text: 605,
+    light_muted: 606,
+    dark_muted: 607,
     border: 423,
-    agent_message: 428,
+    controls: 418,
+    accent_old: 572,
+    selected: 419,
   };
-  const firstUnreviewed = 'accent_old';
+  const firstUnreviewed = 'controls';
   const validImageName = /\.(?:png|jpe?g|webp|gif|avif)$/i;
   const maxImageBytes = 5 * 1024 * 1024;
 

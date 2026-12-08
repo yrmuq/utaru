@@ -77,6 +77,8 @@ test('discovers fonts, partial new themes, legacy themes, and safe background im
   assert.equal(forest.legacy, true)
   assert.equal(forest.colors.header, '#202e38')
   assert.equal(forest.colors.windows, '#202e38')
+  assert.equal(forest.colors.light_text, '#e0e0e0')
+  assert.equal(forest.colors.dark_text, '#20283a')
   assert.equal(forest.colors.agent_message, '#18232f')
 
   assert.equal(missingOld.id, 'custom:MissingOldAccent')
@@ -108,7 +110,7 @@ test('writes a complete INI theme with theme line, tone, and optional uploaded i
   const builtIns = listBuiltInThemes(builtInDir)
   assert.throws(() => createChatTheme(root, { name: '../Other', tone: 'Black', colors }), { code: 'UTR-370' })
   assert.throws(() => createChatTheme(root, { name: 'Moon', colors }), { code: 'UTR-378' })
-  assert.throws(() => createChatTheme(root, { name: 'Moon', tone: 'Black', colors: { ...colors, text: '#123' } }), { code: 'UTR-371' })
+  assert.throws(() => createChatTheme(root, { name: 'Moon', tone: 'Black', colors: { ...colors, light_text: '#123' } }), { code: 'UTR-371' })
 
   const samplePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]).toString('base64')
   const theme = createChatTheme(root, {
@@ -126,7 +128,7 @@ test('writes a complete INI theme with theme line, tone, and optional uploaded i
   assert.match(ini, /^theme = White\n/)
   assert.match(ini, /background_image = wall\.png\nbackground_mode = stretch\n/)
   assert.match(ini, /approval = #1122aa/)
-  assert.throws(() => createChatTheme(root, { name: 'Луна', tone: 'Black', colors: { ...colors, text: '#000000' } }), { code: 'UTR-372' })
+  assert.throws(() => createChatTheme(root, { name: 'Луна', tone: 'Black', colors: { ...colors, light_text: '#000000' } }), { code: 'UTR-372' })
   assert.deepEqual(listChatThemes(root, builtIns), [theme])
 })
 
@@ -139,7 +141,7 @@ test('migrates a legacy partial theme in place and preserves comments and identi
   const folder = join(root, name)
   const file = join(folder, name + '.ini')
   mkdirSync(folder)
-  writeFileSync(file, '\uFEFF# My palette\r\nBackground = #123456\r\npanel = #234567\r\nuser_message = #345678\r\n# Comment')
+  writeFileSync(file, '\uFEFF# My palette\r\nBackground = #123456\r\npanel = #234567\r\nuser_message = #345678\r\ntext = #d0d0d0\r\nmuted = #808080\r\n# Comment')
   symlinkSync(folder, join(root, 'Alias'))
   writeFileSync(join(folder, 'Alias.ini'), 'theme = Black\r\nbackground = #123456\naccent_old = #a4baff\n')
   mkdirSync(join(root, 'Linked'))
@@ -157,6 +159,69 @@ test('migrates a legacy partial theme in place and preserves comments and identi
   assert.match(content, /^\uFEFFtheme = Black\r\n# My palette\r\nBackground = #1122aa\r\n# Comment\r\n/)
   assert.doesNotMatch(content, /^panel\s*=/im)
   assert.doesNotMatch(content, /^user_message\s*=/im)
+  assert.doesNotMatch(content, /^text\s*=/im)
+  assert.doesNotMatch(content, /^muted\s*=/im)
+  assert.match(content, /light_text = #1122aa/)
+  assert.match(content, /dark_muted = #1122aa/)
   assert.match(content, /accent_old = #1122aa/)
   assert.match(content, /input = #1122aa\r\n$/)
+})
+
+test('applies per-surface auto text/muted ink and conditional agent border across themes', async () => {
+  const vars = new Map()
+  const attrs = new Set()
+  const dataset = {}
+  const prevWindow = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.document = {
+    documentElement: {
+      dataset,
+      style: {
+        setProperty(k, v) { vars.set(k, v) },
+        removeProperty(k) { vars.delete(k) },
+      },
+      toggleAttribute(name, force) {
+        if (force) attrs.add(name)
+        else attrs.delete(name)
+      },
+      removeAttribute(name) { attrs.delete(name) },
+    },
+  }
+  globalThis.window = {}
+  try {
+    await import('../terminal/ui/chat-theme.js?t=' + Date.now())
+    const chatTheme = globalThis.window.UtaruChatTheme
+    chatTheme.apply('custom:Mix', {
+      mode: 'dark',
+      colors: {
+        ...colors,
+        background: '#111319',
+        agent_message: '#ffffff',
+        accent: '#cfe0fc',
+        light_text: '#e4e6ed',
+        dark_text: '#20283a',
+        light_muted: '#a2aab9',
+        dark_muted: '#545d70',
+      },
+    })
+    assert.equal(vars.get('--bar-fg'), '#e4e6ed')
+    assert.equal(vars.get('--subtle'), '#a2aab9')
+    assert.equal(vars.get('--agent-fg'), '#20283a')
+    assert.equal(vars.get('--agent-muted'), '#545d70')
+    assert.equal(vars.get('--utaru-accent-fg'), '#20283a')
+    assert.equal(attrs.has('data-agent-bordered'), true)
+
+    chatTheme.apply('custom:Blend', {
+      mode: 'dark',
+      colors: {
+        ...colors,
+        background: '#111319',
+        agent_message: '#111319',
+      },
+    })
+    assert.equal(attrs.has('data-agent-bordered'), false)
+  } finally {
+    globalThis.window = prevWindow
+    globalThis.document = prevDoc
+  }
 })

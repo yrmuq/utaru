@@ -10,7 +10,7 @@ export const themeImageName = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*\.(?:png|jpe?g|we
 export const soundCategories = ['done', 'attention', 'error']
 export const themeColors = [
   'background', 'header', 'sidebar', 'windows', 'status', 'menu', 'controls', 'selected',
-  'text', 'muted', 'accent', 'accent_old', 'border', 'success', 'warning', 'error',
+  'light_text', 'dark_text', 'light_muted', 'dark_muted', 'accent', 'accent_old', 'border', 'success', 'warning', 'error',
   'agent_message', 'approval', 'code', 'input',
 ]
 export const builtInThemeNames = ['Dark', 'Light', 'Silver']
@@ -23,14 +23,16 @@ const imageLimit = 5 * 1024 * 1024
 
 const fallbackDark = {
   background: '#111319', header: '#17191f', sidebar: '#17191f', windows: '#17191f', status: '#17191f',
-  menu: '#17191f', controls: '#1e2129', selected: '#29303c', text: '#e4e6ed', muted: '#a2aab9',
+  menu: '#17191f', controls: '#1e2129', selected: '#29303c',
+  light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#303e69', accent_old: '#a4baff', border: '#343844', success: '#22c55e', warning: '#f59e0b', error: '#f38ba8',
   agent_message: '#1b242c', approval: '#1b242c', code: '#141d2a', input: '#17191f',
 }
 
 const fallbackLight = {
   background: '#fafbff', header: '#f1f3f8', sidebar: '#f1f3f8', windows: '#f1f3f8', status: '#f1f3f8',
-  menu: '#f1f3f8', controls: '#e7eaf3', selected: '#dce5fc', text: '#20283a', muted: '#545d70',
+  menu: '#f1f3f8', controls: '#e7eaf3', selected: '#dce5fc',
+  light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#cfe0fc', accent_old: '#2e509c', border: '#c9d0df', success: '#22c55e', warning: '#87540d', error: '#a81e40',
   agent_message: '#ffffff', approval: '#ffffff', code: '#edf2fb', input: '#ffffff',
 }
@@ -125,7 +127,7 @@ function resolvePalette(rawColors, tone, bases, legacy) {
   const resolved = {}
   const background = rawColors.background ?? base.background
   const input = rawColors.input ?? base.input
-  const { legacyPanel, legacyUserMessage, isLegacy } = legacy ?? {}
+  const { legacyPanel, legacyUserMessage, legacyText, legacyMuted, isLegacy } = legacy ?? {}
   for (const field of themeColors) {
     if (field === 'accent' && isLegacy && !legacyUserMessage && rawColors.accent) {
       resolved[field] = base.accent
@@ -133,6 +135,14 @@ function resolvePalette(rawColors, tone, bases, legacy) {
       resolved[field] = legacyUserMessage
     } else if (field === 'accent_old' && isLegacy && !rawColors.accent_old && rawColors.accent) {
       resolved[field] = rawColors.accent
+    } else if (field === 'light_text' && !rawColors.light_text && legacyText && tone === 'Black') {
+      resolved[field] = legacyText
+    } else if (field === 'dark_text' && !rawColors.dark_text && legacyText && tone === 'White') {
+      resolved[field] = legacyText
+    } else if (field === 'light_muted' && !rawColors.light_muted && legacyMuted && tone === 'Black') {
+      resolved[field] = legacyMuted
+    } else if (field === 'dark_muted' && !rawColors.dark_muted && legacyMuted && tone === 'White') {
+      resolved[field] = legacyMuted
     } else if (rawColors[field]) {
       resolved[field] = rawColors[field]
     } else if (legacyPanel && ['header', 'sidebar', 'windows', 'status'].includes(field)) {
@@ -160,6 +170,8 @@ function readTheme(folder, fileName) {
     let tone = null
     let legacyPanel = null
     let legacyUserMessage = null
+    let legacyText = null
+    let legacyMuted = null
     let backgroundImage = null
     let backgroundMode = null
     for (const rawLine of source.replace(/^\uFEFF/, '').split(/\r?\n/)) {
@@ -186,6 +198,12 @@ function readTheme(folder, fileName) {
       } else if (key === 'user_message') {
         if (!hexColor.test(value)) return null
         legacyUserMessage = value.toLowerCase()
+      } else if (key === 'text') {
+        if (!hexColor.test(value)) return null
+        legacyText = value.toLowerCase()
+      } else if (key === 'muted') {
+        if (!hexColor.test(value)) return null
+        legacyMuted = value.toLowerCase()
       } else if (colorNames.has(key)) {
         if (!hexColor.test(value)) return null
         colors[key] = value.toLowerCase()
@@ -194,11 +212,11 @@ function readTheme(folder, fileName) {
       }
     }
     if (!colors.background && !Object.keys(colors).length) return null
-    const legacy = !tone || Boolean(legacyPanel) || Boolean(legacyUserMessage) || !colors.accent_old
+    const legacy = !tone || Boolean(legacyPanel) || Boolean(legacyUserMessage) || Boolean(legacyText) || Boolean(legacyMuted) || !colors.accent_old
     const image = backgroundImage && safeThemeImageFile(folder, backgroundImage)
       ? { file: backgroundImage, mode: backgroundMode ?? 'stretch' }
       : null
-    return { tone, legacy, legacyPanel, legacyUserMessage, colors, backgroundImage: image, source, stat }
+    return { tone, legacy, legacyPanel, legacyUserMessage, legacyText, legacyMuted, colors, backgroundImage: image, source, stat }
   } catch (error) {
     if (['ENOENT', 'EACCES', 'ELOOP', 'ENOTDIR'].includes(error.code)) return null
     throw error
@@ -259,6 +277,8 @@ export function listChatThemes(directory, builtInThemes = null) {
         isLegacy: theme.legacy,
         legacyPanel: theme.legacyPanel,
         legacyUserMessage: theme.legacyUserMessage,
+        legacyText: theme.legacyText,
+        legacyMuted: theme.legacyMuted,
       }),
       backgroundImage: theme.backgroundImage
         ? { ...theme.backgroundImage, url: `/theme-images/custom/${encodedTheme}/${encodeURIComponent(theme.backgroundImage.file)}` }
@@ -462,7 +482,7 @@ export function updateChatTheme(directory, input) {
         continue
       }
       const key = match[1].toLowerCase()
-      if (key === 'panel' || key === 'user_message') continue
+      if (key === 'panel' || key === 'user_message' || key === 'text' || key === 'muted') continue
       if (key === 'theme') {
         if (!hasThemeLine) {
           updatedLines.push(`theme = ${tone}`)
