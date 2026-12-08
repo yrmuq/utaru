@@ -142,6 +142,7 @@ export class Sessions {
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
       { stdio: ['pipe', 'pipe', 'inherit'], env })
     const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
+      startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,
       activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
       statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
@@ -170,9 +171,10 @@ export class Sessions {
     })
     process.once('error', error => console.error('UTR-033', id, error.message))
     session.closed = new Promise(resolve => process.once('close', code => {
+      session.exitCode = code
       this.#refresh(session)
       this.#running.delete(id)
-      this.onClosed?.(info)
+      this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
       try { rmSync(session.statusPath, { force: true }) } catch {}
       if (session.completionPath) {
         try { rmSync(session.completionPath, { force: true }) } catch {}
@@ -194,12 +196,16 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session?.loginCard) return null
     const url = readSessionFile(session.oauthPath, session.uid, 8192)
-    const { selectGoogle, ...challenge } = loginChallenge(session.provider, session.info.loginMethod, url,
-      session.buffer.subarray(-32 * 1024).toString('utf8'))
-    if (selectGoogle && !session.googleSelected && session.process.stdin.writable) {
-      session.googleSelected = true
+    const { selectGoogle, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
+      session.buffer.subarray(-128 * 1024).toString('utf8'))
+    if (parsed.authUrl) session.authChallenge = parsed
+    else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
+        session.googleSelectAttempts < 5 && (!session.googleSelectedAt || Date.now() - session.googleSelectedAt >= 1500)) {
+      session.googleSelectedAt = Date.now()
+      session.googleSelectAttempts += 1
       this.#loginInput(session, '\r')
     }
+    const challenge = parsed.authUrl ? parsed : (session.authChallenge ? { ...session.authChallenge } : parsed)
     if (session.loginSubmitted) {
       delete challenge.input
       challenge.submitted = true
@@ -215,7 +221,9 @@ export class Sessions {
   submitLoginCode(id, value) {
     const session = this.#running.get(id)
     if (!session?.loginCard || session.provider !== 'antigravity' || !session.process.stdin.writable ||
-        this.signInChallenge(id)?.input !== 'code') throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+        (session.authChallenge?.input !== 'code' && this.signInChallenge(id)?.input !== 'code')) {
+      throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+    }
     if (this.updating?.has(session.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
     const code = loginCode(value)
     if (!code) throw new Fault('UTR-406', 'Enter a valid authorization code or callback address.')

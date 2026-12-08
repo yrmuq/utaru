@@ -148,12 +148,12 @@
       if (!flow || entry.hidden || submit.disabled) return
       const { session } = flow.progress
       const secret = value.value.trim()
-      entry.reset()
       flow.sending = true
       flow.error = null
       render()
       try {
         await api('/sessions/login-code', { id: session.id, code: secret })
+        entry.reset()
         flow.submitted = true
       } catch (failure) { flow.error = failure }
       flow.sending = false

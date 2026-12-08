@@ -62,20 +62,34 @@ export function quotaWindows(provider, data) {
 export class Usage {
   #entries = new Map()
   #inFlight = new Map()
+  #generations = new Map()
   #flags = new Map()
 
   constructor(sandbox) {
     this.sandbox = sandbox
   }
 
+  #generation(id) {
+    return this.#generations.get(id) ?? 0
+  }
+
+  #bump(id) {
+    this.#generations.set(id, this.#generation(id) + 1)
+  }
+
   forget(id) {
+    this.#bump(id)
     this.#entries.delete(id)
     this.#inFlight.delete(id)
   }
 
-  refresh(id) {
+  refresh(id, { afterLogin = false } = {}) {
     const cached = this.#entries.get(id)
-    if (!cached?.unavailable || cached.issue === 'setup') this.#entries.delete(id)
+    if (afterLogin || !cached?.unavailable || cached.issue === 'setup') {
+      this.#bump(id)
+      this.#entries.delete(id)
+      this.#inFlight.delete(id)
+    }
   }
 
   async read(profile, { force = false, checkingSignIn = false } = {}) {
@@ -86,6 +100,7 @@ export class Usage {
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
     const resets = cached?.windows?.some(window => window.resetAt && cached.at < window.resetAt && window.resetAt <= now)
     if (cached && !cached.unavailable && (force ? now - cached.at < 10_000 : !resets && now - cached.at < cacheTime)) return cached
+    const generation = this.#generation(profile.id)
     const pending = this.#query(profile)
       .catch(error => {
         const issue = quotaIssue(error)
@@ -103,7 +118,7 @@ export class Usage {
           ? { at, windows, unavailable: false, retryAt: null, signedIn: true,
             ...(availableResets !== undefined && { availableResets }) }
           : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn }
-        if (this.#inFlight.get(profile.id) === pending) {
+        if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
           this.#entries.set(profile.id, result)
         }
@@ -135,7 +150,7 @@ export class Usage {
   async #query(profile) {
     if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false }
     if (profile.provider === 'antigravity') {
-      await this.sandbox.bus(profile)
+      await this.sandbox.bus(profile).catch(() => {})
       const result = await this.sandbox.runCli(profile, ['usage', '--json'])
       const data = JSON.parse(result.stdout)
       return { windows: quotaWindows(profile.provider, data),

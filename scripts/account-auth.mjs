@@ -4,10 +4,28 @@ import { explicitlySignedOut } from './usage.mjs'
 export class AccountAuth {
   #entries = new Map()
   #checks = new Map()
+  #epochs = new Map()
 
   constructor(sandbox, usage) {
     this.sandbox = sandbox
     this.usage = usage
+  }
+
+  #epoch(id) {
+    return this.#epochs.get(id) ?? 0
+  }
+
+  #bump(id) {
+    this.#epochs.set(id, this.#epoch(id) + 1)
+  }
+
+  checking(id) {
+    return this.#checks.has(id)
+  }
+
+  recentCheck(id, since) {
+    const saved = this.#entries.get(id)
+    return saved && saved.checkedAt >= since ? saved : null
   }
 
   status(profile, signingIn) {
@@ -15,37 +33,73 @@ export class AccountAuth {
     const saved = this.#entries.get(profile.id)
     const interval = signingIn && !saved?.signedIn ? 4000 : saved?.signedIn ? 60_000 : 25_000
     if ((!saved || Date.now() - saved.at >= interval) && !this.#checks.has(profile.id)) {
-      const probe = this.#read(profile, !saved?.signedIn).then(signedIn => {
-        if (this.#checks.get(profile.id) === probe) {
-          this.#entries.set(profile.id, { at: Date.now(), signedIn: signedIn ?? saved?.signedIn ?? false })
-        }
-      }).finally(() => {
-        if (this.#checks.get(profile.id) === probe) this.#checks.delete(profile.id)
-      })
-      this.#checks.set(profile.id, probe)
+      void this.#startProbe(profile, { checkingSignIn: !saved?.signedIn })
     }
     return saved?.signedIn ?? false
   }
 
+  verify(profile, options = {}) {
+    if (profile.deleting || !existsSync(this.sandbox.binary(profile.provider))) return Promise.resolve(false)
+    this.#bump(profile.id)
+    this.#checks.delete(profile.id)
+    return this.#startProbe(profile, { checkingSignIn: true, force: true, ...options })
+  }
+
   forget(id) {
+    this.#bump(id)
     this.#entries.delete(id)
     this.#checks.delete(id)
   }
 
   refresh(id) {
+    this.#bump(id)
+    this.#checks.delete(id)
     const prior = this.#entries.get(id)
-    if (prior) prior.at = 0
+    if (prior) {
+      prior.at = 0
+      prior.checkedAt = 0
+    }
   }
 
-  async #read(profile, checkingSignIn) {
+  #startProbe(profile, options) {
+    const saved = this.#entries.get(profile.id)
+    const epoch = this.#epoch(profile.id)
+    const checkedAt = Date.now()
+    const probe = this.#read(profile, options).then(signedIn => {
+      if (this.#epoch(profile.id) === epoch && this.#checks.get(profile.id) === probe) {
+        this.#entries.set(profile.id, {
+          at: Date.now(),
+          checkedAt,
+          signedIn: signedIn ?? saved?.signedIn ?? false,
+          conclusive: signedIn !== undefined,
+        })
+      }
+      return signedIn
+    }).finally(() => {
+      if (this.#checks.get(profile.id) === probe) this.#checks.delete(profile.id)
+    })
+    this.#checks.set(profile.id, probe)
+    return probe
+  }
+
+  async #read(profile, { checkingSignIn = true, force = false, afterLogin = false, startedAt = 0 } = {}) {
     try {
-      await this.sandbox.bus(profile)
+      await this.sandbox.bus(profile).catch(() => {})
       if (profile.provider === 'codex') {
         await this.sandbox.runCli(profile, ['login', 'status'])
         return true
       }
-      if (await this.sandbox.hasAntigravityKeyring(profile).catch(() => false)) return true
-      return (await this.usage.read(profile, { checkingSignIn })).signedIn
+      const token = this.sandbox.antigravityToken?.(profile) ?? null
+      const keyring = token?.present ? false : await this.sandbox.hasAntigravityKeyring?.(profile).catch(() => false)
+      if (keyring && !afterLogin) return true
+      const quota = await this.usage.read(profile, { checkingSignIn, force })
+      if (quota.signedIn === true) return true
+      if (['setup', 'auth'].includes(quota.issue)) return false
+      if (keyring) return true
+      if (token?.present) {
+        return !afterLogin || !startedAt || token.mtimeMs >= startedAt - 2000
+      }
+      return quota.signedIn
     } catch (error) {
       return explicitlySignedOut(error) ? false : undefined
     }

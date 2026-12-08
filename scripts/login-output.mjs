@@ -1,5 +1,21 @@
-const terminalControl = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[()][A-Za-z0-9]/g
+const ansiControl = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([0-?]*[ -/]*([@-~]))|\x1b([()][A-Za-z0-9]|[DEM])/g
+const horizontalCsi = new Set(['C', 'G'])
+const verticalCsi = new Set(['A', 'B', 'D', 'E', 'F', 'H', 'J', 'd', 'f'])
 const codePattern = /^[A-Za-z0-9._~+/%=-]{6,2048}$/
+
+export function stripLoginAnsi(output) {
+  return String(output || '')
+    .replace(ansiControl, (_match, _csi, csiFinal, escCode) => {
+      if (csiFinal) {
+        if (horizontalCsi.has(csiFinal)) return ' '
+        if (verticalCsi.has(csiFinal)) return '\n'
+        return ''
+      }
+      if (escCode && ['D', 'E', 'M'].includes(escCode)) return '\n'
+      return ''
+    })
+    .replace(/\r\n?/g, '\n')
+}
 
 export function accountLoginMethod(provider, view, requested) {
   if (provider === 'codex' && view === 'utaru') return 'code'
@@ -19,10 +35,10 @@ function officialUrl(provider, value) {
 }
 
 export function loginChallenge(provider, method, capturedUrl, output) {
-  const text = output.replace(terminalControl, '').replace(/\r\n?/g, '\n')
+  const text = stripLoginAnsi(output)
   let url = officialUrl(provider, capturedUrl)
   if (!url) {
-    for (const [candidate] of text.matchAll(/https:\/\/[^\s<>│]+/g)) {
+    for (const [candidate] of text.matchAll(/https:\/\/[^\s<>│─╮╯╭╰"'`]+/g)) {
       const verified = officialUrl(provider, candidate)
       if (verified && (!url || verified.href.length > url.href.length)) url = verified
     }
@@ -30,7 +46,9 @@ export function loginChallenge(provider, method, capturedUrl, output) {
   if (!url) return provider === 'antigravity' && method === 'oauth' && /Select login method:\s*>\s*1\. Google OAuth(?:\s|2\.|$)/.test(text)
     ? { selectGoogle: true } : {}
   if (provider === 'codex') {
-    const tail = text.slice(text.lastIndexOf(url.origin + url.pathname) + url.origin.length + url.pathname.length)
+    const marker = url.origin + url.pathname
+    const at = text.lastIndexOf(marker)
+    const tail = at >= 0 ? text.slice(at + marker.length) : text
     const deviceCode = /\b([A-Z0-9]{3,8}-[A-Z0-9]{3,8})\b/.exec(tail)?.[1]
     return deviceCode ? { authUrl: url.href, deviceCode } : {}
   }

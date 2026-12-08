@@ -92,8 +92,20 @@ const accountAuth = new AccountAuth(sandbox, usage)
 const logins = new Map()
 sessions.onClosed = session => {
   if (session.mode === 'login') {
-    accountAuth.refresh(session.profile)
-    usage.refresh(session.profile)
+    const login = logins.get(session.profile)
+    if (login?.session?.id === session.id) {
+      login.closedAt ??= Date.now()
+      login.exitCode = session.exitCode
+    }
+    accountAuth.forget(session.profile)
+    usage.forget(session.profile)
+    try {
+      const owner = state.profile(session.profile)
+      void accountAuth.verify(owner, {
+        afterLogin: true,
+        startedAt: login?.startedAt ?? session.startedAt,
+      }).catch(() => {})
+    } catch {}
   }
 }
 state.remote = remote
@@ -197,7 +209,7 @@ function beginLogin(id, method, view = 'cli') {
     }
     return view === 'utaru' ? { ok: true, attempt: previous.attempt } : { ok: true }
   }
-  const login = { stage: 'preparing', loginMethod, view, attempt: randomUUID() }
+  const login = { stage: 'preparing', loginMethod, view, attempt: randomUUID(), startedAt: Date.now() }
   logins.set(id, login)
   const checkAttempt = () => {
     if (logins.get(id) !== login || login.stage === 'cancelling') {
@@ -210,6 +222,7 @@ function beginLogin(id, method, view = 'cli') {
   }, checkAttempt).then(session => {
     if (logins.get(id) !== login || login.stage === 'cancelling') return sessions.stopAndWait(session.id)
     accountAuth.forget(id)
+    usage.forget(id)
     Object.assign(login, { stage: 'ready', percent: 100, session })
   }).catch(error => {
     if (logins.get(id) !== login || login.stage === 'cancelling') return
@@ -242,7 +255,12 @@ function loginProgress(id) {
       const challenge = sessions.signInChallenge(login.session.id)
       if (challenge) return { ...meta, stage: 'ready', session: login.session, ...challenge }
       login.closedAt ??= Date.now()
-      if (Date.now() - login.closedAt < 10_000) return { ...meta, stage: 'verifying' }
+      const postCheck = accountAuth.recentCheck(profile.id, login.closedAt)
+      if (accountAuth.checking(profile.id) ||
+          (!postCheck?.conclusive && Date.now() - login.closedAt < 20_000) ||
+          (postCheck?.signedIn === false && Date.now() - login.closedAt < 1500)) {
+        return { ...meta, stage: 'verifying' }
+      }
       Object.assign(login, { stage: 'failed', code: 'UTR-405' })
     }
   }

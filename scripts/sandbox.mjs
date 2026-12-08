@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
@@ -242,7 +242,21 @@ export class Sandbox {
     return JSON.parse(stdout)
   }
 
+  antigravityToken(profile) {
+    try {
+      const info = statSync(join(this.accountsPath, profile.folder, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
+      return info.isFile() && info.size > 0 ? { present: true, mtimeMs: info.mtimeMs } : null
+    } catch {
+      return null
+    }
+  }
+
   async hasAntigravityKeyring(profile) {
+    let hasKeyrings = false
+    try {
+      hasKeyrings = readdirSync(join(this.accountsPath, profile.folder, '.local', 'share', 'keyrings')).some(name => name.endsWith('.keyring'))
+    } catch {}
+    if (!hasKeyrings) return false
     for (const service of ['antigravity-acp', 'antigravity-cli']) {
       const command = ['/usr/bin/dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
         '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets',
