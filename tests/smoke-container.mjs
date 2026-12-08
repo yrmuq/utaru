@@ -121,7 +121,7 @@ try {
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
-  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 404)
+  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 200)
   assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
   docker('exec', openContainer, 'sh', '-ec', `
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
