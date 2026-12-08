@@ -304,8 +304,9 @@
           <h3 data-text="575"></h3>
           <div class="integration-row">
             <strong>GitHub</strong>
-            <span id="github-status" role="status"></span>
+            <span id="github-status" role="status" hidden></span>
             <button type="button" class="action" id="github-action"></button>
+            <button type="button" class="icon-btn danger" id="github-disconnect" data-title="223" data-label="223" hidden>×</button>
           </div>
           <div id="github-device" hidden>
             <code id="github-device-code"></code>
@@ -313,94 +314,101 @@
           </div>
         </div>
         <div class="vault-section">
-          <h3>MCP</h3>
+          <div class="vault-section-header">
+            <h3>MCP</h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-mcp-add" data-title="240" data-label="240">+</button>
+          </div>
           <div id="integration-servers"></div>
-          <details id="vault-mcp-details">
-            <summary data-text="240"></summary>
-            <form id="integration-form" class="vault-form" autocomplete="off">
-              <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
-              <label><span data-text="228"></span>
-                <select name="kind">
-                  <option value="remote" data-text="229"></option>
-                  <option value="local" data-text="230"></option>
-                </select>
-              </label>
-              <fieldset id="integration-remote">
-                <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
-                <label><span data-text="232"></span><input name="bearer" type="password"></label>
-                <details>
-                  <summary data-text="233"></summary>
-                  <label><span data-text="234"></span><input name="clientId"></label>
-                  <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
-                  <label><span data-text="236"></span><input id="integration-callback" readonly></label>
-                </details>
-              </fieldset>
-              <fieldset id="integration-local" disabled hidden>
-                <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
-                <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
-                <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
-              </fieldset>
-              <div class="vault-form-actions">
-                <button type="submit" id="vault-mcp-submit" class="action primary" data-text="240"></button>
-                <button type="button" id="vault-mcp-cancel" class="action" data-text="12" hidden></button>
-              </div>
-            </form>
-          </details>
         </div>
         <div class="vault-section">
-          <h3 data-text="576"></h3>
+          <div class="vault-section-header">
+            <h3 data-text="576"></h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-ssh-add" data-title="587" data-label="587">+</button>
+          </div>
           <div id="vault-ssh-list"></div>
-          <details id="vault-ssh-details">
-            <summary data-text="587"></summary>
-            <form id="vault-ssh-form" class="vault-form" autocomplete="off">
-              <label><span data-text="578"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="prod-server"></label>
-              <div class="vault-row-2">
-                <label><span data-text="579"></span><input name="host" required maxlength="253" placeholder="192.168.1.10"></label>
-                <label><span data-text="580"></span><input name="port" type="number" min="1" max="65535" value="22" required></label>
-              </div>
-              <div class="vault-row-2">
-                <label><span data-text="581"></span><input name="username" required maxlength="128" placeholder="root"></label>
-                <label><span data-text="582"></span>
-                  <select name="authType" id="vault-ssh-auth">
-                    <option value="password" data-text="583"></option>
-                    <option value="key" data-text="584"></option>
-                  </select>
-                </label>
-              </div>
-              <fieldset id="vault-ssh-password-box">
-                <label><span data-text="583"></span><input name="secret" type="password" required maxlength="8192"></label>
-              </fieldset>
-              <fieldset id="vault-ssh-key-box" disabled hidden>
-                <label><span data-text="584"></span><textarea name="secret" rows="3" required maxlength="32768" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></label>
-                <label><span data-text="585"></span><input name="passphrase" type="password" maxlength="4096"></label>
-              </fieldset>
-              <label><span data-text="586"></span><input name="description" maxlength="500"></label>
-              <div class="vault-form-actions">
-                <button type="submit" id="vault-ssh-submit" class="action primary" data-text="587"></button>
-                <button type="button" id="vault-ssh-cancel" class="action" data-text="12" hidden></button>
-              </div>
-            </form>
-          </details>
         </div>
         <div class="vault-section">
-          <h3 data-text="577"></h3>
+          <div class="vault-section-header">
+            <h3 data-text="577"></h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-secret-add" data-title="590" data-label="590">+</button>
+          </div>
           <div id="vault-secrets-list"></div>
-          <details id="vault-secret-details">
-            <summary data-text="590"></summary>
-            <form id="vault-secret-form" class="vault-form" autocomplete="off">
-              <label><span data-text="588"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="n8n_api_key"></label>
-              <label><span data-text="589"></span><input name="value" type="password" required maxlength="32768"></label>
-              <label><span data-text="586"></span><input name="description" maxlength="500"></label>
-              <div class="vault-form-actions">
-                <button type="submit" id="vault-secret-submit" class="action primary" data-text="590"></button>
-                <button type="button" id="vault-secret-cancel" class="action" data-text="12" hidden></button>
-              </div>
-            </form>
-          </details>
         </div>
         <p id="integration-error" role="alert" hidden></p>
       </section>
     </div>
+  </dialog>
+  <dialog id="vault-modal" aria-labelledby="vault-modal-title">
+    <div class="vault-modal-header">
+      <h2 id="vault-modal-title"></h2>
+      <button type="button" class="icon-btn" id="vault-modal-close" data-title="27">×</button>
+    </div>
+    <form id="integration-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
+      <label><span data-text="228"></span>
+        <select name="kind">
+          <option value="remote" data-text="229"></option>
+          <option value="local" data-text="230"></option>
+        </select>
+      </label>
+      <fieldset id="integration-remote">
+        <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
+        <label><span data-text="232"></span><input name="bearer" type="password"></label>
+        <details>
+          <summary data-text="233"></summary>
+          <label><span data-text="234"></span><input name="clientId"></label>
+          <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
+          <label><span data-text="236"></span><input id="integration-callback" readonly></label>
+        </details>
+      </fieldset>
+      <fieldset id="integration-local" disabled hidden>
+        <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
+        <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
+        <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
+      </fieldset>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-mcp-submit" class="action primary" data-text="240"></button>
+        <button type="button" id="vault-mcp-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <form id="vault-ssh-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="578"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="prod-server"></label>
+      <div class="vault-row-2">
+        <label><span data-text="579"></span><input name="host" required maxlength="253" placeholder="192.168.1.10"></label>
+        <label><span data-text="580"></span><input name="port" type="number" min="1" max="65535" value="22" required></label>
+      </div>
+      <div class="vault-row-2">
+        <label><span data-text="581"></span><input name="username" required maxlength="128" placeholder="root"></label>
+        <label><span data-text="582"></span>
+          <select name="authType" id="vault-ssh-auth">
+            <option value="password" data-text="583"></option>
+            <option value="key" data-text="584"></option>
+          </select>
+        </label>
+      </div>
+      <fieldset id="vault-ssh-password-box">
+        <label><span data-text="583"></span><input name="secret" type="password" required maxlength="8192"></label>
+      </fieldset>
+      <fieldset id="vault-ssh-key-box" disabled hidden>
+        <label><span data-text="584"></span><textarea name="secret" rows="3" required maxlength="32768" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></label>
+        <label><span data-text="585"></span><input name="passphrase" type="password" maxlength="4096"></label>
+      </fieldset>
+      <label><span data-text="586"></span><input name="description" maxlength="500"></label>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-ssh-submit" class="action primary" data-text="587"></button>
+        <button type="button" id="vault-ssh-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <form id="vault-secret-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="588"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="n8n_api_key"></label>
+      <label><span data-text="589"></span><input name="value" type="password" required maxlength="32768"></label>
+      <label><span data-text="586"></span><input name="description" maxlength="500"></label>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-secret-submit" class="action primary" data-text="590"></button>
+        <button type="button" id="vault-secret-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <p id="vault-modal-error" role="alert" hidden></p>
   </dialog>
   <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
     <label class="settings-row">

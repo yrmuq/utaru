@@ -238,10 +238,10 @@
       const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
       path.setAttribute('d', 'M12 3l7 3v5.5c0 4.6-3 8.6-7 9.9-4-1.3-7-5.3-7-9.9V6l7-3z');
       path.setAttribute('fill', 'currentColor');
-      path.setAttribute('fill-opacity', '0.16');
-      path.setAttribute('stroke', 'currentColor');
-      path.setAttribute('stroke-width', '1.9');
+      path.setAttribute('stroke', 'var(--shield-stroke, var(--contrast-outline, #d6dce8))');
+      path.setAttribute('stroke-width', '2');
       path.setAttribute('stroke-linejoin', 'round');
+      path.setAttribute('paint-order', 'stroke');
       svg.append(path);
       wrap.append(svg);
       if (tone === 'auto') {

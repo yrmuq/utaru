@@ -71,6 +71,9 @@ export class State {
     if (!this.db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'position')) {
       this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
     }
+    const chatModeColumns = this.db.prepare('PRAGMA table_info(web_chat_modes)').all().map(column => column.name)
+    if (!chatModeColumns.includes('model')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN model TEXT')
+    if (!chatModeColumns.includes('effort')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN effort TEXT')
   }
 
   #migrateProfiles() {
@@ -347,16 +350,38 @@ export class State {
       .run(profile, project, chat, ordinal, digest, sentAt, durationMs ?? null, completed === undefined ? null : Number(completed))
   }
 
-  chatMode({ profile, chat }) {
+  chatSettings({ profile, chat }) {
     if (!profile || !chat) return null
-    return this.db.prepare('SELECT mode FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)?.mode ?? null
+    const row = this.db.prepare('SELECT mode, model, effort FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)
+    if (!row) return null
+    return { mode: row.mode || null, model: row.model || null, effort: row.effort || null }
   }
 
-  saveChatMode({ profile, project, chat }, mode) {
-    if (!profile || !project || !chat || typeof mode !== 'string' || !mode) return
-    this.db.prepare(`INSERT INTO web_chat_modes VALUES (?, ?, ?, ?)
-      ON CONFLICT(profile, conversation) DO UPDATE SET project = excluded.project, mode = excluded.mode`)
-      .run(profile, project, chat, mode)
+  saveChatSettings({ profile, project, chat }, patch = {}) {
+    if (!profile || !project || !chat || !patch || typeof patch !== 'object') return
+    const current = this.chatSettings({ profile, chat }) ?? { mode: null, model: null, effort: null }
+    const next = { ...current }
+    for (const key of ['mode', 'model', 'effort']) {
+      if (!Object.hasOwn(patch, key)) continue
+      const value = patch[key]
+      next[key] = typeof value === 'string' && value ? value : null
+    }
+    if (!next.mode && !next.model && !next.effort) {
+      this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(profile, chat)
+      return
+    }
+    this.db.prepare(`INSERT INTO web_chat_modes(profile, project, conversation, mode, model, effort) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(profile, conversation) DO UPDATE SET
+      project = excluded.project, mode = excluded.mode, model = excluded.model, effort = excluded.effort`)
+      .run(profile, project, chat, next.mode ?? '', next.model ?? null, next.effort ?? null)
+  }
+
+  chatMode(chat) {
+    return this.chatSettings(chat)?.mode ?? null
+  }
+
+  saveChatMode(chat, mode) {
+    this.saveChatSettings(chat, { mode })
   }
 
   async editChat(action, { project, profile, id, title, archived, confirm }) {

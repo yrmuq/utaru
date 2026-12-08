@@ -412,3 +412,83 @@ for (const [provider, desiredMode] of [['codex', 'never'], ['antigravity', 'plan
     }
   })
 }
+
+for (const [provider, nextModel, nextEffort, desiredMode] of [
+  ['codex', 'gpt-next', 'low', 'auto-review'],
+  ['antigravity', 'gemini-next', 'low', 'plan'],
+]) {
+  test(`${provider} saves model, effort, and mode per chat and resets stale fields on reopen`, async t => {
+    const root = mkdtempSync(join(tmpdir(), `utaru-settings-persist-${provider}-`))
+    let sandbox = { shared: { projects: root }, spawnCli: () => fixture(provider).child }
+    const sessions = new Sessions(sandbox)
+    let state = new State(root, root, sandbox, sessions)
+    const profile = state.addProfile(provider, 'Test')
+    state.create('fixture', profile.id)
+    let chats = new WebChats(sandbox, state)
+    t.after(() => {
+      chats.close()
+      sessions.close()
+      state.db.close()
+      rmSync(root, { force: true, recursive: true })
+    })
+
+    const chatInfo = await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    const chat = chats.get(chatInfo.id)
+    await chat.act('settings', { kind: 'mode', value: desiredMode })
+    await chat.act('settings', { kind: 'model', value: nextModel })
+    assert.deepEqual(state.chatSettings({ profile: profile.id, chat: chatId }), {
+      mode: desiredMode, model: nextModel, effort: null,
+    })
+    await chat.act('settings', { kind: 'effort', value: nextEffort })
+    assert.deepEqual(state.chatSettings({ profile: profile.id, chat: chatId }), {
+      mode: desiredMode, model: nextModel, effort: nextEffort,
+    })
+    // Changing model must reset saved effort immediately.
+    const defaultModel = provider === 'codex' ? 'gpt-test' : 'gemini-neon'
+    await chat.act('settings', { kind: 'model', value: defaultModel })
+    assert.deepEqual(state.chatSettings({ profile: profile.id, chat: chatId }), {
+      mode: desiredMode, model: defaultModel, effort: null,
+    })
+    // Set target model + effort again and verify full restoration across reopen.
+    await chat.act('settings', { kind: 'model', value: nextModel })
+    await chat.act('settings', { kind: 'effort', value: nextEffort })
+    chats.close()
+    state.db.close()
+
+    const f2 = fixture(provider)
+    sandbox = { shared: { projects: root }, spawnCli: () => f2.child }
+    state = new State(root, root, sandbox, sessions)
+    chats = new WebChats(sandbox, state)
+    const reopened = await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    const s2 = new class extends EventEmitter {
+      readyState = 1
+      messages = []
+      send(message) { this.messages.push(JSON.parse(message)) }
+      close() { this.readyState = 3; this.emit('close') }
+    }()
+    chats.get(reopened.id).attach(s2)
+    assert.equal(s2.messages[0].settings.model.current, nextModel)
+    assert.equal(s2.messages[0].settings.effort.current, nextEffort)
+    assert.equal(s2.messages[0].settings.mode.current, desiredMode)
+    chats.close()
+
+    // Invalid effort resets only effort; invalid model cascades and resets effort too; invalid mode resets only mode.
+    state.saveChatSettings({ profile: profile.id, project: 'fixture', chat: chatId }, { effort: 'nonexistent-effort' })
+    const f3 = fixture(provider)
+    chats = new WebChats({ shared: { projects: root }, spawnCli: () => f3.child }, state)
+    const afterBadEffort = await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    assert.deepEqual(state.chatSettings({ profile: profile.id, chat: chatId }), {
+      mode: desiredMode, model: nextModel, effort: null,
+    })
+    chats.get(afterBadEffort.id)
+    chats.close()
+
+    state.saveChatSettings({ profile: profile.id, project: 'fixture', chat: chatId }, {
+      model: 'removed-model', effort: nextEffort, mode: 'removed-mode',
+    })
+    const f4 = fixture(provider)
+    chats = new WebChats({ shared: { projects: root }, spawnCli: () => f4.child }, state)
+    await chats.start(profile, { project: 'fixture', writable: true, mode: 'resume', chat: chatId })
+    assert.equal(state.chatSettings({ profile: profile.id, chat: chatId }), null)
+  })
+}

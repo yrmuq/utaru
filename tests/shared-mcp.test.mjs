@@ -277,4 +277,19 @@ test('SharedAuth stores SSH and API secrets privately and scrubs echoes from sec
   auth.removeSecret('n8n_token')
   assert.equal((await auth.status()).ssh.length, 1)
   assert.equal((await auth.status()).secrets.length, 0)
+
+  // Local MCP check reports success on a responsive server and failure on an invalid command.
+  const okScript = `process.stdin.on('data', d => { for (const l of d.toString().split('\\n')) { if (!l.trim()) continue; const m = JSON.parse(l); if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 't', version: '1' } } }) + '\\n') } })`
+  auth.add({ name: 'local-ok', kind: 'local', command: process.execPath, args: ['-e', okScript] }, 'https://utaru.example')
+  assert.deepEqual(await auth.testMcp('local-ok'), { ok: true })
+  auth.add({ name: 'local-bad', kind: 'local', command: '/nonexistent/mcp-bin' }, 'https://utaru.example')
+  assert.equal((await auth.testMcp('local-bad')).ok, false)
+
+  // SSH check returns ok: false when connection is refused cleanly without exposing secrets.
+  auth.addSsh({ name: 'closed-port', host: '127.0.0.1', port: 1, username: 'nobody', authType: 'password', secret: 'leak-check-secret' })
+  const sshCheck = await auth.testSsh('closed-port')
+  assert.equal(sshCheck.ok, false)
+  assert.doesNotMatch(sshCheck.error || '', /leak-check-secret/)
+  await assert.rejects(auth.testSsh('missing-ssh'), { code: 'UTR-384' })
+  await assert.rejects(auth.testMcp('missing-mcp'), { code: 'UTR-091' })
 })

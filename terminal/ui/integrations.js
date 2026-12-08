@@ -3,12 +3,13 @@
 window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmDelete }) {
   const id = name => document.getElementById(name)
   const settingsDialog = id('settings-dialog')
+  const vaultModal = id('vault-modal')
+  const modalTitle = id('vault-modal-title')
+  const modalClose = id('vault-modal-close')
+  const modalError = id('vault-modal-error')
   const mcpForm = id('integration-form')
   const sshForm = id('vault-ssh-form')
   const secretForm = id('vault-secret-form')
-  const mcpDetails = id('vault-mcp-details')
-  const sshDetails = id('vault-ssh-details')
-  const secretDetails = id('vault-secret-details')
   const mcpSubmit = id('vault-mcp-submit')
   const mcpCancel = id('vault-mcp-cancel')
   const sshSubmit = id('vault-ssh-submit')
@@ -19,9 +20,16 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   const mcpList = id('integration-servers')
   const sshList = id('vault-ssh-list')
   const secretList = id('vault-secrets-list')
+  const githubStatus = id('github-status')
+  const githubAction = id('github-action')
+  const githubDisconnect = id('github-disconnect')
+  const checkDurationMs = 10_000
   let timer, openedFromCallback, busy = false, previousKey, vaultActive = false
   let editingMcp = null, editingSsh = null, editingSecret = null
+  let checkSeq = 0
   const authorizationLinks = new Map()
+  const checks = new Map()
+  const checkButtons = new Map()
 
   function button(label, action, extraClass = '') {
     const node = document.createElement('button')
@@ -32,6 +40,26 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     return node
   }
 
+  function iconButton(glyph, label, action, extraClass = '') {
+    const node = document.createElement('button')
+    node.type = 'button'
+    node.className = extraClass ? `icon-btn ${extraClass}` : 'icon-btn'
+    node.textContent = glyph
+    node.title = label
+    node.setAttribute('aria-label', label)
+    node.onclick = () => void run(action)
+    return node
+  }
+
+  function statusCircle(kind, label) {
+    const dot = document.createElement('span')
+    dot.className = 'vault-status-dot'
+    dot.dataset.status = kind
+    if (label) dot.setAttribute('aria-label', label)
+    else dot.setAttribute('aria-hidden', 'true')
+    return dot
+  }
+
   function rowActions(...buttons) {
     const group = document.createElement('div')
     group.className = 'vault-row-actions'
@@ -40,7 +68,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   }
 
   function removeButton(name, action) {
-    return button(242, () => new Promise((resolve, reject) => {
+    return iconButton('×', t(242), () => new Promise((resolve, reject) => {
       if (!confirmDelete) return action().then(resolve, reject)
       confirmDelete(t(331, { name }), t(602), async () => {
         try {
@@ -56,9 +84,97 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     }), 'danger')
   }
 
+  function editButton(action) {
+    return iconButton('✎', t(597), action)
+  }
+
+  function clearCheck(key) {
+    const entry = checks.get(key)
+    if (!entry) return
+    clearTimeout(entry.timer)
+    checks.delete(key)
+  }
+
+  function clearAllChecks() {
+    for (const entry of checks.values()) clearTimeout(entry.timer)
+    checks.clear()
+    checkButtons.clear()
+  }
+
+  function paintCheckButton(node, key) {
+    const entry = checks.get(key)
+    delete node.dataset.state
+    node.disabled = false
+    if (!entry) {
+      node.textContent = '↻'
+      node.title = t(612)
+      node.setAttribute('aria-label', t(612))
+      return
+    }
+    node.dataset.state = entry.state
+    if (entry.state === 'checking') {
+      node.disabled = true
+      node.textContent = '↻'
+      node.title = t(612)
+      node.setAttribute('aria-label', t(612))
+      return
+    }
+    const label = entry.state === 'ok' ? t(221) : (entry.message || t(612))
+    node.title = label
+    node.setAttribute('aria-label', label)
+    node.replaceChildren(statusCircle(entry.state === 'ok' ? 'ok' : 'fail'))
+  }
+
+  function updateCheckButton(key) {
+    const node = checkButtons.get(key)
+    if (node && node.isConnected) paintCheckButton(node, key)
+  }
+
+  async function runCheck(kind, name) {
+    const key = `${kind}:${name}`
+    clearCheck(key)
+    const seq = ++checkSeq
+    checks.set(key, { state: 'checking', seq })
+    updateCheckButton(key)
+    let state = 'fail'
+    let message = ''
+    try {
+      const result = await api(kind === 'ssh' ? '/integrations/ssh/test' : '/integrations/mcp/test', { name })
+      state = result?.ok ? 'ok' : 'fail'
+      message = result?.error || ''
+    } catch (error) {
+      state = 'fail'
+      message = errorText(error)
+    }
+    if (checks.get(key)?.seq !== seq) return
+    const expire = setTimeout(() => {
+      if (checks.get(key)?.seq !== seq) return
+      checks.delete(key)
+      updateCheckButton(key)
+    }, checkDurationMs)
+    checks.set(key, { state, message, seq, timer: expire })
+    updateCheckButton(key)
+  }
+
+  function checkButton(kind, name) {
+    const key = `${kind}:${name}`
+    const node = document.createElement('button')
+    node.type = 'button'
+    node.className = 'icon-btn vault-check-btn'
+    checkButtons.set(key, node)
+    paintCheckButton(node, key)
+    node.onclick = () => { void runCheck(kind, name) }
+    return node
+  }
+
   function showError(text) {
     errorMessage.textContent = text
     errorMessage.hidden = !text
+  }
+
+  function showModalError(text) {
+    modalError.textContent = text
+    modalError.hidden = !text
   }
 
   function emptyNote(textId) {
@@ -68,23 +184,45 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     return note
   }
 
+  function openFormModal(kind, titleId) {
+    mcpForm.hidden = kind !== 'mcp'
+    sshForm.hidden = kind !== 'ssh'
+    secretForm.hidden = kind !== 'secret'
+    modalTitle.textContent = t(titleId)
+    showModalError('')
+    if (!vaultModal.open) vaultModal.showModal()
+  }
+
+  function closeVaultModal() {
+    editingMcp = null
+    editingSsh = null
+    editingSecret = null
+    mcpForm.reset()
+    sshForm.reset()
+    secretForm.reset()
+    setKind()
+    setSshAuth()
+    mcpForm.hidden = sshForm.hidden = secretForm.hidden = true
+    showModalError('')
+    if (vaultModal.open) vaultModal.close()
+  }
+
   function updateMcpFormMode() {
     const editing = Boolean(editingMcp)
-    mcpDetails.querySelector(':scope > summary').textContent = t(editing ? 598 : 240)
     mcpSubmit.textContent = t(editing ? 14 : 240)
-    mcpCancel.hidden = !editing
     const keepHint = t(601)
     mcpForm.elements.bearer.placeholder = editing && editingMcp.hasBearer ? keepHint : ''
     mcpForm.elements.clientSecret.placeholder = editing && editingMcp.hasClientSecret ? keepHint : ''
     mcpForm.elements.env.placeholder = editing && editingMcp.hasEnv ? keepHint : '{}'
   }
 
-  function resetMcpForm(collapse = false) {
+  function addMcp() {
     editingMcp = null
     mcpForm.reset()
     setKind()
     updateMcpFormMode()
-    if (collapse) mcpDetails.open = false
+    openFormModal('mcp', 240)
+    mcpForm.elements.name.focus()
   }
 
   function editMcp(item) {
@@ -103,15 +241,13 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
       mcpForm.elements.env.value = ''
     }
     updateMcpFormMode()
-    mcpDetails.open = true
+    openFormModal('mcp', 598)
     mcpForm.elements.name.focus()
   }
 
   function updateSshFormMode() {
     const editing = Boolean(editingSsh)
-    sshDetails.querySelector(':scope > summary').textContent = t(editing ? 599 : 587)
     sshSubmit.textContent = t(editing ? 14 : 587)
-    sshCancel.hidden = !editing
     const sameType = Boolean(editing && editingSsh.authType === sshForm.elements.authType.value)
     const passInput = id('vault-ssh-password-box').querySelector('input[name="secret"]')
     const keyInput = id('vault-ssh-key-box').querySelector('textarea[name="secret"]')
@@ -125,12 +261,13 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     passPhraseInput.placeholder = sameType && editingSsh.hasPassphrase ? keepHint : ''
   }
 
-  function resetSshForm(collapse = false) {
+  function addSsh() {
     editingSsh = null
     sshForm.reset()
     setSshAuth()
     updateSshFormMode()
-    if (collapse) sshDetails.open = false
+    openFormModal('ssh', 587)
+    sshForm.elements.name.focus()
   }
 
   function editSsh(item) {
@@ -146,24 +283,23 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     sshForm.elements.description.value = item.description || ''
     setSshAuth()
     updateSshFormMode()
-    sshDetails.open = true
+    openFormModal('ssh', 599)
     sshForm.elements.host.focus()
   }
 
   function updateSecretFormMode() {
     const editing = Boolean(editingSecret)
-    secretDetails.querySelector(':scope > summary').textContent = t(editing ? 600 : 590)
     secretSubmit.textContent = t(editing ? 14 : 590)
-    secretCancel.hidden = !editing
     secretForm.elements.value.required = !editing
     secretForm.elements.value.placeholder = editing ? t(601) : ''
   }
 
-  function resetSecretForm(collapse = false) {
+  function addSecret() {
     editingSecret = null
     secretForm.reset()
     updateSecretFormMode()
-    if (collapse) secretDetails.open = false
+    openFormModal('secret', 590)
+    secretForm.elements.name.focus()
   }
 
   function editSecret(item) {
@@ -172,7 +308,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     secretForm.elements.value.value = ''
     secretForm.elements.description.value = item.description || ''
     updateSecretFormMode()
-    secretDetails.open = true
+    openFormModal('secret', 600)
     secretForm.elements.value.focus()
   }
 
@@ -183,17 +319,33 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     const key = JSON.stringify([github, mcp, ssh, secrets, [...authorizationLinks], document.documentElement.lang])
     if (key === previousKey) return
     previousKey = key
+    checkButtons.clear()
 
     const signingIn = github.state === 'pending'
-    id('github-status').textContent = t(signingIn ? (github.code ? 224 : 261) : github.connected ? 221 : 222)
-    const gh = id('github-action')
-    gh.textContent = t(github.connected ? 223 : 225)
-    gh.disabled = signingIn
-    gh.onclick = () => void run(async () => {
-      if (!github.connected) {
-        await api('/integrations/github/login', {})
-        return
-      }
+    if (github.connected) {
+      githubStatus.replaceChildren(statusCircle('ok', t(221)))
+      githubStatus.hidden = false
+      githubAction.hidden = true
+      githubDisconnect.hidden = false
+    } else if (signingIn) {
+      githubStatus.textContent = t(github.code ? 224 : 261)
+      githubStatus.hidden = false
+      githubAction.hidden = false
+      githubAction.textContent = t(225)
+      githubAction.disabled = true
+      githubDisconnect.hidden = true
+    } else {
+      githubStatus.replaceChildren()
+      githubStatus.hidden = true
+      githubAction.hidden = false
+      githubAction.textContent = t(225)
+      githubAction.disabled = false
+      githubDisconnect.hidden = true
+    }
+    githubAction.onclick = () => void run(async () => {
+      await api('/integrations/github/login', {})
+    })
+    githubDisconnect.onclick = () => void run(async () => {
       if (!confirmDelete) {
         await api('/integrations/github/logout', {})
         return
@@ -218,27 +370,29 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
         row.className = 'integration-row'
         const name = document.createElement('strong')
         name.textContent = item.name
-        const status = document.createElement('span')
-        status.textContent = t(item.status === 'connected' ? 221 : item.status === 'authorization' ? 224 : 222)
-        row.append(name, status)
+        row.append(name)
         const buttons = []
         const authorization = authorizationLinks.get(item.name)
-        if (item.status === 'authorization' && authorization) {
+        if (item.status === 'connected') {
+          buttons.push(checkButton('mcp', item.name))
+        } else if (item.status === 'authorization' && authorization) {
           const link = document.createElement('a')
           link.href = authorization
+          link.target = '_blank'
+          link.rel = 'noopener noreferrer'
           link.textContent = t(241)
           row.append(link)
-        } else if (item.kind === 'remote' && item.status !== 'connected') {
+        } else if (item.kind === 'remote') {
           buttons.push(button(241, async () => {
             const result = await api('/integrations/mcp/connect', { name: item.name })
             if (result.url) authorizationLinks.set(item.name, result.url)
           }))
         }
-        buttons.push(button(597, () => editMcp(item)))
+        buttons.push(editButton(() => editMcp(item)))
         buttons.push(removeButton(item.name, async () => {
           await api('/integrations/mcp/remove', { name: item.name })
           authorizationLinks.delete(item.name)
-          if (editingMcp?.name === item.name) resetMcpForm(true)
+          clearCheck(`mcp:${item.name}`)
         }))
         row.append(rowActions(...buttons))
         return row
@@ -261,10 +415,11 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
         sub.textContent = item.description ? `${authLabel} · ${item.description}` : authLabel
         meta.append(title, sub)
         row.append(meta, rowActions(
-          button(597, () => editSsh(item)),
+          checkButton('ssh', item.name),
+          editButton(() => editSsh(item)),
           removeButton(item.name, async () => {
             await api('/integrations/ssh/remove', { name: item.name })
-            if (editingSsh?.name === item.name) resetSshForm(true)
+            clearCheck(`ssh:${item.name}`)
           }),
         ))
         return row
@@ -286,10 +441,9 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
         sub.textContent = item.description ? `${t(596)} · ${item.description}` : t(596)
         meta.append(title, sub)
         row.append(meta, rowActions(
-          button(597, () => editSecret(item)),
+          editButton(() => editSecret(item)),
           removeButton(item.name, async () => {
             await api('/integrations/secrets/remove', { name: item.name })
-            if (editingSecret?.name === item.name) resetSecretForm(true)
           }),
         ))
         return row
@@ -304,6 +458,23 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     try { await action() } catch (error) { showError(errorText(error)) }
     try { await refresh() } catch (error) { showError(errorText(error)) }
     busy = false
+  }
+
+  async function submitModal(action) {
+    if (busy) return
+    busy = true
+    showModalError('')
+    try {
+      const afterRefresh = await action()
+      closeVaultModal()
+      previousKey = undefined
+      await refresh()
+      afterRefresh?.()
+    } catch (error) {
+      showModalError(errorText(error))
+    } finally {
+      busy = false
+    }
   }
 
   function startPolling() {
@@ -326,6 +497,8 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
       startPolling()
     } else {
       clearInterval(timer)
+      clearAllChecks()
+      closeVaultModal()
     }
   }
 
@@ -346,12 +519,19 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     updateSshFormMode()
   }
 
+  id('vault-mcp-add').onclick = addMcp
+  id('vault-ssh-add').onclick = addSsh
+  id('vault-secret-add').onclick = addSecret
+  modalClose.onclick = closeVaultModal
+  mcpCancel.onclick = closeVaultModal
+  sshCancel.onclick = closeVaultModal
+  secretCancel.onclick = closeVaultModal
+  vaultModal.addEventListener('cancel', event => { event.preventDefault(); closeVaultModal() })
+
   mcpForm.elements.kind.onchange = () => { setKind(); updateMcpFormMode() }
-  mcpDetails.addEventListener('toggle', () => { if (!mcpDetails.open && editingMcp) resetMcpForm(false) })
-  mcpCancel.onclick = () => resetMcpForm(true)
   mcpForm.onsubmit = event => {
     event.preventDefault()
-    void run(async () => {
+    void submitModal(async () => {
       const payload = Object.fromEntries(new FormData(mcpForm))
       if (payload.kind === 'local') {
         try {
@@ -359,39 +539,43 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
           payload.env = editingMcp && !String(payload.env || '').trim() ? undefined : JSON.parse(payload.env || '{}')
         } catch { throw Object.assign(new Error(), { code: 'UTR-083' }) }
       }
-      if (editingMcp) payload.originalName = editingMcp.name
-      const result = await api(editingMcp ? '/integrations/mcp/update' : '/integrations/mcp/add', payload)
+      const prevName = editingMcp?.name
+      if (prevName) payload.originalName = prevName
+      const result = await api(prevName ? '/integrations/mcp/update' : '/integrations/mcp/add', payload)
+      if (prevName && prevName !== payload.name) clearCheck(`mcp:${prevName}`)
       if (result.url) authorizationLinks.set(payload.name, result.url)
-      resetMcpForm(true)
+      if (result.status === 'connected') return () => { void runCheck('mcp', payload.name) }
     })
   }
 
   sshForm.elements.authType.onchange = setSshAuth
-  sshDetails.addEventListener('toggle', () => { if (!sshDetails.open && editingSsh) resetSshForm(false) })
-  sshCancel.onclick = () => resetSshForm(true)
   sshForm.onsubmit = event => {
     event.preventDefault()
-    void run(async () => {
+    void submitModal(async () => {
       const payload = Object.fromEntries(new FormData(sshForm))
-      if (editingSsh) payload.originalName = editingSsh.name
-      await api(editingSsh ? '/integrations/ssh/update' : '/integrations/ssh/add', payload)
-      resetSshForm(true)
+      const prevName = editingSsh?.name
+      if (prevName) payload.originalName = prevName
+      const saved = await api(prevName ? '/integrations/ssh/update' : '/integrations/ssh/add', payload)
+      const targetName = saved?.name || payload.name
+      if (prevName && prevName !== targetName) clearCheck(`ssh:${prevName}`)
+      return () => { void runCheck('ssh', targetName) }
     })
   }
 
-  secretDetails.addEventListener('toggle', () => { if (!secretDetails.open && editingSecret) resetSecretForm(false) })
-  secretCancel.onclick = () => resetSecretForm(true)
   secretForm.onsubmit = event => {
     event.preventDefault()
-    void run(async () => {
+    void submitModal(async () => {
       const payload = Object.fromEntries(new FormData(secretForm))
       if (editingSecret) payload.originalName = editingSecret.name
       await api(editingSecret ? '/integrations/secrets/update' : '/integrations/secrets/add', payload)
-      resetSecretForm(true)
     })
   }
 
-  settingsDialog.addEventListener('close', () => clearInterval(timer))
+  settingsDialog.addEventListener('close', () => {
+    clearInterval(timer)
+    clearAllChecks()
+    closeVaultModal()
+  })
   id('integration-callback').value = location.origin + '/api/integrations/oauth/callback'
 
   return {

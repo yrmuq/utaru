@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { chmodSync, chownSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { JSONRPCMessageSchema, isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js'
 import { Fault } from './fault.mjs'
 import { prepareDirectory } from './sandbox.mjs'
@@ -346,6 +348,72 @@ export class SharedAuth {
     this.#publishVault()
   }
 
+  async testSsh(name) {
+    const entry = this.#ssh.get(name)
+    if (!entry) throw new Fault('UTR-384', 'This SSH entry was not found.', 404)
+    const { args, env, secretsToScrub, removeKey } = this.#prepareSsh(entry, 'true', 10)
+    return new Promise(resolve => {
+      const child = spawn('/usr/bin/ssh', args, { stdio: ['ignore', 'ignore', 'pipe'], env })
+      let stderr = ''
+      let settled = false
+      const finish = result => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        removeKey()
+        resolve(result)
+      }
+      const timer = setTimeout(() => {
+        if (child.exitCode === null) child.kill('SIGTERM')
+        finish({ ok: false, error: 'SSH connection timed out.' })
+      }, 15_000)
+      child.stderr.on('data', chunk => {
+        if (stderr.length < 4096) stderr += chunk.toString('utf8')
+      })
+      child.once('error', error => finish({ ok: false, error: scrubText(error.message, secretsToScrub) }))
+      child.once('close', (code, signal) => {
+        if (code === 0) return finish({ ok: true })
+        const detail = scrubText(stderr, secretsToScrub).trim()
+        finish({ ok: false, error: detail || (signal ? `Signal ${signal}` : `Exit code ${code ?? 1}`) })
+      })
+    })
+  }
+
+  async testMcp(name) {
+    const entry = this.#entries.get(name)
+    if (!entry) throw new Fault('UTR-091', 'This shared MCP server was not found.', 404)
+    const client = new Client({ name: 'Utaru', version: '1' })
+    if (entry.kind === 'remote') {
+      const remote = this.#remotes.get(name)
+      const transport = remote.transport()
+      const secrets = [entry.bearer, entry.clientSecret].filter(Boolean)
+      try {
+        await client.connect(transport, { timeout: 10_000 })
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: scrubText(error?.message || 'Connection failed.', secrets) }
+      } finally {
+        if (transport.sessionId) await transport.terminateSession().catch(() => {})
+        await transport.close().catch(() => {})
+      }
+    }
+    const transport = new StdioClientTransport({
+      command: entry.command,
+      args: entry.args ?? [],
+      env: { ...process.env, ...(entry.env ?? {}) },
+      stderr: 'pipe',
+    })
+    const secrets = Object.values(entry.env ?? {}).filter(Boolean)
+    try {
+      await client.connect(transport, { timeout: 10_000 })
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: scrubText(error?.message || 'Connection failed.', secrets) }
+    } finally {
+      await transport.close().catch(() => {})
+    }
+  }
+
   async finish(state, code) {
     const remote = [...this.#remotes.values()].find(item => item.pending(state))
     if (!remote || !code) throw new Fault('UTR-087', 'The MCP authorization attempt expired or failed.', 400)
@@ -570,24 +638,14 @@ export class SharedAuth {
     }
   }
 
-  #attachSsh(rawHeader, socket, send) {
-    let payload
-    try { payload = JSON.parse(rawHeader) } catch { return null }
-    const entry = this.#ssh.get(payload?.name)
-    if (!entry) {
-      send({ t: 'e', d: Buffer.from(`UTR-384: SSH entry "${payload?.name ?? ''}" was not found.\n`).toString('base64') })
-      send({ t: 'x', code: 1 })
-      socket.end()
-      return { onLine() {}, close() {} }
-    }
-    const command = typeof payload?.command === 'string' ? payload.command : ''
+  #prepareSsh(entry, command = '', connectTimeout = 15) {
     let keyPath = null
     const args = [
       '-T',
       '-o', `BatchMode=${entry.authType === 'key' && !entry.passphrase ? 'yes' : 'no'}`,
       '-o', 'StrictHostKeyChecking=accept-new',
       '-o', 'NumberOfPasswordPrompts=1',
-      '-o', 'ConnectTimeout=15',
+      '-o', `ConnectTimeout=${connectTimeout}`,
       '-o', 'ServerAliveInterval=30',
       '-o', 'IdentitiesOnly=yes',
       '-o', `UserKnownHostsFile=${this.knownHostsPath}`,
@@ -601,10 +659,9 @@ export class SharedAuth {
     }
     args.push('--', `${entry.username}@${entry.host}`)
     if (command) args.push(command)
-
     const secretsToScrub = [entry.secret, entry.passphrase].filter(Boolean)
     const askpassSecret = entry.authType === 'password' ? entry.secret : entry.passphrase
-    const childEnv = {
+    const env = {
       PATH: '/usr/local/bin:/usr/bin:/bin',
       HOME: this.data,
       LANG: 'C.UTF-8',
@@ -615,14 +672,28 @@ export class SharedAuth {
         UTARU_SSH_SECRET: askpassSecret,
       } : {}),
     }
-
-    const child = spawn('/usr/bin/ssh', args, { stdio: ['pipe', 'pipe', 'pipe'], env: childEnv })
     const removeKey = () => {
       if (!keyPath) return
       const target = keyPath
       keyPath = null
       try { unlinkSync(target) } catch { /* Ignore if already removed. */ }
     }
+    return { args, env, secretsToScrub, removeKey }
+  }
+
+  #attachSsh(rawHeader, socket, send) {
+    let payload
+    try { payload = JSON.parse(rawHeader) } catch { return null }
+    const entry = this.#ssh.get(payload?.name)
+    if (!entry) {
+      send({ t: 'e', d: Buffer.from(`UTR-384: SSH entry "${payload?.name ?? ''}" was not found.\n`).toString('base64') })
+      send({ t: 'x', code: 1 })
+      socket.end()
+      return { onLine() {}, close() {} }
+    }
+    const command = typeof payload?.command === 'string' ? payload.command : ''
+    const { args, env, secretsToScrub, removeKey } = this.#prepareSsh(entry, command, 15)
+    const child = spawn('/usr/bin/ssh', args, { stdio: ['pipe', 'pipe', 'pipe'], env })
     const forward = (streamName, chunk) => {
       const cleaned = scrubText(chunk.toString('utf8'), secretsToScrub)
       send({ t: streamName, d: Buffer.from(cleaned, 'utf8').toString('base64') })

@@ -113,6 +113,7 @@
       }
 
       slider.value = String(state[kind].volume);
+      slider.style?.setProperty('--range-fill', state[kind].volume + '%');
       readout.textContent = state[kind].volume + '%';
       updatePlayButton(kind);
     }
@@ -160,12 +161,14 @@
       if (slider) {
         slider.oninput = () => {
           state[kind].volume = Number(slider.value);
+          slider.style?.setProperty('--range-fill', state[kind].volume + '%');
           if (readout) readout.textContent = state[kind].volume + '%';
           updatePlayButton(kind);
         };
         slider.onchange = () => {
           const volume = Math.round(Math.max(0, Math.min(100, Number(slider.value))));
           state[kind].volume = volume;
+          slider.style?.setProperty('--range-fill', volume + '%');
           if (readout) readout.textContent = volume + '%';
           updatePlayButton(kind);
           updatePreferences({ [cfg.volumeKey]: volume });

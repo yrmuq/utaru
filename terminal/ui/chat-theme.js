@@ -11,15 +11,18 @@
     windows: '--window-bg',
     status: '--status-bg',
     menu: '--menu-bg',
-    controls: '--tab-bg',
+    submenu: '--submenu-bg',
+    buttons: '--tab-bg',
     selected: '--tab-active-bg',
     light_text: '--utaru-light-text',
     dark_text: '--utaru-dark-text',
     light_muted: '--utaru-light-muted',
     dark_muted: '--utaru-dark-muted',
     accent: '--utaru-accent',
-    accent_old: '--accent',
+    link: '--link',
     border: '--border',
+    light_border: '--utaru-light-border',
+    dark_border: '--utaru-dark-border',
     success: '--ok',
     warning: '--warn',
     error: '--danger',
@@ -29,23 +32,23 @@
     input: '--utaru-input',
   };
   const surfaceInks = {
-    background: { fg: '--bar-fg', muted: '--subtle' },
-    header: { fg: '--header-fg', muted: '--header-muted' },
-    sidebar: { fg: '--sidebar-fg', muted: '--sidebar-muted' },
-    windows: { fg: '--window-fg', muted: '--window-muted' },
-    status: { fg: '--status-fg', muted: '--status-muted' },
-    menu: { fg: '--menu-fg', muted: '--menu-muted' },
-    controls: { fg: '--controls-fg', muted: '--controls-muted' },
-    selected: { fg: '--selected-fg', muted: '--selected-muted' },
-    approval: { fg: '--approval-fg', muted: '--approval-muted' },
-    input: { fg: '--input-fg', muted: '--input-muted' },
-    code: { fg: '--code-fg' },
-    agent_message: { fg: '--agent-fg', muted: '--agent-muted' },
-    accent: { fg: '--utaru-accent-fg', muted: '--utaru-accent-muted' },
-    accent_old: { fg: '--accent-fg' },
-    success: { fg: '--ok-fg' },
-    warning: { fg: '--warn-fg' },
-    error: { fg: '--danger-fg' },
+    background: { fg: '--bar-fg', muted: '--subtle', outline: '--contrast-outline' },
+    header: { fg: '--header-fg', muted: '--header-muted', outline: '--header-outline' },
+    sidebar: { fg: '--sidebar-fg', muted: '--sidebar-muted', outline: '--sidebar-outline' },
+    windows: { fg: '--window-fg', muted: '--window-muted', outline: '--window-outline' },
+    status: { fg: '--status-fg', muted: '--status-muted', outline: '--status-outline' },
+    menu: { fg: '--menu-fg', muted: '--menu-muted', outline: '--menu-outline' },
+    submenu: { fg: '--submenu-fg', muted: '--submenu-muted', outline: '--submenu-outline' },
+    buttons: { fg: '--buttons-fg', muted: '--buttons-muted', outline: '--buttons-outline' },
+    selected: { fg: '--selected-fg', muted: '--selected-muted', outline: '--selected-outline' },
+    approval: { fg: '--approval-fg', muted: '--approval-muted', outline: '--approval-outline' },
+    input: { fg: '--input-fg', muted: '--input-muted', outline: '--input-outline' },
+    code: { fg: '--code-fg', outline: '--code-outline' },
+    agent_message: { fg: '--agent-fg', muted: '--agent-muted', outline: '--agent-outline' },
+    accent: { fg: '--utaru-accent-fg', muted: '--utaru-accent-muted', outline: '--utaru-accent-outline' },
+    success: { fg: '--ok-fg', outline: '--ok-outline' },
+    warning: { fg: '--warn-fg', outline: '--warn-outline' },
+    error: { fg: '--danger-fg', outline: '--danger-outline' },
   };
   const safeImageUrl = /^(?:\/theme-images\/(?:built-in|custom)\/[^"'()\\\s]+\/[^"'()\\\s]+|data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i;
   let initialTheme, cachedTheme, cachedValue, customApplied = false;
@@ -101,16 +104,20 @@
       const darkText = hexPattern.test(colors?.dark_text || '') ? colors.dark_text : '#20283a';
       const lightMuted = hexPattern.test(colors?.light_muted || '') ? colors.light_muted : '#a2aab9';
       const darkMuted = hexPattern.test(colors?.dark_muted || '') ? colors.dark_muted : '#545d70';
+      const lightBorder = hexPattern.test(colors?.light_border || '') ? colors.light_border : '#d6dce8';
+      const darkBorder = hexPattern.test(colors?.dark_border || '') ? colors.dark_border : '#283042';
       for (const [region, target] of Object.entries(surfaceInks)) {
         const surfaceColor = colors?.[region] ??
-          (region === 'menu' ? colors?.input : region === 'agent_message' ? colors?.background : null);
+          (region === 'menu' ? colors?.buttons : region === 'submenu' ? colors?.input : region === 'agent_message' ? colors?.background : null);
         const darkSurface = isDarkColor(surfaceColor);
         if (darkSurface === null) {
           root.style.removeProperty(target.fg);
           if (target.muted) root.style.removeProperty(target.muted);
+          root.style.removeProperty(target.outline);
         } else {
           root.style.setProperty(target.fg, darkSurface ? lightText : darkText);
           if (target.muted) root.style.setProperty(target.muted, darkSurface ? lightMuted : darkMuted);
+          root.style.setProperty(target.outline, darkSurface ? lightBorder : darkBorder);
         }
       }
       const bgHex = hexPattern.test(colors?.background || '') ? colors.background.toLowerCase() : '';

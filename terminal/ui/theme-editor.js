@@ -9,11 +9,13 @@
     windows: 551,
     status: 552,
     menu: 546,
+    submenu: 610,
     approval: 553,
     input: 430,
     code: 429,
     agent_message: 428,
     accent: 422,
+    link: 611,
     warning: 425,
     success: 424,
     error: 426,
@@ -22,11 +24,12 @@
     light_muted: 606,
     dark_muted: 607,
     border: 423,
-    controls: 418,
-    accent_old: 572,
+    light_border: 608,
+    dark_border: 609,
+    buttons: 418,
     selected: 419,
   };
-  const firstUnreviewed = 'controls';
+  const firstUnreviewed = 'selected';
   const validImageName = /\.(?:png|jpe?g|webp|gif|avif)$/i;
   const maxImageBytes = 5 * 1024 * 1024;
 

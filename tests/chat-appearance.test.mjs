@@ -62,9 +62,9 @@ test('discovers fonts, partial new themes, legacy themes, and safe background im
   mkdirSync(join(themes, 'Linked'))
   writeFileSync(join(themes, 'Forest', 'Forest.ini'), '\uFEFF# Interface\r\nbackground = #18232F\r\npanel = #202E38\r\ntext = #E0E0E0\r\n')
   writeFileSync(join(themes, 'Modern', 'bg.png'), Buffer.from('png'))
-  writeFileSync(join(themes, 'Modern', 'Modern.ini'), 'theme = Black\nbackground = #101520\naccent_old = #aabbcc\nbackground_image = bg.png\nbackground_mode = tile\ninput = #223344\n')
-  mkdirSync(join(themes, 'MissingOldAccent'))
-  writeFileSync(join(themes, 'MissingOldAccent', 'MissingOldAccent.ini'), 'theme = Black\nbackground = #101520\nuser_message = #334455\n')
+  writeFileSync(join(themes, 'Modern', 'Modern.ini'), 'theme = Black\nbackground = #101520\nlink = #aabbcc\nbuttons = #334455\nbackground_image = bg.png\nbackground_mode = tile\ninput = #223344\n')
+  mkdirSync(join(themes, 'OutdatedAccent'))
+  writeFileSync(join(themes, 'OutdatedAccent', 'OutdatedAccent.ini'), 'theme = Black\nbackground = #101520\nuser_message = #334455\ncontrols = #445566\naccent_old = #556677\n')
   writeFileSync(join(themes, 'Invalid', 'Invalid.ini'), 'background = url(//example.com)')
   symlinkSync(join(themes, 'Forest', 'Forest.ini'), join(themes, 'Linked', 'Linked.ini'))
   symlinkSync(join(themes, 'Modern', 'bg.png'), join(themes, 'Modern', 'link.png'))
@@ -72,7 +72,7 @@ test('discovers fonts, partial new themes, legacy themes, and safe background im
   assert.deepEqual(listChatFonts(fonts, packaged), ['Custom.OTF', 'Fira Code.woff2', 'JetBrains Mono.woff2'])
   const found = listChatThemes(themes, builtIns)
   assert.equal(found.length, 3)
-  const [forest, missingOld, modern] = found
+  const [forest, modern, outdated] = found
   assert.equal(forest.id, 'custom:Forest')
   assert.equal(forest.legacy, true)
   assert.equal(forest.colors.header, '#202e38')
@@ -81,17 +81,21 @@ test('discovers fonts, partial new themes, legacy themes, and safe background im
   assert.equal(forest.colors.dark_text, '#20283a')
   assert.equal(forest.colors.agent_message, '#18232f')
 
-  assert.equal(missingOld.id, 'custom:MissingOldAccent')
-  assert.equal(missingOld.legacy, true)
-  assert.equal(missingOld.colors.accent, '#334455')
+  assert.equal(outdated.id, 'custom:OutdatedAccent')
+  assert.equal(outdated.legacy, true)
+  assert.equal(outdated.colors.accent, '#334455')
+  assert.equal(outdated.colors.buttons, '#445566')
+  assert.equal(outdated.colors.link, '#556677')
 
   assert.equal(modern.id, 'custom:Modern')
   assert.equal(modern.legacy, false)
   assert.equal(modern.tone, 'Black')
   assert.equal(modern.mode, 'dark')
-  assert.equal(modern.colors.accent_old, '#aabbcc')
+  assert.equal(modern.colors.link, '#aabbcc')
+  assert.equal(modern.colors.buttons, '#334455')
+  assert.equal(modern.colors.menu, '#334455')
+  assert.equal(modern.colors.submenu, '#223344')
   assert.equal(modern.colors.agent_message, '#101520')
-  assert.equal(modern.colors.menu, '#223344')
   assert.deepEqual(modern.backgroundImage, {
     file: 'bg.png',
     mode: 'tile',
@@ -141,9 +145,9 @@ test('migrates a legacy partial theme in place and preserves comments and identi
   const folder = join(root, name)
   const file = join(folder, name + '.ini')
   mkdirSync(folder)
-  writeFileSync(file, '\uFEFF# My palette\r\nBackground = #123456\r\npanel = #234567\r\nuser_message = #345678\r\ntext = #d0d0d0\r\nmuted = #808080\r\n# Comment')
+  writeFileSync(file, '\uFEFF# My palette\r\nBackground = #123456\r\npanel = #234567\r\nuser_message = #345678\r\ncontrols = #456789\r\naccent_old = #56789a\r\ntext = #d0d0d0\r\nmuted = #808080\r\n# Comment')
   symlinkSync(folder, join(root, 'Alias'))
-  writeFileSync(join(folder, 'Alias.ini'), 'theme = Black\r\nbackground = #123456\naccent_old = #a4baff\n')
+  writeFileSync(join(folder, 'Alias.ini'), 'theme = Black\r\nbackground = #123456\nlink = #a4baff\n')
   mkdirSync(join(root, 'Linked'))
   symlinkSync(file, join(root, 'Linked', 'Linked.ini'))
   for (const invalid of ['dark', 'custom:../Outside', 'custom:Alias', 'custom:Linked', 'custom:Missing']) {
@@ -161,9 +165,13 @@ test('migrates a legacy partial theme in place and preserves comments and identi
   assert.doesNotMatch(content, /^user_message\s*=/im)
   assert.doesNotMatch(content, /^text\s*=/im)
   assert.doesNotMatch(content, /^muted\s*=/im)
+  assert.doesNotMatch(content, /^controls\s*=/im)
+  assert.doesNotMatch(content, /^accent_old\s*=/im)
   assert.match(content, /light_text = #1122aa/)
   assert.match(content, /dark_muted = #1122aa/)
-  assert.match(content, /accent_old = #1122aa/)
+  assert.match(content, /buttons = #1122aa/)
+  assert.match(content, /submenu = #1122aa/)
+  assert.match(content, /link = #1122aa/)
   assert.match(content, /input = #1122aa\r\n$/)
 })
 
@@ -202,13 +210,18 @@ test('applies per-surface auto text/muted ink and conditional agent border acros
         dark_text: '#20283a',
         light_muted: '#a2aab9',
         dark_muted: '#545d70',
+        light_border: '#d6dce8',
+        dark_border: '#283042',
       },
     })
     assert.equal(vars.get('--bar-fg'), '#e4e6ed')
     assert.equal(vars.get('--subtle'), '#a2aab9')
+    assert.equal(vars.get('--contrast-outline'), '#d6dce8')
     assert.equal(vars.get('--agent-fg'), '#20283a')
     assert.equal(vars.get('--agent-muted'), '#545d70')
+    assert.equal(vars.get('--agent-outline'), '#283042')
     assert.equal(vars.get('--utaru-accent-fg'), '#20283a')
+    assert.equal(vars.get('--utaru-accent-outline'), '#283042')
     assert.equal(attrs.has('data-agent-bordered'), true)
 
     chatTheme.apply('custom:Blend', {

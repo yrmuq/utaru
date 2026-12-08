@@ -370,9 +370,11 @@ async function integrationRequest(path, request, response) {
       return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
     }
     case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
+    case '/api/integrations/mcp/test': return json(response, 200, await integrations.testMcp(payload.name))
     case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
     case '/api/integrations/ssh/add': return json(response, 201, integrations.addSsh(payload))
     case '/api/integrations/ssh/update': return json(response, 200, integrations.updateSsh(payload.originalName ?? payload.name, payload))
+    case '/api/integrations/ssh/test': return json(response, 200, await integrations.testSsh(payload.name))
     case '/api/integrations/ssh/remove': integrations.removeSsh(payload.name); break
     case '/api/integrations/secrets/add': return json(response, 201, integrations.addSecret(payload))
     case '/api/integrations/secrets/update': return json(response, 200, integrations.updateSecret(payload.originalName ?? payload.name, payload))

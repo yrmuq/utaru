@@ -74,9 +74,14 @@ export class CodexChat {
     }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
-  async open(chat, savedMode) {
+  async open(chat, saved) {
     await this.rpc.ready
-    if (savedMode && Object.hasOwn(codexApprovalModes, savedMode)) this.approvalMode = savedMode
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+    let staleMode = false
+    if (savedSettings.mode) {
+      if (Object.hasOwn(codexApprovalModes, savedSettings.mode)) this.approvalMode = savedSettings.mode
+      else staleMode = true
+    }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
@@ -92,10 +97,11 @@ export class CodexChat {
         this.context.prepend(this.transcript(previous?.thread?.turns ?? []))
       }
     }
-    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort)
+    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
+      { ...savedSettings, staleMode })
   }
 
-  async models(model, effort) {
+  async models(model, effort, saved = {}) {
     try {
       const models = []
       let cursor
@@ -105,8 +111,30 @@ export class CodexChat {
         cursor = page?.nextCursor
       } while (cursor && models.length < 500)
       this.modelsById = new Map(models.filter(m => !m.hidden && m.model).map(m => [m.model, m]))
-      this.model = model || models.find(m => m.isDefault)?.model
-      this.effort = effort
+      const cliModel = model || models.find(m => m.isDefault)?.model
+      const stale = {}
+      if (saved.staleMode) stale.mode = null
+      let activeModel = cliModel
+      if (saved.model) {
+        if (this.modelsById.has(saved.model)) activeModel = saved.model
+        else {
+          stale.model = null
+          stale.effort = null
+        }
+      }
+      const selectedModel = this.modelsById.get(activeModel)
+      const supportedEfforts = selectedModel?.supportedReasoningEfforts ?? []
+      let activeEffort = activeModel === cliModel ? effort : selectedModel?.defaultReasoningEffort
+      if (stale.effort !== null && saved.effort) {
+        if (supportedEfforts.some(row => row.reasoningEffort === saved.effort)) activeEffort = saved.effort
+        else {
+          stale.effort = null
+          activeEffort = selectedModel?.defaultReasoningEffort
+        }
+      }
+      this.model = activeModel
+      this.effort = activeEffort
+      if (Object.keys(stale).length) this.context.saveSettings?.(stale)
       this.updateOptions()
     } catch {
       this.context.options({ model: { current: model, values: [] }, effort: { current: effort, values: [] } })
@@ -338,7 +366,8 @@ export class AntigravityChat {
       respond: (method, params, id) => this.request(method, params, id) })
   }
 
-  async open(chat, savedMode) {
+  async open(chat, saved) {
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
       clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
@@ -358,10 +387,32 @@ export class AntigravityChat {
     this.context.identify(this.session)
     if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
-    if (savedMode && this.options?.mode?.values?.some(option => option.id === savedMode) &&
-        this.options.mode.current !== savedMode) {
-      try { await this.setting('mode', savedMode) } catch { /* Fall back to the CLI's default mode. */ }
+    const stale = {}
+    if (savedSettings.mode) {
+      if (this.options?.mode?.values?.some(option => option.id === savedSettings.mode)) {
+        if (this.options.mode.current !== savedSettings.mode) {
+          try { await this.setting('mode', savedSettings.mode) } catch { /* Fall back to the CLI's default mode. */ }
+        }
+      } else stale.mode = null
     }
+    if (savedSettings.model) {
+      if (this.options?.model?.values?.some(option => option.id === savedSettings.model)) {
+        if (this.options.model.current !== savedSettings.model) {
+          try { await this.setting('model', savedSettings.model) } catch { stale.model = null; stale.effort = null }
+        }
+      } else {
+        stale.model = null
+        stale.effort = null
+      }
+    }
+    if (stale.effort !== null && savedSettings.effort) {
+      if (this.options?.effort?.values?.some(option => option.id === savedSettings.effort)) {
+        if (this.options.effort.current !== savedSettings.effort) {
+          try { await this.setting('effort', savedSettings.effort) } catch { stale.effort = null }
+        }
+      } else stale.effort = null
+    }
+    if (Object.keys(stale).length) this.context.saveSettings?.(stale)
   }
 
   configure(params) {
@@ -410,7 +461,7 @@ export class AntigravityChat {
     const sessionId = this.session
     if (this.variants && (kind === 'model' || kind === 'effort')) {
       value = this.variant(kind === 'model' ? value : this.options.model.current,
-        kind === 'effort' ? value : this.options.effort.current)?.id
+        kind === 'effort' ? value : undefined)?.id
       if (!value) throw new Fault('UTR-241', 'This chat option is unavailable.')
       kind = 'model'
     }

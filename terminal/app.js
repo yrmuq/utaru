@@ -2117,23 +2117,29 @@ function readEditorPalette(theme = currentUtaruTheme()) {
     code: '--chat-code',
     input: '--chat-input',
   }
-  const typographyDefaults = {
+  const contrastDefaults = {
     light_text: '#e4e6ed',
     dark_text: '#20283a',
     light_muted: '#a2aab9',
     dark_muted: '#545d70',
+    light_border: '#d6dce8',
+    dark_border: '#283042',
   }
   const colors = Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
     field,
     chatRegions[field]
       ? chatStyle.getPropertyValue(chatRegions[field]).trim()
       : (pageStyle.getPropertyValue(css).trim() ||
-          typographyDefaults[field] ||
+          contrastDefaults[field] ||
           (field === 'accent'
             ? chatStyle.getPropertyValue('--chat-user').trim()
             : field === 'menu'
-              ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
-              : pageStyle.getPropertyValue('--bar-bg').trim())),
+              ? pageStyle.getPropertyValue('--tab-bg').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
+              : field === 'submenu'
+                ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
+                : field === 'link'
+                  ? pageStyle.getPropertyValue('--link').trim() || pageStyle.getPropertyValue('--accent').trim() || pageStyle.getPropertyValue('--bar-fg').trim()
+                  : pageStyle.getPropertyValue('--bar-bg').trim())),
   ]))
   return {
     tone: root.dataset.theme === 'light' ? 'White' : 'Black',
