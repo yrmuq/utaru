@@ -283,7 +283,11 @@ async function api(path, body, signal) {
   return value
 }
 
-const integrationsUi = window.UtaruIntegrations({ api, t, errorText, openVaultTab: () => openSettingsDialog('vault') })
+const integrationsUi = window.UtaruIntegrations({
+  api, t, errorText,
+  openVaultTab: () => openSettingsDialog('vault'),
+  confirmDelete: (title, message, action) => ask(title, [element('p', '', message)], action, { main: t(29), danger: true }),
+})
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { applyTheme(); sendChatViewing() }, refresh })

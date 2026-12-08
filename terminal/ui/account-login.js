@@ -67,6 +67,7 @@
     function close() {
       if (!active) return
       clearTimeout(active.timer)
+      clearTimeout(active.closeTimer)
       active = null
       pane.hidden = true
       entry.reset()
@@ -87,6 +88,7 @@
         else if (progress.stage === 'complete') {
           flow.error = null
           void refresh()
+          flow.closeTimer ??= setTimeout(() => { if (active === flow) close() }, 1500)
         } else flow.timer = setTimeout(() => void poll(flow), 550)
       } catch (failure) {
         if (active !== flow || flow.busy) return
@@ -174,7 +176,10 @@
     return {
       open(account) {
         if (!account || active?.account.id === account.id) return
-        if (active) clearTimeout(active.timer)
+        if (active) {
+          clearTimeout(active.timer)
+          clearTimeout(active.closeTimer)
+        }
         entry.reset()
         active = { account, progress: { stage: 'lookup' } }
         pane.hidden = false

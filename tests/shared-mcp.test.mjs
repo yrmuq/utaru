@@ -241,8 +241,40 @@ test('SharedAuth stores SSH and API secrets privately and scrubs echoes from sec
   assert.match(parsed.body, /\[REDACTED\]/)
   assert.doesNotMatch(parsed.headers['x-echo-auth'], /tok-99887766/)
 
-  auth.removeSsh('router')
-  auth.removeSecret('n8n_key')
+  // Editing SSH updates host:port (Docker service format) and preserves existing secrets when left blank.
+  const updatedSsh = auth.updateSsh('router', {
+    name: 'docker-ssh', host: 'ssh-service:2222', username: 'admin',
+    authType: 'password', secret: '', description: 'Docker service',
+  })
+  assert.deepEqual(updatedSsh, {
+    name: 'docker-ssh', host: 'ssh-service', port: 2222, username: 'admin',
+    authType: 'password', hasPassphrase: false, description: 'Docker service',
+  })
+  const updatedSecret = auth.updateSecret('n8n_key', {
+    name: 'n8n_token', value: '', description: 'Updated desc',
+  })
+  assert.deepEqual(updatedSecret, { name: 'n8n_token', description: 'Updated desc' })
+  // Preserved secret value still works cleanly after rename/update.
+  const sockAfterEdit = createConnection(auth.socketPath)
+  sockAfterEdit.setEncoding('utf8')
+  await once(sockAfterEdit, 'connect')
+  sockAfterEdit.write('secret-request ' + JSON.stringify({
+    name: 'n8n_token', method: 'GET', url: `http://127.0.0.1:${echo.address().port}/ping`, bearer: true,
+  }) + '\n')
+  let afterEditText = ''
+  for await (const chunk of sockAfterEdit) afterEditText += chunk
+  assert.equal(JSON.parse(afterEditText).ok, true)
+  assert.doesNotMatch(afterEditText, /tok-99887766/)
+
+  auth.add({ name: 'fixture-mcp', kind: 'remote', url: 'https://mcp.example.com/mcp', bearer: 'mcp-secret' }, 'https://utaru.example')
+  auth.update('fixture-mcp', { name: 'fixture-mcp-2', kind: 'remote', url: 'https://mcp2.example.com/mcp', bearer: '' }, 'https://utaru.example')
+  const mcpStatus = (await auth.status()).mcp.find(item => item.name === 'fixture-mcp-2')
+  assert.equal(mcpStatus.url, 'https://mcp2.example.com/mcp')
+  assert.equal(mcpStatus.hasBearer, true)
+  auth.remove('fixture-mcp-2')
+
+  auth.removeSsh('docker-ssh')
+  auth.removeSecret('n8n_token')
   assert.equal((await auth.status()).ssh.length, 1)
   assert.equal((await auth.status()).secrets.length, 0)
 })

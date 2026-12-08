@@ -340,7 +340,10 @@
                 <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
                 <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
               </fieldset>
-              <button type="submit" class="action primary" data-text="240"></button>
+              <div class="vault-form-actions">
+                <button type="submit" id="vault-mcp-submit" class="action primary" data-text="240"></button>
+                <button type="button" id="vault-mcp-cancel" class="action" data-text="12" hidden></button>
+              </div>
             </form>
           </details>
         </div>
@@ -372,7 +375,10 @@
                 <label><span data-text="585"></span><input name="passphrase" type="password" maxlength="4096"></label>
               </fieldset>
               <label><span data-text="586"></span><input name="description" maxlength="500"></label>
-              <button type="submit" class="action primary" data-text="587"></button>
+              <div class="vault-form-actions">
+                <button type="submit" id="vault-ssh-submit" class="action primary" data-text="587"></button>
+                <button type="button" id="vault-ssh-cancel" class="action" data-text="12" hidden></button>
+              </div>
             </form>
           </details>
         </div>
@@ -385,7 +391,10 @@
               <label><span data-text="588"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="n8n_api_key"></label>
               <label><span data-text="589"></span><input name="value" type="password" required maxlength="32768"></label>
               <label><span data-text="586"></span><input name="description" maxlength="500"></label>
-              <button type="submit" class="action primary" data-text="590"></button>
+              <div class="vault-form-actions">
+                <button type="submit" id="vault-secret-submit" class="action primary" data-text="590"></button>
+                <button type="button" id="vault-secret-cancel" class="action" data-text="12" hidden></button>
+              </div>
             </form>
           </details>
         </div>

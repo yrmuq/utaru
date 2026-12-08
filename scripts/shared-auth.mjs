@@ -33,11 +33,12 @@ function secretConfigError() {
   return new Fault('UTR-385', 'Enter a valid secret name and value.')
 }
 
-function readEntry(input, origin) {
+function readEntry(input, origin, existing = null) {
   const name = input.name
   if (typeof name !== 'string' || !namePattern.test(name)) throw configError()
   if (input.kind === 'local') {
-    const { command, args = [], env = {} } = input
+    const { command, args = [] } = input
+    const env = input.env === undefined && existing?.kind === 'local' ? existing.env : (input.env ?? {})
     if (typeof command !== 'string' || !command.trim() || /[\0\r\n]/.test(command) || command.length > 1024 ||
         !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0')) ||
         !env || typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([key, value]) =>
@@ -45,7 +46,10 @@ function readEntry(input, origin) {
     return { name, kind: 'local', command: command.trim(), args, env }
   }
   if (input.kind !== 'remote' || typeof input.url !== 'string') throw configError()
-  const { bearer = '', clientId = '', clientSecret = '' } = input
+  const clientId = input.clientId ?? ''
+  const bearer = input.bearer ? input.bearer : (existing?.kind === 'remote' && !clientId ? existing.bearer : '')
+  const clientSecret = input.clientSecret ? input.clientSecret
+    : (existing?.kind === 'remote' && clientId && clientId === existing.clientId ? existing.clientSecret : '')
   if ([bearer, clientId, clientSecret].some(value => typeof value !== 'string' || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value)) ||
       (clientSecret && !clientId) || (bearer && clientId)) throw configError()
   let url
@@ -53,14 +57,26 @@ function readEntry(input, origin) {
   return { name, kind: 'remote', url, bearer, clientId, clientSecret, redirectUri: origin + callbackPath }
 }
 
-function readSshEntry(input) {
+function readSshEntry(input, existing = null) {
   const name = typeof input?.name === 'string' ? input.name.trim() : ''
-  const host = typeof input?.host === 'string' ? input.host.trim() : ''
+  let host = typeof input?.host === 'string' ? input.host.trim() : ''
   const username = typeof input?.username === 'string' ? input.username.trim() : ''
   const authType = input?.authType === 'key' ? 'key' : input?.authType === 'password' ? 'password' : null
-  const port = input?.port === undefined || input?.port === '' ? 22 : Number(input.port)
-  const secret = typeof input?.secret === 'string' ? input.secret : ''
-  const passphrase = typeof input?.passphrase === 'string' ? input.passphrase : ''
+  let port = input?.port === undefined || input?.port === '' ? 22 : Number(input.port)
+  const hostPort = /^([A-Za-z0-9][A-Za-z0-9._-]{0,252}):([0-9]{1,5})$/.exec(host)
+  if (hostPort) {
+    host = hostPort[1]
+    if (input?.port === undefined || input?.port === '' || port === 22 || (existing && port === existing.port)) {
+      port = Number(hostPort[2])
+    }
+  } else if (host.includes(':') && (host.match(/:/g)?.length ?? 0) < 2) {
+    throw sshConfigError()
+  }
+  const sameType = existing && existing.authType === authType
+  const rawSecret = typeof input?.secret === 'string' ? input.secret : ''
+  const secret = !rawSecret && sameType ? existing.secret : rawSecret
+  const rawPassphrase = typeof input?.passphrase === 'string' ? input.passphrase : ''
+  const passphrase = !rawPassphrase && !rawSecret && sameType ? (existing.passphrase || '') : rawPassphrase
   const description = typeof input?.description === 'string' ? input.description.trim() : ''
   if (!vaultNamePattern.test(name) || !hostPattern.test(host) || !userPattern.test(username) || !authType ||
       !Number.isInteger(port) || port < 1 || port > 65535 || description.length > 500 || /[\x00-\x1f\x7f]/.test(description)) {
@@ -79,15 +95,22 @@ function readSshEntry(input) {
   return { name, host, port, username, authType, secret, passphrase: '', description }
 }
 
-function readSecretEntry(input) {
+function readSecretEntry(input, existing = null) {
   const name = typeof input?.name === 'string' ? input.name.trim() : ''
-  const value = typeof input?.value === 'string' ? input.value : ''
+  const rawValue = typeof input?.value === 'string' ? input.value : ''
+  const value = !rawValue && existing ? existing.value : rawValue
   const description = typeof input?.description === 'string' ? input.description.trim() : ''
   if (!vaultNamePattern.test(name) || !value || value.length > 32768 || /\x00/.test(value) ||
       description.length > 500 || /[\x00-\x1f\x7f]/.test(description)) {
     throw secretConfigError()
   }
   return { name, value, description }
+}
+
+function replaceMapEntry(map, previousKey, nextKey, nextValue) {
+  const rebuilt = [...map.entries()].map(([key, value]) => key === previousKey ? [nextKey, nextValue] : [key, value])
+  map.clear()
+  for (const [key, value] of rebuilt) map.set(key, value)
 }
 
 function writePrivateJSON(path, value, mode) {
@@ -199,8 +222,22 @@ export class SharedAuth {
   async status() {
     return {
       github: await this.github.status(),
-      mcp: [...this.#entries.values()].map(({ name, kind }) => ({
-        name, kind, status: this.#remotes.get(name)?.status ?? 'connected',
+      mcp: [...this.#entries.values()].map(item => ({
+        name: item.name,
+        kind: item.kind,
+        status: this.#remotes.get(item.name)?.status ?? 'connected',
+        ...(item.kind === 'remote'
+          ? {
+            url: item.url,
+            clientId: item.clientId,
+            hasBearer: Boolean(item.bearer),
+            hasClientSecret: Boolean(item.clientSecret),
+          }
+          : {
+            command: item.command,
+            args: item.args,
+            hasEnv: Object.keys(item.env || {}).length > 0,
+          }),
       })),
       ssh: this.#publicSsh(),
       secrets: this.#publicSecrets(),
@@ -212,6 +249,26 @@ export class SharedAuth {
     if (this.#entries.has(entry.name)) throw new Fault('UTR-084', 'An MCP server with this name already exists.', 409)
     if (this.#entries.size >= 64) throw new Fault('UTR-092', 'Remove an MCP server before adding another.', 409)
     this.#register(entry)
+    this.#save()
+    this.#publish()
+    return { name: entry.name, kind: entry.kind }
+  }
+
+  update(originalName, input, origin) {
+    const previous = this.#entries.get(originalName)
+    if (!previous) throw new Fault('UTR-091', 'This shared MCP server was not found.', 404)
+    const entry = readEntry(input, origin, previous)
+    if (entry.name !== originalName && this.#entries.has(entry.name)) {
+      throw new Fault('UTR-084', 'An MCP server with this name already exists.', 409)
+    }
+    this.#remotes.get(originalName)?.close()
+    this.#remotes.delete(originalName)
+    replaceMapEntry(this.#entries, originalName, entry.name, entry)
+    if (entry.kind === 'remote') {
+      this.#remotes.set(entry.name, new RemoteMcp(entry, () => {
+        if (this.#entries.get(entry.name) === entry) this.#save()
+      }))
+    }
     this.#save()
     this.#publish()
     return { name: entry.name, kind: entry.kind }
@@ -241,6 +298,19 @@ export class SharedAuth {
     return this.#publicSsh().find(item => item.name === entry.name)
   }
 
+  updateSsh(originalName, input) {
+    const previous = this.#ssh.get(originalName)
+    if (!previous) throw new Fault('UTR-384', 'This SSH entry was not found.', 404)
+    const entry = readSshEntry(input, previous)
+    if (entry.name !== originalName && this.#ssh.has(entry.name)) {
+      throw new Fault('UTR-383', 'An SSH entry with this name already exists.', 409)
+    }
+    replaceMapEntry(this.#ssh, originalName, entry.name, entry)
+    this.#saveSsh()
+    this.#publishVault()
+    return this.#publicSsh().find(item => item.name === entry.name)
+  }
+
   removeSsh(name) {
     if (!this.#ssh.delete(name)) throw new Fault('UTR-384', 'This SSH entry was not found.', 404)
     this.#saveSsh()
@@ -252,6 +322,19 @@ export class SharedAuth {
     if (this.#secrets.has(entry.name)) throw new Fault('UTR-386', 'A secret with this name already exists.', 409)
     if (this.#secrets.size >= 128) throw new Fault('UTR-388', 'Remove a vault entry before adding another.', 409)
     this.#secrets.set(entry.name, entry)
+    this.#saveSecrets()
+    this.#publishVault()
+    return { name: entry.name, description: entry.description }
+  }
+
+  updateSecret(originalName, input) {
+    const previous = this.#secrets.get(originalName)
+    if (!previous) throw new Fault('UTR-387', 'This secret was not found.', 404)
+    const entry = readSecretEntry(input, previous)
+    if (entry.name !== originalName && this.#secrets.has(entry.name)) {
+      throw new Fault('UTR-386', 'A secret with this name already exists.', 409)
+    }
+    replaceMapEntry(this.#secrets, originalName, entry.name, entry)
     this.#saveSecrets()
     this.#publishVault()
     return { name: entry.name, description: entry.description }

@@ -363,11 +363,19 @@ async function integrationRequest(path, request, response) {
       const entry = integrations.add(payload, new URL(origin).origin)
       return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
     }
+    case '/api/integrations/mcp/update': {
+      const origin = request.headers.origin
+      if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+      const entry = integrations.update(payload.originalName ?? payload.name, payload, new URL(origin).origin)
+      return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
+    }
     case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
     case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
     case '/api/integrations/ssh/add': return json(response, 201, integrations.addSsh(payload))
+    case '/api/integrations/ssh/update': return json(response, 200, integrations.updateSsh(payload.originalName ?? payload.name, payload))
     case '/api/integrations/ssh/remove': integrations.removeSsh(payload.name); break
     case '/api/integrations/secrets/add': return json(response, 201, integrations.addSecret(payload))
+    case '/api/integrations/secrets/update': return json(response, 200, integrations.updateSecret(payload.originalName ?? payload.name, payload))
     case '/api/integrations/secrets/remove': integrations.removeSecret(payload.name); break
     default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
   }
