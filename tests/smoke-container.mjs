@@ -198,7 +198,7 @@ try {
   assert.equal(updatedAppearance.themes.length, 1)
   assert.equal(updatedAppearance.themes[0].id, 'custom:Forest')
   assert.equal(updatedAppearance.themes[0].legacy, true)
-  const colors = { ...initialAppearance.builtInThemes[0].colors, background: '#18232f', text: '#edf5f0' }
+  const colors = { ...initialAppearance.builtInThemes[0].colors, background: '#18232f', light_text: '#edf5f0' }
   const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', tone: 'Black', colors }, 201)
   assert.deepEqual(createdTheme, {
     id: 'custom:Midnight', name: 'Midnight', tone: 'Black', mode: 'dark', legacy: false, colors, backgroundImage: null,
