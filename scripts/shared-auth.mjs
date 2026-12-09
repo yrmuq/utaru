@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { chmodSync, chownSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { chmodSync, chownSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -147,19 +147,48 @@ export class SharedAuth {
   #ssh = new Map()
   #secrets = new Map()
   #sockets = new Set()
+  #chatListeners = new Map()
+  #authorizer = null
+
+  setAuthorizer(fn) {
+    this.#authorizer = typeof fn === 'function' ? fn : null
+  }
+
+  async #authorize(ctx, request) {
+    if (!ctx) return true
+    if (!this.#authorizer) return true
+    try {
+      return Boolean(await this.#authorizer({ ...ctx, ...request }))
+    } catch {
+      return false
+    }
+  }
 
   constructor(data, runtime, github) {
     this.data = data
     this.runtime = runtime
-    this.catalog = join(runtime, 'mcp.json')
-    this.vaultCatalog = join(runtime, 'vault.json')
-    this.socketPath = join(runtime, 'broker.sock')
+    this.catalogDir = join(runtime, 'catalog')
+    this.cliDir = join(runtime, 'c')
+    this.chatsDir = join(runtime, 'w')
+    this.cliSocketDir = join(this.cliDir, randomBytes(12).toString('base64url'))
+    this.catalog = join(this.catalogDir, 'mcp.json')
+    this.vaultCatalog = join(this.catalogDir, 'vault.json')
+    this.socketPath = join(this.cliSocketDir, 's')
     this.private = join(data, 'mcp.json')
     this.sshPrivate = join(data, 'ssh.json')
     this.secretsPrivate = join(data, 'secrets.json')
     this.knownHostsPath = join(data, 'known_hosts')
     prepareDirectory(data, { owner: rootUid, group: sharedGroup })
     prepareDirectory(runtime, { owner: rootUid, group: sharedGroup, mode: 0o750 })
+    prepareDirectory(this.catalogDir, { owner: rootUid, group: sharedGroup, mode: 0o750 })
+    prepareDirectory(this.cliDir, { owner: rootUid, group: sharedGroup, mode: 0o710 })
+    prepareDirectory(this.chatsDir, { owner: rootUid, group: sharedGroup, mode: 0o710 })
+    for (const staleDir of [this.cliDir, this.chatsDir]) {
+      for (const name of readdirSync(staleDir)) {
+        rmSync(join(staleDir, name), { recursive: true, force: true })
+      }
+    }
+    prepareDirectory(this.cliSocketDir, { owner: rootUid, group: sharedGroup, mode: 0o750 })
     const githubDirectory = join(data, 'github')
     prepareDirectory(githubDirectory, { owner: rootUid, group: sharedGroup })
     this.github = github ?? new SharedGitHub(githubDirectory)
@@ -424,7 +453,7 @@ export class SharedAuth {
 
   async listen() {
     rmSync(this.socketPath, { force: true })
-    this.listener = createServer(socket => this.#attach(socket))
+    this.listener = createServer(socket => this.#attach(socket, null))
     await new Promise((resolve, reject) => {
       this.listener.once('error', reject)
       this.listener.listen(this.socketPath, resolve)
@@ -434,10 +463,44 @@ export class SharedAuth {
     this.listener.on('error', () => console.error('UTR-093: The shared integrations socket failed.'))
   }
 
-  #attach(socket) {
+  async openChatSocket(chatId) {
+    if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(chatId)) {
+      throw new Fault('UTR-036', 'The chat ID is invalid.')
+    }
+    this.closeChatSocket(chatId)
+    const dir = join(this.chatsDir, randomBytes(12).toString('base64url'))
+    prepareDirectory(dir, { owner: rootUid, group: sharedGroup, mode: 0o750 })
+    const socketPath = join(dir, 's')
+    rmSync(socketPath, { force: true })
+    const sockets = new Set()
+    const server = createServer(socket => this.#attach(socket, { chat: chatId }, sockets))
+    await new Promise((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(socketPath, resolve)
+    })
+    chownSync(socketPath, rootUid, sharedGroup)
+    chmodSync(socketPath, 0o660)
+    server.on('error', () => console.error('UTR-093: The shared chat integrations socket failed.'))
+    this.#chatListeners.set(chatId, { server, dir, socketPath, sockets })
+    return { dir, socketPath }
+  }
+
+  closeChatSocket(chatId) {
+    const entry = this.#chatListeners.get(chatId)
+    if (!entry) return
+    this.#chatListeners.delete(chatId)
+    for (const socket of entry.sockets) socket.destroy()
+    entry.sockets.clear()
+    try { entry.server.close() } catch {}
+    rmSync(entry.dir, { recursive: true, force: true })
+  }
+
+  #attach(socket, boundCtx = null, ownerSockets = null) {
     if (this.#sockets.size >= 256) { socket.destroy(); return }
     this.#sockets.add(socket)
+    ownerSockets?.add(socket)
     let route
+    let ctx = boundCtx ? { ...boundCtx } : null
     let pending = ''
     let session = null
     socket.setEncoding('utf8')
@@ -445,6 +508,7 @@ export class SharedAuth {
     socket.on('error', () => {})
     socket.on('close', () => {
       this.#sockets.delete(socket)
+      ownerSockets?.delete(socket)
       session?.close()
     })
     const send = message => {
@@ -461,21 +525,76 @@ export class SharedAuth {
         const line = pending.slice(0, end)
         pending = pending.slice(end + 1)
         if (!route) {
+          if (line.startsWith('auth ')) {
+            if (boundCtx) continue
+            if (!ctx) {
+              try {
+                const parsed = JSON.parse(line.slice('auth '.length))
+                if (typeof parsed?.chat === 'string' && typeof parsed?.token === 'string') {
+                  ctx = { chat: parsed.chat, token: parsed.token }
+                } else {
+                  socket.destroy()
+                  return
+                }
+              } catch {
+                socket.destroy()
+                return
+              }
+              continue
+            }
+          }
           route = line
-          if (route === 'github') {
-            void this.github.token().then(token => socket.end(JSON.stringify(token) + '\n'), () => socket.destroy())
+          if (route === 'github' || route.startsWith('github ')) {
+            let detail = ''
+            if (route.startsWith('github ')) {
+              try { detail = String(JSON.parse(route.slice('github '.length))?.detail || '') } catch {}
+            }
+            socket.setTimeout(0)
             socket.pause()
+            void (async () => {
+              const sub = detail.split(/\s+/).filter(Boolean).slice(0, 2).join(' ')
+              const allowed = await this.#authorize(ctx, {
+                kind: 'vault:github',
+                signature: sub || 'gh',
+                title: 'GitHub',
+                text: detail ? `gh ${detail}` : 'GitHub token',
+              })
+              if (!allowed) {
+                if (!socket.destroyed) socket.end(JSON.stringify({ error: 'UTR-389: GitHub access denied by user.' }) + '\n')
+                return
+              }
+              const token = await this.github.token()
+              if (!socket.destroyed) socket.end(JSON.stringify(token) + '\n')
+            })().catch(() => { if (!socket.destroyed) socket.destroy() })
+            return
+          }
+          if (route.startsWith('mcp-authorize ')) {
+            socket.setTimeout(0)
+            socket.pause()
+            void (async () => {
+              let req
+              try { req = JSON.parse(route.slice('mcp-authorize '.length)) } catch { req = null }
+              const server = String(req?.server || '')
+              const tool = String(req?.tool || '')
+              const allowed = Boolean(server && tool) && await this.#authorize(ctx, {
+                kind: 'vault:mcp',
+                signature: `${server}:${tool}`,
+                title: `MCP · ${server}`,
+                text: `${tool}${req?.args && typeof req.args === 'object' ? '\n' + JSON.stringify(req.args).slice(0, 240) : ''}`,
+              })
+              if (!socket.destroyed) socket.end(JSON.stringify({ allowed }) + '\n')
+            })().catch(() => { if (!socket.destroyed) socket.destroy() })
             return
           }
           if (route.startsWith('ssh-exec ')) {
             socket.setTimeout(0)
-            session = this.#attachSsh(route.slice('ssh-exec '.length), socket, send)
+            session = this.#attachSsh(route.slice('ssh-exec '.length), socket, send, ctx)
             if (!session) { socket.destroy(); return }
             continue
           }
           if (route.startsWith('secret-request ')) {
             socket.setTimeout(0)
-            void this.#runSecretRequest(route.slice('secret-request '.length))
+            void this.#runSecretRequest(route.slice('secret-request '.length), ctx)
               .then(result => { if (!socket.destroyed) socket.end(JSON.stringify(result) + '\n') })
               .catch(() => { if (!socket.destroyed) socket.destroy() })
             socket.pause()
@@ -486,11 +605,11 @@ export class SharedAuth {
           if (!entry || entry.kind !== match[1]) { socket.destroy(); return }
           if (entry.kind === 'local') {
             const { command, args, env } = entry
-            socket.end(JSON.stringify({ command, args, env }) + '\n')
+            socket.end(JSON.stringify({ command, args, env, ...(ctx ? { requireAuth: true } : {}) }) + '\n')
             return
           }
           socket.setTimeout(0)
-          session = this.#attachRemote(this.#remotes.get(entry.name), socket, send)
+          session = this.#attachRemote(this.#remotes.get(entry.name), socket, send, ctx)
           continue
         }
         session?.onLine(line)
@@ -498,7 +617,7 @@ export class SharedAuth {
     })
   }
 
-  #attachRemote(remote, socket, send) {
+  #attachRemote(remote, socket, send, ctx = null) {
     let transport = null
     let closing = false
     let reconnecting = null
@@ -600,6 +719,36 @@ export class SharedAuth {
       }
     }
 
+    const forwardLine = async message => {
+      if (closing || socket.destroyed) return
+      if (message.method === 'tools/call' && isJSONRPCRequest(message)) {
+        const tool = String(message.params?.name || '')
+        const args = message.params?.arguments
+        const allowed = await this.#authorize(ctx, {
+          kind: 'vault:mcp',
+          signature: `${remote.name}:${tool}`,
+          title: `MCP · ${remote.name}`,
+          text: `${tool}${args && typeof args === 'object' ? '\n' + JSON.stringify(args).slice(0, 240) : ''}`,
+        })
+        if (!allowed) {
+          pendingRequests.delete(message.id)
+          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'UTR-389: MCP tool call denied by user.' } })
+          return
+        }
+      }
+      await deliver(message).catch(error => {
+        if (isJSONRPCRequest(message)) {
+          pendingRequests.delete(message.id)
+          send({
+            jsonrpc: '2.0', id: message.id, error: {
+              code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
+                : 'UTR-094: The shared MCP server could not complete the request.',
+            },
+          })
+        }
+      })
+    }
+
     return {
       onLine(line) {
         let message
@@ -608,17 +757,7 @@ export class SharedAuth {
         else if (message.method === 'notifications/initialized') initializedNotification = message
         if (isJSONRPCRequest(message)) pendingRequests.set(message.id, message)
         if (++inFlight > 64) { socket.destroy(); return }
-        void deliver(message).catch(error => {
-          if (isJSONRPCRequest(message)) {
-            pendingRequests.delete(message.id)
-            send({
-              jsonrpc: '2.0', id: message.id, error: {
-                code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
-                  : 'UTR-094: The shared MCP server could not complete the request.',
-              },
-            })
-          }
-        }).finally(() => { inFlight -= 1 })
+        void forwardLine(message).finally(() => { inFlight -= 1 })
       },
       close() {
         closing = true
@@ -681,7 +820,7 @@ export class SharedAuth {
     return { args, env, secretsToScrub, removeKey }
   }
 
-  #attachSsh(rawHeader, socket, send) {
+  #attachSsh(rawHeader, socket, send, ctx = null) {
     let payload
     try { payload = JSON.parse(rawHeader) } catch { return null }
     const entry = this.#ssh.get(payload?.name)
@@ -692,29 +831,63 @@ export class SharedAuth {
       return { onLine() {}, close() {} }
     }
     const command = typeof payload?.command === 'string' ? payload.command : ''
-    const { args, env, secretsToScrub, removeKey } = this.#prepareSsh(entry, command, 15)
-    const child = spawn('/usr/bin/ssh', args, { stdio: ['pipe', 'pipe', 'pipe'], env })
-    const forward = (streamName, chunk) => {
-      const cleaned = scrubText(chunk.toString('utf8'), secretsToScrub)
-      send({ t: streamName, d: Buffer.from(cleaned, 'utf8').toString('base64') })
+    let child = null
+    let closed = false
+    let removeKey = () => {}
+    const bufferedLines = []
+
+    const exe = command.trim().split(/\s+/)[0]?.split('/').at(-1)?.toLowerCase() || ''
+    const startChild = async () => {
+      const allowed = await this.#authorize(ctx, {
+        kind: 'vault:ssh',
+        signature: exe ? `${entry.name} ${exe}` : entry.name,
+        title: `SSH · ${entry.name}`,
+        text: command || `${entry.username}@${entry.host}:${entry.port}`,
+      })
+      if (closed || socket.destroyed) return
+      if (!allowed) {
+        send({ t: 'e', d: Buffer.from('UTR-389: SSH access denied by user.\n').toString('base64') })
+        send({ t: 'x', code: 1 })
+        socket.end()
+        return
+      }
+      const prepared = this.#prepareSsh(entry, command, 15)
+      removeKey = prepared.removeKey
+      child = spawn('/usr/bin/ssh', prepared.args, { stdio: ['pipe', 'pipe', 'pipe'], env: prepared.env })
+      const forward = (streamName, chunk) => {
+        const cleaned = scrubText(chunk.toString('utf8'), prepared.secretsToScrub)
+        send({ t: streamName, d: Buffer.from(cleaned, 'utf8').toString('base64') })
+      }
+      child.stdout.on('data', chunk => forward('o', chunk))
+      child.stderr.on('data', chunk => forward('e', chunk))
+      child.once('error', error => {
+        removeKey()
+        send({ t: 'e', d: Buffer.from(`SSH process error: ${error.message}\n`).toString('base64') })
+        send({ t: 'x', code: 1 })
+        socket.end()
+      })
+      child.once('close', (code, signal) => {
+        removeKey()
+        send({ t: 'x', code: code ?? (signal ? 1 : 0), signal: signal ?? null })
+        socket.end()
+      })
+      for (const frame of bufferedLines.splice(0)) {
+        if (frame?.t === 'i' && typeof frame.d === 'string' && !child.stdin.destroyed) {
+          child.stdin.write(Buffer.from(frame.d, 'base64'))
+        } else if (frame?.t === 'eof' && !child.stdin.destroyed) {
+          child.stdin.end()
+        }
+      }
     }
-    child.stdout.on('data', chunk => forward('o', chunk))
-    child.stderr.on('data', chunk => forward('e', chunk))
-    child.once('error', error => {
-      removeKey()
-      send({ t: 'e', d: Buffer.from(`SSH process error: ${error.message}\n`).toString('base64') })
-      send({ t: 'x', code: 1 })
-      socket.end()
-    })
-    child.once('close', (code, signal) => {
-      removeKey()
-      send({ t: 'x', code: code ?? (signal ? 1 : 0), signal: signal ?? null })
-      socket.end()
-    })
+    void startChild()
     return {
       onLine(line) {
         let frame
         try { frame = JSON.parse(line) } catch { return }
+        if (!child) {
+          if (bufferedLines.length < 256) bufferedLines.push(frame)
+          return
+        }
         if (frame?.t === 'i' && typeof frame.d === 'string' && !child.stdin.destroyed) {
           child.stdin.write(Buffer.from(frame.d, 'base64'))
         } else if (frame?.t === 'eof' && !child.stdin.destroyed) {
@@ -722,24 +895,37 @@ export class SharedAuth {
         }
       },
       close() {
+        closed = true
         removeKey()
-        if (!child.killed && child.exitCode === null) child.kill('SIGTERM')
+        if (child && !child.killed && child.exitCode === null) child.kill('SIGTERM')
       },
     }
   }
 
-  async #runSecretRequest(rawPayload) {
+  async #runSecretRequest(rawPayload, ctx = null) {
     let payload
     try { payload = JSON.parse(rawPayload) } catch { return { ok: false, status: 400, error: 'Invalid request payload.' } }
     const entry = this.#secrets.get(payload?.name)
     if (!entry) return { ok: false, status: 404, error: `UTR-387: Secret "${payload?.name ?? ''}" was not found.` }
     const substitute = text => String(text).replaceAll('{{SECRET}}', entry.value)
     let url
-    try { url = webUrl(substitute(payload.url)).href } catch {
+    let host = ''
+    try {
+      const parsed = webUrl(substitute(payload.url))
+      url = parsed.href
+      host = parsed.hostname.toLowerCase()
+    } catch {
       return { ok: false, status: 400, error: 'Invalid HTTP(S) URL.' }
     }
     const method = typeof payload.method === 'string' ? payload.method.trim().toUpperCase() : 'GET'
     if (!/^[A-Z]{2,16}$/.test(method)) return { ok: false, status: 400, error: 'Invalid HTTP method.' }
+    const allowed = await this.#authorize(ctx, {
+      kind: 'vault:secret',
+      signature: `${entry.name} ${method} ${host}`,
+      title: `Secret · ${entry.name}`,
+      text: `${method} ${scrubText(url, [entry.value])}`,
+    })
+    if (!allowed) return { ok: false, status: 403, error: 'UTR-389: Secret request denied by user.' }
     const headers = new Headers()
     if (Array.isArray(payload.headers)) {
       for (const pair of payload.headers) {
@@ -776,8 +962,10 @@ export class SharedAuth {
 
   close() {
     for (const remote of this.#remotes.values()) remote.close()
+    for (const chatId of [...this.#chatListeners.keys()]) this.closeChatSocket(chatId)
     for (const socket of this.#sockets) socket.destroy()
     this.listener?.close()
+    rmSync(this.cliSocketDir, { recursive: true, force: true })
     this.github.close()
   }
 }

@@ -128,6 +128,7 @@
 | `UTR-375` | The custom theme to edit could not be found or read. |
 | `UTR-376` | Could not save an attachment to the project's downloads directory. |
 | `UTR-377` | Could not open the project's downloads directory. |
+| `UTR-389` | Vault integration access was denied by the user. |
 | `UTR-405` | The provider’s sign-in process ended before Utaru could confirm authentication. |
 | `UTR-406` | The authorization code or callback address did not contain a valid code. |
 | `UTR-550` | Account setup has already been completed. |
@@ -144,3 +145,4 @@
 | `UTR-561` | Enter valid Firebase service account and client settings. |
 | `UTR-562` | Enter a valid ntfy server URL and topic. |
 | `UTR-563` | Failed to send test notification. |
+| `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |

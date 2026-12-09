@@ -50,6 +50,16 @@
         { id: 'allow-session', label: 'allow for session' },
         { id: 'deny', label: 'deny' },
       ],
+    }, {
+      id: 'demo-vault-approval',
+      tone: 'vault',
+      title: 'SSH · prod',
+      text: 'uptime',
+      options: [
+        { id: 'allow', label: 'allow', kind: 'allow_once' },
+        { id: 'always', label: 'always allow', kind: 'allow_always' },
+        { id: 'deny', label: 'deny', kind: 'reject_once' },
+      ],
     }] : []);
     const packet = payload => receive({ type: 'web-chat', info: { ...info }, settings, approvals: approvals(), ...payload });
     const text = id => (id ? t(id).replaceAll('\\n', '\n') : '');

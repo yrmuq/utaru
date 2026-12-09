@@ -28,6 +28,7 @@
     error: '--danger',
     agent_message: '--utaru-agent',
     approval: '--utaru-approval',
+    vault_approval: '--utaru-vault-approval',
     code: '--utaru-code',
     input: '--utaru-input',
   };
@@ -42,6 +43,7 @@
     buttons: { fg: '--buttons-fg', muted: '--buttons-muted', outline: '--buttons-outline' },
     selected: { fg: '--selected-fg', muted: '--selected-muted', outline: '--selected-outline' },
     approval: { fg: '--approval-fg', muted: '--approval-muted', outline: '--approval-outline' },
+    vault_approval: { fg: '--vault-approval-fg', muted: '--vault-approval-muted', outline: '--vault-approval-outline' },
     input: { fg: '--input-fg', muted: '--input-muted', outline: '--input-outline' },
     code: { fg: '--code-fg', outline: '--code-outline' },
     agent_message: { fg: '--agent-fg', muted: '--agent-muted', outline: '--agent-outline' },

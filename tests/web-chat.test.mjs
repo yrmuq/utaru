@@ -635,3 +635,51 @@ test('antigravity turbo replies allow_once and always-allow saves resettable pro
   await c2.act('answer', { request: 'approval', answer: 'allowed' })
   await until(() => c2Info.status === 'idle')
 })
+
+test('WebChat vault authorization shows blue vault prompt, honors always-allow, and skips in free modes', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-web-vault-'))
+  const f = fixture('antigravity')
+  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: () => f.child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('antigravity', 'Agy')
+  state.create('alpha', profile.id)
+  const chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+
+  const info = await chats.start(profile, { project: 'alpha', writable: true, mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const packets = []
+  chat.attach(new class extends EventEmitter {
+    readyState = 1
+    send(msg) { packets.push(JSON.parse(msg)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }())
+
+  // Interactive mode prompts with vault tone and denies cleanly when declined.
+  const deniedPromise = chat.authorizeVault({ kind: 'vault:ssh', signature: 'prod uptime', title: 'SSH · prod', text: 'uptime' })
+  await until(() => packets.some(p => p.approvals?.some(a => a.tone === 'vault')))
+  const vaultCard = packets.findLast(p => p.approvals?.length).approvals[0]
+  assert.equal(vaultCard.tone, 'vault')
+  assert.deepEqual(vaultCard.options.map(o => o.id), ['allow', 'always', 'deny'])
+  await chat.act('answer', { request: vaultCard.id, answer: 'deny' })
+  assert.equal(await deniedPromise, false)
+
+  // Always allow persists rule on project so next call passes immediately without prompting.
+  const alwaysPromise = chat.authorizeVault({ kind: 'vault:ssh', signature: 'prod uptime', title: 'SSH · prod', text: 'uptime' })
+  await until(() => packets.some(p => p.approvals?.some(a => a.id !== vaultCard.id && a.tone === 'vault')))
+  const alwaysCard = packets.findLast(p => p.approvals?.length).approvals[0]
+  await chat.act('answer', { request: alwaysCard.id, answer: 'always' })
+  assert.equal(await alwaysPromise, true)
+  assert.equal(await chat.authorizeVault({ kind: 'vault:ssh', signature: 'prod uptime', title: 'SSH · prod', text: 'uptime' }), true)
+  assert.deepEqual(state.listPermissionProjects(), [{ project: 'alpha', count: 1 }])
+
+  // Turbo mode skips vault prompts even for unsaved vault requests.
+  await chat.act('settings', { kind: 'mode', value: 'turbo' })
+  assert.equal(await chat.authorizeVault({ kind: 'vault:secret', signature: 'api GET api.example.com', title: 'Secret · api', text: 'GET https://api.example.com' }), true)
+})

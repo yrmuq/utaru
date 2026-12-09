@@ -31,6 +31,8 @@
   --chat-user: var(--utaru-accent, var(--chat-dark-user));
   --chat-agent: var(--utaru-agent, var(--terminal-bg));
   --chat-approval: var(--utaru-approval, var(--window-bg, var(--bar-bg)));
+  --chat-vault-approval: var(--utaru-vault-approval, #13283d);
+  --vault-approval-border: #38bdf8;
   --chat-code: var(--utaru-code, #141d2a);
   --chat-input: var(--utaru-input, #17191f);
   --chat-work-font-size: max(1px, calc(var(--chat-font-size, 13px) + var(--chat-work-code-offset, -2px)));
@@ -59,6 +61,8 @@
   --utaru-accent-fg: #111319;
   --chat-agent: var(--utaru-agent, var(--terminal-bg));
   --chat-approval: var(--utaru-approval, var(--window-bg, var(--bar-bg)));
+  --chat-vault-approval: var(--utaru-vault-approval, #e8f4ff);
+  --vault-approval-border: #0284c7;
   --chat-code: var(--utaru-code, #edf2fb);
   --chat-input: var(--utaru-input, #fff);
 }
@@ -83,6 +87,8 @@
   --utaru-accent-fg: #20232a;
   --chat-agent: var(--utaru-agent, #fbfcfe);
   --chat-approval: var(--utaru-approval, #fbfcfe);
+  --chat-vault-approval: var(--utaru-vault-approval, #e6f1fc);
+  --vault-approval-border: #0284c7;
   --chat-code: var(--utaru-code, #e5e9f0);
   --chat-input: var(--utaru-input, #fafbfd);
 }
@@ -265,7 +271,9 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   background: color-mix(in srgb, var(--chat-input) 88%, var(--input-fg, #fff)); border-color: var(--border);
 }
 .web-approval { border: 1px solid var(--warn); background: var(--chat-approval); color: var(--approval-fg, var(--bar-fg)); border-radius: 8px; padding: 10px; }
+.web-approval[data-approval-tone="vault"] { border-color: var(--vault-approval-border); background: var(--chat-vault-approval); color: var(--vault-approval-fg, var(--bar-fg)); }
 .web-approval p { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; color: var(--approval-muted, var(--subtle)); }
+.web-approval[data-approval-tone="vault"] p { color: var(--vault-approval-muted, var(--subtle)); }
 .web-approval label { display: grid; margin: 5px 0; gap: 4px; }
 .web-approval-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-block-start: 8px; }
 #web-chat-input {

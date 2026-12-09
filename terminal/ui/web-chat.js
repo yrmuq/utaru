@@ -694,6 +694,7 @@
       confirmation.hidden = !approvals.length;
       confirmation.replaceChildren(...approvals.map(approval => {
         const box = node('form', 'web-approval');
+        if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
         box.append(node('strong', '', approval.title || t(45)));
         if (approval.text) box.append(node('p', '', approval.text));
         const actions = node('div', 'web-approval-actions');

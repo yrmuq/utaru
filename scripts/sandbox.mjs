@@ -24,7 +24,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -43,6 +43,8 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
     '--write', runtime,
   )
   if (shared.auth) args.push('--read', shared.auth)
+  const socketDir = authSocketDir || shared.authCliDir
+  if (socketDir) args.push('--read', socketDir)
   if (project && uploads) args.push('--read', uploads)
   if (project && writable) args.push('--write', join(shared.projects, project))
   args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
@@ -166,6 +168,9 @@ export class Sandbox {
     if (uploads) environment.push(`UTARU_UPLOADS_DIR=${uploads}`)
     if (sharedAuth) {
       environment.push(`UTARU_SHARED_AUTH_DIR=${sharedAuth}`)
+      const authSocketPath = options.authSocketPath || this.shared.authCliSocket || ''
+      if (authSocketPath) environment.push(`UTARU_SHARED_AUTH_SOCK=${authSocketPath}`)
+      if (options.authSocketPath) environment.push('UTARU_SHARED_AUTH_CHAT=1')
       const key = 'credential.https://github.com.helper'
       gitConfig.push([key, ''], [key, '!/opt/utaru/scripts/shared-bin/gh auth git-credential'])
     }

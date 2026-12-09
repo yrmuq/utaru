@@ -12,9 +12,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.view.View
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -30,6 +32,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import io.github.yrmuq.utaru.databinding.ActivityMainBinding
 import java.io.File
 import java.util.concurrent.Executors
@@ -49,6 +54,7 @@ class MainActivity : AppCompatActivity() {
     private var cameraOutputUri: Uri? = null
     private var biometricVerified = false
     private var pendingDeepLink: Bundle? = null
+    private var pendingSetupUrl: String? = null
 
     private val requestNotifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -81,6 +87,12 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars = false
+        ViewCompat.setOnApplyWindowInsetsListener(binding.root) { view, windowInsets ->
+            val insets = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(insets.left, insets.top, insets.right, insets.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
         store = ServerStore(this)
         pendingDeepLink = intent?.extras
 
@@ -161,12 +173,23 @@ class MainActivity : AppCompatActivity() {
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(binding.webView, false)
+        binding.webView.addJavascriptInterface(AndroidBridge(), "UtaruAndroid")
 
         binding.webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                binding.offlineBar.visibility = View.GONE
+            }
+
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    binding.offlineBar.visibility = View.VISIBLE
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                 val url = request?.url ?: return false
-                val activeBase = store.activeServer()?.baseUrl?.let { Uri.parse(it) }
-                if (activeBase != null && url.host == activeBase.host && url.scheme == activeBase.scheme) {
+                val allowedUrl = pendingSetupUrl ?: store.activeServer()?.baseUrl
+                if (allowedUrl != null && sameOrigin(url, Uri.parse(allowedUrl))) {
                     return false
                 }
                 startActivity(Intent(Intent.ACTION_VIEW, url))
@@ -216,8 +239,58 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Загрузка началась", Toast.LENGTH_SHORT).show()
         }
 
-        binding.switchServerBtn.setOnClickListener { showServerPickerDialog() }
-        binding.appSettingsBtn.setOnClickListener { showAppSettingsDialog() }
+        binding.offlineRetryBtn.setOnClickListener { binding.webView.reload() }
+        binding.offlineSwitchBtn.setOnClickListener { showServerPickerDialog() }
+        binding.setupBackToLoginBtn.setOnClickListener {
+            val setupUrl = pendingSetupUrl
+            pendingSetupUrl = null
+            binding.setupBar.visibility = View.GONE
+            clearWebCookies()
+            if (!setupUrl.isNullOrBlank()) binding.inputServerUrl.setText(setupUrl)
+            showLoginView()
+        }
+    }
+
+    private fun defaultPort(scheme: String?): Int = when (scheme?.lowercase()) {
+        "https" -> 443
+        "http" -> 80
+        else -> -1
+    }
+
+    private fun sameOrigin(a: Uri, b: Uri): Boolean {
+        val portA = if (a.port == -1) defaultPort(a.scheme) else a.port
+        val portB = if (b.port == -1) defaultPort(b.scheme) else b.port
+        return a.scheme.equals(b.scheme, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            portA == portB
+    }
+
+    private fun isTrustedWebViewOrigin(): Boolean {
+        val current = binding.webView.url?.let { Uri.parse(it) } ?: return false
+        val allowed = (pendingSetupUrl ?: store.activeServer()?.baseUrl)?.let { Uri.parse(it) } ?: return false
+        return sameOrigin(current, allowed)
+    }
+
+    private fun clearWebCookies() {
+        val cm = CookieManager.getInstance()
+        cm.removeAllCookies(null)
+        cm.flush()
+    }
+
+    private inner class AndroidBridge {
+        @JavascriptInterface
+        fun switchServer() {
+            runOnUiThread {
+                if (isTrustedWebViewOrigin()) showServerPickerDialog()
+            }
+        }
+
+        @JavascriptInterface
+        fun openSettings() {
+            runOnUiThread {
+                if (isTrustedWebViewOrigin()) showAppSettingsDialog()
+            }
+        }
     }
 
     private fun createCameraIntent(): Intent? {
@@ -240,6 +313,8 @@ class MainActivity : AppCompatActivity() {
                 override fun handleOnBackPressed() {
                     if (binding.workspaceContainer.visibility == View.VISIBLE && binding.webView.canGoBack()) {
                         binding.webView.goBack()
+                    } else if (binding.workspaceContainer.visibility == View.VISIBLE && pendingSetupUrl != null) {
+                        binding.setupBackToLoginBtn.performClick()
                     } else {
                         isEnabled = false
                         onBackPressedDispatcher.onBackPressed()
@@ -255,9 +330,12 @@ class MainActivity : AppCompatActivity() {
             val rawUrl = binding.inputServerUrl.text?.toString().orEmpty()
             runCatching { UtaruApi.normalizeUrl(rawUrl) }
                 .onSuccess { url ->
+                    pendingSetupUrl = url
+                    clearWebCookies()
                     binding.loginContainer.visibility = View.GONE
                     binding.workspaceContainer.visibility = View.VISIBLE
-                    binding.serverTitle.text = Uri.parse(url).host ?: url
+                    binding.setupBar.visibility = View.VISIBLE
+                    binding.offlineBar.visibility = View.GONE
                     binding.webView.loadUrl(url)
                 }
                 .onFailure { showLoginError(it.message ?: "Ошибка URL") }
@@ -374,17 +452,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLoginView() {
+        pendingSetupUrl = null
+        binding.setupBar.visibility = View.GONE
         binding.workspaceContainer.visibility = View.GONE
         binding.loginContainer.visibility = View.VISIBLE
         renderSavedServersInLogin()
     }
 
     private fun openServerWorkspace(server: ServerEntry) {
+        pendingSetupUrl = null
+        binding.setupBar.visibility = View.GONE
         binding.loginContainer.visibility = View.GONE
         binding.workspaceContainer.visibility = View.VISIBLE
-        binding.serverTitle.text = server.name
-        binding.bgStatusChip.visibility = View.VISIBLE
-        binding.bgStatusChip.text = server.notificationChannel.uppercase()
+        binding.offlineBar.visibility = View.GONE
         UtaruBackgroundService.sync(this)
 
         val deep = pendingDeepLink
@@ -405,17 +485,19 @@ class MainActivity : AppCompatActivity() {
                     UtaruFirebaseMessagingService.syncDynamicConfig(this, updated)
                 }
                 runOnUiThread {
-                    binding.bgStatusChip.text = status.channel.uppercase()
                     val cm = CookieManager.getInstance()
-                    cm.setCookie(server.baseUrl, cookie)
-                    cm.flush()
-                    binding.webView.loadUrl(targetUrl)
+                    cm.removeAllCookies {
+                        cm.setCookie(server.baseUrl, cookie)
+                        cm.flush()
+                        binding.webView.loadUrl(targetUrl)
+                    }
                 }
             } catch (e: ApiFault) {
                 runOnUiThread {
                     if (e.status == 401) {
                         Toast.makeText(this, "Устройство было отключено на сервере", Toast.LENGTH_LONG).show()
                         store.removeServer(server.id)
+                        clearWebCookies()
                         UtaruBackgroundService.sync(this)
                         showLoginView()
                     } else {
@@ -489,7 +571,7 @@ class MainActivity : AppCompatActivity() {
                             io.execute { runCatching { UtaruApi.revokeDevice(active.baseUrl, active.deviceToken, active.deviceId) } }
                             store.removeServer(active.id)
                         }
-                        CookieManager.getInstance().removeAllCookies(null)
+                        clearWebCookies()
                         UtaruBackgroundService.sync(this)
                         openActiveOrLogin()
                     }

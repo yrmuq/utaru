@@ -2178,6 +2178,7 @@ function readEditorPalette(theme = currentUtaruTheme()) {
   const chatRegions = {
     agent_message: '--chat-agent',
     approval: '--chat-approval',
+    vault_approval: '--chat-vault-approval',
     code: '--chat-code',
     input: '--chat-input',
   }
@@ -2328,6 +2329,13 @@ byId('reset-permissions').onclick = async () => {
     permissionsError.textContent = errorText(error)
     permissionsError.hidden = false
   }
+}
+const androidBridge = globalThis.UtaruAndroid
+const androidSettingsActions = byId('android-settings-actions')
+if (androidBridge && androidSettingsActions) {
+  androidSettingsActions.hidden = false
+  byId('android-switch-server').onclick = () => androidBridge.switchServer?.()
+  byId('android-app-settings').onclick = () => androidBridge.openSettings?.()
 }
 dialog.addEventListener('cancel', event => {
   if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()

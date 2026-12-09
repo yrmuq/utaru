@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
-import { Auth } from './auth.mjs'
+import { Auth, isHttpsRequest, isPrivateOrLoopback } from './auth.mjs'
 import { Fault } from './fault.mjs'
 import { Notifications } from './notifications.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
@@ -29,6 +29,7 @@ const data = '/core'
 const runtime = '/run/utaru'
 const initialPassword = process.env.UTARU_WEB_PASSWORD || ''
 const initialUser = process.env.UTARU_WEB_USER || 'admin'
+const safeMode = /^(?:1|true|yes|on)$/i.test(String(process.env.SAFE_MODE || '').trim())
 let healthy = false
 
 if (initialPassword && initialUser.includes(':')) {
@@ -37,6 +38,7 @@ if (initialPassword && initialUser.includes(':')) {
 }
 delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
+delete process.env.SAFE_MODE
 
 const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
@@ -64,13 +66,23 @@ const readAppearance = () => {
 let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
 const integrations = new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth'))
-shared.auth = integrations.runtime
+shared.auth = integrations.catalogDir
+shared.authCliDir = integrations.cliSocketDir
+shared.authCliSocket = integrations.socketPath
+shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
+shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
-const auth = new Auth(state.db)
+const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
+integrations.setAuthorizer(async request => {
+  const session = webChats.get(request.chat)
+  if (!session) return false
+  if (request.token !== undefined && session.authToken !== request.token) return false
+  return session.authorizeVault(request)
+})
 const accountLabel = profileId => {
   try { return state.profile(profileId).label } catch { return '' }
 }
@@ -149,9 +161,42 @@ state.remote = remote
 sessions.updating = releases.updating
 sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
 
+const liveAuthConnections = new Set()
+
+function trackAuthConnection(authContext, closeFn) {
+  const entry = {
+    close: closeFn,
+    sessionId: authContext?.kind === 'cookie' ? authContext.session?.id ?? null : null,
+    deviceId: authContext?.kind === 'device'
+      ? authContext.device?.id ?? null
+      : (authContext?.kind === 'cookie' ? authContext.session?.device_id ?? null : null),
+  }
+  liveAuthConnections.add(entry)
+  return () => liveAuthConnections.delete(entry)
+}
+
+function revokeConnections({ all = false, allSessions = false, sessionId = null, deviceId = null, exceptSessionId = null, exceptDeviceId = null } = {}) {
+  for (const entry of [...liveAuthConnections]) {
+    const keep = (exceptSessionId && entry.sessionId === exceptSessionId) ||
+      (exceptDeviceId && entry.deviceId === exceptDeviceId)
+    if (keep) continue
+    const match = all ||
+      (allSessions && entry.sessionId !== null) ||
+      (sessionId && entry.sessionId === sessionId) ||
+      (deviceId && entry.deviceId === deviceId)
+    if (match) {
+      liveAuthConnections.delete(entry)
+      try { entry.close() } catch {}
+    }
+  }
+}
+
 function requestHost(request) {
-  const forwarded = String(request.headers['x-forwarded-host'] || '').split(',')[0].trim()
-  return forwarded || request.headers.host || ''
+  if (isPrivateOrLoopback(request?.socket?.remoteAddress)) {
+    const forwarded = String(request.headers['x-forwarded-host'] || '').split(',')[0].trim()
+    if (forwarded) return forwarded
+  }
+  return request.headers.host || ''
 }
 
 function sameOrigin(request, requireOrigin = false) {
@@ -184,20 +229,34 @@ function json(response, status, value) {
   response.end(JSON.stringify(value))
 }
 
-async function body(request, webhookRequest = false, maxBytes = webhookRequest ? 256 * 1024 : 16_384) {
+async function body(request, webhookRequest = false, maxBytes = webhookRequest ? 256 * 1024 : 16_384, timeoutMs = 15_000) {
   if (!webhookRequest && !(request.headers['content-type'] || '').startsWith('application/json')) {
     throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
   }
   const chunks = []
   let bytes = 0
-  for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-    bytes += chunk.length
-    if (bytes > maxBytes) {
-      request.resume()
-      throw new Fault('UTR-003', 'The request is too large.', 413)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    request.destroy()
+  }, timeoutMs)
+  timer.unref()
+  try {
+    for await (const chunk of request.iterator({ destroyOnReturn: false })) {
+      bytes += chunk.length
+      if (bytes > maxBytes) {
+        request.resume()
+        throw new Fault('UTR-003', 'The request is too large.', 413)
+      }
+      chunks.push(chunk)
     }
-    chunks.push(chunk)
+  } catch (error) {
+    if (timedOut) throw new Fault('UTR-004', 'The request timed out.', 408)
+    throw error
+  } finally {
+    clearTimeout(timer)
   }
+  if (timedOut) throw new Fault('UTR-004', 'The request timed out.', 408)
   let result
   try { result = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch {
     throw new Fault('UTR-004', 'The request contains invalid JSON.')
@@ -438,6 +497,9 @@ const server = createServer(async (request, response) => {
   response.setHeader('X-Frame-Options', 'DENY')
   response.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
   response.setHeader('Referrer-Policy', 'no-referrer')
+  if (isHttpsRequest(request)) {
+    response.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
   let webhookRequest = false
   try {
     const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
@@ -466,10 +528,13 @@ const server = createServer(async (request, response) => {
           throw new Fault('UTR-007', 'This request came from another website.', 403)
         }
         const out = auth.logout(authContext, request)
+        if (authContext?.kind === 'cookie' && authContext.session?.id) {
+          revokeConnections({ sessionId: authContext.session.id })
+        }
         response.setHeader('Set-Cookie', out.cookie)
         return json(response, 200, { ok: true })
       }
-      const payload = await body(request, false, 16_384)
+      const payload = await body(request, false, 16_384, 10_000)
       const result = path === '/api/auth/setup'
         ? await auth.setup(payload, request)
         : await auth.login(payload, request)
@@ -500,36 +565,50 @@ const server = createServer(async (request, response) => {
     }
     if (path === '/api/auth/logout-all' && method === 'POST') {
       const payload = await body(request)
-      const out = auth.logoutAll(authContext, request, Boolean(payload.includeDevices))
+      const includeDevices = Boolean(payload.includeDevices)
+      const out = auth.logoutAll(authContext, request, includeDevices)
+      revokeConnections(includeDevices ? { all: true } : { allSessions: true })
       response.setHeader('Set-Cookie', out.cookie)
       return json(response, 200, { ok: true })
     }
     if (path === '/api/auth/password' && method === 'POST') {
-      return json(response, 200, await auth.changeCredentials(await body(request), authContext))
+      const res = await auth.changeCredentials(await body(request), authContext, request)
+      if (res.passwordChanged) {
+        revokeConnections({
+          all: true,
+          exceptSessionId: authContext.kind === 'cookie' ? authContext.session?.id ?? null : null,
+          exceptDeviceId: authContext.kind === 'device' ? authContext.device?.id ?? null : null,
+        })
+      }
+      return json(response, 200, { ok: res.ok, username: res.username })
     }
     if (path === '/api/auth/totp/begin' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, await auth.beginTotp(payload.currentPassword))
+      return json(response, 200, await auth.beginTotp(payload.currentPassword, request))
     }
     if (path === '/api/auth/totp/enable' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, auth.enableTotp(payload.code))
+      return json(response, 200, auth.enableTotp(payload.code, request))
     }
     if (path === '/api/auth/totp/disable' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, await auth.disableTotp(payload.currentPassword, payload.code))
+      return json(response, 200, await auth.disableTotp(payload.currentPassword, payload.code, request))
     }
     if (path === '/api/auth/totp/recovery' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, await auth.regenerateRecoveryCodes(payload.currentPassword))
+      return json(response, 200, await auth.regenerateRecoveryCodes(payload.currentPassword, request))
     }
     if (path === '/api/auth/sessions/revoke' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, auth.revokeSession(payload.id))
+      const res = auth.revokeSession(payload.id)
+      revokeConnections({ sessionId: String(payload.id || '') })
+      return json(response, 200, res)
     }
     if (path === '/api/auth/devices/revoke' && method === 'POST') {
       const payload = await body(request)
-      return json(response, 200, auth.revokeDevice(payload.id))
+      const res = auth.revokeDevice(payload.id)
+      revokeConnections({ deviceId: String(payload.id || '') })
+      return json(response, 200, res)
     }
 
     if (path === '/api/notifications' && method === 'GET') {
@@ -549,7 +628,11 @@ const server = createServer(async (request, response) => {
       })
     }
     if (path === '/api/mobile/events' && method === 'GET') {
-      notifications.attachSse(response)
+      if (notifications.attachSse(response)) {
+        const untrack = trackAuthConnection(authContext, () => { try { response.end() } catch {} })
+        response.on('close', untrack)
+        response.on('error', untrack)
+      }
       return
     }
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
@@ -605,8 +688,12 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
-    const payload = await body(request, false, path === '/api/chat/prompt' ? promptLimit :
-      path === '/api/appearance/themes' ? 8 * 1024 * 1024 : undefined)
+    const payload = await body(
+      request,
+      false,
+      path === '/api/chat/prompt' ? promptLimit : path === '/api/appearance/themes' ? 8 * 1024 * 1024 : undefined,
+      path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
+    )
     if (path === '/api/appearance/themes') {
       const editing = payload.id !== undefined
       const theme = editing ? updateChatTheme(themesDirectory, payload) : createChatTheme(themesDirectory, payload)
@@ -693,6 +780,9 @@ const server = createServer(async (request, response) => {
   }
 })
 
+server.headersTimeout = 15_000
+server.requestTimeout = 120_000
+
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
 server.on('upgrade', (request, socket, head) => {
   if (fromContainer(request)) {
@@ -705,7 +795,13 @@ server.on('upgrade', (request, socket, head) => {
     return
   }
   if (request.url === '/ws/mobile') {
-    sockets.handleUpgrade(request, socket, head, client => notifications.attachWs(client))
+    sockets.handleUpgrade(request, socket, head, client => {
+      if (notifications.attachWs(client)) {
+        const untrack = trackAuthConnection(authContext, () => { try { client.close(4001, 'Session revoked') } catch {} })
+        client.on('close', untrack)
+        client.on('error', untrack)
+      }
+    })
     return
   }
   const match = /^\/ws\/([a-f0-9-]+)$/i.exec(request.url)
@@ -713,11 +809,18 @@ server.on('upgrade', (request, socket, head) => {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
   }
-  sockets.handleUpgrade(request, socket, head, client => sessions.attach(match[1], client))
+  sockets.handleUpgrade(request, socket, head, client => {
+    const untrack = trackAuthConnection(authContext, () => { try { client.close(4001, 'Session revoked') } catch {} })
+    client.on('close', untrack)
+    client.on('error', untrack)
+    sessions.attach(match[1], client)
+  })
 })
 
 try {
   await auth.bootstrap(initialUser, initialPassword)
+  const setupCode = auth.initSetupCode()
+  if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()

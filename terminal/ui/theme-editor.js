@@ -11,6 +11,7 @@
     menu: 546,
     submenu: 610,
     approval: 553,
+    vault_approval: 697,
     input: 430,
     code: 429,
     agent_message: 428,

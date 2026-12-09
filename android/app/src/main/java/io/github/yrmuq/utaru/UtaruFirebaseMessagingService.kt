@@ -43,9 +43,19 @@ class UtaruFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        val server = ServerStore(this).activeServer() ?: return
+        val store = ServerStore(this)
+        val activeProjectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull()
+        val targets = store.listServers().filter { server ->
+            server.deviceToken.isNotBlank() &&
+                server.notificationChannel == "firebase" &&
+                server.firebaseClient.isValid &&
+                (activeProjectId.isNullOrBlank() || server.firebaseClient.projectId == activeProjectId)
+        }
+        if (targets.isEmpty()) return
         io.execute {
-            runCatching { UtaruApi.registerPushToken(server.baseUrl, server.deviceToken, token) }
+            for (server in targets) {
+                runCatching { UtaruApi.registerPushToken(server.baseUrl, server.deviceToken, token) }
+            }
         }
     }
 
@@ -54,7 +64,13 @@ class UtaruFirebaseMessagingService : FirebaseMessagingService() {
         val data = remoteMessage.data
         val title = data["title"] ?: remoteMessage.notification?.title ?: "Utaru"
         val body = data["body"] ?: remoteMessage.notification?.body ?: ""
-        val server = ServerStore(this).activeServer()
+        val store = ServerStore(this)
+        val servers = store.listServers()
+        val fcmProjectId = data["fcmProjectId"]
+        val senderId = remoteMessage.from
+        val server = servers.firstOrNull { !fcmProjectId.isNullOrBlank() && it.firebaseClient.projectId == fcmProjectId }
+            ?: servers.firstOrNull { !senderId.isNullOrBlank() && it.firebaseClient.messagingSenderId == senderId }
+            ?: store.activeServer()
         NotificationHelper.showAlert(
             context = this,
             title = title,

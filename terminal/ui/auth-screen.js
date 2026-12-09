@@ -11,6 +11,8 @@
     const passInput = id('web-auth-pass');
     const confirmRow = id('web-auth-confirm-row');
     const confirmInput = id('web-auth-confirm');
+    const setupCodeRow = id('web-auth-setup-code-row');
+    const setupCodeInput = id('web-auth-setup-code');
     const codeRow = id('web-auth-code-row');
     const codeInput = id('web-auth-code');
     const toggleCode = id('web-auth-toggle-code');
@@ -98,6 +100,9 @@
       submitBtn.textContent = t(setup ? 299 : 37);
       confirmRow.hidden = !setup;
       confirmInput.required = setup;
+      const needSetupCode = setup && Boolean(authStatus.setupCodeRequired);
+      setupCodeRow.hidden = !needSetupCode;
+      setupCodeInput.required = needSetupCode;
       codeRow.hidden = setup || !showTotpField;
       toggleCode.hidden = setup || showTotpField;
       passInput.autocomplete = setup ? 'new-password' : 'current-password';
@@ -141,11 +146,12 @@
       try {
         const endpoint = authStatus.setupRequired ? '/auth/setup' : '/auth/login';
         const body = authStatus.setupRequired
-          ? { username, password }
+          ? { username, password, ...(authStatus.setupCodeRequired ? { setupCode: setupCodeInput.value.trim() } : {}) }
           : { username, password, ...(showTotpField && codeInput.value.trim() ? { code: codeInput.value.trim() } : {}) };
         await api(endpoint, body);
         passInput.value = '';
         confirmInput.value = '';
+        setupCodeInput.value = '';
         codeInput.value = '';
         showTotpField = false;
         await checkStatus();

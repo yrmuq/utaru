@@ -4,10 +4,33 @@ import { Fault } from './fault.mjs'
 import { qrSvg } from './qr.mjs'
 
 const scryptAsync = promisify(scrypt)
+const MAX_CONCURRENT_SCRYPT = 4
+const MAX_QUEUED_SCRYPT = 64
+let activeScrypt = 0
+const scryptQueue = []
+
+async function runScrypt(password, salt, keylen, options) {
+  if (activeScrypt >= MAX_CONCURRENT_SCRYPT) {
+    if (scryptQueue.length >= MAX_QUEUED_SCRYPT) {
+      throw new Fault('UTR-554', 'Too many failed sign-in attempts. Try again later.', 429)
+    }
+    await new Promise(resolve => scryptQueue.push(resolve))
+  }
+  activeScrypt += 1
+  try {
+    return await scryptAsync(password, salt, keylen, options)
+  } finally {
+    activeScrypt -= 1
+    const next = scryptQueue.shift()
+    if (next) next()
+  }
+}
+
 const SESSION_COOKIE = 'utaru_session'
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const SLIDING_REFRESH_MS = 24 * 60 * 60 * 1000
 const WINDOW_MS = 15 * 60 * 1000
+const MAX_FAILURE_ENTRIES = 4096
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'
 const RECOVERY_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
 const DUMMY_HASH = 'scrypt$16384$8$1$00000000000000000000000000000000$' + '00'.repeat(64)
@@ -18,7 +41,7 @@ function sha256Hex(value) {
 
 async function hashPassword(password) {
   const salt = randomBytes(16).toString('hex')
-  const derived = await scryptAsync(password, salt, 64, { N: 16384, r: 8, p: 1 })
+  const derived = await runScrypt(password, salt, 64, { N: 16384, r: 8, p: 1 })
   return `scrypt$16384$8$1$${salt}$${Buffer.from(derived).toString('hex')}`
 }
 
@@ -31,7 +54,7 @@ async function verifyPassword(password, stored) {
   const salt = parts[4]
   const expected = Buffer.from(parts[5], 'hex')
   if (!salt || !expected.length || !Number.isFinite(N) || !Number.isFinite(r) || !Number.isFinite(p)) return false
-  const derived = await scryptAsync(password, salt, expected.length, { N, r, p })
+  const derived = await runScrypt(password, salt, expected.length, { N, r, p })
   return timingSafeEqual(Buffer.from(derived), expected)
 }
 
@@ -105,6 +128,16 @@ function makeRecoveryCode() {
   return out
 }
 
+function makeSetupCode() {
+  const bytes = randomBytes(16)
+  let out = ''
+  for (let i = 0; i < 16; i++) {
+    if (i > 0 && i % 4 === 0) out += '-'
+    out += RECOVERY_ALPHABET[bytes[i] % RECOVERY_ALPHABET.length]
+  }
+  return out
+}
+
 function normalizeRecoveryCode(raw) {
   return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 }
@@ -135,38 +168,50 @@ function parseCookies(header) {
   return map
 }
 
-function isPrivateOrLoopback(ip) {
+export function isPrivateOrLoopback(ip) {
   if (!ip) return false
-  const clean = ip.replace(/^::ffff:/, '')
-  if (clean === '127.0.0.1' || clean === '::1' || clean === 'localhost') return true
-  if (clean.startsWith('10.') || clean.startsWith('192.168.')) return true
-  const m = /^172\.(\d+)\./.exec(clean)
-  if (m && Number(m[1]) >= 16 && Number(m[1]) <= 31) return true
+  const clean = String(ip).trim().replace(/^\[|\]$/g, '').replace(/^::ffff:/i, '').toLowerCase()
+  if (clean === '::1' || clean === 'localhost' || clean.startsWith('127.')) return true
+  if (clean.startsWith('10.') || clean.startsWith('192.168.') || clean.startsWith('169.254.')) return true
+  const m172 = /^172\.(\d+)\./.exec(clean)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  const m100 = /^100\.(\d+)\./.exec(clean)
+  if (m100 && Number(m100[1]) >= 64 && Number(m100[1]) <= 127) return true
   return clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')
 }
 
 export function isHttpsRequest(request) {
   if (request?.socket?.encrypted) return true
+  if (!isPrivateOrLoopback(request?.socket?.remoteAddress)) return false
   const proto = String(request?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
   return proto === 'https'
 }
 
 export function clientIp(request) {
-  const remote = request?.socket?.remoteAddress || 'unknown'
+  const remote = String(request?.socket?.remoteAddress || 'unknown').trim()
   if (isPrivateOrLoopback(remote)) {
-    const xff = String(request?.headers?.['x-forwarded-for'] || '').split(',')[0].trim()
-    if (xff) return xff.slice(0, 64)
+    const xffHeader = String(request?.headers?.['x-forwarded-for'] || '')
+    if (xffHeader) {
+      const parts = xffHeader.split(',').map(part => part.trim()).filter(Boolean)
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (!isPrivateOrLoopback(parts[i])) return parts[i].slice(0, 64)
+      }
+      if (parts.length) return parts[parts.length - 1].slice(0, 64)
+    }
     const real = String(request?.headers?.['x-real-ip'] || '').trim()
     if (real) return real.slice(0, 64)
   }
-  return String(remote).slice(0, 64)
+  return remote.slice(0, 64)
 }
 
 export class Auth {
   #failures = new Map()
+  #globalFailure = null
+  #setupCodeHash = null
 
-  constructor(db) {
+  constructor(db, { safeMode = false } = {}) {
     this.db = db
+    this.safeMode = Boolean(safeMode)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS auth_account(
         slot INTEGER PRIMARY KEY CHECK(slot = 1),
@@ -187,6 +232,7 @@ export class Auth {
       CREATE TABLE IF NOT EXISTS auth_sessions(
         id TEXT PRIMARY KEY,
         token_hash TEXT NOT NULL UNIQUE,
+        device_id TEXT,
         user_agent TEXT,
         ip TEXT,
         created_at INTEGER NOT NULL,
@@ -203,6 +249,20 @@ export class Auth {
         last_seen_at INTEGER NOT NULL
       );
     `)
+    const sessionCols = this.db.prepare('PRAGMA table_info(auth_sessions)').all()
+    if (!sessionCols.some(col => col.name === 'device_id')) {
+      this.db.exec('ALTER TABLE auth_sessions ADD COLUMN device_id TEXT')
+    }
+  }
+
+  initSetupCode() {
+    if (!this.safeMode || !this.setupRequired()) {
+      this.#setupCodeHash = null
+      return null
+    }
+    const code = makeSetupCode()
+    this.#setupCodeHash = sha256Hex(normalizeRecoveryCode(code))
+    return code
   }
 
   account() {
@@ -238,7 +298,7 @@ export class Auth {
     return parts.join('; ')
   }
 
-  #createSession(request) {
+  #createSession(request, deviceId = null) {
     const rawToken = randomBytes(32).toString('base64url')
     const id = randomBytes(16).toString('hex')
     const now = Date.now()
@@ -246,9 +306,9 @@ export class Auth {
     const ua = String(request?.headers?.['user-agent'] || '').slice(0, 180)
     const ip = clientIp(request)
     this.db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(now)
-    this.db.prepare(`INSERT INTO auth_sessions (id, token_hash, user_agent, ip, created_at, last_seen_at, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, sha256Hex(rawToken), ua, ip, now, now, expiresAt)
-    return { id, rawToken, cookie: this.sessionCookieHeader(rawToken, request) }
+    this.db.prepare(`INSERT INTO auth_sessions (id, token_hash, device_id, user_agent, ip, created_at, last_seen_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, sha256Hex(rawToken), deviceId || null, ua, ip, now, now, expiresAt)
+    return { id, deviceId: deviceId || null, rawToken, cookie: this.sessionCookieHeader(rawToken, request) }
   }
 
   #createDevice(name, platform = 'android', fcmToken = null) {
@@ -297,12 +357,11 @@ export class Auth {
 
   #checkRateLimit(ip) {
     const now = Date.now()
-    for (const key of [ip, 'global']) {
-      const entry = this.#failures.get(key)
-      if (!entry) continue
+    const check = (entry, clear) => {
+      if (!entry) return
       if (now - entry.firstAt > WINDOW_MS && (!entry.blockedUntil || now >= entry.blockedUntil)) {
-        this.#failures.delete(key)
-        continue
+        clear()
+        return
       }
       if (entry.blockedUntil && now < entry.blockedUntil) {
         const retryAfter = Math.max(1, Math.ceil((entry.blockedUntil - now) / 1000))
@@ -311,13 +370,37 @@ export class Auth {
         throw fault
       }
     }
+    check(this.#failures.get(ip), () => this.#failures.delete(ip))
+    check(this.#globalFailure, () => { this.#globalFailure = null })
+  }
+
+  #pruneFailures(now) {
+    for (const [key, entry] of this.#failures) {
+      if (now - entry.firstAt > WINDOW_MS && (!entry.blockedUntil || now >= entry.blockedUntil)) {
+        this.#failures.delete(key)
+      }
+    }
+    if (this.#failures.size < MAX_FAILURE_ENTRIES) return
+    // Evict oldest unblocked entries first so active bans are preserved.
+    for (const [key, entry] of this.#failures) {
+      if (!entry.blockedUntil || now >= entry.blockedUntil) {
+        this.#failures.delete(key)
+        if (this.#failures.size < MAX_FAILURE_ENTRIES) return
+      }
+    }
+    // If all entries are actively blocked, evict oldest entries only to make room.
+    for (const key of this.#failures.keys()) {
+      this.#failures.delete(key)
+      if (this.#failures.size < MAX_FAILURE_ENTRIES) return
+    }
   }
 
   #recordFailure(ip) {
     const now = Date.now()
-    if (this.#failures.size > 4096) this.#failures.clear()
-    const bump = (key, threshold, maxBlockMs) => {
-      const prev = this.#failures.get(key)
+    if (!this.#failures.has(ip) && this.#failures.size >= MAX_FAILURE_ENTRIES) {
+      this.#pruneFailures(now)
+    }
+    const nextEntry = (prev, threshold, maxBlockMs) => {
       const entry = prev && now - prev.firstAt <= WINDOW_MS
         ? { ...prev, count: prev.count + 1 }
         : { count: 1, firstAt: now, blockedUntil: 0 }
@@ -325,10 +408,12 @@ export class Auth {
         const delay = Math.min(maxBlockMs, 60_000 * (2 ** Math.min(entry.count - threshold, 4)))
         entry.blockedUntil = now + delay
       }
-      this.#failures.set(key, entry)
+      return entry
     }
-    bump(ip, 5, WINDOW_MS)
-    bump('global', 30, 60_000)
+    const ipEntry = nextEntry(this.#failures.get(ip), 5, WINDOW_MS)
+    this.#failures.delete(ip)
+    this.#failures.set(ip, ipEntry)
+    this.#globalFailure = nextEntry(this.#globalFailure, 30, 60_000)
   }
 
   #clearFailures(ip) {
@@ -337,9 +422,21 @@ export class Auth {
 
   async setup(payload, request) {
     if (this.account()) throw new Fault('UTR-550', 'Account setup has already been completed.', 409)
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
+    if (this.safeMode && this.#setupCodeHash) {
+      const normalized = normalizeRecoveryCode(payload?.setupCode)
+      const matched = normalized.length > 0 &&
+        timingSafeEqual(Buffer.from(sha256Hex(normalized)), Buffer.from(this.#setupCodeHash))
+      if (!matched) {
+        this.#recordFailure(ip)
+        throw new Fault('UTR-564', 'Invalid setup code. Check the container logs for the SAFE_MODE code.', 403)
+      }
+    }
     const username = validUsername(payload?.username)
     const password = validPassword(payload?.password)
     if (!username || !password) {
+      this.#recordFailure(ip)
       throw new Fault('UTR-551', 'Enter a valid username and a password of at least 8 characters.')
     }
     const now = Date.now()
@@ -348,6 +445,8 @@ export class Auth {
       (slot, username, password_hash, totp_enabled, created_at, updated_at)
       VALUES (1, ?, ?, 0, ?, ?)`).run(username, hash, now, now)
     if (!info.changes) throw new Fault('UTR-550', 'Account setup has already been completed.', 409)
+    this.#setupCodeHash = null
+    this.#clearFailures(ip)
     const session = this.#createSession(request)
     return { ok: true, username, cookie: session.cookie }
   }
@@ -402,7 +501,7 @@ export class Auth {
 
   exchangeDeviceForSession(device, request) {
     if (!device?.id) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
-    return this.#createSession(request)
+    return this.#createSession(request, device.id)
   }
 
   logout(authContext, request) {
@@ -418,13 +517,17 @@ export class Auth {
     return { ok: true, cookie: this.sessionCookieHeader('', request, true) }
   }
 
-  async changeCredentials(payload, currentAuth) {
+  async changeCredentials(payload, currentAuth, request = null) {
     const account = this.account()
     if (!account) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
     const currentPassword = typeof payload?.currentPassword === 'string' ? payload.currentPassword : ''
     if (!currentPassword || !(await verifyPassword(currentPassword, account.password_hash))) {
+      this.#recordFailure(ip)
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
+    this.#clearFailures(ip)
     const nextUsername = payload?.username !== undefined ? validUsername(payload.username) : account.username
     const nextPassword = payload?.newPassword ? validPassword(payload.newPassword) : null
     if (!nextUsername || (payload?.newPassword !== undefined && payload?.newPassword !== '' && !nextPassword)) {
@@ -433,18 +536,31 @@ export class Auth {
     const nextHash = nextPassword ? await hashPassword(nextPassword) : account.password_hash
     this.db.prepare('UPDATE auth_account SET username = ?, password_hash = ?, updated_at = ? WHERE slot = 1')
       .run(nextUsername, nextHash, Date.now())
-    if (nextPassword && currentAuth?.kind === 'cookie' && currentAuth.session?.id) {
-      this.db.prepare('DELETE FROM auth_sessions WHERE id != ?').run(currentAuth.session.id)
+    if (nextPassword) {
+      if (currentAuth?.kind === 'cookie' && currentAuth.session?.id) {
+        this.db.prepare('DELETE FROM auth_sessions WHERE id != ?').run(currentAuth.session.id)
+      } else {
+        this.db.prepare('DELETE FROM auth_sessions').run()
+      }
+      if (currentAuth?.kind === 'device' && currentAuth.device?.id) {
+        this.db.prepare('DELETE FROM auth_devices WHERE id != ?').run(currentAuth.device.id)
+      } else {
+        this.db.prepare('DELETE FROM auth_devices').run()
+      }
     }
-    return { ok: true, username: nextUsername }
+    return { ok: true, username: nextUsername, passwordChanged: Boolean(nextPassword) }
   }
 
-  async beginTotp(currentPassword) {
+  async beginTotp(currentPassword, request = null) {
     const account = this.account()
     if (!account) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
     if (!currentPassword || !(await verifyPassword(currentPassword, account.password_hash))) {
+      this.#recordFailure(ip)
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
+    this.#clearFailures(ip)
     const secret = encodeBase32(randomBytes(20))
     this.db.prepare('UPDATE auth_account SET totp_pending_secret = ? WHERE slot = 1').run(secret)
     const otpauthUri = `otpauth://totp/Utaru:${encodeURIComponent(account.username)}?secret=${secret}&issuer=Utaru&algorithm=SHA1&digits=6&period=30`
@@ -463,21 +579,30 @@ export class Auth {
     return codes
   }
 
-  enableTotp(code) {
+  enableTotp(code, request = null) {
     const account = this.account()
     if (!account?.totp_pending_secret) throw new Fault('UTR-556', 'Start two-factor setup before enabling it.', 409)
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
     const step = verifyTotpCode(account.totp_pending_secret, code, null)
-    if (step === null) throw new Fault('UTR-557', 'The verification code is invalid.')
+    if (step === null) {
+      this.#recordFailure(ip)
+      throw new Fault('UTR-557', 'The verification code is invalid.')
+    }
+    this.#clearFailures(ip)
     this.db.prepare(`UPDATE auth_account
       SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, totp_enabled = 1, totp_last_step = ?, updated_at = ?
       WHERE slot = 1`).run(step, Date.now())
     return { ok: true, totpEnabled: true, recoveryCodes: this.#issueRecoveryCodes() }
   }
 
-  async disableTotp(currentPassword, code) {
+  async disableTotp(currentPassword, code, request = null) {
     const account = this.account()
     if (!account?.totp_enabled) return { ok: true, totpEnabled: false }
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
     if (!currentPassword || !(await verifyPassword(currentPassword, account.password_hash))) {
+      this.#recordFailure(ip)
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
     const step = verifyTotpCode(account.totp_secret, code, account.totp_last_step)
@@ -485,8 +610,12 @@ export class Auth {
       const normalized = normalizeRecoveryCode(code)
       const rows = this.db.prepare('SELECT id, code_hash FROM auth_recovery_codes WHERE used_at IS NULL').all()
       const matched = rows.find(row => timingSafeEqual(Buffer.from(sha256Hex(normalized)), Buffer.from(row.code_hash)))
-      if (!matched) throw new Fault('UTR-557', 'The verification code is invalid.')
+      if (!matched) {
+        this.#recordFailure(ip)
+        throw new Fault('UTR-557', 'The verification code is invalid.')
+      }
     }
+    this.#clearFailures(ip)
     this.db.prepare(`UPDATE auth_account
       SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled = 0, totp_last_step = NULL, updated_at = ?
       WHERE slot = 1`).run(Date.now())
@@ -494,12 +623,16 @@ export class Auth {
     return { ok: true, totpEnabled: false }
   }
 
-  async regenerateRecoveryCodes(currentPassword) {
+  async regenerateRecoveryCodes(currentPassword, request = null) {
     const account = this.account()
     if (!account?.totp_enabled) throw new Fault('UTR-556', 'Start two-factor setup before enabling it.', 409)
+    const ip = clientIp(request)
+    this.#checkRateLimit(ip)
     if (!currentPassword || !(await verifyPassword(currentPassword, account.password_hash))) {
+      this.#recordFailure(ip)
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
+    this.#clearFailures(ip)
     return { ok: true, recoveryCodes: this.#issueRecoveryCodes() }
   }
 
@@ -530,8 +663,10 @@ export class Auth {
   }
 
   revokeDevice(id) {
-    const res = this.db.prepare('DELETE FROM auth_devices WHERE id = ?').run(String(id || ''))
+    const deviceId = String(id || '')
+    const res = this.db.prepare('DELETE FROM auth_devices WHERE id = ?').run(deviceId)
     if (!res.changes) throw new Fault('UTR-558', 'The device was not found.', 404)
+    this.db.prepare('DELETE FROM auth_sessions WHERE device_id = ?').run(deviceId)
     return { ok: true }
   }
 
@@ -557,8 +692,14 @@ export class Auth {
 
   status(authContext) {
     const account = this.account()
-    if (!account) return { setupRequired: true, authenticated: false }
-    if (!authContext) return { setupRequired: false, authenticated: false }
+    if (!account) {
+      return {
+        setupRequired: true,
+        setupCodeRequired: Boolean(this.safeMode && this.#setupCodeHash),
+        authenticated: false,
+      }
+    }
+    if (!authContext) return { setupRequired: false, setupCodeRequired: false, authenticated: false }
     const recoveryCount = account.totp_enabled
       ? this.db.prepare('SELECT count(*) AS count FROM auth_recovery_codes WHERE used_at IS NULL').get().count
       : 0

@@ -12,7 +12,7 @@ export const themeColors = [
   'background', 'header', 'sidebar', 'windows', 'status', 'menu', 'submenu', 'buttons', 'selected',
   'light_text', 'dark_text', 'light_muted', 'dark_muted', 'accent', 'link',
   'border', 'light_border', 'dark_border', 'success', 'warning', 'error',
-  'agent_message', 'approval', 'code', 'input',
+  'agent_message', 'approval', 'vault_approval', 'code', 'input',
 ]
 export const builtInThemeNames = ['Dark', 'Light', 'Silver']
 const soundSegment = /^[\p{L}\p{N}][\p{L}\p{N} ._()-]*$/u
@@ -28,7 +28,7 @@ const fallbackDark = {
   light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#303e69', link: '#a4baff', border: '#343844', light_border: '#d6dce8', dark_border: '#283042',
   success: '#22c55e', warning: '#f59e0b', error: '#f38ba8',
-  agent_message: '#1b242c', approval: '#1b242c', code: '#141d2a', input: '#17191f',
+  agent_message: '#1b242c', approval: '#1b242c', vault_approval: '#13283d', code: '#141d2a', input: '#17191f',
 }
 
 const fallbackLight = {
@@ -37,7 +37,7 @@ const fallbackLight = {
   light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#cfe0fc', link: '#2e509c', border: '#c9d0df', light_border: '#d6dce8', dark_border: '#283042',
   success: '#22c55e', warning: '#87540d', error: '#a81e40',
-  agent_message: '#ffffff', approval: '#ffffff', code: '#edf2fb', input: '#ffffff',
+  agent_message: '#ffffff', approval: '#ffffff', vault_approval: '#e8f4ff', code: '#edf2fb', input: '#ffffff',
 }
 
 export function validChatTheme(theme) {

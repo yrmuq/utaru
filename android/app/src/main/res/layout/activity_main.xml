@@ -12,55 +12,60 @@
         android:visibility="gone">
 
         <LinearLayout
-            android:id="@+id/nativeBar"
+            android:id="@+id/setupBar"
             android:layout_width="match_parent"
-            android:layout_height="44dp"
+            android:layout_height="wrap_content"
             android:background="#181c24"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
-
-            <TextView
-                android:id="@+id/serverTitle"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="#E4E6ED"
-                android:textSize="14sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/bgStatusChip"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginEnd="8dp"
-                android:textColor="#93C5FD"
-                android:textSize="11sp"
-                android:visibility="gone" />
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:visibility="gone">
 
             <Button
-                android:id="@+id/switchServerBtn"
+                android:id="@+id/setupBackToLoginBtn"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="@string/switch_server"
+                android:paddingHorizontal="10dp"
+                android:text="@string/back_to_login"
                 android:textColor="#A4BAFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/offlineBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="#181c24"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp"
+            android:visibility="gone">
+
+            <Button
+                android:id="@+id/offlineRetryBtn"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="Повторить"
+                android:textColor="#E4E6ED"
                 android:textSize="12sp" />
 
             <Button
-                android:id="@+id/appSettingsBtn"
+                android:id="@+id/offlineSwitchBtn"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
                 android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="⚙"
-                android:textColor="#E4E6ED"
-                android:textSize="15sp" />
+                android:paddingHorizontal="10dp"
+                android:text="@string/switch_server"
+                android:textColor="#A4BAFF"
+                android:textSize="12sp" />
         </LinearLayout>
 
         <ProgressBar

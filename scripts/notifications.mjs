@@ -4,6 +4,12 @@ import { Fault } from './fault.mjs'
 const CHANNELS = new Set(['direct', 'firebase', 'ntfy'])
 const DETAIL_LEVELS = new Set(['short', 'full'])
 const LANGUAGES = new Set(['ru', 'en'])
+const MAX_SSE_CLIENTS = 32
+const MAX_WS_CLIENTS = 32
+const ALLOWED_GOOGLE_TOKEN_URIS = new Set([
+  'https://oauth2.googleapis.com/token',
+  'https://www.googleapis.com/oauth2/v4/token',
+])
 
 function base64Url(input) {
   return Buffer.from(input).toString('base64url')
@@ -76,12 +82,13 @@ function parseServiceAccount(raw) {
     return null
   }
   if (!parsed.private_key.includes('BEGIN') || !parsed.client_email.includes('@')) return null
+  const rawTokenUri = parsed.token_uri === undefined ? 'https://oauth2.googleapis.com/token' : String(parsed.token_uri).trim()
+  if (!ALLOWED_GOOGLE_TOKEN_URIS.has(rawTokenUri)) return null
   return {
     project_id: parsed.project_id.trim(),
     client_email: parsed.client_email.trim(),
     private_key: parsed.private_key,
-    token_uri: typeof parsed.token_uri === 'string' && parsed.token_uri.startsWith('https://')
-      ? parsed.token_uri : 'https://oauth2.googleapis.com/token',
+    token_uri: rawTokenUri,
   }
 }
 
@@ -316,6 +323,13 @@ export class Notifications {
   }
 
   attachSse(response) {
+    if (this.#sseClients.size >= MAX_SSE_CLIENTS) {
+      if (!response.headersSent) {
+        response.writeHead(429, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+        response.end(JSON.stringify({ code: 'UTR-009', message: 'Too many active event streams.' }))
+      }
+      return false
+    }
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -328,9 +342,14 @@ export class Notifications {
     const cleanup = () => this.#sseClients.delete(response)
     response.on('close', cleanup)
     response.on('error', cleanup)
+    return true
   }
 
   attachWs(socket) {
+    if (this.#wsClients.size >= MAX_WS_CLIENTS) {
+      try { socket.close(1013, 'Too many connections') } catch {}
+      return false
+    }
     this.#wsClients.add(socket)
     if (socket.readyState === 1) {
       socket.send(JSON.stringify({ type: 'status', ...this.#currentStatus() }))
@@ -338,6 +357,7 @@ export class Notifications {
     const cleanup = () => this.#wsClients.delete(socket)
     socket.on('close', cleanup)
     socket.on('error', cleanup)
+    return true
   }
 
   async notify(payload) {
@@ -411,7 +431,9 @@ export class Notifications {
   }
 
   async #getFirebaseAccessToken(sa) {
-    if (!sa) throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
+    if (!sa || !ALLOWED_GOOGLE_TOKEN_URIS.has(sa.token_uri)) {
+      throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
+    }
     if (this.#fcmAccessToken && Date.now() < this.#fcmTokenExpiresAt - 60_000) {
       return this.#fcmAccessToken
     }
@@ -472,6 +494,7 @@ export class Notifications {
                 title: String(packet.title),
                 body: String(packet.body),
                 timestamp: String(packet.timestamp),
+                fcmProjectId: String(sa.project_id),
               },
             },
           }),

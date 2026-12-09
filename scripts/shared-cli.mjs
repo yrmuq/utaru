@@ -4,14 +4,32 @@ import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
-const runtime = process.env.UTARU_SHARED_AUTH_DIR || '/run/utaru/shared-auth'
+const runtime = process.env.UTARU_SHARED_AUTH_DIR || '/run/utaru/shared-auth/catalog'
+const sockPath = process.env.UTARU_SHARED_AUTH_SOCK || join(runtime, 'broker.sock')
 const [action, ...args] = process.argv.slice(2)
-const socket = () => createConnection(join(runtime, 'broker.sock'))
+const socket = () => createConnection(sockPath)
 
-async function broker(request) {
+function authContext() {
+  const chat = process.env.UTARU_CHAT_SESSION
+  const token = process.env.UTARU_CHAT_PROOF
+  return chat && token ? { chat, token } : null
+}
+
+function isChatScoped() {
+  return process.env.UTARU_SHARED_AUTH_CHAT === '1' || Boolean(authContext())
+}
+
+function authPrefix() {
+  const ctx = authContext()
+  return ctx ? 'auth ' + JSON.stringify(ctx) + '\n' : ''
+}
+
+async function broker(request, { allowEmpty = false } = {}) {
   const connection = socket()
-  connection.setTimeout(35_000, () => connection.destroy(new Error('Shared integrations socket timed out.')))
-  connection.write(request + '\n')
+  if (!isChatScoped()) {
+    connection.setTimeout(35_000, () => connection.destroy(new Error('Shared integrations socket timed out.')))
+  }
+  connection.write(authPrefix() + request + '\n')
   let result = ''
   for await (const chunk of connection.setEncoding('utf8')) {
     result += chunk
@@ -20,6 +38,7 @@ async function broker(request) {
       throw new Error('Shared integrations response is too large.')
     }
   }
+  if (!result && allowEmpty) return ''
   return JSON.parse(result)
 }
 
@@ -54,30 +73,91 @@ Usage:
 }
 
 if (action === 'gh') {
-  const token = await broker('github').catch(() => '')
-  const env = token ? { ...process.env, GH_TOKEN: token, GH_PROMPT_DISABLED: process.env.GH_PROMPT_DISABLED ?? '0' } : process.env
-  process.execve('/usr/bin/gh', ['gh', ...args], env)
+  const detail = args.filter(arg => !arg.startsWith('-')).slice(0, 4).join(' ')
+  const reply = await broker('github ' + JSON.stringify({ detail })).catch(() => '')
+  if (reply && typeof reply === 'object' && reply.error) {
+    console.error(reply.error)
+    process.exitCode = 1
+  } else {
+    const token = typeof reply === 'string' ? reply : ''
+    const env = token ? { ...process.env, GH_TOKEN: token, GH_PROMPT_DISABLED: process.env.GH_PROMPT_DISABLED ?? '0' } : process.env
+    process.execve('/usr/bin/gh', ['gh', ...args], env)
+  }
 } else if (action === 'codex') {
   const catalog = JSON.parse(readFileSync(join(runtime, 'mcp.json'), 'utf8'))
+  const ctx = authContext()
+  const forwardedEnv = { UTARU_SHARED_AUTH_DIR: runtime }
+  if (process.env.UTARU_SHARED_AUTH_SOCK) forwardedEnv.UTARU_SHARED_AUTH_SOCK = process.env.UTARU_SHARED_AUTH_SOCK
+  if (process.env.UTARU_SHARED_AUTH_CHAT === '1') forwardedEnv.UTARU_SHARED_AUTH_CHAT = '1'
+  if (ctx) {
+    forwardedEnv.UTARU_CHAT_SESSION = ctx.chat
+    forwardedEnv.UTARU_CHAT_PROOF = ctx.token
+  }
+  const envEntries = Object.entries(forwardedEnv).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(',')
+  const ctxOverrides = envEntries ? ['-c', `shell_environment_policy.set={${envEntries}}`] : []
+  const envSuffix = envEntries ? `,env={${envEntries}}` : ''
   const overrides = catalog.flatMap(({ name, kind }) => ['-c',
     'mcp_servers.utaru-' + name + '={command="/usr/local/bin/node",args=["/opt/utaru/scripts/shared-cli.mjs",' +
-      JSON.stringify(kind) + ',' + JSON.stringify(name) + '],startup_timeout_sec=60}'])
+      JSON.stringify(kind) + ',' + JSON.stringify(name) + ']' + envSuffix + ',startup_timeout_sec=60}'])
   const [binary, ...native] = args
-  process.execve(binary, [binary, ...overrides, ...native], process.env)
+  process.execve(binary, [binary, ...ctxOverrides, ...overrides, ...native], process.env)
 } else if (action === 'local') {
   const local = await broker('local ' + args[0])
-  const child = spawn(local.command, local.args, { stdio: 'inherit', env: { ...process.env, ...local.env } })
+  const enforceAuth = isChatScoped() || Boolean(local.requireAuth)
+  const child = spawn(local.command, local.args, {
+    stdio: enforceAuth ? ['pipe', 'inherit', 'inherit'] : 'inherit',
+    env: { ...process.env, ...local.env },
+  })
   child.once('error', () => {
     console.error('UTR-095: Could not start the shared local MCP command.')
     process.exitCode = 1
   })
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
   child.once('close', code => { process.exitCode = code ?? 1 })
+  if (enforceAuth) {
+    let pending = ''
+    let queue = Promise.resolve()
+    const forward = async line => {
+      if (!line) return
+      let message
+      try { message = JSON.parse(line) } catch { message = null }
+      if (message?.method === 'tools/call' && message.id !== undefined) {
+        const res = await broker('mcp-authorize ' + JSON.stringify({
+          server: args[0],
+          tool: message.params?.name || '',
+          args: message.params?.arguments,
+        })).catch(() => ({ allowed: false }))
+        if (!res?.allowed) {
+          process.stdout.write(JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32001, message: 'UTR-389: MCP tool call denied by user.' },
+          }) + '\n')
+          return
+        }
+      }
+      if (!child.stdin.destroyed) child.stdin.write(line + '\n')
+    }
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', chunk => {
+      pending += chunk
+      let idx
+      while ((idx = pending.indexOf('\n')) >= 0) {
+        const line = pending.slice(0, idx)
+        pending = pending.slice(idx + 1)
+        queue = queue.then(() => forward(line))
+      }
+    })
+    process.stdin.once('end', () => {
+      queue = queue.then(() => { if (!child.stdin.destroyed) child.stdin.end() })
+    })
+    process.stdin.resume()
+  }
 } else if (action === 'remote') {
   const connection = socket()
   connection.on('error', () => { process.exitCode = 1 })
   process.stdin.on('error', () => {})
-  connection.write('remote ' + args[0] + '\n')
+  connection.write(authPrefix() + 'remote ' + args[0] + '\n')
   connection.once('close', () => process.stdin.pause())
   process.stdin.once('end', () => connection.destroy())
   process.stdin.pipe(connection, { end: false })
@@ -118,7 +198,7 @@ if (action === 'gh') {
         }
       })
       process.stdin.on('error', () => {})
-      connection.write('ssh-exec ' + JSON.stringify({ name: target, command: cleanCommandArgs.join(' ') }) + '\n')
+      connection.write(authPrefix() + 'ssh-exec ' + JSON.stringify({ name: target, command: cleanCommandArgs.join(' ') }) + '\n')
       process.stdin.on('data', chunk => {
         if (!connection.destroyed) connection.write(JSON.stringify({ t: 'i', d: Buffer.from(chunk).toString('base64') }) + '\n')
       })

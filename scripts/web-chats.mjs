@@ -54,8 +54,10 @@ class WebChat {
   #queue = []
 
   constructor(sandbox, state, profile, options) {
-    this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
+    this.info = { id: options.id || randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
       mode: options.mode, chat: options.chat, status: 'idle' }
+    this.authToken = randomUUID()
+    this.chatSocket = options.chatSocket || null
     this.state = state
     this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
@@ -87,6 +89,39 @@ class WebChat {
   saveProjectPermission(rule) {
     if (!this.info.project || !rule) return
     this.state.addProjectPermission?.(this.info.project, rule.kind, rule.signature, rule.title)
+  }
+
+  isFreeMode() {
+    const mode = this.#displaySettings().mode?.current
+    return mode === 'never' || mode === 'turbo'
+  }
+
+  authorizeVault({ kind, signature, title, text }) {
+    if (this.#closed) return Promise.resolve(false)
+    if (this.isFreeMode()) return Promise.resolve(true)
+    if (kind && signature && this.hasProjectPermission({ kind, signature })) return Promise.resolve(true)
+    const requestId = `vault:${randomUUID()}`
+    return new Promise(resolve => {
+      let settled = false
+      const finish = decision => {
+        if (settled) return
+        settled = true
+        if (decision === 'always' && kind && signature) {
+          this.saveProjectPermission({ kind, signature, title })
+        }
+        resolve(decision === 'allow' || decision === 'always')
+      }
+      this.approve(requestId, {
+        tone: 'vault',
+        title,
+        ...(text ? { text } : {}),
+        options: [
+          { id: 'allow', label: 'allow', kind: 'allow_once' },
+          { id: 'always', label: 'always allow', kind: 'allow_always' },
+          { id: 'deny', label: 'deny', kind: 'reject_once' },
+        ],
+      }, finish, () => finish('deny'), () => finish('deny'))
+    })
   }
 
   identify(chat) {
@@ -265,10 +300,10 @@ class WebChat {
     this.item(this.id(), { role: 'native', title: command })
   }
 
-  approve(id, details, respond, cancel) {
+  approve(id, details, respond, cancel, onDisconnect = null) {
     const key = String(id)
     const fresh = !this.#approvals.has(key)
-    this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel })
+    this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel, onDisconnect })
     if (fresh) {
       this.#emitSound('waiting')
       this.state.onChatNotification?.({
@@ -461,6 +496,8 @@ class WebChat {
     const coordinated = this.#closed
     this.#closed = true
     clearTimeout(this.#timer)
+    for (const approval of this.#approvals.values()) approval.onDisconnect?.()
+    this.#approvals.clear()
     for (const client of this.#clients) {
       this.#send(client, JSON.stringify({ type: 'web-chat-closed', coordinated }))
       client.close(1000)
@@ -484,15 +521,25 @@ export class WebChats {
   list() { return [...this.#sessions.values()].map(chat => chat.info) }
   get(id) { return this.#sessions.get(id) }
 
-  start(profile, options) {
-    const chat = new WebChat(this.sandbox, this.state, profile, options)
+  async start(profile, options) {
+    const id = randomUUID()
+    const chatSocket = await this.sandbox.shared?.openChatSocket?.(id) ?? null
+    let chat
+    try {
+      chat = new WebChat(this.sandbox, this.state, profile, { ...options, id, chatSocket })
+    } catch (error) {
+      this.sandbox.shared?.closeChatSocket?.(id)
+      throw error
+    }
     this.#sessions.set(chat.info.id, chat)
     chat.agent.rpc.closed.then(() => {
       chat.disconnected()
+      this.sandbox.shared?.closeChatSocket?.(chat.info.id)
       this.#sessions.delete(chat.info.id)
     })
     chat.ready = chat.load().then(() => chat.info).catch(async error => {
       await chat.close()
+      this.sandbox.shared?.closeChatSocket?.(chat.info.id)
       if (error instanceof Fault) throw error
       const code = String(error.code ?? error.name)
       const detail = [profile.provider, error.rpcMethod,

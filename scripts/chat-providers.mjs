@@ -70,6 +70,7 @@ export class CodexChat {
     this.context = context
     this.rpc = new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+      authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
       experimental: true, // Include the decisions offered for each command approval.
     }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
@@ -410,6 +411,7 @@ export class AntigravityChat {
     this.promptTimes = chat => sandbox.metadata?.(profile, 'chat-times', { id: chat }).catch(() => []) ?? []
     this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+      authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
     }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
       respond: (method, params, id) => this.request(method, params, id) })
   }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
-import { Auth, generateTotpCode } from '../scripts/auth.mjs'
+import { Auth, clientIp, generateTotpCode, isHttpsRequest } from '../scripts/auth.mjs'
 import { Notifications } from '../scripts/notifications.mjs'
 
 function mockRequest({ headers = {}, encrypted = false, remoteAddress = '127.0.0.1' } = {}) {
@@ -74,8 +74,87 @@ test('Auth setup, login, brute-force lockout, TOTP 2FA, recovery codes, and devi
   // Exchange device token for WebView cookie session and revoke device.
   const exchanged = auth.exchangeDeviceForSession(devCtx.device, legReq)
   assert.ok(exchanged.cookie.startsWith('utaru_session='))
+  const devCookie = exchanged.cookie.split(';')[0]
+  assert.equal(auth.authenticate(mockRequest({ headers: { cookie: devCookie } })).session.device_id, devLogin.device.id)
   auth.revokeDevice(devLogin.device.id)
   assert.equal(auth.authenticate(mockRequest({ headers: { authorization: 'Bearer ' + devLogin.device.token } })), null)
+  // Revoking a device also invalidates WebView cookie sessions created by that device.
+  assert.equal(auth.authenticate(mockRequest({ headers: { cookie: devCookie } })), null)
+  db.close()
+})
+
+test('Auth hardens proxy headers, SAFE_MODE setup codes, authenticated rate limits, and password-change revocation', async () => {
+  // Right-to-left X-Forwarded-For stops client spoofing behind NPM / KeenDNS proxies.
+  assert.equal(
+    clientIp(mockRequest({ remoteAddress: '172.18.0.2', headers: { 'x-forwarded-for': '8.8.8.8, 198.51.100.5' } })),
+    '198.51.100.5',
+  )
+  assert.equal(
+    clientIp(mockRequest({ remoteAddress: '192.168.1.1', headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.9, 10.0.0.5' } })),
+    '203.0.113.9',
+  )
+  // Public peers cannot spoof X-Forwarded-For or X-Forwarded-Proto.
+  assert.equal(
+    clientIp(mockRequest({ remoteAddress: '203.0.113.55', headers: { 'x-forwarded-for': '127.0.0.1' } })),
+    '203.0.113.55',
+  )
+  assert.equal(
+    isHttpsRequest(mockRequest({ remoteAddress: '203.0.113.55', headers: { 'x-forwarded-proto': 'https' } })),
+    false,
+  )
+  assert.equal(
+    isHttpsRequest(mockRequest({ remoteAddress: '100.64.0.10', headers: { 'x-forwarded-proto': 'https' } })),
+    true,
+  )
+
+  // SAFE_MODE requires a one-time setup code even from localhost and rate-limits bad attempts.
+  const db = new DatabaseSync(':memory:')
+  const auth = new Auth(db, { safeMode: true })
+  const setupCode = auth.initSetupCode()
+  assert.match(setupCode, /^[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3}$/)
+  assert.equal(auth.status(null).setupCodeRequired, true)
+
+  const badReq = mockRequest({ headers: { 'x-forwarded-for': '198.51.100.40' } })
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(
+      () => auth.setup({ username: 'owner', password: 'strong-password-1', setupCode: 'WRONG-CODE' }, badReq),
+      { code: 'UTR-564' },
+    )
+  }
+  await assert.rejects(
+    () => auth.setup({ username: 'owner', password: 'strong-password-1', setupCode }, badReq),
+    { code: 'UTR-554' },
+  )
+
+  const okReq = mockRequest({ headers: { 'x-forwarded-for': '198.51.100.41' } })
+  const setupRes = await auth.setup({ username: 'owner', password: 'strong-password-1', setupCode }, okReq)
+  assert.equal(setupRes.ok, true)
+  const ownerCtx = auth.authenticate(mockRequest({ headers: { cookie: setupRes.cookie.split(';')[0] } }))
+
+  // Register a mobile device and verify password change revokes all devices while keeping current browser session.
+  const dev = await auth.login({
+    username: 'owner',
+    password: 'strong-password-1',
+    mode: 'device',
+    deviceName: 'Phone',
+  }, okReq)
+  assert.ok(auth.authenticate(mockRequest({ headers: { authorization: 'Bearer ' + dev.device.token } })))
+
+  // Authenticated password endpoint is rate-limited against brute force.
+  const bruteReq = mockRequest({ headers: { 'x-forwarded-for': '198.51.100.42' } })
+  for (let i = 0; i < 5; i++) {
+    await assert.rejects(() => auth.beginTotp('wrong-current', bruteReq), { code: 'UTR-555' })
+  }
+  await assert.rejects(() => auth.beginTotp('strong-password-1', bruteReq), { code: 'UTR-554' })
+
+  const changed = await auth.changeCredentials(
+    { currentPassword: 'strong-password-1', newPassword: 'strong-password-2' },
+    ownerCtx,
+    okReq,
+  )
+  assert.equal(changed.passwordChanged, true)
+  assert.ok(auth.authenticate(mockRequest({ headers: { cookie: setupRes.cookie.split(';')[0] } })))
+  assert.equal(auth.authenticate(mockRequest({ headers: { authorization: 'Bearer ' + dev.device.token } })), null)
   db.close()
 })
 
@@ -180,6 +259,37 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     })
     assert.match(emitted.at(-1).body, /Работа завершена\nAll tests passed/)
     assert.match(ntfyPayloads.at(-1).click, /^utaru:\/\/chat\?/)
+
+    // Reject arbitrary token_uri in Firebase service account JSON (prevent SSRF).
+    assert.throws(() => notifications.update({
+      firebase: {
+        serviceAccountJson: JSON.stringify({
+          type: 'service_account',
+          project_id: 'demo-proj',
+          client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
+          private_key: privatePem,
+          token_uri: 'https://evil.example/oauth/token',
+        }),
+      },
+    }), { code: 'UTR-561' })
+
+    // Cap active SSE/WS streams to protect server memory.
+    const extraSse = []
+    for (let i = 0; i < 31; i++) {
+      const stream = { headersSent: false, writeHead() { this.headersSent = true }, write() {}, on() {}, end() {} }
+      assert.equal(notifications.attachSse(stream), true)
+      extraSse.push(stream)
+    }
+    let cappedStatus = 0
+    const overflowSse = {
+      headersSent: false,
+      writeHead(code) { cappedStatus = code; this.headersSent = true },
+      write() {},
+      on() {},
+      end() {},
+    }
+    assert.equal(notifications.attachSse(overflowSse), false)
+    assert.equal(cappedStatus, 429)
   } finally {
     globalThis.fetch = origFetch
     notifications.close()

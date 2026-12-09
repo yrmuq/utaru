@@ -44,9 +44,12 @@ class UtaruBackgroundService : Service() {
 
     private val executor = Executors.newCachedThreadPool()
     private val running = AtomicBoolean(false)
+    private val ntfyLock = Any()
     @Volatile private var directSocket: WebSocket? = null
     @Volatile private var ntfyCall: okhttp3.Call? = null
     @Volatile private var workerGeneration = 0
+    @Volatile private var ntfyGeneration = 0
+    @Volatile private var activeNtfyKey: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,8 +85,32 @@ class UtaruBackgroundService : Service() {
     private fun closeConnections() {
         runCatching { directSocket?.close(1000, "reload") }
         directSocket = null
-        runCatching { ntfyCall?.cancel() }
-        ntfyCall = null
+        synchronized(ntfyLock) {
+            ntfyGeneration++
+            activeNtfyKey = null
+            runCatching { ntfyCall?.cancel() }
+            ntfyCall = null
+        }
+    }
+
+    private fun syncNtfyListener(gen: Int, server: ServerEntry) {
+        synchronized(ntfyLock) {
+            if (server.notificationChannel == "ntfy" && server.ntfy.isValid) {
+                val ntfy = server.ntfy
+                val key = "${server.id}|${ntfy.url}|${ntfy.topic}|${ntfy.authKind}|${ntfy.token}|${ntfy.username}|${ntfy.password}"
+                if (key == activeNtfyKey && ntfyGeneration > 0) return
+                runCatching { ntfyCall?.cancel() }
+                ntfyCall = null
+                val nGen = ++ntfyGeneration
+                activeNtfyKey = key
+                executor.execute { listenNtfyLoop(gen, nGen, server) }
+            } else {
+                ntfyGeneration++
+                activeNtfyKey = null
+                runCatching { ntfyCall?.cancel() }
+                ntfyCall = null
+            }
+        }
     }
 
     private fun runLoop(gen: Int) {
@@ -110,9 +137,7 @@ class UtaruBackgroundService : Service() {
                     }
                 }
 
-                if (status.channel == "ntfy" && status.ntfy.isValid) {
-                    executor.execute { listenNtfyLoop(gen, updated) }
-                }
+                syncNtfyListener(gen, updated)
 
                 connectDirectAndWait(gen, updated)
             } catch (e: ApiFault) {
@@ -186,13 +211,13 @@ class UtaruBackgroundService : Service() {
         runCatching { ws.close(1000, null) }
     }
 
-    private fun listenNtfyLoop(gen: Int, server: ServerEntry) {
+    private fun listenNtfyLoop(gen: Int, nGen: Int, server: ServerEntry) {
         val ntfy = server.ntfy
         if (!ntfy.isValid) return
         val base = ntfy.url.trimEnd('/')
         val topic = Uri.encode(ntfy.topic)
         var backoffMs = 3_000L
-        while (running.get() && gen == workerGeneration) {
+        while (running.get() && gen == workerGeneration && nGen == ntfyGeneration) {
             try {
                 val reqBuilder = Request.Builder().url("$base/$topic/json?since=now")
                 if (ntfy.authKind == "bearer" && ntfy.token.isNotBlank()) {
@@ -203,12 +228,15 @@ class UtaruBackgroundService : Service() {
                 }
                 val call = UtaruApi.client.newBuilder().readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS).build()
                     .newCall(reqBuilder.build())
-                ntfyCall = call
+                synchronized(ntfyLock) {
+                    if (gen != workerGeneration || nGen != ntfyGeneration) return
+                    ntfyCall = call
+                }
                 call.execute().use { res ->
                     if (!res.isSuccessful) throw RuntimeException("ntfy ${res.code}")
                     backoffMs = 3_000L
                     val source: BufferedSource = res.body?.source() ?: return@use
-                    while (running.get() && gen == workerGeneration && !source.exhausted()) {
+                    while (running.get() && gen == workerGeneration && nGen == ntfyGeneration && !source.exhausted()) {
                         val line = source.readUtf8Line() ?: break
                         if (line.isBlank()) continue
                         val obj = runCatching { JSONObject(line) }.getOrNull() ?: continue
@@ -228,7 +256,7 @@ class UtaruBackgroundService : Service() {
                 }
             } catch (_: Exception) {
             }
-            if (!running.get() || gen != workerGeneration) break
+            if (!running.get() || gen != workerGeneration || nGen != ntfyGeneration) break
             Thread.sleep(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(30_000L)
         }

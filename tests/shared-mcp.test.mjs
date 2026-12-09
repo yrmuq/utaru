@@ -293,3 +293,92 @@ test('SharedAuth stores SSH and API secrets privately and scrubs echoes from sec
   await assert.rejects(auth.testSsh('missing-ssh'), { code: 'UTR-384' })
   await assert.rejects(auth.testMcp('missing-mcp'), { code: 'UTR-091' })
 })
+
+test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat auth context is present', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-vault-auth-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const authRequests = []
+  let decision = false
+  const github = { token: async () => 'gho_test_token_123', status: async () => ({ connected: true }), close() {} }
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), github)
+  auth.setAuthorizer(async req => {
+    authRequests.push(req)
+    return decision
+  })
+  await auth.listen()
+  t.after(() => auth.close())
+
+  auth.addSecret({ name: 'api_key', value: 'sec-123456', description: 'API' })
+  auth.addSsh({ name: 'prod', host: '127.0.0.1', port: 1, username: 'ops', authType: 'password', secret: 'ssh-pass' })
+
+  const callBroker = async (lines, readFrames = false) => {
+    const sock = createConnection(auth.socketPath)
+    sock.setEncoding('utf8')
+    await once(sock, 'connect')
+    sock.write(lines.join('\n') + '\n')
+    let text = ''
+    for await (const chunk of sock) text += chunk
+    if (readFrames) return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    return JSON.parse(text)
+  }
+
+  // Raw requests without chat auth header pass without triggering authorizer (CLI/shell compatibility).
+  const cliToken = await callBroker(['github'])
+  assert.equal(cliToken, 'gho_test_token_123')
+  assert.equal(authRequests.length, 0)
+
+  // With chat auth header, denied calls fail with UTR-389.
+  const header = 'auth ' + JSON.stringify({ chat: 'chat-1', token: 'proof-1' })
+  assert.deepEqual(await callBroker([header, 'github ' + JSON.stringify({ detail: 'issue list' })]),
+    { error: 'UTR-389: GitHub access denied by user.' })
+  assert.deepEqual(await callBroker([header, 'secret-request ' + JSON.stringify({
+    name: 'api_key', method: 'GET', url: 'https://api.example.com/v1?k={{SECRET}}',
+  })]), { ok: false, status: 403, error: 'UTR-389: Secret request denied by user.' })
+  const sshDenied = await callBroker([header, 'ssh-exec ' + JSON.stringify({ name: 'prod', command: 'uptime' })], true)
+  assert.match(Buffer.from(sshDenied[0].d, 'base64').toString('utf8'), /UTR-389: SSH access denied/)
+  assert.deepEqual(await callBroker([header, 'mcp-authorize ' + JSON.stringify({ server: 'ctx', tool: 'query', args: { q: 'hi' } })]),
+    { allowed: false })
+
+  assert.equal(authRequests.length, 4)
+  assert.equal(authRequests[0].kind, 'vault:github')
+  assert.equal(authRequests[1].kind, 'vault:secret')
+  assert.doesNotMatch(authRequests[1].text, /sec-123456/)
+  assert.equal(authRequests[2].kind, 'vault:ssh')
+  assert.equal(authRequests[3].kind, 'vault:mcp')
+
+  // Allowing unlocks github and mcp-authorize.
+  decision = true
+  assert.equal(await callBroker([header, 'github ' + JSON.stringify({ detail: 'pr view' })]), 'gho_test_token_123')
+  assert.deepEqual(await callBroker([header, 'mcp-authorize ' + JSON.stringify({ server: 'ctx', tool: 'query' })]),
+    { allowed: true })
+
+  // Per-chat isolated socket ALWAYS authorizes even when no auth header is sent (or spoofed).
+  auth.add({ name: 'local-tool', kind: 'local', command: process.execPath, args: ['-v'] }, 'https://utaru.example')
+  const chatSocket = await auth.openChatSocket('chat-isolated-1')
+  t.after(() => auth.closeChatSocket('chat-isolated-1'))
+  const callChatBroker = async lines => {
+    const sock = createConnection(chatSocket.socketPath)
+    sock.setEncoding('utf8')
+    await once(sock, 'connect')
+    sock.write(lines.join('\n') + '\n')
+    let text = ''
+    for await (const chunk of sock) text += chunk
+    return JSON.parse(text)
+  }
+  decision = false
+  authRequests.length = 0
+  // No auth line at all — cannot bypass approval!
+  assert.deepEqual(await callChatBroker(['github']), { error: 'UTR-389: GitHub access denied by user.' })
+  // Spoofed auth line targeting a different chat is ignored — still bound to chat-isolated-1!
+  assert.deepEqual(
+    await callChatBroker(['auth ' + JSON.stringify({ chat: 'other-chat', token: 'fake' }), 'github']),
+    { error: 'UTR-389: GitHub access denied by user.' },
+  )
+  assert.equal(authRequests.length, 2)
+  assert.equal(authRequests[0].chat, 'chat-isolated-1')
+  assert.equal(authRequests[1].chat, 'chat-isolated-1')
+  // Local MCP lookup on a chat socket instructs the client wrapper to enforce tools/call authorization.
+  const localSpec = await callChatBroker(['local local-tool'])
+  assert.equal(localSpec.requireAuth, true)
+  auth.closeChatSocket('chat-isolated-1')
+})

@@ -56,6 +56,10 @@
           <span data-text="621"></span>
           <input id="web-auth-confirm" type="password" autocomplete="new-password" maxlength="256">
         </label>
+        <label id="web-auth-setup-code-row" class="web-auth-field" hidden>
+          <span data-text="700"></span>
+          <input id="web-auth-setup-code" type="text" autocomplete="off" maxlength="64">
+        </label>
         <label id="web-auth-code-row" class="web-auth-field" hidden>
           <span data-text="623"></span>
           <input id="web-auth-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="32">
@@ -340,6 +344,10 @@
           <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
           <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
           <button type="button" class="action" id="reset-permissions" data-text="694" aria-haspopup="dialog"></button>
+        </div>
+        <div class="settings-footer-actions" id="android-settings-actions" hidden>
+          <button type="button" class="action" id="android-switch-server" data-text="698"></button>
+          <button type="button" class="action" id="android-app-settings" data-text="699"></button>
         </div>
       </section>
       <section id="settings-panel-vault" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
