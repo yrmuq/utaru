@@ -100,7 +100,7 @@ if (action === 'gh') {
     'mcp_servers.utaru-' + name + '={command="/usr/local/bin/node",args=["/opt/utaru/scripts/shared-cli.mjs",' +
       JSON.stringify(kind) + ',' + JSON.stringify(name) + ']' + envSuffix + ',startup_timeout_sec=60}'])
   const [binary, ...native] = args
-  process.execve(binary, [binary, ...ctxOverrides, ...overrides, ...native], process.env)
+  process.execve(binary, [binary, ...overrides, ...ctxOverrides, ...native], process.env)
 } else if (action === 'local') {
   const local = await broker('local ' + args[0])
   const enforceAuth = isChatScoped() || Boolean(local.requireAuth)

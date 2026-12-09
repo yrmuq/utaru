@@ -695,11 +695,11 @@ export class Auth {
     if (!account) {
       return {
         setupRequired: true,
-        setupCodeRequired: Boolean(this.safeMode && this.#setupCodeHash),
         authenticated: false,
+        ...(this.safeMode && this.#setupCodeHash ? { setupCodeRequired: true } : {}),
       }
     }
-    if (!authContext) return { setupRequired: false, setupCodeRequired: false, authenticated: false }
+    if (!authContext) return { setupRequired: false, authenticated: false }
     const recoveryCount = account.totp_enabled
       ? this.db.prepare('SELECT count(*) AS count FROM auth_recovery_codes WHERE used_at IS NULL').get().count
       : 0
