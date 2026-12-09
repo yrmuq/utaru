@@ -98,3 +98,37 @@ test('Codex moves the SQLite cwd and rollout paths for archived chats without re
   assert.equal(readFileSync(join(dir, 'session_index.jsonl'), 'utf8'), '')
   assert.deepEqual(history('codex', 'list', {}, home).map(item => item.id), [neighbor])
 })
+
+test('Codex discovers rollout chats missing from a newer state SQLite and Antigravity tolerates corrupt UI JSON and plain paths', t => {
+  const codexHome = tempHome(t)
+  const codexDir = join(codexHome, '.codex')
+  mkdirSync(join(codexDir, 'sessions', '2026', '12', '09'), { recursive: true })
+  const unindexed = join(codexDir, 'sessions', '2026', '12', '09', `rollout-2026-12-09T10-00-00-${target}.jsonl`)
+  writeFileSync(unindexed, JSON.stringify({
+    type: 'session_meta',
+    timestamp: '2026-12-09T10:00:00Z',
+    payload: { id: target, cwd: '/projects/demo' },
+  }) + '\n')
+  // Newer state_6.sqlite exists but does not contain the rollout thread yet (e.g. after CLI update).
+  const codexDb = new DatabaseSync(join(codexDir, 'state_6.sqlite'))
+  codexDb.exec('CREATE TABLE threads(id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
+  codexDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(neighbor, '/projects/demo', 'Indexed', 0)
+  codexDb.close()
+  const codexChats = history('codex', 'list', {}, codexHome)
+  assert.deepEqual(new Set(codexChats.map(item => item.id)), new Set([target, neighbor]))
+
+  const agyHome = tempHome(t)
+  const agyDir = join(agyHome, '.gemini', 'antigravity-cli')
+  mkdirSync(agyDir, { recursive: true })
+  writeFileSync(join(agyDir, 'terminal-ui.json'), '{not-valid-json')
+  const agyDb = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  agyDb.exec('CREATE TABLE conversation_summaries(conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
+  agyDb.exec('CREATE TABLE conversations_fts(conversation_id TEXT, workspace TEXT)')
+  agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(target, 'Plain path', '["/projects/demo"]', '2026-12-09T10:00:00Z')
+  agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(neighbor, 'Fallback FTS', '[]', '2026-12-09T10:01:00Z')
+  agyDb.prepare('INSERT INTO conversations_fts VALUES (?, ?)').run(neighbor, 'demo')
+  agyDb.close()
+  const agyChats = history('antigravity', 'list', {}, agyHome)
+  assert.deepEqual(new Set(agyChats.map(item => item.id)), new Set([target, neighbor]))
+  assert.ok(agyChats.every(item => item.project === 'demo'))
+})

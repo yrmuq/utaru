@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { readdirSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PROJECTS, UUID, projectPath, validProject } from './paths.mjs'
@@ -27,7 +27,17 @@ function regular(path) {
 
 function withDatabase(path, action, callback) {
   if (!path || !regular(path)) return null
-  const db = new DatabaseSync(path, { readOnly: action === 'list' })
+  let db
+  if (action === 'list') {
+    try {
+      db = new DatabaseSync(path, { readOnly: true })
+    } catch {
+      // WAL recovery after an abrupt restart can require read-write open even for SELECT-only reads.
+      db = new DatabaseSync(path)
+    }
+  } else {
+    db = new DatabaseSync(path)
+  }
   try {
     db.exec('PRAGMA busy_timeout = 5000')
     return callback(db)
@@ -47,10 +57,40 @@ function atomicWrite(path, text) {
 }
 
 function pathFromUri(value) {
+  if (typeof value !== 'string' || !value) return null
+  if (value.startsWith('/')) return value
   try {
     return fileURLToPath(value)
   } catch {
     return null
+  }
+}
+
+function readFirstLine(path) {
+  let fd
+  try {
+    fd = openSync(path, 'r')
+    const stat = fstatSync(fd)
+    const buffer = Buffer.alloc(16_384)
+    let text = ''
+    let offset = 0
+    while (offset < 65_536) {
+      const read = readSync(fd, buffer, 0, buffer.length, offset)
+      if (read <= 0) break
+      const chunk = buffer.toString('utf8', 0, read)
+      const nl = chunk.indexOf('\n')
+      if (nl >= 0) {
+        text += chunk.slice(0, nl)
+        break
+      }
+      text += chunk
+      offset += read
+    }
+    return { line: text, mtimeMs: stat.mtimeMs }
+  } catch {
+    return { line: '', mtimeMs: 0 }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -66,25 +106,54 @@ function projectOf(path) {
 }
 
 function array(value) {
+  if (Array.isArray(value)) return value
+  if (typeof value !== 'string' || !value.trim()) return []
   try {
     const parsed = JSON.parse(value)
-    return Array.isArray(parsed) ? parsed : []
+    if (Array.isArray(parsed)) return parsed
+    return typeof parsed === 'string' ? [parsed] : []
   } catch {
-    return []
+    return value.startsWith('file://') || value.startsWith('/') ? [value.trim()] : []
   }
 }
 
 function agyHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.gemini', 'antigravity-cli')
   const uiPath = join(dir, 'terminal-ui.json')
-  const archive = regular(uiPath) ? JSON.parse(readFileSync(uiPath, 'utf8')) : {}
-  const archived = new Set(archive.archivedChats || [])
+  let archive = {}
+  if (regular(uiPath)) {
+    try { archive = JSON.parse(readFileSync(uiPath, 'utf8')) || {} } catch { archive = {} }
+  }
+  const archived = new Set(Array.isArray(archive.archivedChats) ? archive.archivedChats : [])
   return withDatabase(join(dir, 'conversation_summaries.db'), action, db => {
     const rows = db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries').all()
       .filter(row => UUID.test(row.conversation_id))
     if (action === 'list') {
+      let ftsWorkspaces = null
+      const lookupFtsWorkspace = conversationId => {
+        if (ftsWorkspaces === null) {
+          ftsWorkspaces = new Map()
+          const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()
+          if (hasFts) {
+            try {
+              for (const row of db.prepare("SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''").all()) {
+                const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
+                  ? projectOf(pathFromUri(row.workspace))
+                  : (validProject(row.workspace) ? row.workspace : null)
+                if (!candidate) continue
+                if (!ftsWorkspaces.has(row.conversation_id)) ftsWorkspaces.set(row.conversation_id, new Set())
+                ftsWorkspaces.get(row.conversation_id).add(candidate)
+              }
+            } catch { /* Ignore if FTS schema differs. */ }
+          }
+        }
+        return ftsWorkspaces.get(conversationId) ?? new Set()
+      }
       return rows.flatMap(row => {
         const projects = new Set(array(row.workspace_uris).map(uri => projectOf(pathFromUri(uri))).filter(Boolean))
+        if (!projects.size) {
+          for (const fallback of lookupFtsWorkspace(row.conversation_id)) projects.add(fallback)
+        }
         return Array.from(projects, project => ({
           id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
           project, archived: archived.has(row.conversation_id),
@@ -211,18 +280,23 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
     const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
     const byId = new Map(rows.filter(row => UUID.test(row.id)).map(row => [row.id, row]))
     const paths = new Map()
-    if (action !== 'list' || !db) {
-      for (const section of ['sessions', 'archived_sessions']) {
-        for (const path of codexRolloutPaths(join(dir, section))) {
-          const id = basename(path).match(filename)[1]
-          if (!paths.has(id)) paths.set(id, [])
-          paths.get(id).push(path)
-          if (byId.has(id)) continue
-          const firstLine = readFileSync(path, 'utf8').split('\n', 1)[0]
-          const meta = parseLine(firstLine)
-          if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
-          byId.set(id, { id, cwd: meta.payload.cwd, archived: section === 'archived_sessions', updated_at: meta.timestamp })
-        }
+    for (const section of ['sessions', 'archived_sessions']) {
+      for (const path of codexRolloutPaths(join(dir, section))) {
+        const id = basename(path).match(filename)[1]
+        if (!paths.has(id)) paths.set(id, [])
+        paths.get(id).push(path)
+        const existing = byId.get(id)
+        if (existing?.cwd) continue
+        const { line: firstLine, mtimeMs } = readFirstLine(path)
+        const meta = parseLine(firstLine)
+        if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
+        byId.set(id, {
+          ...(existing ?? {}),
+          id,
+          cwd: meta.payload.cwd,
+          archived: existing?.archived ?? (section === 'archived_sessions'),
+          updated_at: existing?.updated_at_ms || existing?.updated_at || meta.timestamp || mtimeMs,
+        })
       }
     }
     if (action === 'list') return Array.from(byId.values()).filter(row => projectOf(row.cwd)).map(row => ({

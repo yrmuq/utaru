@@ -304,6 +304,7 @@ export class State {
     const values = {}
     const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView

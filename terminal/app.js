@@ -459,6 +459,11 @@ function applyPreferences(prefs = {}) {
     setSidebar(prefs.sidebarOpen)
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
+  if (typeof prefs.showAllChats === 'boolean') {
+    showAllChats = prefs.showAllChats
+    localStorage.setItem('utaru.showAllChats', String(showAllChats))
+    byId('chat-filter')?.setAttribute('aria-pressed', String(showAllChats))
+  }
   if (['cli', 'utaru'].includes(prefs.chatView) && chatViewValue !== prefs.chatView) {
     if (!activeSession()) themeMenu.hidePopover()
     chatViewValue = prefs.chatView
@@ -2637,6 +2642,7 @@ chatFilter.onclick = () => {
   showAllChats = !showAllChats
   localStorage.setItem('utaru.showAllChats', String(showAllChats))
   chatFilter.setAttribute('aria-pressed', String(showAllChats))
+  updatePreferences({ showAllChats })
   render()
 }
 const legacyDevPreferences = {}

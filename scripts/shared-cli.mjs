@@ -86,6 +86,7 @@ if (action === 'gh') {
 } else if (action === 'codex') {
   const catalog = JSON.parse(readFileSync(join(runtime, 'mcp.json'), 'utf8'))
   const ctx = authContext()
+  const chatScoped = isChatScoped()
   const forwardedEnv = { UTARU_SHARED_AUTH_DIR: runtime }
   if (process.env.UTARU_SHARED_AUTH_SOCK) forwardedEnv.UTARU_SHARED_AUTH_SOCK = process.env.UTARU_SHARED_AUTH_SOCK
   if (process.env.UTARU_SHARED_AUTH_CHAT === '1') forwardedEnv.UTARU_SHARED_AUTH_CHAT = '1'
@@ -94,13 +95,16 @@ if (action === 'gh') {
     forwardedEnv.UTARU_CHAT_PROOF = ctx.token
   }
   const envEntries = Object.entries(forwardedEnv).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(',')
-  const ctxOverrides = envEntries ? ['-c', `shell_environment_policy.set={${envEntries}}`] : []
+  const ctxOverrides = chatScoped && envEntries ? ['-c', `shell_environment_policy.set={${envEntries}}`] : []
   const envSuffix = envEntries ? `,env={${envEntries}}` : ''
   const overrides = catalog.flatMap(({ name, kind }) => ['-c',
     'mcp_servers.utaru-' + name + '={command="/usr/local/bin/node",args=["/opt/utaru/scripts/shared-cli.mjs",' +
       JSON.stringify(kind) + ',' + JSON.stringify(name) + ']' + envSuffix + ',startup_timeout_sec=60}'])
   const [binary, ...native] = args
-  process.execve(binary, [binary, ...overrides, ...ctxOverrides, ...native], process.env)
+  const execArgs = native[0] === 'app-server'
+    ? [binary, 'app-server', ...overrides, ...ctxOverrides, ...native.slice(1)]
+    : [binary, ...overrides, ...ctxOverrides, ...native]
+  process.execve(binary, execArgs, process.env)
 } else if (action === 'local') {
   const local = await broker('local ' + args[0])
   const enforceAuth = isChatScoped() || Boolean(local.requireAuth)
