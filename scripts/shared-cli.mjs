@@ -4,19 +4,50 @@ import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 
-const runtime = process.env.UTARU_SHARED_AUTH_DIR || '/run/utaru/shared-auth/catalog'
-const sockPath = process.env.UTARU_SHARED_AUTH_SOCK || join(runtime, 'broker.sock')
+function readAncestorEnv() {
+  const found = {}
+  const wanted = ['UTARU_SHARED_AUTH_DIR', 'UTARU_SHARED_AUTH_SOCK', 'UTARU_SHARED_AUTH_CHAT', 'UTARU_CHAT_SESSION', 'UTARU_CHAT_PROOF']
+  for (const key of wanted) {
+    if (process.env[key]) found[key] = process.env[key]
+  }
+  if (found.UTARU_SHARED_AUTH_SOCK) return found
+  let pid = process.ppid
+  for (let depth = 0; depth < 8 && pid > 1; depth += 1) {
+    try {
+      const entries = readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0')
+      for (const entry of entries) {
+        const eq = entry.indexOf('=')
+        if (eq <= 0) continue
+        const key = entry.slice(0, eq)
+        if (wanted.includes(key) && !found[key]) found[key] = entry.slice(eq + 1)
+      }
+      if (found.UTARU_SHARED_AUTH_SOCK) break
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const closeParen = stat.lastIndexOf(')')
+      const nextPid = closeParen > 0 ? Number(stat.slice(closeParen + 2).split(' ')[1]) : 0
+      if (!Number.isInteger(nextPid) || nextPid <= 1 || nextPid === pid) break
+      pid = nextPid
+    } catch {
+      break
+    }
+  }
+  return found
+}
+
+const inheritedEnv = readAncestorEnv()
+const runtime = inheritedEnv.UTARU_SHARED_AUTH_DIR || '/run/utaru/shared-auth/catalog'
+const sockPath = inheritedEnv.UTARU_SHARED_AUTH_SOCK || join(runtime, 'broker.sock')
 const [action, ...args] = process.argv.slice(2)
 const socket = () => createConnection(sockPath)
 
 function authContext() {
-  const chat = process.env.UTARU_CHAT_SESSION
-  const token = process.env.UTARU_CHAT_PROOF
+  const chat = inheritedEnv.UTARU_CHAT_SESSION
+  const token = inheritedEnv.UTARU_CHAT_PROOF
   return chat && token ? { chat, token } : null
 }
 
 function isChatScoped() {
-  return process.env.UTARU_SHARED_AUTH_CHAT === '1' || Boolean(authContext())
+  return inheritedEnv.UTARU_SHARED_AUTH_CHAT === '1' || Boolean(authContext())
 }
 
 function authPrefix() {
@@ -88,8 +119,8 @@ if (action === 'gh') {
   const ctx = authContext()
   const chatScoped = isChatScoped()
   const forwardedEnv = { UTARU_SHARED_AUTH_DIR: runtime }
-  if (process.env.UTARU_SHARED_AUTH_SOCK) forwardedEnv.UTARU_SHARED_AUTH_SOCK = process.env.UTARU_SHARED_AUTH_SOCK
-  if (process.env.UTARU_SHARED_AUTH_CHAT === '1') forwardedEnv.UTARU_SHARED_AUTH_CHAT = '1'
+  if (inheritedEnv.UTARU_SHARED_AUTH_SOCK) forwardedEnv.UTARU_SHARED_AUTH_SOCK = inheritedEnv.UTARU_SHARED_AUTH_SOCK
+  if (inheritedEnv.UTARU_SHARED_AUTH_CHAT === '1') forwardedEnv.UTARU_SHARED_AUTH_CHAT = '1'
   if (ctx) {
     forwardedEnv.UTARU_CHAT_SESSION = ctx.chat
     forwardedEnv.UTARU_CHAT_PROOF = ctx.token
