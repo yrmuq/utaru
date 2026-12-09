@@ -1,10 +1,12 @@
-import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
+import { Auth } from './auth.mjs'
 import { Fault } from './fault.mjs'
+import { Notifications } from './notifications.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
 import { WebChats, promptLimit } from './web-chats.mjs'
@@ -25,19 +27,14 @@ import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 const root = new URL('../', import.meta.url).pathname
 const data = '/core'
 const runtime = '/run/utaru'
-const password = process.env.UTARU_WEB_PASSWORD
-const user = process.env.UTARU_WEB_USER || 'admin'
+const initialPassword = process.env.UTARU_WEB_PASSWORD || ''
+const initialUser = process.env.UTARU_WEB_USER || 'admin'
 let healthy = false
 
-function digest(value) {
-  return createHash('sha256').update(value).digest()
-}
-
-if (password && user.includes(':')) {
+if (initialPassword && initialUser.includes(':')) {
   console.error('UTR-001: The web username cannot contain a colon.')
   process.exit(1)
 }
-const auth = password ? digest(`Basic ${Buffer.from(user + ':' + password).toString('base64')}`) : null
 delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 
@@ -71,8 +68,48 @@ shared.auth = integrations.runtime
 const sandbox = new Sandbox(shared, data, runtime)
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const auth = new Auth(state.db)
+const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
-sessions.onChatCompleted = chat => state.completeChat(chat)
+const accountLabel = profileId => {
+  try { return state.profile(profileId).label } catch { return '' }
+}
+const activeTasks = () => sessions.list()
+  .filter(session => ['working', 'waiting'].includes(session.status))
+  .map(session => ({
+    id: session.id,
+    profile: session.profile,
+    profileLabel: accountLabel(session.profile),
+    project: session.project || '',
+    chat: session.chat || '',
+    status: session.status,
+  }))
+notifications.setStatusProvider(() => ({ activeTasks: activeTasks() }))
+const dispatchChatNotification = event => {
+  void notifications.notify({ ...event, accountLabel: accountLabel(event.profile) }).catch(() => {})
+}
+sessions.onStatusChanged = () => notifications.broadcastStatus()
+state.onStatusChanged = () => notifications.broadcastStatus()
+state.onChatNotification = dispatchChatNotification
+sessions.onChatCompleted = chat => {
+  state.completeChat(chat)
+  dispatchChatNotification({
+    event: 'completed',
+    profile: chat.profile,
+    project: chat.project,
+    chat: chat.chat,
+    viewing: sessions.isViewingChat(chat.profile, chat.project, chat.chat),
+  })
+}
+sessions.onChatAttention = chat => {
+  dispatchChatNotification({
+    event: 'approval',
+    profile: chat.profile,
+    project: chat.project,
+    chat: chat.chat,
+    viewing: sessions.isViewingChat(chat.profile, chat.project, chat.chat),
+  })
+}
 sessions.onChatViewed = chat => state.markChatRead(chat)
 const webhookOptions = {}
 for (const [option, suffix] of Object.entries({
@@ -112,12 +149,23 @@ state.remote = remote
 sessions.updating = releases.updating
 sandbox.onInstall = provider => { if (!releases.updating.has(provider)) void releases.check(provider) }
 
-function sameOrigin(request) {
+function requestHost(request) {
+  const forwarded = String(request.headers['x-forwarded-host'] || '').split(',')[0].trim()
+  return forwarded || request.headers.host || ''
+}
+
+function sameOrigin(request, requireOrigin = false) {
   const origin = request.headers.origin
-  if (!origin) return true
+  if (!origin) {
+    if (!requireOrigin) return true
+    return request.headers['sec-fetch-site'] === 'same-origin'
+  }
   try {
     const url = new URL(origin)
-    return ['http:', 'https:'].includes(url.protocol) && url.host === request.headers.host
+    if (!['http:', 'https:'].includes(url.protocol)) return false
+    const host = request.headers.host
+    const forwardedHost = requestHost(request)
+    return url.host === host || Boolean(forwardedHost && url.host === forwardedHost)
   } catch {
     return false
   }
@@ -127,8 +175,8 @@ function fromContainer(request) {
   return Object.values(networkInterfaces()).flat().some(info => info.address === request.socket.remoteAddress)
 }
 
-function authenticated(request) {
-  return auth === null || timingSafeEqual(digest(request.headers.authorization || ''), auth)
+function isPublicShellPath(path) {
+  return assets.has(path) || path.startsWith('/fonts/') || path.startsWith('/theme-images/built-in/')
 }
 
 function json(response, status, value) {
@@ -298,7 +346,7 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
@@ -387,7 +435,7 @@ async function integrationRequest(path, request, response) {
 const server = createServer(async (request, response) => {
   response.setHeader('X-Content-Type-Options', 'nosniff')
   response.setHeader('X-Frame-Options', 'DENY')
-  response.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+  response.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' https: http: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
   response.setHeader('Referrer-Policy', 'no-referrer')
   let webhookRequest = false
   try {
@@ -406,11 +454,103 @@ const server = createServer(async (request, response) => {
       if (method === 'GET' && UUID.test(id)) return json(response, 200, webhook.get(id))
       throw new Fault('UTR-043', 'Webhook route or job was not found.', 404)
     }
-    if (!authenticated(request)) {
-      response.setHeader('WWW-Authenticate', 'Basic realm="Utaru", charset="UTF-8"')
-      throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+
+    const authContext = auth.authenticate(request)
+    if (method === 'GET' && isPublicShellPath(path)) return staticFile(path, response)
+    if (method === 'GET' && path === '/api/auth/status') return json(response, 200, auth.status(authContext))
+    if (method === 'POST' && (path === '/api/auth/setup' || path === '/api/auth/login' || path === '/api/auth/logout')) {
+      if (!sameOrigin(request, false)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+      if (path === '/api/auth/logout') {
+        if (authContext?.kind === 'cookie' && !sameOrigin(request, true)) {
+          throw new Fault('UTR-007', 'This request came from another website.', 403)
+        }
+        const out = auth.logout(authContext, request)
+        response.setHeader('Set-Cookie', out.cookie)
+        return json(response, 200, { ok: true })
+      }
+      const payload = await body(request, false, 16_384)
+      const result = path === '/api/auth/setup'
+        ? await auth.setup(payload, request)
+        : await auth.login(payload, request)
+      if (result.cookie) response.setHeader('Set-Cookie', result.cookie)
+      return json(response, 200, result.device
+        ? { ok: true, username: result.username, device: result.device }
+        : { ok: true, username: result.username })
     }
-    if (!sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+
+    if (!authContext) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    const requireBrowserOrigin = authContext.kind === 'cookie' && method !== 'GET' && method !== 'HEAD'
+    if (!sameOrigin(request, requireBrowserOrigin)) throw new Fault('UTR-007', 'This request came from another website.', 403)
+
+    if (path === '/api/auth/sessions' && method === 'GET') {
+      return json(response, 200, auth.listSessions(authContext))
+    }
+    if (path === '/api/auth/device-session' && method === 'POST') {
+      if (authContext.kind !== 'device') throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+      const session = auth.exchangeDeviceForSession(authContext.device, request)
+      response.setHeader('Set-Cookie', session.cookie)
+      return json(response, 200, { ok: true })
+    }
+    if (path === '/api/auth/devices/push-token' && method === 'POST') {
+      if (authContext.kind !== 'device') throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+      const payload = await body(request)
+      auth.updateDevicePushToken(authContext.device.id, payload.fcmToken)
+      return json(response, 200, { ok: true })
+    }
+    if (path === '/api/auth/logout-all' && method === 'POST') {
+      const payload = await body(request)
+      const out = auth.logoutAll(authContext, request, Boolean(payload.includeDevices))
+      response.setHeader('Set-Cookie', out.cookie)
+      return json(response, 200, { ok: true })
+    }
+    if (path === '/api/auth/password' && method === 'POST') {
+      return json(response, 200, await auth.changeCredentials(await body(request), authContext))
+    }
+    if (path === '/api/auth/totp/begin' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, await auth.beginTotp(payload.currentPassword))
+    }
+    if (path === '/api/auth/totp/enable' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, auth.enableTotp(payload.code))
+    }
+    if (path === '/api/auth/totp/disable' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, await auth.disableTotp(payload.currentPassword, payload.code))
+    }
+    if (path === '/api/auth/totp/recovery' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, await auth.regenerateRecoveryCodes(payload.currentPassword))
+    }
+    if (path === '/api/auth/sessions/revoke' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, auth.revokeSession(payload.id))
+    }
+    if (path === '/api/auth/devices/revoke' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, auth.revokeDevice(payload.id))
+    }
+
+    if (path === '/api/notifications' && method === 'GET') {
+      return json(response, 200, notifications.publicSettings(false))
+    }
+    if (path === '/api/notifications' && method === 'POST') {
+      return json(response, 200, notifications.update(await body(request, false, 64 * 1024)))
+    }
+    if (path === '/api/notifications/test' && method === 'POST') {
+      const payload = await body(request)
+      return json(response, 200, await notifications.test(payload.language))
+    }
+    if (path === '/api/mobile/status' && method === 'GET') {
+      return json(response, 200, {
+        activeTasks: activeTasks(),
+        notifications: notifications.publicSettings(authContext.kind === 'device'),
+      })
+    }
+    if (path === '/api/mobile/events' && method === 'GET') {
+      notifications.attachSse(response)
+      return
+    }
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
       return await integrationRequest(path, request, response)
     }
@@ -536,10 +676,12 @@ const server = createServer(async (request, response) => {
         error: error instanceof Fault ? `${error.code}: ${error.message}` : 'UTR-009: Utaru could not complete the request.',
       })
     }
+    if (error.retryAfter && !response.headersSent) response.setHeader('Retry-After', String(error.retryAfter))
     if (!response.headersSent) json(response, error.status || 500, {
       code: error.code && error instanceof Fault ? error.code : 'UTR-009',
       message: error instanceof Fault ? error.message : 'Utaru could not complete the request.',
       detail: error instanceof Fault ? error.detail : undefined,
+      ...(error.retryAfter ? { retryAfterSeconds: error.retryAfter } : {}),
     })
     else response.destroy()
   }
@@ -547,8 +689,21 @@ const server = createServer(async (request, response) => {
 
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
 server.on('upgrade', (request, socket, head) => {
+  if (fromContainer(request)) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    return
+  }
+  const authContext = auth.authenticate(request)
+  if (!authContext || !sameOrigin(request, authContext.kind === 'cookie')) {
+    socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+    return
+  }
+  if (request.url === '/ws/mobile') {
+    sockets.handleUpgrade(request, socket, head, client => notifications.attachWs(client))
+    return
+  }
   const match = /^\/ws\/([a-f0-9-]+)$/i.exec(request.url)
-  if (!match || !UUID.test(match[1]) || fromContainer(request) || !authenticated(request) || !request.headers.origin || !sameOrigin(request)) {
+  if (!match || !UUID.test(match[1]) || (!request.headers.origin && authContext.kind === 'cookie')) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
   }
@@ -556,6 +711,7 @@ server.on('upgrade', (request, socket, head) => {
 })
 
 try {
+  await auth.bootstrap(initialUser, initialPassword)
   await sandbox.probe()
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
@@ -576,6 +732,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     webhook.close()
     sandbox.close()
     integrations?.close()
+    notifications.close()
     for (const client of sockets.clients) client.terminate()
     server.close(() => process.exit(0))
   })

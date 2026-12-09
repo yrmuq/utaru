@@ -26,6 +26,9 @@
 - Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
 - Switch chat views by resuming the same provider conversation ID in its original account and workspace. Complete the active turn before switching, and keep the original view available if the new connection fails.
 - Shared integrations and the credential vault are always enabled and grant all account UIDs access to configured MCP servers, GitHub identities, SSH connections, and API secrets without exposing passwords, keys, or token values inside account sandboxes. Local MCP commands run in the calling account’s sandbox.
+- Authenticate web and mobile clients with Utaru's built-in session cookies and revocable device tokens (`scrypt` password hashes, optional TOTP 2FA with replay-checked steps and single-use recovery codes, and per-IP rate limiting) instead of HTTP Basic Auth. An empty `UTARU_WEB_PASSWORD` requires browser first-run setup rather than granting unauthenticated access.
+- Keep Firebase Service Account private keys strictly on the server while serving only public Firebase Android client fields to authenticated devices so one public APK works dynamically across independent Utaru instances; deliver `ntfy` topic credentials only to authenticated device clients.
+- Split `dev` draft builds in CI by changed component (`server` vs `android`) while carrying forward unchanged artifacts on the `dev` draft unless missing.
 
 ## Compatibility Workarounds
 

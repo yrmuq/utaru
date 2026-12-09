@@ -32,6 +32,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
+- Manage sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
 - English and Russian, with light, dark and system themes.
 
 ---
@@ -107,7 +108,9 @@ docker compose pull
 docker compose up -d
 ```
 
-Open [http://127.0.0.1:7681](http://127.0.0.1:7681). Set `UTARU_WEB_PASSWORD` in `.env` to enable web sign-in, and use `UTARU_WEB_USER` to change the default username `admin`. An empty password opens the interface directly. To use HTTPS via a reverse proxy, forward WebSocket upgrades and preserve the original `Host` header.
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is empty on first launch, Utaru prompts you to create the owner username and password in the browser; if set, it seeds the initial credentials in `/core/utaru.sqlite`. Manage password updates, optional TOTP 2FA with recovery codes, active sessions, and mobile device tokens under **Settings → Security**.
+
+To expose Utaru on a domain over HTTPS (for example via **Nginx Proxy Manager** with DuckDNS or **KeenDNS** in cloud mode), proxy traffic to `127.0.0.1:7681`, enable WebSocket upgrades, and forward `Host` and `X-Forwarded-Proto: https` headers so origin checks and `Secure` session cookies work properly.
 
 Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
 
@@ -144,6 +147,15 @@ Install or update the official CLIs at runtime. Codex uses [device code sign-in]
 The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
 
 The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
+
+### Mobile App (Android APK) & Notifications
+
+Download the signed `.apk` from the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) or the [release history](https://github.com/yrmuq/utaru/releases). The Android client supports switching between multiple Utaru servers (including DuckDNS/NPM and KeenDNS cloud instances), one-time sign-in with per-device revocable tokens stored in Android Keystore, optional biometric lock, file/camera attachments, and deep-linking from notifications directly into the target chat.
+
+Configure background alerts in **Settings → Notifications**:
+
+- **Delivery channel:** **Direct (built-in)** maintains a background connection to Utaru while tasks are active or always-on background mode is enabled; **Google Firebase (FCM)** uses your own server-configured Service Account and public client config; **ntfy** publishes to your configured `ntfy` topic, which the Utaru APK listens to directly in the background without requiring a separate `ntfy` app.
+- **Detail level:** **Short** sends only the account, project, and status; **Full** keeps approval prompts short while including a result summary for finished tasks.
 
 ### Shared integrations & Vault
 

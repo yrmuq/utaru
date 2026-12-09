@@ -27,6 +27,7 @@
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/ui/auth-screen.js"></script>
   <script defer src="/ui/account-login.js"></script>
   <script defer src="/ui/integrations.js"></script>
   <script defer src="/ui/chat-markup.js"></script>
@@ -36,7 +37,45 @@
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <div id="app">
+  <div id="web-auth-gate" hidden>
+    <div class="web-auth-card">
+      <div class="web-auth-brand">
+        <img src="/assets/sheep-logo.png" alt="" width="44" height="44">
+        <h1 id="web-auth-heading" data-text="620"></h1>
+      </div>
+      <form id="web-auth-form">
+        <label class="web-auth-field">
+          <span data-text="581"></span>
+          <input id="web-auth-user" type="text" autocomplete="username" required maxlength="64">
+        </label>
+        <label class="web-auth-field">
+          <span data-text="583"></span>
+          <input id="web-auth-pass" type="password" autocomplete="current-password" required maxlength="256">
+        </label>
+        <label id="web-auth-confirm-row" class="web-auth-field" hidden>
+          <span data-text="621"></span>
+          <input id="web-auth-confirm" type="password" autocomplete="new-password" maxlength="256">
+        </label>
+        <label id="web-auth-code-row" class="web-auth-field" hidden>
+          <span data-text="623"></span>
+          <input id="web-auth-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="32">
+        </label>
+        <p id="web-auth-error" role="alert" hidden></p>
+        <div class="web-auth-actions">
+          <button type="submit" id="web-auth-submit" class="action primary" data-text="37"></button>
+          <button type="button" id="web-auth-toggle-code" class="action" data-text="624" hidden></button>
+        </div>
+      </form>
+      <div class="web-auth-footer">
+        <select id="web-auth-lang" aria-label="Language">
+          <option value="auto" data-text="4"></option>
+          <option value="en" data-text="392"></option>
+          <option value="ru" data-text="393"></option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div id="app" hidden>
     <header id="topbar">
       <div id="top-left">
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1"></button>
@@ -196,6 +235,8 @@
       <div class="settings-tabs" role="tablist">
         <button type="button" id="settings-tab-main" class="action settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel-main" data-tab="main" data-text="573"></button>
         <button type="button" id="settings-tab-vault" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-vault" data-tab="vault" data-text="574"></button>
+        <button type="button" id="settings-tab-security" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-security" data-tab="security" data-text="615"></button>
+        <button type="button" id="settings-tab-notifications" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-notifications" data-tab="notifications" data-text="616"></button>
       </div>
       <button type="button" id="settings-dialog-close" class="icon-btn" data-title="27">×</button>
     </header>
@@ -335,6 +376,143 @@
           <div id="vault-secrets-list"></div>
         </div>
         <p id="integration-error" role="alert" hidden></p>
+      </section>
+      <section id="settings-panel-security" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-security" hidden>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="627"></h3>
+            <div class="vault-row-actions">
+              <button type="button" class="action" id="security-logout-btn" data-text="617"></button>
+              <button type="button" class="action danger" id="security-logout-all-btn" data-text="618"></button>
+            </div>
+          </div>
+          <form id="security-credentials-form" class="vault-form" autocomplete="off">
+            <label><span data-text="581"></span><input id="security-username" required maxlength="64"></label>
+            <label><span data-text="625"></span><input id="security-current-password" type="password" required maxlength="256" autocomplete="current-password"></label>
+            <label><span data-text="626"></span><input id="security-new-password" type="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
+            <div class="vault-form-actions">
+              <button type="submit" class="action primary" data-text="14"></button>
+            </div>
+          </form>
+        </div>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="628"></h3>
+            <span id="security-totp-state" class="security-badge"></span>
+          </div>
+          <p id="security-totp-recovery-note" class="vault-empty" hidden></p>
+          <label class="vault-field-inline"><span data-text="625"></span><input id="security-totp-password" type="password" maxlength="256" autocomplete="current-password"></label>
+          <div class="vault-row-actions">
+            <button type="button" class="action primary" id="security-totp-enable-btn" data-text="631"></button>
+            <button type="button" class="action" id="security-totp-regen-btn" data-text="637" hidden></button>
+            <button type="button" class="action danger" id="security-totp-disable-btn" data-text="632" hidden></button>
+          </div>
+          <div id="security-totp-setup" class="security-totp-box" hidden>
+            <p class="vault-empty" data-text="633"></p>
+            <img id="security-totp-qr" class="security-qr" alt="TOTP QR">
+            <code id="security-totp-secret" class="security-secret"></code>
+            <label><span data-text="634"></span><input id="security-totp-verify-code" inputmode="numeric" maxlength="16"></label>
+            <button type="button" class="action primary" id="security-totp-confirm-btn" data-text="635"></button>
+          </div>
+          <div id="security-totp-disable-box" class="security-totp-box" hidden>
+            <label><span data-text="623"></span><input id="security-totp-disable-code" maxlength="32"></label>
+            <button type="button" class="action danger" id="security-totp-disable-confirm" data-text="632"></button>
+          </div>
+          <div id="security-recovery-box" class="security-totp-box" hidden>
+            <p class="vault-empty" data-text="636"></p>
+            <pre id="security-recovery-list" class="security-recovery"></pre>
+          </div>
+        </div>
+        <div class="vault-section">
+          <h3 data-text="639"></h3>
+          <div id="security-sessions-list" class="security-list"></div>
+        </div>
+        <div class="vault-section">
+          <h3 data-text="640"></h3>
+          <div id="security-devices-list" class="security-list"></div>
+        </div>
+        <p id="security-status-msg" class="settings-status-ok" role="status" hidden></p>
+        <p id="security-error-msg" role="alert" hidden></p>
+      </section>
+      <section id="settings-panel-notifications" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-notifications" hidden>
+        <form id="notifications-settings-form" class="vault-form" autocomplete="off">
+          <label class="settings-row">
+            <span data-text="644"></span>
+            <input id="notif-enabled" type="checkbox">
+          </label>
+          <label class="settings-row">
+            <span data-text="645"></span>
+            <input id="notif-only-away" type="checkbox">
+          </label>
+          <label class="settings-row">
+            <span data-text="646"></span>
+            <select id="notif-channel">
+              <option value="direct" data-text="647"></option>
+              <option value="firebase" data-text="648"></option>
+              <option value="ntfy" data-text="649"></option>
+            </select>
+          </label>
+          <label class="settings-row">
+            <span data-text="670"></span>
+            <select id="notif-detail">
+              <option value="short" data-text="671"></option>
+              <option value="full" data-text="672"></option>
+            </select>
+          </label>
+          <label class="settings-row">
+            <span data-text="673"></span>
+            <select id="notif-language">
+              <option value="ru" data-text="393"></option>
+              <option value="en" data-text="392"></option>
+            </select>
+          </label>
+          <div id="notif-firebase-box" class="vault-section" hidden>
+            <div class="vault-section-header">
+              <strong data-text="674"></strong>
+              <span id="notif-sa-state" class="vault-item-sub"></span>
+            </div>
+            <div class="vault-row-actions">
+              <label class="action file-btn">
+                <span>JSON</span>
+                <input id="notif-sa-file" type="file" accept=".json,application/json" hidden>
+              </label>
+              <button type="button" class="action danger" id="notif-sa-clear" data-text="680" hidden></button>
+            </div>
+            <textarea id="notif-sa-json" rows="3" placeholder="{&quot;type&quot;:&quot;service_account&quot;,...}"></textarea>
+            <label class="action file-btn">
+              <span data-text="675"></span>
+              <input id="notif-gs-file" type="file" accept=".json,application/json" hidden>
+            </label>
+            <label><span data-text="676"></span><input id="notif-fb-project"></label>
+            <label><span data-text="677"></span><input id="notif-fb-app"></label>
+            <label><span data-text="678"></span><input id="notif-fb-key"></label>
+            <label><span data-text="679"></span><input id="notif-fb-sender"></label>
+          </div>
+          <div id="notif-ntfy-box" class="vault-section" hidden>
+            <label><span data-text="682"></span><input id="notif-ntfy-url" type="url" placeholder="https://ntfy.sh"></label>
+            <label><span data-text="683"></span><input id="notif-ntfy-topic" placeholder="utaru-alerts"></label>
+            <label><span data-text="684"></span>
+              <select id="notif-ntfy-auth">
+                <option value="none" data-text="685"></option>
+                <option value="bearer" data-text="686"></option>
+                <option value="basic" data-text="687"></option>
+              </select>
+            </label>
+            <div id="notif-ntfy-bearer-box" hidden>
+              <label><span data-text="686"></span><input id="notif-ntfy-token" type="password"></label>
+            </div>
+            <div id="notif-ntfy-basic-box" class="vault-row-2" hidden>
+              <label><span data-text="581"></span><input id="notif-ntfy-user"></label>
+              <label><span data-text="583"></span><input id="notif-ntfy-pass" type="password"></label>
+            </div>
+          </div>
+          <div class="vault-form-actions">
+            <button type="button" class="action" id="notif-test-btn" data-text="688"></button>
+            <button type="submit" class="action primary" data-text="14"></button>
+          </div>
+        </form>
+        <p id="notif-status-msg" class="settings-status-ok" role="status" hidden></p>
+        <p id="notif-error-msg" role="alert" hidden></p>
       </section>
     </div>
   </dialog>

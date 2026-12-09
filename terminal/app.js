@@ -44,8 +44,12 @@ const settingsHandle = byId('settings-dialog-handle')
 const settingsBody = byId('settings-dialog-body')
 const settingsTabMain = byId('settings-tab-main')
 const settingsTabVault = byId('settings-tab-vault')
+const settingsTabSecurity = byId('settings-tab-security')
+const settingsTabNotifications = byId('settings-tab-notifications')
 const settingsPanelMain = byId('settings-panel-main')
 const settingsPanelVault = byId('settings-panel-vault')
+const settingsPanelSecurity = byId('settings-panel-security')
+const settingsPanelNotifications = byId('settings-panel-notifications')
 const settingsClose = byId('settings-dialog-close')
 const devSettingsButton = byId('open-dev-settings')
 const devSettingsPopover = byId('dev-settings-popover')
@@ -279,8 +283,65 @@ async function api(path, body, signal) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
   })
   const value = await response.json()
+  if (response.status === 401 && value.code === 'UTR-006' && !path.startsWith('/auth/')) {
+    authUi?.requireLogin()
+  }
   if (!response.ok) throw Object.assign(new Error(value.message), { code: value.code, detail: value.detail })
   return value
+}
+
+const authUi = window.UtaruAuthUi({
+  t, api, errorText,
+  onLanguage: value => {
+    languageValue = value
+    languagePicker.select(value)
+    localStorage.setItem('utaru.language', value)
+    void applyLanguage().catch(report)
+  },
+  onSignedOut: () => {
+    clearTimeout(statePollTimer)
+    clearTimeout(reconnect)
+    socket?.close()
+    socket = null
+    if (settingsDialog.open) settingsDialog.close()
+    snapshotKey = ''
+  },
+  onAuthenticated: async () => {
+    await Promise.all([loadAppearance(), loadThemeCatalog(), refresh()])
+    handleDeepLink()
+  },
+})
+
+let pendingDeepLink = (() => {
+  const params = new URLSearchParams(location.search)
+  const project = params.get('project') || ''
+  const chat = params.get('chat') || ''
+  const profileId = params.get('profile') || ''
+  return project || chat ? { project, chat, profile: profileId } : null
+})()
+
+function handleDeepLink() {
+  if (!pendingDeepLink) return
+  const target = pendingDeepLink
+  pendingDeepLink = null
+  try { history.replaceState(null, '', location.pathname) } catch {}
+  if (!target.project) return
+  expanded.add(target.project)
+  saveExpanded()
+  render()
+  const live = snapshot.sessions.find(s => s.project === target.project && (!target.chat || s.chat === target.chat))
+  if (live) {
+    selectSession(live.id)
+    return
+  }
+  if (target.chat) {
+    const project = snapshot.projects.find(p => p.name === target.project)
+    const saved = project?.chats?.find(c => c.id === target.chat && (!target.profile || c.profile === target.profile))
+    const ownerId = saved?.profile || target.profile || project?.profile
+    if (ownerId) {
+      void start({ profile: ownerId, project: target.project, chat: target.chat, mode: 'resume' })
+    }
+  }
 }
 
 const integrationsUi = window.UtaruIntegrations({
@@ -325,10 +386,12 @@ async function refresh() {
       refreshUsage(snapshot)
     }
   } catch (error) {
+    if (error.code === 'UTR-006') return
     if (error instanceof TypeError) refreshUsage(snapshot)
     report(error)
   } finally {
     loading = false
+    if (!authUi.isAuthenticated()) return
     if (pollRequested) {
       pollRequested = false
       void refresh()
@@ -1987,6 +2050,7 @@ async function applyLanguage() {
   chatSounds.language()
   appearanceDemo?.show()
   themeEditor.language()
+  authUi?.refreshLanguage()
   renderSettingsMenus()
   renderFontPicker()
   renderStatus()
@@ -2386,13 +2450,20 @@ function clampSettingsDialog(x, y) {
 }
 
 function selectSettingsTab(tab) {
-  const isVault = tab === 'vault'
-  if (isVault) hideAppearanceMenus()
-  settingsTabMain.setAttribute('aria-selected', String(!isVault))
-  settingsTabVault.setAttribute('aria-selected', String(isVault))
-  settingsPanelMain.hidden = isVault
-  settingsPanelVault.hidden = !isVault
-  integrationsUi.setActive(settingsDialog.open && isVault)
+  if (tab !== 'main') hideAppearanceMenus()
+  const tabs = [
+    ['main', settingsTabMain, settingsPanelMain],
+    ['vault', settingsTabVault, settingsPanelVault],
+    ['security', settingsTabSecurity, settingsPanelSecurity],
+    ['notifications', settingsTabNotifications, settingsPanelNotifications],
+  ]
+  for (const [name, btn, panel] of tabs) {
+    const selected = name === tab
+    btn.setAttribute('aria-selected', String(selected))
+    panel.hidden = !selected
+  }
+  integrationsUi.setActive(settingsDialog.open && tab === 'vault')
+  if (settingsDialog.open) authUi.onTabChanged(tab)
 }
 
 function openSettingsDialog(tab = 'main') {
@@ -2406,7 +2477,9 @@ function openSettingsDialog(tab = 'main') {
   selectSettingsTab(tab)
   settingsBody.scrollTop = 0
   if (tab === 'main') fontButton.focus({ preventScroll: true })
-  else settingsTabVault.focus({ preventScroll: true })
+  else if (tab === 'vault') settingsTabVault.focus({ preventScroll: true })
+  else if (tab === 'security') settingsTabSecurity.focus({ preventScroll: true })
+  else settingsTabNotifications.focus({ preventScroll: true })
 }
 
 function closeSettingsDialog() {
@@ -2421,6 +2494,8 @@ settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : op
 settingsClose.onclick = closeSettingsDialog
 settingsTabMain.onclick = () => selectSettingsTab('main')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
+settingsTabSecurity.onclick = () => selectSettingsTab('security')
+settingsTabNotifications.onclick = () => selectSettingsTab('notifications')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
   hideAppearanceMenus()
@@ -2637,7 +2712,14 @@ settingsObserver.observe(byId('sidebar-footer'))
 applyMobileViewport()
 setSidebar(sidebarOpen)
 applyTheme()
-void Promise.all([applyLanguage(), usagePolicy]).then(() => Promise.all([loadAppearance(), loadThemeCatalog(), refresh()])).catch(report)
-statePollTimer = setTimeout(refresh, 4500)
-setInterval(syncAccountTheme, 3000)
-setInterval(renderUsage, 60_000)
+void Promise.all([applyLanguage(), usagePolicy])
+  .then(() => authUi.checkStatus())
+  .then(status => {
+    if (!status.authenticated) return
+    return Promise.all([loadAppearance(), loadThemeCatalog(), refresh()]).then(() => {
+      handleDeepLink()
+    })
+  })
+  .catch(report)
+setInterval(() => { if (authUi.isAuthenticated()) void syncAccountTheme() }, 3000)
+setInterval(() => { if (authUi.isAuthenticated()) renderUsage() }, 60_000)

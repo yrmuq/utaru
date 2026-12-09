@@ -154,6 +154,17 @@ jobs:
           path: digests/arm64
           if-no-files-found: error
 
+  build-apk:
+    needs: [version, resume]
+    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.resume.result == 'success') }}
+    uses: ./.github/workflows/build-apk.yml
+    permissions:
+      contents: read
+    with:
+      revision: ${{ needs.version.outputs.revision || needs.resume.outputs.revision }}
+      version: ${{ needs.version.outputs.version || needs.resume.outputs.version }}
+      asset_name: utaru-v${{ needs.version.outputs.version || needs.resume.outputs.version }}
+
   scan:
     needs: [version, build, resume]
     if: ${{ !cancelled() && (needs.build.result == 'success' || needs.resume.result == 'success') }}
@@ -167,8 +178,8 @@ jobs:
       gate: true
 
   publish:
-    needs: [version, resume, scan]
-    if: ${{ !cancelled() && needs.scan.result == 'success' }}
+    needs: [version, resume, scan, build-apk]
+    if: ${{ !cancelled() && needs.scan.result == 'success' && needs.build-apk.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -188,6 +199,10 @@ jobs:
           pattern: digest-*
           merge-multiple: true
           path: digests
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: apk
+          path: apk
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -230,6 +245,7 @@ jobs:
           if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
             gh release create "$tag" --target "$REVISION" --title "$tag" --latest --generate-notes
           fi
+          gh release upload "$tag" "apk/utaru-v$VERSION.apk" "apk/utaru-v$VERSION.apk.sha256" --clobber
           test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq .object.sha)" = "$REVISION"
           gh release view "$tag" --json isDraft,isPrerelease | jq -e '(.isDraft or .isPrerelease) | not'
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$tag"

@@ -73,12 +73,17 @@ export class Sessions {
     const event = readStatus(session.statusPath, session.uid)
     if (event && ['ready', 'idle', 'working', 'waiting'].includes(event.state) &&
         Number.isSafeInteger(event.at) && event.at > session.reportedAt && event.at <= now) {
+      const previousStatus = session.info.status
       session.reportedAt = event.at
       session.activity = Math.max(session.activity, event.at)
       session.info.status = event.state === 'ready' ? 'idle' : event.state
       if (typeof event.chat === 'string' && UUID.test(event.chat) && event.chat !== session.info.chat) {
         session.info.chat = event.chat
         if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
+      }
+      if (session.info.status !== previousStatus) {
+        this.onStatusChanged?.()
+        if (session.info.status === 'waiting') this.onChatAttention?.({ ...session.info })
       }
     }
     if (!session.completionPath) return
@@ -157,6 +162,8 @@ export class Sessions {
       if (session.provider === 'antigravity' && session.info.status === 'working' &&
           waiting.test(data.toString('utf8').replace(ansi, ''))) {
         session.info.status = 'waiting'
+        this.onStatusChanged?.()
+        this.onChatAttention?.({ ...session.info })
       }
       if (mode === 'remote' && !session.remote) {
         const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
@@ -175,6 +182,7 @@ export class Sessions {
       this.#refresh(session)
       this.#running.delete(id)
       this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
+      this.onStatusChanged?.()
       try { rmSync(session.statusPath, { force: true }) } catch {}
       if (session.completionPath) {
         try { rmSync(session.completionPath, { force: true }) } catch {}

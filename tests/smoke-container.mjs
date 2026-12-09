@@ -8,7 +8,7 @@ import WebSocket from 'ws'
 const image = process.argv[2] || 'utaru:local'
 const password = randomBytes(24).toString('hex')
 const name = 'utaru-test-' + password.slice(0, 10)
-const authenticate = 'Basic ' + Buffer.from('admin:' + password).toString('base64')
+let sessionCookie = ''
 const webhookToken = randomBytes(24).toString('hex')
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim()
 const chats = {
@@ -43,7 +43,7 @@ function startContainer(container, ...environment) {
 async function api(path, payload, expected = 200) {
   const res = await fetch(origin + path, {
     method: payload === undefined ? 'GET' : 'POST',
-    headers: { Authorization: authenticate, 'Content-Type': 'application/json', Origin: origin },
+    headers: { Cookie: sessionCookie, 'Content-Type': 'application/json', Origin: origin },
     body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: AbortSignal.timeout(10_000),
   })
@@ -75,7 +75,7 @@ async function webhookResult(payload) {
 async function terminal(profile, project, mode, chat, input, marker, interact, loginMethod) {
   const active = await api('/api/sessions/start', { profile, project, mode, chat, loginMethod })
   const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
-    headers: { Authorization: authenticate, Origin: origin },
+    headers: { Cookie: sessionCookie, Origin: origin },
   })
   let tty = ''
   let inputSent = false
@@ -120,9 +120,19 @@ try {
   const openOrigin = startContainer(openContainer)
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
-  assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
-  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 200)
+  assert.deepEqual(await (await fetch(openOrigin + '/api/auth/status')).json(), { setupRequired: true, authenticated: false })
+  assert.equal((await fetch(openOrigin + '/api/state')).status, 401)
+  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 401)
   assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
+  const setupRes = await fetch(openOrigin + '/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: openOrigin },
+    body: JSON.stringify({ username: 'smokeadmin', password }),
+  })
+  assert.equal(setupRes.status, 200)
+  const openCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0]
+  assert.ok(openCookie.startsWith('utaru_session='))
+  assert.equal((await fetch(openOrigin + '/api/state', { headers: { Cookie: openCookie } })).status, 200)
   docker('exec', openContainer, 'sh', '-ec', `
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
@@ -138,17 +148,36 @@ try {
   origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
-  assert.equal((await fetch(origin + '/')).status, 401)
-  const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
+  assert.equal((await fetch(origin + '/api/state')).status, 401)
+  assert.deepEqual(await (await fetch(origin + '/api/auth/status')).json(), { setupRequired: false, authenticated: false })
+  const loginRes = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'admin', password }),
+  })
+  assert.equal(loginRes.status, 200)
+  sessionCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0]
+  assert.ok(sessionCookie.startsWith('utaru_session='))
+  const devLoginRes = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password, mode: 'device', deviceName: 'Smoke Pixel', platform: 'android' }),
+  })
+  assert.equal(devLoginRes.status, 200)
+  const devData = await devLoginRes.json()
+  assert.ok(devData.device.token.startsWith('utd_'))
+  assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 200)
+  await api('/auth/devices/revoke', { id: devData.device.id })
+  const page = await fetch(origin + '/', { headers: { Cookie: sessionCookie } })
   const markup = await page.text()
   assert.ok(markup.includes('<title>Utaru</title>'))
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/account-login.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
-    const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
+    const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
     assert.match(asset.headers.get('content-type'), /javascript/)
     await asset.arrayBuffer()
@@ -158,7 +187,7 @@ try {
     ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],
     ['/assets/sheep-logo.png', 'sheep-logo.png', 'image/png'],
   ]) {
-    const asset = await fetch(origin + path, { headers: { Authorization: authenticate } })
+    const asset = await fetch(origin + path, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
     assert.equal(asset.headers.get('content-type'), format)
     assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
@@ -176,7 +205,7 @@ try {
   await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
   await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
   assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
-  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
+  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Cookie: sessionCookie } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
   assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
@@ -185,7 +214,7 @@ try {
   assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))
   assert.deepEqual(initialAppearance.builtInThemes.map(item => item.id), ['dark', 'light', 'silver'])
   assert.deepEqual(initialAppearance.themes, [])
-  const silverBg = await fetch(origin + '/theme-images/built-in/Silver/silver.png', { headers: { Authorization: authenticate } })
+  const silverBg = await fetch(origin + '/theme-images/built-in/Silver/silver.png', { headers: { Cookie: sessionCookie } })
   assert.equal(silverBg.status, 200)
   assert.equal(silverBg.headers.get('content-type'), 'image/png')
   docker('exec', name, 'sh', '-ec', `

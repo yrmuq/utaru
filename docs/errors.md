@@ -130,3 +130,17 @@
 | `UTR-377` | Could not open the project's downloads directory. |
 | `UTR-405` | The provider’s sign-in process ended before Utaru could confirm authentication. |
 | `UTR-406` | The authorization code or callback address did not contain a valid code. |
+| `UTR-550` | Account setup has already been completed. |
+| `UTR-551` | Enter a valid username and a password of at least 8 characters. |
+| `UTR-552` | Enter the 6-digit verification code from your authenticator app. |
+| `UTR-553` | Invalid username, password, or verification code. |
+| `UTR-554` | Too many failed sign-in attempts. Try again later. |
+| `UTR-555` | Enter your current password to confirm this change. |
+| `UTR-556` | Start two-factor setup before enabling it. |
+| `UTR-557` | The verification code is invalid. |
+| `UTR-558` | The device or session was not found. |
+| `UTR-559` | Enter a valid device name. |
+| `UTR-560` | Choose a supported notification channel and detail level. |
+| `UTR-561` | Enter valid Firebase service account and client settings. |
+| `UTR-562` | Enter a valid ntfy server URL and topic. |
+| `UTR-563` | Failed to send test notification. |

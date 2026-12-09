@@ -153,8 +153,10 @@ class WebChat {
       this.#lastAgent = this.#finalAgent = this.#previousPrompt = undefined
       this.#turnEdited = this.#cancelled = false
     }
+    const prev = this.info.status
     this.info.status = this.#approvals.size ? 'waiting' : 'working'
     this.lastActivity = now
+    if (this.info.status !== prev) this.state.onStatusChanged?.()
     this.#publish()
   }
 
@@ -163,19 +165,34 @@ class WebChat {
     this.info.status = 'idle'
     this.#approvals.clear()
     this.lastActivity = Date.now()
+    let finalText = ''
     if (active) {
       this.#taskFinishedAt = this.lastActivity
       const durationMs = Math.max(0, this.#taskFinishedAt - this.#taskStartedAt)
       const last = this.#items.get(this.#lastAgent)
       const final = this.#finalAgent ?? (!last?.phase ? last?.id : undefined)
+      finalText = (final ? this.#items.get(final)?.text : last?.text) || ''
       if (completed && final) this.item(final, { final: true, durationMs })
       this.item(this.#taskId, { role: 'boundary', turnId: this.#taskId, turnOutcome: completed ? 'completed' : 'failed' })
       this.#rememberPrompt(durationMs, completed)
       if (completed && !this.#cancelled && this.#turnEdited) this.#emitSound('done')
       else if (!completed && !this.#cancelled) this.#emitSound('error')
     }
+    const wasCancelled = this.#cancelled
     this.#turnEdited = this.#cancelled = false
     if (active && completed) this.state.completeChat(this.info)
+    if (active && !wasCancelled) {
+      this.state.onChatNotification?.({
+        event: completed ? 'completed' : 'failed',
+        profile: this.info.profile,
+        project: this.info.project,
+        chat: this.info.chat,
+        viewing: this.viewing,
+        text: finalText,
+      })
+    } else if (active) {
+      this.state.onStatusChanged?.()
+    }
     this.#publish()
   }
 
@@ -232,7 +249,16 @@ class WebChat {
     const key = String(id)
     const fresh = !this.#approvals.has(key)
     this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel })
-    if (fresh) this.#emitSound('waiting')
+    if (fresh) {
+      this.#emitSound('waiting')
+      this.state.onChatNotification?.({
+        event: 'approval',
+        profile: this.info.profile,
+        project: this.info.project,
+        chat: this.info.chat,
+        viewing: this.viewing,
+      })
+    }
     this.working()
   }
 
