@@ -1,4 +1,14 @@
 vulnerabilities:
+  - id: CVE-2026-140118
+    paths: [usr/local/lib/node_modules/npm/node_modules/tar/package.json]
+    purls: ["pkg:npm/tar@7.5.24"]
+    expired_at: 2027-01-03
+    statement: npm 12.2.3 requires the tar 7 API. Replacing it with tar 8 breaks npm install and npm pack.
+  - id: CVE-2026-140119
+    paths: [usr/local/lib/node_modules/npm/node_modules/tar/package.json]
+    purls: ["pkg:npm/tar@7.5.24"]
+    expired_at: 2027-01-03
+    statement: npm 12.2.3 requires the tar 7 API. Replacing it with tar 8 breaks npm install and npm pack.
   - id: CVE-2026-140229
     paths: [usr/local/lib/node_modules/npm/node_modules/tar/package.json]
     purls: ["pkg:npm/tar@7.5.24"]
