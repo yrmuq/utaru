@@ -7,8 +7,22 @@
   };
   const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
   const decisions = { allow: 322, deny: 323, cancel: 27, 'allow for session': 504 };
-  const codexApprovalModes = { ask: 501, 'auto-review': 502, never: 503 };
-  const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
+  const modeLabels = {
+    ask: 501, default: 501,
+    'auto-review': 502, auto: 502,
+    never: 503,
+    turbo: 693,
+    'accept-edits': 538,
+    plan: 539,
+  };
+  const modeTones = {
+    'auto-review': 'auto', auto: 'auto',
+    'accept-edits': 'edits',
+    plan: 'plan',
+    never: 'free',
+    turbo: 'free',
+  };
+  const permissionKinds = { allow_once: 396, allow_always: 397, allow_all: 714, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
@@ -50,6 +64,9 @@
     return result;
   }
 
+  const safeUploadUrl = /^\/api\/uploads\/[^/]+\/[^/]+$/;
+  const safeDataImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+  const isSafeImageUrl = url => typeof url === 'string' && (safeUploadUrl.test(url) || safeDataImage.test(url));
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
@@ -89,7 +106,7 @@
     });
   }
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged }) {
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const scroll = byId('scroll');
@@ -98,24 +115,31 @@
     const jump = byId('jump');
     const input = byId('input');
     const resizer = byId('resizer');
-    const form = byId('compose');
+    const form = byId('input-panel');
     const history = byId('history');
+    const queueBox = byId('queue');
     const confirmation = byId('approvals');
     const elapsed = byId('elapsed');
     const picker = byId('file-picker');
     const draftCommand = byId('draft-command');
     const commandList = byId('command-list');
+    const modeButton = byId('mode');
+    const modeList = byId('mode-list');
+    const modelButton = byId('model');
+    const modelList = byId('model-list');
+    const modelItems = byId('model-items');
+    const effortTrigger = byId('effort-trigger');
+    const effortList = byId('effort-list');
     const attach = byId('attach');
     const send = byId('send');
     const cancel = byId('interrupt');
     const files = byId('files');
-    const selectors = { model: byId('model'), effort: byId('effort'), mode: byId('mode') };
     const drafts = new Map();
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
     let density = initialDensity;
-    let active, provider, draft, current, localAction, previousApprovals = '', sending = false, settingsKey = '';
+    let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
 
@@ -123,7 +147,16 @@
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
     }
 
-    function focusComposer() {
+    function isMobileDevice() {
+      return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
+    }
+
+    function syncEnterHint() {
+      input.enterKeyHint = isMobileDevice() ? 'enter' : 'send';
+    }
+
+    function focusComposer(force = false) {
+      if (!force && isMobileDevice()) return false;
       const focused = document.activeElement;
       if (!active || !viewing() || document.querySelector('dialog[open], :popover-open') ||
           (focused !== input && ((isEditor(focused) && focused.getClientRects().length) || confirmation.contains(focused)))) return false;
@@ -170,6 +203,56 @@
         if (await window.TerminalClipboard.copy(text, action)) action.textContent = t(43);
       });
       return action;
+    }
+
+    function messageCopy(text) {
+      const action = node('button', 'icon-btn web-message-copy');
+      action.type = 'button';
+      action.title = t(540);
+      action.setAttribute('aria-label', action.title);
+      const icon = node('span', 'copy-icon');
+      icon.setAttribute('aria-hidden', 'true');
+      const check = node('span', 'copy-check', '✓');
+      check.setAttribute('aria-hidden', 'true');
+      action.append(icon, check);
+      let timer;
+      action.onclick = async () => {
+        if (!await window.TerminalClipboard.copy(text, action)) return;
+        clearTimeout(timer);
+        action.dataset.copied = 'true';
+        action.title = t(43);
+        action.setAttribute('aria-label', action.title);
+        timer = setTimeout(() => {
+          delete action.dataset.copied;
+          action.title = t(540);
+          action.setAttribute('aria-label', action.title);
+        }, 1500);
+      };
+      return action;
+    }
+
+    function shieldIcon(modeId) {
+      const tone = modeTones[modeId] ?? 'neutral';
+      const wrap = node('span', 'web-mode-shield');
+      wrap.dataset.modeTone = tone;
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M12 3l7 3v5.5c0 4.6-3 8.6-7 9.9-4-1.3-7-5.3-7-9.9V6l7-3z');
+      path.setAttribute('fill', 'currentColor');
+      path.setAttribute('stroke', 'var(--shield-stroke, var(--contrast-outline, #d6dce8))');
+      path.setAttribute('stroke-width', '2');
+      path.setAttribute('stroke-linejoin', 'round');
+      path.setAttribute('paint-order', 'stroke');
+      svg.append(path);
+      wrap.append(svg);
+      if (tone === 'auto') {
+        const badge = node('span', 'web-mode-badge', 'A');
+        badge.setAttribute('aria-hidden', 'true');
+        wrap.append(badge);
+      }
+      return wrap;
     }
 
     function timestamp(item) {
@@ -239,8 +322,28 @@
         result.append(body);
       }
       if (item.files?.length) {
-        const names = item.files.map(file => file?.type === 'image' ? t(365) : file);
-        result.append(node('p', 'web-message-files', names.join(' · ')));
+        const previews = [];
+        const names = [];
+        for (const file of item.files) {
+          if (file?.type === 'image' && isSafeImageUrl(file.url)) {
+            const img = node('img', 'web-message-preview');
+            img.src = file.url;
+            img.alt = file.name || t(365);
+            img.title = file.name || t(365);
+            previews.push(img);
+          } else {
+            names.push(file?.type === 'image' ? (file.name || t(365)) : file);
+          }
+        }
+        if (previews.length) {
+          const box = node('div', 'web-message-previews');
+          box.append(...previews);
+          result.append(box);
+        }
+        if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
+      }
+      if ((item.role === 'user' || item.role === 'agent') && hasText) {
+        result.append(messageCopy(item.text));
       }
       if (result.hidden) return result;
       const time = timestamp(item);
@@ -365,9 +468,20 @@
       const height = dock.offsetHeight + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
+      const wrapperRect = wrapper.getBoundingClientRect();
+      const formRect = form.getBoundingClientRect();
+      const formRadius = parseFloat(getComputedStyle(form).borderBottomLeftRadius) || 0;
+      const formZoom = parseFloat(getComputedStyle(form).zoom) || 1;
+      const cornerHeight = Math.min(formRadius * formZoom, formRect.height * 0.5);
+      const bottomClip = (wrapperRect.height && formRect.height
+        ? Math.max(0, Math.ceil(wrapperRect.bottom - (formRect.bottom - cornerHeight) + 2))
+        : 0) + 'px';
       if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
       if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
         wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
+      }
+      if (wrapper.style.getPropertyValue('--chat-scroll-bottom-clip') !== bottomClip) {
+        wrapper.style.setProperty('--chat-scroll-bottom-clip', bottomClip);
       }
       if (wrapper.style.getPropertyValue('--chat-interrupt-width') !== interruptWidth) {
         wrapper.style.setProperty('--chat-interrupt-width', interruptWidth);
@@ -429,27 +543,99 @@
       commandList.append(shell);
     }
 
-    function selectOptions(kind, select) {
-      const option = current?.settings?.[kind];
+    function modeText(value) {
+      return Object.hasOwn(modeLabels, value.id) ? t(modeLabels[value.id]) : value.label;
+    }
+
+    function renderModeMenu() {
+      const option = current?.settings?.mode;
       const values = option?.values ?? [];
-      const approvalMode = kind === 'mode' && provider === 'codex';
-      if (kind === 'mode') {
-        select.setAttribute('aria-label', t(approvalMode ? 500 : 320));
-        select.toggleAttribute('data-approval-mode', approvalMode);
-      }
-      const labels = approvalMode ? codexApprovalModes : kind === 'effort' ? effortLabels : {};
-      const defaultOption = node('option');
-      defaultOption.value = '';
-      defaultOption.hidden = true;
-      defaultOption.disabled = Boolean(option?.current);
-      select.replaceChildren(defaultOption, ...values.map(value => {
-        const label = Object.hasOwn(labels, value.id) ? t(labels[value.id]) : value.label;
-        const entry = node('option', '', label);
-        entry.value = value.id;
+      const currentId = option?.current || '';
+      const activeOption = values.find(item => item.id === currentId);
+      const heading = t(provider === 'codex' ? 500 : 320);
+      const label = activeOption ? `${heading}: ${modeText(activeOption)}` : heading;
+      modeButton.title = label;
+      modeButton.setAttribute('aria-label', label);
+      modeButton.replaceChildren(shieldIcon(currentId));
+      modeButton.disabled = !values.length;
+      modeButton.hidden = !values.length;
+      modeList.setAttribute('aria-label', heading);
+      modeList.replaceChildren(...values.map(value => {
+        const entry = node('button', 'web-menu-option');
+        entry.type = 'button';
+        if (value.id === currentId) entry.setAttribute('aria-current', 'true');
+        entry.append(shieldIcon(value.id), node('span', '', modeText(value)));
+        entry.onclick = () => {
+          modeList.hidePopover();
+          if (value.id !== currentId) applySetting('mode', value.id, renderModeMenu);
+        };
         return entry;
       }));
-      select.value = option?.current || '';
-      select.title = select.selectedOptions[0]?.textContent || select.getAttribute('aria-label');
+      if (!values.length) modeList.hidePopover();
+    }
+
+    function modelText(value) {
+      const raw = value?.label || value?.id || '';
+      return globalThis.UtaruModelLabel?.(raw) ?? raw;
+    }
+
+    function effortText(value) {
+      if (!value) return '';
+      return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
+    }
+
+    function renderModelMenu() {
+      const modelOption = current?.settings?.model;
+      const effortOption = current?.settings?.effort;
+      const rawModels = modelOption?.values ?? [];
+      const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(rawModels) : rawModels;
+      const currentModelId = modelOption?.current || '';
+      const activeModel = models.find(item => item.id === currentModelId);
+      const rawEfforts = effortOption?.values ?? [];
+      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(rawEfforts) : rawEfforts;
+      const currentEffortId = effortOption?.current || '';
+      const activeEffort = efforts.find(item => item.id === currentEffortId);
+
+      const modelLabel = activeModel ? modelText(activeModel) : t(308);
+      const effortLabel = activeEffort ? effortText(activeEffort) : '';
+      const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
+      modelButton.textContent = buttonLabel;
+      const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
+      modelButton.title = aria;
+      modelButton.setAttribute('aria-label', aria);
+      modelButton.disabled = !models.length;
+      modelButton.hidden = !models.length;
+
+      modelList.setAttribute('aria-label', t(308));
+      modelItems.replaceChildren(...models.map(value => {
+        const entry = node('button', 'web-menu-option', modelText(value));
+        entry.type = 'button';
+        if (value.id === currentModelId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentModelId) applySetting('model', value.id, renderModelMenu);
+        };
+        return entry;
+      }));
+
+      effortTrigger.hidden = !efforts.length;
+      effortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
+      effortList.setAttribute('aria-label', t(309));
+      effortList.replaceChildren(...efforts.map(value => {
+        const entry = node('button', 'web-menu-option', effortText(value));
+        entry.type = 'button';
+        if (value.id === currentEffortId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentEffortId) applySetting('effort', value.id, renderModelMenu);
+        };
+        return entry;
+      }));
+
+      if (!efforts.length) effortList.hidePopover();
+      if (!models.length) modelList.hidePopover();
     }
 
     function updateControls() {
@@ -458,11 +644,14 @@
       const key = JSON.stringify([settings, document.documentElement.lang]);
       if (key !== settingsKey) {
         settingsKey = key;
-        for (const [kind, select] of Object.entries(selectors)) selectOptions(kind, select);
+        renderModelMenu();
+        renderModeMenu();
         addCommands();
       }
-      for (const [kind, select] of Object.entries(selectors)) select.disabled = !settings?.[kind]?.values?.length;
-      selectors.mode.hidden = selectors.mode.disabled;
+      modelButton.disabled = !settings?.model?.values?.length;
+      modelButton.hidden = modelButton.disabled;
+      modeButton.disabled = !settings?.mode?.values?.length;
+      modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
       const native = slash(input.value);
@@ -472,7 +661,29 @@
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      send.disabled = !idle || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+    }
+
+    function renderQueue() {
+      const queued = current?.queued ?? [];
+      const key = JSON.stringify([queued, document.documentElement.lang]);
+      if (key === previousQueued) return;
+      previousQueued = key;
+      queueBox.hidden = !queued.length;
+      queueBox.replaceChildren(...queued.map(item => {
+        const row = node('div', 'web-queue-item');
+        const preview = [item.text?.trim(), ...(item.files ?? [])].filter(Boolean).join(' · ');
+        const text = node('span', 'web-queue-text', preview);
+        text.title = preview;
+        const remove = button('×', () => {
+          remove.disabled = true;
+          void action('cancel-queued', { itemId: item.id }).finally(() => { remove.disabled = false; });
+        }, 'icon-btn danger');
+        remove.title = t(27);
+        remove.setAttribute('aria-label', t(27));
+        row.append(node('span', 'web-queue-badge', t(692)), text, remove);
+        return row;
+      }));
     }
 
     function renderApprovals() {
@@ -483,6 +694,7 @@
       confirmation.hidden = !approvals.length;
       confirmation.replaceChildren(...approvals.map(approval => {
         const box = node('form', 'web-approval');
+        if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
         box.append(node('strong', '', approval.title || t(45)));
         if (approval.text) box.append(node('p', '', approval.text));
         const actions = node('div', 'web-approval-actions');
@@ -537,8 +749,11 @@
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
-      if (packet.info || packet.settings || packet.approvals) current = { ...current, ...packet };
-      if (packet.info) showElapsed(packet.info.status, packet.taskElapsedMs);
+      if (packet.info || packet.settings || packet.approvals || packet.queued) current = { ...current, ...packet };
+      if (packet.info) {
+        onSoundEvent?.(packet.info);
+        showElapsed(packet.info.status, packet.taskElapsedMs);
+      }
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
       const follow = nearBottom();
@@ -554,6 +769,7 @@
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
       if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
       updateControls();
+      renderQueue();
       renderApprovals();
       sizeDock(false);
       const heightChange = scroll.scrollHeight - previousHeight;
@@ -584,7 +800,16 @@
         const chip = node('span', 'web-file');
         const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
         remove.setAttribute('aria-label', t(331, { name: file.name }));
-        chip.append(node('span', '', file.name), remove);
+        if (file.mime && file.data) {
+          chip.classList.add('is-image');
+          const thumb = node('img', 'web-file-preview');
+          thumb.src = `data:${file.mime};base64,${file.data}`;
+          thumb.alt = file.name;
+          thumb.title = file.name;
+          chip.append(thumb, remove);
+        } else {
+          chip.append(node('span', '', file.name), remove);
+        }
         return chip;
       }));
     }
@@ -617,7 +842,6 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
-      const jumpOnSend = !jump.hidden;
       if (name && draft.files.length) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
@@ -640,19 +864,25 @@
         }
       }
       updateControls();
-      if (accepted && jumpOnSend && active?.id === id) jumpToLatest(false);
+      if (accepted && active?.id === id) {
+        jumpToLatest(false);
+        requestAnimationFrame(() => { if (active?.id === id) followLatest(); });
+      }
       if (active?.id === id) focusComposer();
     }
 
     function show(session, owner, action) {
       commandList.hidePopover();
+      modeList.hidePopover();
+      effortList.hidePopover();
+      modelList.hidePopover();
       showCaret(false);
       active = session;
       localAction = action;
       settingsWrite = undefined;
       wrapper.hidden = !session;
       current = null;
-      settingsKey = previousApprovals = '';
+      settingsKey = previousApprovals = previousQueued = '';
       records.clear();
       elements.clear();
       groups.clear();
@@ -668,8 +898,10 @@
       input.placeholder = t(307);
       renderFiles();
       renderTimeline();
+      renderQueue();
       renderApprovals();
       updateControls();
+      syncEnterHint();
       fitDraft();
       focusComposer();
     }
@@ -678,7 +910,10 @@
     input.addEventListener('blur', () => showCaret(false));
     document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
     window.addEventListener('focus', focusComposer);
-    window.addEventListener('resize', fitDraft);
+    window.addEventListener('resize', () => {
+      syncEnterHint();
+      fitDraft();
+    });
     document.addEventListener('close', event => {
       if (event.target.matches('dialog')) requestAnimationFrame(focusComposer);
     }, true);
@@ -691,32 +926,62 @@
     document.addEventListener('click', event => {
       if (event.detail && !event.defaultPrevented && !document.getSelection()?.toString() &&
           !event.target.closest('button, a[href], summary, input, textarea, select, [contenteditable], [tabindex]:not(#web-chat-scroll)')) {
-        focusComposer();
+        focusComposer(form.contains(event.target));
       }
     });
     document.addEventListener('keydown', event => {
       if (event.target === input || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing ||
-          event.key.length !== 1 || (event.key === ' ' && event.target.closest?.('button, summary')) || !focusComposer()) return;
+          event.key.length !== 1 || (event.key === ' ' && event.target.closest?.('button, summary')) || !focusComposer(true)) return;
       event.preventDefault();
       input.setRangeText(event.key, input.selectionStart, input.selectionEnd, 'end');
       inputChanged();
     });
     input.addEventListener('keydown', event => {
-      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        void submit();
-      }
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      const shouldSubmit = isMobileDevice() ? event.shiftKey : !event.shiftKey;
+      if (!shouldSubmit) return;
+      event.preventDefault();
+      void submit();
     });
     input.addEventListener('paste', event => {
       const pasted = event.clipboardData?.files;
       if (pasted?.length) { event.preventDefault(); void addFiles(pasted); }
     });
-    form.ondragover = event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); };
+    let dragDepth = 0;
+    function setDropping(dropping) {
+      if (dropping) form.dataset.dropping = 'true';
+      else delete form.dataset.dropping;
+    }
+    form.ondragenter = event => {
+      if (attach.disabled || !event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      dragDepth++;
+      setDropping(true);
+    };
+    form.ondragover = event => {
+      if (attach.disabled || !event.dataTransfer?.types?.includes('Files')) return;
+      event.preventDefault();
+      setDropping(true);
+    };
+    form.ondragleave = event => {
+      if (!dragDepth) return;
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (!dragDepth || !form.contains(event.relatedTarget)) {
+        dragDepth = 0;
+        setDropping(false);
+      }
+    };
     form.ondrop = event => {
-      if (!event.dataTransfer.files.length) return;
+      dragDepth = 0;
+      setDropping(false);
+      if (attach.disabled || !event.dataTransfer?.files?.length) return;
       event.preventDefault();
       void addFiles(event.dataTransfer.files);
     };
+    window.addEventListener('dragend', () => {
+      dragDepth = 0;
+      setDropping(false);
+    });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
     attach.onclick = () => picker.click();
     picker.onchange = () => { void addFiles(picker.files); picker.value = ''; };
@@ -761,23 +1026,60 @@
     dockResize.observe(dock);
     dockResize.observe(scroll);
     dockResize.observe(cancel);
-    for (const [kind, select] of Object.entries(selectors)) {
-      select.onchange = () => {
-        const { value } = select;
-        if (!value) return selectOptions(kind, select);
-        select.title = select.selectedOptions[0].textContent;
-        const id = active?.id;
-        const runLocal = localAction ?? null;
-        const request = Promise.resolve(settingsWrite).then(() => action('settings', { kind, value }, id, runLocal));
-        settingsWrite = request;
-        void request.then(success => {
-          if (settingsWrite !== request) return;
-          settingsWrite = undefined;
-          if (!success) selectOptions(kind, select);
-        });
-      };
+    dockResize.observe(form);
+    function applySetting(kind, value, revert) {
+      const option = current?.settings?.[kind];
+      const previous = option?.current;
+      if (option) option.current = value;
+      settingsKey = '';
+      updateControls();
+      const id = active?.id;
+      const runLocal = localAction ?? null;
+      const request = Promise.resolve(settingsWrite).then(() => action('settings', { kind, value }, id, runLocal));
+      settingsWrite = request;
+      void request.then(success => {
+        if (settingsWrite !== request) return;
+        settingsWrite = undefined;
+        if (!success) {
+          if (option) option.current = previous;
+          settingsKey = '';
+          revert();
+        }
+      });
     }
-    return { show, receive, fitDraft, setDensity: value => {
+
+    let effortHoverTimer;
+    function showEffortSubmenu() {
+      clearTimeout(effortHoverTimer);
+      if (effortTrigger.hidden) return;
+      if (!effortList.matches(':popover-open')) effortList.showPopover();
+      effortList.dispatchEvent(new CustomEvent('submenu-position'));
+    }
+    function hideEffortSubmenuSoon() {
+      clearTimeout(effortHoverTimer);
+      effortHoverTimer = setTimeout(() => {
+        if (!effortTrigger.matches(':hover') && !effortList.matches(':hover')) effortList.hidePopover();
+      }, 200);
+    }
+    effortTrigger.onclick = () => {
+      if (isMobileDevice() && effortList.matches(':popover-open')) effortList.hidePopover();
+      else showEffortSubmenu();
+    };
+    for (const target of [effortTrigger, effortList]) {
+      target.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'touch') showEffortSubmenu();
+      });
+      target.addEventListener('pointerleave', event => {
+        if (event.pointerType !== 'touch') hideEffortSubmenuSoon();
+      });
+    }
+    modelList.addEventListener('toggle', event => {
+      if (event.newState === 'closed') {
+        clearTimeout(effortHoverTimer);
+        effortList.hidePopover();
+      }
+    });
+    return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;
@@ -793,6 +1095,7 @@
       }
       renderTimeline();
       updateControls();
+      renderQueue();
       renderApprovals();
     } };
   };

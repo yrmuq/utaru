@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chmodSync, chownSync, lstatSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
@@ -24,7 +24,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, downloads, writable, installer = false }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -43,7 +43,9 @@ export function filesystemArgs({ shared, home, runtime, project, downloads, writ
     '--write', runtime,
   )
   if (shared.auth) args.push('--read', shared.auth)
-  if (project && downloads) args.push('--read', downloads)
+  const socketDir = authSocketDir || shared.authCliDir
+  if (socketDir) args.push('--read', socketDir)
+  if (project && uploads) args.push('--read', uploads)
   if (project && writable) args.push('--write', join(shared.projects, project))
   args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
   return args
@@ -141,7 +143,7 @@ export class Sandbox {
 
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
-    const downloads = !options.installer && options.project ? this.shared.downloads?.ensure(options.project) : undefined
+    const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
     const sharedAuth = !options.installer && this.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
@@ -163,16 +165,19 @@ export class Sandbox {
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
     }
-    if (downloads) environment.push(`UTARU_DOWNLOADS_DIR=${downloads}`)
+    if (uploads) environment.push(`UTARU_UPLOADS_DIR=${uploads}`)
     if (sharedAuth) {
       environment.push(`UTARU_SHARED_AUTH_DIR=${sharedAuth}`)
+      const authSocketPath = options.authSocketPath || this.shared.authCliSocket || ''
+      if (authSocketPath) environment.push(`UTARU_SHARED_AUTH_SOCK=${authSocketPath}`)
+      if (options.authSocketPath) environment.push('UTARU_SHARED_AUTH_CHAT=1')
       const key = 'credential.https://github.com.helper'
       gitConfig.push([key, ''], [key, '!/opt/utaru/scripts/shared-bin/gh auth git-credential'])
     }
     if (gitConfig.length) environment.push(`GIT_CONFIG_COUNT=${gitConfig.length}`,
       ...gitConfig.flatMap(([key, value], index) => [`GIT_CONFIG_KEY_${index}=${key}`, `GIT_CONFIG_VALUE_${index}=${value}`]))
     return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
-      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs({ ...options, downloads }), '--', ...command]
+      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs({ ...options, uploads }), '--', ...command]
   }
 
   #installerOptions() {
@@ -242,7 +247,21 @@ export class Sandbox {
     return JSON.parse(stdout)
   }
 
+  antigravityToken(profile) {
+    try {
+      const info = statSync(join(this.accountsPath, profile.folder, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
+      return info.isFile() && info.size > 0 ? { present: true, mtimeMs: info.mtimeMs } : null
+    } catch {
+      return null
+    }
+  }
+
   async hasAntigravityKeyring(profile) {
+    let hasKeyrings = false
+    try {
+      hasKeyrings = readdirSync(join(this.accountsPath, profile.folder, '.local', 'share', 'keyrings')).some(name => name.endsWith('.keyring'))
+    } catch {}
+    if (!hasKeyrings) return false
     for (const service of ['antigravity-acp', 'antigravity-cli']) {
       const command = ['/usr/bin/dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
         '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets',

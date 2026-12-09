@@ -1,13 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { extname, join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { validProject } from './paths.mjs'
 
 const directoryFlags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
-const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the downloads directory and available disk space.', 503)
+const imageMimeTypes = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+}
 
-export function validDownloadName(name) {
+export function validUploadName(name) {
   return typeof name === 'string' && name.trim() && name !== '.' && name !== '..' &&
     Buffer.byteLength(name) <= 255 && !/[\\/\p{Cc}]/u.test(name)
 }
@@ -41,7 +47,9 @@ function collisionName(name, index) {
   return stem + tail
 }
 
-export class ProjectDownloads {
+const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the uploads directory and available disk space.', 503)
+
+export class ProjectUploads {
   constructor(root) {
     this.root = ensureDirectory(root)
   }
@@ -59,7 +67,7 @@ export class ProjectDownloads {
     try { return ensureDirectory(this.path(project)) }
     catch (error) {
       console.error('UTR-377', error.code)
-      throw new Fault('UTR-377', 'Could not open the project downloads directory. Check its permissions.', 503)
+      throw new Fault('UTR-377', 'Could not open the project uploads directory. Check its permissions.', 503)
     }
   }
 
@@ -71,7 +79,7 @@ export class ProjectDownloads {
       fd = openSync(directory, directoryFlags)
       parent = `/proc/self/fd/${fd}`
       for (const { name, bytes } of files) {
-        if (!validDownloadName(name)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+        if (!validUploadName(name)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
         const stage = join(parent, '.utaru-' + randomUUID())
         const upload = openSync(stage, 'wx', 0o644)
         try {
@@ -115,7 +123,26 @@ export class ProjectDownloads {
       const archive = ensureDirectory(join(this.root, '.archive'), 0o700)
       target = join(ensureDirectory(join(archive, id), 0o700), oldName)
     }
-    if (pathExists(target)) throw new Error('The project downloads destination already exists.')
+    if (pathExists(target)) throw new Error('The project uploads destination already exists.')
     renameSync(source, target)
+  }
+
+  readImage(project, filename) {
+    const type = validUploadName(filename) ? imageMimeTypes[extname(filename).toLowerCase()] : null
+    if (!type) return null
+    let dirFd, fileFd
+    try {
+      dirFd = openSync(this.path(project), directoryFlags)
+      fileFd = openSync(`/proc/self/fd/${dirFd}/${filename}`, constants.O_RDONLY | constants.O_NOFOLLOW)
+      const stat = fstatSync(fileFd)
+      if (!stat.isFile() || stat.size <= 0 || stat.size > 6_000_000) return null
+      return { bytes: readFileSync(fileFd), type }
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES'].includes(error.code)) return null
+      throw error
+    } finally {
+      if (fileFd !== undefined) closeSync(fileFd)
+      if (dirFd !== undefined) closeSync(dirFd)
+    }
   }
 }

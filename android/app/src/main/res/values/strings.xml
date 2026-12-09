@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Utaru</string>
+    <string name="server_label">Сервер</string>
+    <string name="server_url_hint">Адрес сервера</string>
+    <string name="username_hint">Логин</string>
+    <string name="password_hint">Пароль</string>
+    <string name="totp_hint">Код из аутентификатора (2FA)</string>
+    <string name="sign_in">Войти</string>
+    <string name="add_server">Добавить сервер</string>
+    <string name="switch_server">Сменить сервер</string>
+    <string name="app_settings">Настройки приложения</string>
+    <string name="biometric_lock">Блокировка по отпечатку пальца</string>
+    <string name="background_always">Постоянный фон (для Direct / ntfy)</string>
+    <string name="sign_out_server">Выйти с этого сервера</string>
+    <string name="biometric_prompt_title">Вход в Utaru</string>
+    <string name="biometric_prompt_subtitle">Подтвердите отпечатком или PIN-кодом устройства</string>
+    <string name="notif_channel_status">Статус активных задач</string>
+    <string name="notif_channel_alerts">Уведомления чатов и подтверждения</string>
+    <string name="notif_bg_idle">Фоновый режим активен (ожидание событий)</string>
+    <string name="notif_bg_working">Выполняются задачи: %1$d</string>
+    <string name="setup_required_hint">На сервере ещё не создан пароль владельца. Откройте сайт для первичной настройки или выберите другой сервер.</string>
+    <string name="open_setup_in_browser">Открыть настройку сервера</string>
+    <string name="back_to_login">Вернуться ко входу</string>
+</resources>

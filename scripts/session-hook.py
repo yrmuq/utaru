@@ -12,6 +12,30 @@ SCRIPT = "/opt/utaru/scripts/session-hook.py"
 SESSION = re.compile(r"[a-f0-9-]{36}")
 CONVERSATION = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
 SHARED_MCP_SCRIPT = "/opt/utaru/scripts/shared-cli.mjs"
+BUILTIN_SKILLS_ROOT = Path("/opt/utaru/scripts/agent-skills")
+BUILTIN_VAULT_SKILL = BUILTIN_SKILLS_ROOT / "utaru-vault"
+
+
+def ensure_vault_skill(provider):
+    home = Path.home()
+    if provider == "antigravity":
+        config = home / ".gemini" / "config"
+        manifest = config / "skills.json"
+        settings = json.loads(manifest.read_text()) if manifest.exists() else {}
+        entries = settings.setdefault("entries", [])
+        changed = False
+        for root in (Path("/skills"), BUILTIN_SKILLS_ROOT):
+            if not any(Path(entry["path"]) == root for entry in entries):
+                entries.append({"path": str(root)})
+                changed = True
+        if changed:
+            write_json(manifest, settings)
+    else:
+        codex_skills = Path(os.environ["CODEX_HOME"]) / "skills"
+        codex_skills.mkdir(parents=True, exist_ok=True)
+        target = codex_skills / "utaru-vault"
+        if BUILTIN_VAULT_SKILL.exists() and not target.exists() and not target.is_symlink():
+            target.symlink_to(BUILTIN_VAULT_SKILL)
 
 
 def write_json(path, value):
@@ -34,12 +58,6 @@ def prepare_skills(provider):
         if provider == "antigravity":
             config = home / ".gemini" / "config"
             sync_shared_mcp(config)
-            manifest = config / "skills.json"
-            settings = json.loads(manifest.read_text()) if manifest.exists() else {}
-            entries = settings.setdefault("entries", [])
-            if not any(Path(entry["path"]) == shared for entry in entries):
-                entries.append({"path": str(shared)})
-                write_json(manifest, settings)
             old_links = [config / "skills"]
         else:
             # The image exposes /skills through the admin discovery path.
@@ -47,6 +65,7 @@ def prepare_skills(provider):
         for path in old_links:
             if path.is_symlink() and path.readlink() == shared:
                 path.unlink()
+        ensure_vault_skill(provider)
 
 
 def account_theme(provider, values):
@@ -82,9 +101,10 @@ def sync_shared_mcp(config):
         if not (key.startswith("utaru-") and isinstance(value, dict)
                 and (value.get("args") or [None])[0] == SHARED_MCP_SCRIPT)
     }
-    runtime = os.environ.get("UTARU_SHARED_AUTH_DIR")
-    if runtime:
-        for item in json.loads((Path(runtime) / "mcp.json").read_text()):
+    runtime = os.environ.get("UTARU_SHARED_AUTH_DIR") or "/run/utaru/shared-auth"
+    mcp_catalog = Path(runtime) / "mcp.json"
+    if mcp_catalog.exists():
+        for item in json.loads(mcp_catalog.read_text()):
             updated.setdefault("utaru-" + item["name"], {
                 "command": "/usr/local/bin/node",
                 "args": [SHARED_MCP_SCRIPT, item["kind"], item["name"]],
@@ -99,6 +119,7 @@ def prepare(provider):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with (runtime / "utaru-config.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        ensure_vault_skill(provider)
         if provider == "antigravity":
             config = home / ".gemini" / "config"
             hooks_path = config / "hooks.json"

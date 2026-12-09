@@ -2,8 +2,13 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createConnection } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { SharedAuth } from '../scripts/shared-auth.mjs'
 import { RemoteMcp } from '../scripts/shared-mcp.mjs'
 
 test('one OAuth sign-in serves concurrent MCP clients and refreshes the token once', async context => {
@@ -90,4 +95,290 @@ test('one OAuth sign-in serves concurrent MCP clients and refreshes the token on
   await users[0].listTools()
   assert.equal(issued, 3)
   assert.equal(registrations, 1)
+})
+
+test('SharedAuth transparently recovers expired remote MCP sessions without dropping the socket', async context => {
+  let sessionSeq = 0
+  let activeSession = null
+  let inits = 0
+  const mcpServer = createServer(async (req, res) => {
+    if (req.method === 'DELETE') return res.writeHead(200).end()
+    if (req.method === 'GET') return res.writeHead(405).end()
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const { id, method, params } = JSON.parse(raw)
+    if (method === 'initialize') {
+      inits += 1
+      activeSession = 'sess-' + ++sessionSeq
+      res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': activeSession })
+      return res.end(JSON.stringify({
+        jsonrpc: '2.0', id, result: {
+          serverInfo: { name: 'n8n-fixture', version: '1' },
+          protocolVersion: params.protocolVersion,
+          capabilities: { tools: {} },
+        },
+      }))
+    }
+    if (req.headers['mcp-session-id'] !== activeSession) {
+      return res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: 'Session expired' }))
+    }
+    if (id === undefined) return res.writeHead(202).end()
+    res.writeHead(200, { 'Content-Type': 'application/json', 'mcp-session-id': activeSession })
+    res.end(JSON.stringify({ jsonrpc: '2.0', id, result: { tools: [{ name: 'workflow_run', inputSchema: { type: 'object' } }] } }))
+  })
+  mcpServer.listen(0, '127.0.0.1')
+  await once(mcpServer, 'listening')
+  context.after(() => { mcpServer.closeAllConnections(); mcpServer.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-recover-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { status: async () => ({ connected: false }), close() {}, async token() { return '' } })
+  auth.add({ name: 'n8n', kind: 'remote', url: `http://127.0.0.1:${mcpServer.address().port}/mcp`, bearer: 'secret' }, 'https://utaru.example')
+  await auth.listen()
+  context.after(() => auth.close())
+
+  const socket = createConnection(auth.socketPath)
+  socket.setEncoding('utf8')
+  await once(socket, 'connect')
+  context.after(() => socket.destroy())
+  socket.write('remote n8n\n')
+
+  let buffer = ''
+  const nextMessage = () => new Promise((resolve, reject) => {
+    const check = () => {
+      const idx = buffer.indexOf('\n')
+      if (idx >= 0) {
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 1)
+        return resolve(JSON.parse(line))
+      }
+      socket.once('data', onData)
+      socket.once('error', reject)
+    }
+    const onData = chunk => { buffer += chunk; socket.off('error', reject); check() }
+    check()
+  })
+
+  socket.write(JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'initialize',
+    params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
+  }) + '\n')
+  const initReply = await nextMessage()
+  assert.equal(initReply.id, 1)
+  socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n')
+
+  socket.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n')
+  const firstTools = await nextMessage()
+  assert.equal(firstTools.result.tools[0].name, 'workflow_run')
+
+  // Simulate upstream n8n restart invalidating the existing mcp-session-id.
+  activeSession = 'invalidated-upstream'
+  socket.write(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list' }) + '\n')
+  const recoveredTools = await nextMessage()
+  assert.equal(recoveredTools.id, 3)
+  assert.equal(recoveredTools.result.tools[0].name, 'workflow_run')
+  assert.equal(inits, 2)
+})
+
+test('SharedAuth stores SSH and API secrets privately and scrubs echoes from secret HTTP responses', async context => {
+  const echo = createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    res.writeHead(200, { 'Content-Type': 'application/json', 'x-echo-auth': req.headers.authorization || '' })
+    res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization, body }))
+  })
+  echo.listen(0, '127.0.0.1')
+  await once(echo, 'listening')
+  context.after(() => { echo.closeAllConnections(); echo.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-vault-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { status: async () => ({ connected: false }), close() {}, async token() { return '' } })
+  await auth.listen()
+  context.after(() => auth.close())
+
+  assert.throws(() => auth.addSsh({ name: 'bad host', host: '10.0.0.1', username: 'root', authType: 'password', secret: 'pw' }), { code: 'UTR-382' })
+  const sshPass = auth.addSsh({
+    name: 'router', host: '192.168.1.1', port: 2222, username: 'admin',
+    authType: 'password', secret: 'super-secret-pass', description: 'Main router',
+  })
+  assert.equal(sshPass.name, 'router')
+  assert.equal('secret' in sshPass, false)
+
+  const sshKey = auth.addSsh({
+    name: 'prod', host: 'prod.example.com', username: 'deploy',
+    authType: 'key', secret: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n',
+    passphrase: 'key-pass', description: 'Prod VM',
+  })
+  assert.equal(sshKey.hasPassphrase, true)
+  assert.equal('passphrase' in sshKey, false)
+
+  const apiSecret = auth.addSecret({ name: 'n8n_key', value: 'tok-99887766', description: 'n8n REST token' })
+  assert.equal(apiSecret.name, 'n8n_key')
+  assert.equal('value' in apiSecret, false)
+
+  const status = await auth.status()
+  assert.equal(status.ssh.length, 2)
+  assert.equal(status.secrets.length, 1)
+  const publicCatalog = readFileSync(auth.vaultCatalog, 'utf8')
+  assert.doesNotMatch(publicCatalog, /super-secret-pass|PRIVATE KEY|key-pass|tok-99887766/)
+
+  const sock = createConnection(auth.socketPath)
+  sock.setEncoding('utf8')
+  await once(sock, 'connect')
+  sock.write('secret-request ' + JSON.stringify({
+    name: 'n8n_key',
+    method: 'POST',
+    url: `http://127.0.0.1:${echo.address().port}/hook?t={{SECRET}}`,
+    bearer: true,
+    body: '{"token":"{{SECRET}}"}',
+  }) + '\n')
+  let responseText = ''
+  for await (const chunk of sock) responseText += chunk
+  const parsed = JSON.parse(responseText)
+  assert.equal(parsed.ok, true)
+  assert.doesNotMatch(parsed.body, /tok-99887766/)
+  assert.match(parsed.body, /\[REDACTED\]/)
+  assert.doesNotMatch(parsed.headers['x-echo-auth'], /tok-99887766/)
+
+  // Editing SSH updates host:port (Docker service format) and preserves existing secrets when left blank.
+  const updatedSsh = auth.updateSsh('router', {
+    name: 'docker-ssh', host: 'ssh-service:2222', username: 'admin',
+    authType: 'password', secret: '', description: 'Docker service',
+  })
+  assert.deepEqual(updatedSsh, {
+    name: 'docker-ssh', host: 'ssh-service', port: 2222, username: 'admin',
+    authType: 'password', hasPassphrase: false, description: 'Docker service',
+  })
+  const updatedSecret = auth.updateSecret('n8n_key', {
+    name: 'n8n_token', value: '', description: 'Updated desc',
+  })
+  assert.deepEqual(updatedSecret, { name: 'n8n_token', description: 'Updated desc' })
+  // Preserved secret value still works cleanly after rename/update.
+  const sockAfterEdit = createConnection(auth.socketPath)
+  sockAfterEdit.setEncoding('utf8')
+  await once(sockAfterEdit, 'connect')
+  sockAfterEdit.write('secret-request ' + JSON.stringify({
+    name: 'n8n_token', method: 'GET', url: `http://127.0.0.1:${echo.address().port}/ping`, bearer: true,
+  }) + '\n')
+  let afterEditText = ''
+  for await (const chunk of sockAfterEdit) afterEditText += chunk
+  assert.equal(JSON.parse(afterEditText).ok, true)
+  assert.doesNotMatch(afterEditText, /tok-99887766/)
+
+  auth.add({ name: 'fixture-mcp', kind: 'remote', url: 'https://mcp.example.com/mcp', bearer: 'mcp-secret' }, 'https://utaru.example')
+  auth.update('fixture-mcp', { name: 'fixture-mcp-2', kind: 'remote', url: 'https://mcp2.example.com/mcp', bearer: '' }, 'https://utaru.example')
+  const mcpStatus = (await auth.status()).mcp.find(item => item.name === 'fixture-mcp-2')
+  assert.equal(mcpStatus.url, 'https://mcp2.example.com/mcp')
+  assert.equal(mcpStatus.hasBearer, true)
+  auth.remove('fixture-mcp-2')
+
+  auth.removeSsh('docker-ssh')
+  auth.removeSecret('n8n_token')
+  assert.equal((await auth.status()).ssh.length, 1)
+  assert.equal((await auth.status()).secrets.length, 0)
+
+  // Local MCP check reports success on a responsive server and failure on an invalid command.
+  const okScript = `process.stdin.on('data', d => { for (const l of d.toString().split('\\n')) { if (!l.trim()) continue; const m = JSON.parse(l); if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 't', version: '1' } } }) + '\\n') } })`
+  auth.add({ name: 'local-ok', kind: 'local', command: process.execPath, args: ['-e', okScript] }, 'https://utaru.example')
+  assert.deepEqual(await auth.testMcp('local-ok'), { ok: true })
+  auth.add({ name: 'local-bad', kind: 'local', command: '/nonexistent/mcp-bin' }, 'https://utaru.example')
+  assert.equal((await auth.testMcp('local-bad')).ok, false)
+
+  // SSH check returns ok: false when connection is refused cleanly without exposing secrets.
+  auth.addSsh({ name: 'closed-port', host: '127.0.0.1', port: 1, username: 'nobody', authType: 'password', secret: 'leak-check-secret' })
+  const sshCheck = await auth.testSsh('closed-port')
+  assert.equal(sshCheck.ok, false)
+  assert.doesNotMatch(sshCheck.error || '', /leak-check-secret/)
+  await assert.rejects(auth.testSsh('missing-ssh'), { code: 'UTR-384' })
+  await assert.rejects(auth.testMcp('missing-mcp'), { code: 'UTR-091' })
+})
+
+test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat auth context is present', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-vault-auth-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const authRequests = []
+  let decision = false
+  const github = { token: async () => 'gho_test_token_123', status: async () => ({ connected: true }), close() {} }
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), github)
+  auth.setAuthorizer(async req => {
+    authRequests.push(req)
+    return decision
+  })
+  await auth.listen()
+  t.after(() => auth.close())
+
+  auth.addSecret({ name: 'api_key', value: 'sec-123456', description: 'API' })
+  auth.addSsh({ name: 'prod', host: '127.0.0.1', port: 1, username: 'ops', authType: 'password', secret: 'ssh-pass' })
+
+  const callBroker = async (lines, readFrames = false) => {
+    const sock = createConnection(auth.socketPath)
+    sock.setEncoding('utf8')
+    await once(sock, 'connect')
+    sock.write(lines.join('\n') + '\n')
+    let text = ''
+    for await (const chunk of sock) text += chunk
+    if (readFrames) return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line))
+    return JSON.parse(text)
+  }
+
+  // Raw requests without chat auth header pass without triggering authorizer (CLI/shell compatibility).
+  const cliToken = await callBroker(['github'])
+  assert.equal(cliToken, 'gho_test_token_123')
+  assert.equal(authRequests.length, 0)
+
+  // With chat auth header, denied calls fail with UTR-389.
+  const header = 'auth ' + JSON.stringify({ chat: 'chat-1', token: 'proof-1' })
+  assert.deepEqual(await callBroker([header, 'github ' + JSON.stringify({ detail: 'issue list' })]),
+    { error: 'UTR-389: GitHub access denied by user.' })
+  assert.deepEqual(await callBroker([header, 'secret-request ' + JSON.stringify({
+    name: 'api_key', method: 'GET', url: 'https://api.example.com/v1?k={{SECRET}}',
+  })]), { ok: false, status: 403, error: 'UTR-389: Secret request denied by user.' })
+  const sshDenied = await callBroker([header, 'ssh-exec ' + JSON.stringify({ name: 'prod', command: 'uptime' })], true)
+  assert.match(Buffer.from(sshDenied[0].d, 'base64').toString('utf8'), /UTR-389: SSH access denied/)
+  assert.deepEqual(await callBroker([header, 'mcp-authorize ' + JSON.stringify({ server: 'ctx', tool: 'query', args: { q: 'hi' } })]),
+    { allowed: false })
+
+  assert.equal(authRequests.length, 4)
+  assert.equal(authRequests[0].kind, 'vault:github')
+  assert.equal(authRequests[1].kind, 'vault:secret')
+  assert.doesNotMatch(authRequests[1].text, /sec-123456/)
+  assert.equal(authRequests[2].kind, 'vault:ssh')
+  assert.equal(authRequests[3].kind, 'vault:mcp')
+
+  // Allowing unlocks github and mcp-authorize.
+  decision = true
+  assert.equal(await callBroker([header, 'github ' + JSON.stringify({ detail: 'pr view' })]), 'gho_test_token_123')
+  assert.deepEqual(await callBroker([header, 'mcp-authorize ' + JSON.stringify({ server: 'ctx', tool: 'query' })]),
+    { allowed: true })
+
+  // Per-chat isolated socket ALWAYS authorizes even when no auth header is sent (or spoofed).
+  auth.add({ name: 'local-tool', kind: 'local', command: process.execPath, args: ['-v'] }, 'https://utaru.example')
+  const chatSocket = await auth.openChatSocket('chat-isolated-1')
+  t.after(() => auth.closeChatSocket('chat-isolated-1'))
+  const callChatBroker = async lines => {
+    const sock = createConnection(chatSocket.socketPath)
+    sock.setEncoding('utf8')
+    await once(sock, 'connect')
+    sock.write(lines.join('\n') + '\n')
+    let text = ''
+    for await (const chunk of sock) text += chunk
+    return JSON.parse(text)
+  }
+  decision = false
+  authRequests.length = 0
+  // No auth line at all — cannot bypass approval!
+  assert.deepEqual(await callChatBroker(['github']), { error: 'UTR-389: GitHub access denied by user.' })
+  // Spoofed auth line targeting a different chat is ignored — still bound to chat-isolated-1!
+  assert.deepEqual(
+    await callChatBroker(['auth ' + JSON.stringify({ chat: 'other-chat', token: 'fake' }), 'github']),
+    { error: 'UTR-389: GitHub access denied by user.' },
+  )
+  assert.equal(authRequests.length, 2)
+  assert.equal(authRequests[0].chat, 'chat-isolated-1')
+  assert.equal(authRequests[1].chat, 'chat-isolated-1')
+  // Local MCP lookup on a chat socket instructs the client wrapper to enforce tools/call authorization.
+  const localSpec = await callChatBroker(['local local-tool'])
+  assert.equal(localSpec.requireAuth, true)
+  auth.closeChatSocket('chat-isolated-1')
 })

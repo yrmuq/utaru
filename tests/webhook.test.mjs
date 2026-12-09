@@ -83,7 +83,7 @@ test('webhook queues per project, keeps aliases and retry keys, and respects pro
   assert.equal((await submit(input, { 'idempotency-key': 'one' })).body.jobId, queuedId)
   await assert.rejects(submit({ ...input, message: 'changed' }, { 'idempotency-key': 'one' }), { status: 409 })
   const followup = await submit({ project: 'one', message: 'continue', chat: 'errors' })
-  assert.throws(() => state.bind('one', codex.id), { status: 409 })
+  await assert.rejects(state.bind('one', codex.id), { status: 409 })
   const parallel = await submit({ project: 'two', message: 'independent', mode: 'read-only' })
   await finished(parallel.body.jobId, 'succeeded')
   assert.equal(webhook.get(followup.body.jobId).status, 'queued')
@@ -106,7 +106,7 @@ test('webhook queues per project, keeps aliases and retry keys, and respects pro
   const renamed = await submit({ project: 'renamed', message: 'renamed', chat: 'errors' })
   await finished(renamed.body.jobId, 'succeeded')
   assert.equal(started.find(item => item.message === 'renamed').conversation, first)
-  state.bind('renamed', codex.id)
+  await state.bind('renamed', codex.id)
   viewed = { profile: agy.id, project: 'renamed', chat: first }
   state.markChatRead(viewed)
   assert.equal(await unread('renamed'), false)

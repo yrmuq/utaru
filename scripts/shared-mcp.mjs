@@ -87,7 +87,11 @@ export class RemoteMcp {
     })
   }
 
-  #authorize(challenge, usedToken) {
+  async #authorize(challenge, usedToken) {
+    if (this.#authorizing) {
+      const outcome = await this.#authorizing
+      if (outcome === 'AUTHORIZED') return 'AUTHORIZED'
+    }
     if (this.entry.tokens?.access_token && this.entry.tokens.access_token !== usedToken) return 'AUTHORIZED'
     if (this.#active()?.url) return 'REDIRECT'
     this.#authorizing ??= (async () => {
