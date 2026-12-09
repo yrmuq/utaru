@@ -25,15 +25,16 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 ## Features
 
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
-- Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Existing chats keep their original accounts.
-- Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running.
+- Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
+- Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
 - Check account limits and reset times in the usage strip. Click an account to refresh its limits.
-- Rename, archive, restore, or delete saved chats through the sidebar.
+- Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
+- Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
-- Manage sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
-- English and Russian, with light, dark and system themes.
+- Manage built-in sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
+- English and Russian, with built-in dark, light, and silver themes, custom INI themes, and a live theme editor.
 
 ---
 
@@ -59,7 +60,9 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Mode, model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. Changes made while the agent is working apply to the next message. |
 | **+** in the Utaru composer | Attach an image or text file. On send, Utaru stores the original in the project's uploads directory and gives the agent its local path. Duplicate names receive a suffix. |
-| **Approval mode** in a Codex conversation | Ask for confirmation, use Codex auto-review, or run without approval prompts. Utaru's workspace isolation applies in every mode. When Codex supports a session grant, its approval card offers **Allow for this session**. |
+| **Approval mode** in an Utaru conversation | For Antigravity, choose `Ask me`, `Auto`, `Accept edits`, `Plan`, or **Turbo** (instant auto-approve without persisting always-allow rules). For Codex, choose `Ask me`, `Codex auto-review`, or `No confirmations`. Project-level **Always allow** rules can be cleared anytime in **Settings → Reset permissions**. Utaru's workspace isolation applies in every mode. |
+| **Vault confirmations** | Blue confirmation cards appear when an agent invokes shared GitHub (`gh`), MCP tools, SSH, or API secrets. Grant once, **Always allow** for the project, **Allow all** (all `gh` commands or all tools of an MCP server on the project), or deny. Skipped in `Turbo` / `No confirmations`. |
+| **Recover chats** in **Settings** | Scans for hidden or damaged on-disk chats (also checked automatically on container startup), lets you rebind them to a project (showing each project's owner account) or permanently delete unwanted orphaned chats. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
 | **Send** while busy | Steer an active Codex turn immediately or queue follow-up messages for Antigravity to run next (removable from the queue dock). |
@@ -78,7 +81,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Theme** in **Settings** | Choose an Utaru theme in the Utaru view or a native theme for the active account in CLI. Browse dark themes first, then light and adaptive themes. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |
 
-Close live project terminals after their work finishes before moving, renaming or deleting the project.
+Idle chats and project shells close automatically when moving or renaming a project. Finish or close active tasks, Remote Control, or open terminals before deleting a project.
 
 Utaru applies account palettes immediately and improves the contrast of low-contrast text in the browser. A running Codex CLI can keep its current syntax highlighting until its next launch. The built-in Codex presets follow [Codex CLI 0.173.0](https://github.com/openai/codex/tree/rust-v0.173.0/codex-rs/tui).
 
@@ -109,7 +112,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is empty on first launch, Utaru prompts you to create the owner username and password in the browser; if set, it seeds the initial credentials in `/core/utaru.sqlite`. Manage password updates, optional TOTP 2FA with recovery codes, active sessions, and mobile device tokens under **Settings → Security**.
+Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is empty on first launch, Utaru prompts you to create the owner username and password in the browser; if set, it seeds the initial credentials in `/core/utaru.sqlite`. Set `SAFE_MODE=true` to require a one-time setup code logged on container startup before first-run account creation. Manage password updates, optional TOTP 2FA with recovery codes, active sessions, and mobile device tokens under **Settings → Security**.
 
 To expose Utaru on a domain over HTTPS (for example via **Nginx Proxy Manager** with DuckDNS or **KeenDNS** in cloud mode), proxy traffic to `127.0.0.1:7681`, enable WebSocket upgrades, and forward `Host` and `X-Forwarded-Proto: https` headers so origin checks and `Secure` session cookies work properly.
 
@@ -151,7 +154,7 @@ The bottom row shows the installed Utaru version. Utaru checks GitHub's latest s
 
 ### Mobile App (Android APK) & Notifications
 
-Download the signed `.apk` from the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) or the [release history](https://github.com/yrmuq/utaru/releases). The Android client supports switching between multiple Utaru servers (including DuckDNS/NPM and KeenDNS cloud instances), one-time sign-in with per-device revocable tokens stored in Android Keystore, optional biometric lock, file/camera attachments, and deep-linking from notifications directly into the target chat.
+Download the signed `.apk` from the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) (compatible with Obtainium updates) or the [release history](https://github.com/yrmuq/utaru/releases). The Android client supports switching between multiple Utaru servers (HTTPS public domains such as DuckDNS/NPM and KeenDNS cloud instances, as well as HTTP for local LAN and VPN IP ranges), one-time sign-in with per-device revocable tokens stored in Android Keystore, optional biometric lock, file/camera attachments, and deep-linking from notifications directly into the target chat.
 
 Configure background alerts in **Settings → Notifications**:
 
@@ -167,7 +170,7 @@ Open **Settings → Vault** to configure credentials shared across all Utaru acc
 - **SSH:** Save host connections using either a password or a private key (with optional passphrase). Agents run commands via `utaru-ssh list` and `utaru-ssh <name> "<command>"` without ever seeing the password or key.
 - **Secrets & tokens:** Save API keys or bearer tokens and execute HTTP(S) calls via `utaru-secret list` and `utaru-secret request <name> ...` with host-side substitution and response redaction.
 
-Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox.
+Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox. Each web chat uses an isolated broker socket so vault calls (`gh`, MCP, SSH, and Secrets) always prompt for confirmation in a blue Vault card (respecting project **Always allow** / **Allow all** rules and `Turbo` / `No confirmations` modes).
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
 
