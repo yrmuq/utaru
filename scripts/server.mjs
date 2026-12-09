@@ -659,6 +659,7 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
     if (method === 'GET' && path === '/api/projects/permissions') return json(response, 200, { projects: state.listPermissionProjects() })
+    if (method === 'GET' && path === '/api/recovery') return json(response, 200, await state.scanRecovery())
     if (method === 'GET' && path === '/api/appearance') {
       if (new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1') appearance = readAppearance()
       return json(response, 200, appearance)
@@ -749,6 +750,17 @@ const server = createServer(async (request, response) => {
           state.resetProjectPermissions(payload.project)
           result = { projects: state.listPermissionProjects() }
           break
+        case '/api/recovery/fix':
+          result = await state.recoverChat(payload)
+          break
+        case '/api/recovery/fix-all': {
+          const items = Array.isArray(payload.items) ? payload.items : []
+          for (const item of items) {
+            try { await state.recoverChat(item) } catch {}
+          }
+          result = await state.scanRecovery()
+          break
+        }
         case '/api/projects/retry': await state.retry(payload.id); break
         case '/api/projects/remote': result = await remote.toggle(payload.project, payload.enabled); break
         case '/api/chats/title': await state.editChat('chat-title', payload); break
@@ -824,6 +836,7 @@ try {
   await sandbox.probe()
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
+  await state.scanRecovery().catch(() => {})
   await integrations?.listen()
   healthy = true
 } catch (error) {

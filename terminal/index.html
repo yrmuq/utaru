@@ -344,6 +344,7 @@
           <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
           <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
           <button type="button" class="action" id="reset-permissions" data-text="694" aria-haspopup="dialog"></button>
+          <button type="button" class="action" id="open-recovery" data-text="701" aria-haspopup="dialog"></button>
         </div>
         <div class="settings-footer-actions" id="android-settings-actions" hidden>
           <button type="button" class="action" id="android-switch-server" data-text="698"></button>
@@ -539,6 +540,20 @@
     <div id="permissions-dialog-list" class="permissions-list"></div>
     <p id="permissions-dialog-empty" class="vault-item-sub" data-text="696" hidden></p>
     <p id="permissions-dialog-error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="recovery-dialog" class="recovery-dialog" aria-labelledby="recovery-dialog-title">
+    <div class="vault-modal-header">
+      <h2 id="recovery-dialog-title" data-text="702"></h2>
+      <button type="button" class="icon-btn" id="recovery-dialog-close" data-title="27">×</button>
+    </div>
+    <p id="recovery-dialog-intro" class="vault-item-sub" data-text="703"></p>
+    <div id="recovery-dialog-list" class="recovery-list"></div>
+    <p id="recovery-dialog-empty" class="vault-item-sub" data-text="704" hidden></p>
+    <p id="recovery-dialog-error" role="alert" hidden></p>
+    <div class="vault-form-actions recovery-footer">
+      <button type="button" class="action" id="recovery-rescan-btn" data-text="707"></button>
+      <button type="button" class="action primary" id="recovery-fix-all-btn" data-text="706" hidden></button>
+    </div>
   </dialog>
   <dialog id="vault-modal" aria-labelledby="vault-modal-title">
     <div class="vault-modal-header">

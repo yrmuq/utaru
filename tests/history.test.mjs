@@ -132,3 +132,65 @@ test('Codex discovers rollout chats missing from a newer state SQLite and Antigr
   assert.deepEqual(new Set(agyChats.map(item => item.id)), new Set([target, neighbor]))
   assert.ok(agyChats.every(item => item.project === 'demo'))
 })
+
+test('diagnose and recover restore orphaned Antigravity conversations, corrupt terminal-ui.json, and unlinked Codex rollouts', t => {
+  // Antigravity: conversation DB exists on disk, missing from conversation_summaries.db, plus corrupt terminal-ui.json.
+  const agyHome = tempHome(t)
+  const agyDir = join(agyHome, '.gemini', 'antigravity-cli')
+  mkdirSync(join(agyDir, 'conversations'), { recursive: true })
+  mkdirSync(join(agyDir, 'annotations'), { recursive: true })
+  writeFileSync(join(agyDir, 'terminal-ui.json'), '{broken')
+  writeFileSync(join(agyDir, 'annotations', `${target}.pbtxt`), 'title: "Recovered Agy Chat"\n')
+  const convDb = new DatabaseSync(join(agyDir, 'conversations', `${target}.db`))
+  convDb.exec('CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB)')
+  convDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', Buffer.from('file:///projects/utaru'))
+  convDb.close()
+  const sumDb = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
+  sumDb.exec('CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_uris TEXT NOT NULL, last_modified_time TEXT NOT NULL, last_user_input_time TEXT NOT NULL)')
+  sumDb.close()
+
+  const agyIssues = history('antigravity', 'diagnose', { projects: ['utaru', 'other'] }, agyHome)
+  assert.equal(agyIssues.length, 2)
+  assert.ok(agyIssues.some(item => item.kind === 'corrupt-ui-json'))
+  const agyChatIssue = agyIssues.find(item => item.id === target)
+  assert.equal(agyChatIssue.reason, 'missing-index')
+  assert.equal(agyChatIssue.title, 'Recovered Agy Chat')
+  assert.equal(agyChatIssue.suggestedProject, 'utaru')
+
+  history('antigravity', 'recover', { kind: 'corrupt-ui-json', id: 'terminal-ui.json' }, agyHome)
+  history('antigravity', 'recover', { kind: 'chat', id: target, project: 'utaru' }, agyHome)
+  assert.deepEqual(history('antigravity', 'diagnose', { projects: ['utaru', 'other'] }, agyHome), [])
+  const listedAgy = history('antigravity', 'list', {}, agyHome)
+  assert.equal(listedAgy.length, 1)
+  assert.equal(listedAgy[0].id, target)
+  assert.equal(listedAgy[0].project, 'utaru')
+  assert.equal(listedAgy[0].title, 'Recovered Agy Chat')
+
+  // Codex: rollout points to a removed project folder; recovery rebinds rollout + state sqlite.
+  const codexHome = tempHome(t)
+  const codexDir = join(codexHome, '.codex')
+  mkdirSync(join(codexDir, 'sessions', '2026', '12', '09'), { recursive: true })
+  const rollout = join(codexDir, 'sessions', '2026', '12', '09', `rollout-2026-12-09T11-00-00-${neighbor}.jsonl`)
+  writeFileSync(rollout, [
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-09T11:00:00Z', payload: { id: neighbor, cwd: '/projects/old-name' } }),
+    JSON.stringify({ type: 'turn_context', payload: { cwd: '/projects/old-name', note: '/projects/utaru' } }),
+  ].join('\n') + '\n')
+  const codexDb = new DatabaseSync(join(codexDir, 'state_5.sqlite'))
+  codexDb.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, title TEXT, archived INTEGER)')
+  codexDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(neighbor, '/projects/old-name', 'Lost Codex Chat', 0)
+  codexDb.close()
+
+  const codexIssues = history('codex', 'diagnose', { projects: ['utaru'] }, codexHome)
+  assert.equal(codexIssues.length, 1)
+  assert.equal(codexIssues[0].id, neighbor)
+  assert.equal(codexIssues[0].reason, 'missing-project')
+  assert.equal(codexIssues[0].previousProject, 'old-name')
+  assert.equal(codexIssues[0].suggestedProject, 'utaru')
+
+  history('codex', 'recover', { kind: 'chat', id: neighbor, project: 'utaru' }, codexHome)
+  assert.deepEqual(history('codex', 'diagnose', { projects: ['utaru'] }, codexHome), [])
+  const listedCodex = history('codex', 'list', {}, codexHome)
+  assert.equal(listedCodex.length, 1)
+  assert.equal(listedCodex[0].id, neighbor)
+  assert.equal(listedCodex[0].project, 'utaru')
+})

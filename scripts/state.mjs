@@ -22,6 +22,7 @@ function chatKey(profile, project, conversation) {
 
 export class State {
   #tail = Promise.resolve()
+  recovery = { scannedAt: 0, issues: [] }
 
   constructor(data, projects, sandbox, sessions) {
     this.data = data
@@ -598,6 +599,39 @@ export class State {
         a.name.localeCompare(b.name))
   }
 
+  async scanRecovery() {
+    const profiles = this.profiles().filter(profile => !profile.deleting)
+    const projects = this.#workspaceProjects(this.#operations()).map(project => project.name)
+    const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'diagnose', { projects })))
+    const issues = []
+    results.forEach((result, index) => {
+      const profile = profiles[index]
+      if (result.status !== 'fulfilled' || !Array.isArray(result.value)) return
+      for (const issue of result.value) {
+        issues.push({
+          ...issue,
+          profile: profile.id,
+          profileLabel: profile.label,
+          provider: profile.provider,
+        })
+      }
+    })
+    issues.sort((a, b) => (b.updated || 0) - (a.updated || 0))
+    this.recovery = { scannedAt: Date.now(), issues }
+    return { ...this.recovery, projects }
+  }
+
+  async recoverChat({ profile, id, project, kind = 'chat' }) {
+    const owner = this.profile(profile)
+    if (kind !== 'corrupt-ui-json') {
+      this.project(project)
+      this.ensureAvailable(project)
+      if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    }
+    await this.sandbox.metadata(owner, 'recover', { id, project, kind })
+    return this.scanRecovery()
+  }
+
   async list() {
     const profiles = this.profiles()
     const readable = profiles.filter(profile => !profile.deleting)
@@ -623,7 +657,7 @@ export class State {
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
-    return { profiles, projects, pending: operations, unavailable,
+    return { profiles, projects, pending: operations, unavailable, recovery: this.recovery,
       sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }

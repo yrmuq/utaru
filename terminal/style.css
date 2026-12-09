@@ -631,6 +631,17 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .permissions-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
 .permissions-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 #permissions-dialog-error { color: var(--danger); margin: 8px 0 0; }
+#recovery-dialog { width: min(560px, calc((100vw - 28px) / var(--interface-scale))); max-height: calc((80dvh - 12px) / var(--interface-scale)); box-shadow: 0 12px 30px #0006; }
+#recovery-dialog-title { margin: 0; font-size: 16px; }
+#recovery-dialog-intro { margin: 0 0 10px; font-size: 12px; line-height: 1.45; }
+.recovery-list { display: grid; gap: 8px; overflow-y: auto; max-height: calc((52dvh) / var(--interface-scale)); }
+.recovery-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; }
+.recovery-meta { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
+.recovery-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recovery-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; max-width: 100%; }
+.recovery-project-select { max-width: 170px; font-size: 12px; }
+.recovery-footer { margin-top: 12px; }
+#recovery-dialog-error { color: var(--danger); margin: 8px 0 0; }
 #vault-modal-title { margin: 0; font-size: 16px; }
 #vault-modal details > summary { cursor: pointer; font-size: 12px; color: var(--link, var(--accent)); padding-block: 2px; }
 .vault-form { display: grid; gap: 8px; }
@@ -674,6 +685,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 #terminal-auth .auth-bar { position: static; flex-wrap: wrap; justify-content: center; max-width: 100%; }
 #terminal-auth .auth-bar input { min-width: 0; max-width: 100%; }
 #sidebar-backdrop { display: none; }
+@media (max-width: 680px), (pointer: coarse) {
+  #usage-strip { scrollbar-width: none; -ms-overflow-style: none; }
+  #usage-strip::-webkit-scrollbar { display: none; width: 0; height: 0; }
+}
 @media (max-width: 680px) {
   :root { --sidebar-width: min(max(var(--sidebar-w), 200px), calc(88vw / var(--interface-scale))); }
   #topbar {

@@ -382,6 +382,7 @@ async function refresh() {
       chatSounds.observeSessions(next.sessions)
       refreshUsage(previous)
       render()
+      maybePromptStartupRecovery(next)
     } else {
       refreshUsage(snapshot)
     }
@@ -2336,6 +2337,163 @@ byId('reset-permissions').onclick = async () => {
   }
 }
 const androidBridge = globalThis.UtaruAndroid
+const recoveryDialog = byId('recovery-dialog')
+const recoveryIntro = byId('recovery-dialog-intro')
+const recoveryList = byId('recovery-dialog-list')
+const recoveryEmpty = byId('recovery-dialog-empty')
+const recoveryError = byId('recovery-dialog-error')
+const recoveryRescanBtn = byId('recovery-rescan-btn')
+const recoveryFixAllBtn = byId('recovery-fix-all-btn')
+let recoveryState = { issues: [], projects: [] }
+let recoveryPromptCheckedFor = ''
+
+function recoveryReasonText(issue) {
+  if (issue.reason === 'missing-index') return t(708)
+  if (issue.reason === 'missing-project') return t(709, { project: issue.previousProject || '?' })
+  if (issue.reason === 'corrupt-ui-json') return t(711)
+  return t(710)
+}
+
+function renderRecoveryDialog(data) {
+  recoveryState = {
+    issues: Array.isArray(data?.issues) ? data.issues : [],
+    projects: Array.isArray(data?.projects) ? data.projects : snapshot.projects.map(p => p.name),
+  }
+  recoveryError.hidden = true
+  recoveryList.replaceChildren()
+  const hasIssues = recoveryState.issues.length > 0
+  recoveryIntro.hidden = !hasIssues
+  recoveryEmpty.hidden = hasIssues
+  const selects = new Map()
+  for (const issue of recoveryState.issues) {
+    const row = element('div', 'recovery-row')
+    const meta = element('div', 'recovery-meta')
+    const title = element('span', 'recovery-title', issue.title || issue.id.slice(0, 8))
+    const datePart = issue.updated ? new Date(issue.updated).toLocaleString() : ''
+    const subParts = [issue.profileLabel || providerLabel(issue.provider), recoveryReasonText(issue), datePart].filter(Boolean)
+    meta.append(title, element('span', 'vault-item-sub', subParts.join(' · ')))
+    const controls = element('div', 'recovery-controls')
+    let select = null
+    if (issue.kind !== 'corrupt-ui-json') {
+      select = document.createElement('select')
+      select.className = 'recovery-project-select'
+      const placeholder = document.createElement('option')
+      placeholder.value = ''
+      placeholder.textContent = t(712)
+      select.append(placeholder)
+      for (const projectName of recoveryState.projects) {
+        const option = document.createElement('option')
+        option.value = projectName
+        option.textContent = projectName
+        select.append(option)
+      }
+      if (issue.suggestedProject && recoveryState.projects.includes(issue.suggestedProject)) {
+        select.value = issue.suggestedProject
+      }
+      selects.set(issue, select)
+      controls.append(select)
+    }
+    const fixBtn = element('button', 'action primary', t(705))
+    fixBtn.type = 'button'
+    const syncBtn = () => {
+      if (select) fixBtn.disabled = !select.value
+      syncFixAll()
+    }
+    if (select) select.onchange = syncBtn
+    fixBtn.onclick = async () => {
+      fixBtn.disabled = true
+      recoveryError.hidden = true
+      try {
+        const next = await api('/recovery/fix', {
+          profile: issue.profile,
+          id: issue.id,
+          kind: issue.kind || 'chat',
+          ...(select ? { project: select.value } : {}),
+        })
+        renderRecoveryDialog(next)
+        await refresh()
+      } catch (error) {
+        recoveryError.textContent = errorText(error)
+        recoveryError.hidden = false
+        syncBtn()
+      }
+    }
+    controls.append(fixBtn)
+    row.append(meta, controls)
+    recoveryList.append(row)
+    if (select) fixBtn.disabled = !select.value
+  }
+  const collectFixable = () => recoveryState.issues.flatMap(issue => {
+    if (issue.kind === 'corrupt-ui-json') return [{ profile: issue.profile, id: issue.id, kind: issue.kind }]
+    const project = selects.get(issue)?.value
+    return project ? [{ profile: issue.profile, id: issue.id, kind: 'chat', project }] : []
+  })
+  const syncFixAll = () => {
+    const items = collectFixable()
+    recoveryFixAllBtn.hidden = items.length < 2
+    recoveryFixAllBtn.disabled = !items.length
+  }
+  syncFixAll()
+  recoveryFixAllBtn.onclick = async () => {
+    const items = collectFixable()
+    if (!items.length) return
+    recoveryFixAllBtn.disabled = true
+    recoveryError.hidden = true
+    try {
+      const next = await api('/recovery/fix-all', { items })
+      renderRecoveryDialog(next)
+      await refresh()
+    } catch (error) {
+      recoveryError.textContent = errorText(error)
+      recoveryError.hidden = false
+      syncFixAll()
+    }
+  }
+}
+
+async function openRecoveryDialog({ rescan = true } = {}) {
+  recoveryError.hidden = true
+  if (!recoveryDialog.open) recoveryDialog.showModal()
+  if (!rescan) {
+    renderRecoveryDialog({ issues: snapshot.recovery?.issues ?? [], projects: snapshot.projects.map(p => p.name) })
+    return
+  }
+  recoveryRescanBtn.disabled = true
+  try {
+    const data = await api('/recovery')
+    renderRecoveryDialog(data)
+  } catch (error) {
+    recoveryError.textContent = errorText(error)
+    recoveryError.hidden = false
+  } finally {
+    recoveryRescanBtn.disabled = false
+  }
+}
+
+function maybePromptStartupRecovery(next) {
+  const gen = next?.usageGeneration || 'boot'
+  if (recoveryPromptCheckedFor === gen) return
+  const issues = next?.recovery?.issues ?? []
+  if (!issues.length) {
+    recoveryPromptCheckedFor = gen
+    return
+  }
+  recoveryPromptCheckedFor = gen
+  const dismissedKey = 'utaru.recoveryDismissed.' + gen
+  if (sessionStorage.getItem(dismissedKey) === '1') return
+  if (recoveryDialog.open || settingsDialog.open) return
+  void openRecoveryDialog({ rescan: false })
+}
+
+byId('recovery-dialog-close').onclick = () => {
+  if (snapshot.usageGeneration) sessionStorage.setItem('utaru.recoveryDismissed.' + snapshot.usageGeneration, '1')
+  recoveryDialog.close()
+}
+recoveryDialog.addEventListener('cancel', () => {
+  if (snapshot.usageGeneration) sessionStorage.setItem('utaru.recoveryDismissed.' + snapshot.usageGeneration, '1')
+})
+recoveryRescanBtn.onclick = () => void openRecoveryDialog({ rescan: true })
+byId('open-recovery').onclick = () => void openRecoveryDialog({ rescan: true })
 const androidSettingsActions = byId('android-settings-actions')
 if (androidBridge && androidSettingsActions) {
   androidSettingsActions.hidden = false
