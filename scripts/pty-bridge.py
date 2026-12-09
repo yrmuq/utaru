@@ -31,7 +31,7 @@ def command(line):
         resize(int(data["cols"]), int(data["rows"]))
 
 
-resize(100, 30)
+resize(1000 if os.environ.get("UTARU_LOGIN_PTY") else 100, 30)
 selector = selectors.DefaultSelector()
 selector.register(terminal, selectors.EVENT_READ)
 selector.register(0, selectors.EVENT_READ)

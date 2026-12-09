@@ -48,6 +48,6 @@ export async function forwardOAuthCallback(authUrl, value) {
       throw new Error()
     }
   } catch {
-    throw new Fault('UTR-115', 'Codex could not complete the browser sign-in. Check its terminal or start again.', 502)
+    throw new Fault('UTR-115', 'Codex could not complete the browser sign-in. Try again.', 502)
   }
 }

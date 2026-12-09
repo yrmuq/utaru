@@ -6,9 +6,9 @@ services:
       - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
     environment:
       TZ: "${UTARU_TZ:-UTC}"
+      SAFE_MODE: "${SAFE_MODE:-false}"
       UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
       UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
-      UTARU_SHARED_AUTH: "${UTARU_SHARED_AUTH:-false}"
       UTARU_WEBHOOK_TOKEN: "${UTARU_WEBHOOK_TOKEN:-}"
       UTARU_WEBHOOK_CALLBACK_URL: "${UTARU_WEBHOOK_CALLBACK_URL:-}"
       UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
@@ -22,7 +22,7 @@ services:
       - utilities:/utilities
       - skills:/skills
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
-      - "${UTARU_DOWNLOADS_PATH:-downloads}:/downloads"
+      - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
     restart: unless-stopped
 
 volumes:
@@ -30,4 +30,4 @@ volumes:
   projects:
   utilities:
   skills:
-  downloads:
+  uploads:

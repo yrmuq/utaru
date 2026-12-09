@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
-import { ProjectDownloads } from '../scripts/downloads.mjs'
+import { ProjectUploads } from '../scripts/uploads.mjs'
 
 test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-chat-preferences-'))
@@ -18,31 +18,48 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
   const preferences = {
-    chatDensity: 'minimal', chatTheme: 'custom:Forest', chatTransparentInput: false, sidebarShowAddButtons: true,
+    chatDensity: 'minimal', chatTheme: 'custom:Forest', sidebarShowAddButtons: true,
     headerHeightPx: 54, brandLogoSize: 41, chatWorkTitleOffset: 2, chatWorkCodeOffset: 1,
     chatWorkRowHeight: 34, chatUserWidth: 62, chatAgentWidth: 85,
+    chatInputRadius: 16, chatInputBottomMargin: 20, chatInputTopGap: 18,
+    chatInputToolbarGap: 12, chatInputSideGap: 24,
   }
   state.savePreferences(preferences)
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
+  state.saveChatMode(chat, 'never')
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), preferences)
+  assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
-  state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatUserWidth: '47' })
-  assert.deepEqual(state.preferences(), { ...preferences, chatWorkRowHeight: 100, chatAgentWidth: 30 })
+  state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47' })
+  assert.deepEqual(state.preferences(), { ...preferences, chatWorkRowHeight: 100, chatAgentWidth: 30, chatInputRadius: 48 })
   state.savePreferences({
-    chatTransparentInput: true, sidebarShowAddButtons: false, headerHeightPx: 46, brandLogoSize: 39,
+    sidebarShowAddButtons: false, headerHeightPx: 46, brandLogoSize: 39,
     chatWorkTitleOffset: -1, chatWorkCodeOffset: -2, chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
+    chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
+    chatInputToolbarGap: 10, chatInputSideGap: 18,
   })
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), {
-    chatDensity: 'minimal', chatTheme: 'custom:Forest', chatTransparentInput: true, sidebarShowAddButtons: false,
+    chatDensity: 'minimal', chatTheme: 'custom:Forest', sidebarShowAddButtons: false,
     headerHeightPx: 46, brandLogoSize: 39, chatWorkTitleOffset: -1, chatWorkCodeOffset: -2,
     chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
+    chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
+    chatInputToolbarGap: 10, chatInputSideGap: 18,
   })
+  state.savePreferences({
+    sidebarShowAddButtons: null, headerHeightPx: null, brandLogoSize: null,
+    chatWorkTitleOffset: null, chatWorkCodeOffset: null, chatWorkRowHeight: null,
+    chatUserWidth: null, chatAgentWidth: null, chatInputRadius: null,
+    chatInputBottomMargin: null, chatInputTopGap: null, chatInputToolbarGap: null, chatInputSideGap: null,
+  })
+  state.db.close()
+  state = new State(root, root, {}, {})
+  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'custom:Forest' })
 })
 
 test('preserves the existing account order during migration and persists reordered accounts', t => {
@@ -110,7 +127,7 @@ test('persists project order by account through migration, rename and reassignme
   assert.throws(() => state.reorderProject('other', second, 'beta'), { code: 'UTR-119' })
 
   await state.mutate('rename', 'gamma', 'renamed')
-  state.bind('alpha', second)
+  await state.bind('alpha', second)
   assert.throws(() => state.reorderProject('alpha', first, null), { code: 'UTR-119' })
   state.db.close()
   state = new State(root, projects, sandbox, sessions)
@@ -123,11 +140,11 @@ test('assigns a project once and recovers a cross-account rename before deleting
   t.after(() => rmSync(root, { force: true, recursive: true }))
   const projects = join(root, 'projects')
   mkdirSync(projects)
-  const downloads = new ProjectDownloads(join(root, 'downloads'))
+  const uploads = new ProjectUploads(join(root, 'uploads'))
   const chats = new Map()
   let locked = true
   let offlineOnce = true
-  const sandbox = { shared: { downloads }, async metadata(profile, action, { oldName, newName } = {}) {
+  const sandbox = { shared: { uploads }, async metadata(profile, action, { oldName, newName } = {}) {
     const rows = chats.get(profile.id)
     if (action === 'list') return rows
     if (action === 'rename' && profile.provider === 'codex' && offlineOnce) {
@@ -145,13 +162,13 @@ test('assigns a project once and recovers a cross-account rename before deleting
   chats.set(agy.id, [{ project: 'mako', id: 'agy', archived: true }])
   chats.set(codex.id, [{ project: 'mako', id: 'codex', archived: false }])
   mkdirSync(join(projects, 'mako'))
-  downloads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
+  uploads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
 
   assert.equal((await state.list()).projects[0].profile, null)
-  assert.throws(() => state.bind('mako', agy.id), { code: 'UTR-015' })
+  await assert.rejects(state.bind('mako', agy.id), { code: 'UTR-015' })
   locked = false
-  state.bind('mako', agy.id)
-  state.bind('mako', codex.id)
+  await state.bind('mako', agy.id)
+  await state.bind('mako', codex.id)
   const assigned = (await state.list()).projects
   assert.equal(assigned.length, 1)
   assert.equal(assigned[0].profile, codex.id)
@@ -161,7 +178,7 @@ test('assigns a project once and recovers a cross-account rename before deleting
   const pending = (await state.list()).pending
   assert.equal(pending.length, 1)
   assert.deepEqual(readdirSync(projects), ['new name'])
-  assert.equal(readFileSync(join(downloads.path('new name'), 'notes.txt'), 'utf8'), 'keep')
+  assert.equal(readFileSync(join(uploads.path('new name'), 'notes.txt'), 'utf8'), 'keep')
   await state.retry(pending[0].id)
   const renamed = (await state.list()).projects
   assert.deepEqual(renamed[0].chats.map(chat => chat.project), ['new name', 'new name'])
@@ -170,16 +187,16 @@ test('assigns a project once and recovers a cross-account rename before deleting
   await state.mutate('delete', 'new name', 'new name')
   assert.deepEqual(readdirSync(projects), [])
   assert.deepEqual(Array.from(chats.values()), [[], []])
-  assert.equal(downloads.exists('new name'), false)
-  const archive = join(downloads.root, '.archive')
+  assert.equal(uploads.exists('new name'), false)
+  const archive = join(uploads.root, '.archive')
   assert.equal(readFileSync(join(archive, readdirSync(archive)[0], 'new name', 'notes.txt'), 'utf8'), 'keep')
-  assert.deepEqual(readdirSync(downloads.ensure('new name')), [])
+  assert.deepEqual(readdirSync(uploads.ensure('new name')), [])
 })
 
 test('stores original attachment bytes without overwriting existing names or following links', t => {
-  const root = mkdtempSync(join(tmpdir(), 'utaru-downloads-'))
+  const root = mkdtempSync(join(tmpdir(), 'utaru-uploads-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
-  const store = new ProjectDownloads(join(root, 'downloads'))
+  const store = new ProjectUploads(join(root, 'uploads'))
   const folder = store.ensure('demo')
   const outside = join(root, 'protected.txt')
   const bytes = Buffer.from([0xef, 0xbb, 0xbf, 65, 13, 10, 0xff])
@@ -194,7 +211,14 @@ test('stores original attachment bytes without overwriting existing names or fol
   assert.throws(() => store.save('alias', [upload]), { code: 'UTR-377' })
   assert.throws(() => store.save('demo', [upload, { name: '../protected.txt', bytes }]), { code: 'UTR-245' })
   assert.deepEqual(readdirSync(folder).sort(), ['source (2).txt', 'source (3).txt', 'source.txt'])
-  assert.equal(new ProjectDownloads(store.root).ensure('demo'), folder)
+  assert.equal(new ProjectUploads(store.root).ensure('demo'), folder)
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  store.save('demo', [{ name: 'pic.png', bytes: png }])
+  symlinkSync(outside, join(folder, 'evil.png'))
+  assert.deepEqual(store.readImage('demo', 'pic.png'), { bytes: png, type: 'image/png' })
+  assert.equal(store.readImage('demo', 'source (2).txt'), null)
+  assert.equal(store.readImage('demo', 'evil.png'), null)
+  assert.equal(store.readImage('demo', '../pic.png'), null)
 })
 
 test('only the assigned current project has a writable Landlock rule', () => {
@@ -206,9 +230,9 @@ test('only the assigned current project has a writable Landlock rule', () => {
   assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
   assert.ok(!owned.includes('/source'))
-  const downloadArgs = filesystemArgs({ ...args, downloads: '/downloads/my project', writable: true })
-  assert.deepEqual(downloadArgs.slice(downloadArgs.indexOf('/downloads/my project') - 1),
-    ['--read', '/downloads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
+  const uploadArgs = filesystemArgs({ ...args, uploads: '/uploads/my project', writable: true })
+  assert.deepEqual(uploadArgs.slice(uploadArgs.indexOf('/uploads/my project') - 1),
+    ['--read', '/uploads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
 })
 
 test('moves existing account homes into provider-numbered folders without changing project links', t => {
@@ -317,4 +341,70 @@ test('resumes incomplete account deletion during startup', async t => {
   assert.equal(restarted.binding('keep'), null)
   assert.deepEqual(restarted.profiles(), [])
   assert.deepEqual(readdirSync(projects), ['keep'])
+})
+
+test('closes idle open chats automatically on bind and rename unless work is running', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-autoclose-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const stopped = []
+  let activeSessions = []
+  const sandbox = { async metadata() { return [] } }
+  const sessions = {
+    list: () => activeSessions,
+    forProject: name => activeSessions.some(session => session.project === name),
+    isBusy: session => session.busy ?? session.status !== 'idle',
+    async stopAndWait(id) {
+      stopped.push(id)
+      activeSessions = activeSessions.filter(session => session.id !== id)
+    },
+  }
+  const state = new State(root, projects, sandbox, sessions)
+  t.after(() => state.db.close())
+  const first = state.addProfile('codex', 'First').id
+  const second = state.addProfile('antigravity', 'Second').id
+  state.create('alpha', first)
+
+  // Busy chat or open shell blocks bind without closing anything.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 'c2', project: 'alpha', mode: 'new', status: 'working' },
+  ]
+  await assert.rejects(state.bind('alpha', second), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
+  assert.equal(activeSessions.length, 2)
+
+  // Active shell blocks rename without closing anything; idle shell closes alongside idle chats.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 's1', project: 'alpha', mode: 'shell', status: 'working' },
+  ]
+  await assert.rejects(state.mutate('rename', 'alpha', 'beta'), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
+  assert.equal(activeSessions.length, 2)
+
+  // Idle open chats and idle shell auto-close cleanly during bind and rename.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 'c3', project: 'alpha', mode: 'new', status: 'idle' },
+    { id: 's1', project: 'alpha', mode: 'shell', status: 'idle' },
+  ]
+  await state.bind('alpha', second)
+  assert.deepEqual(stopped, ['c1', 'c3', 's1'])
+  assert.equal(state.binding('alpha'), second)
+  assert.equal(activeSessions.length, 0)
+
+  stopped.length = 0
+  activeSessions = [{ id: 'c4', project: 'alpha', mode: 'resume', status: 'idle' }]
+  await state.mutate('rename', 'alpha', 'beta')
+  assert.deepEqual(stopped, ['c4'])
+  assert.equal(state.binding('beta'), second)
+  assert.deepEqual(readdirSync(projects), ['beta'])
+
+  // Delete still refuses while chats remain open.
+  stopped.length = 0
+  activeSessions = [{ id: 'c5', project: 'beta', mode: 'resume', status: 'idle' }]
+  await assert.rejects(state.mutate('delete', 'beta', 'beta'), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
 })

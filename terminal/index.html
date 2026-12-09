@@ -2,10 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1c1c1c">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Utaru">
   <title>Utaru</title>
   <script src="/ui/chat-theme.js"></script>
   <link rel="icon" href="/assets/favicon-large.ico" type="image/x-icon">
+  <link rel="apple-touch-icon" href="/assets/icon-192.png">
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/web-chat.css">
@@ -21,13 +27,59 @@
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
   <script defer src="/ui/auth-assist.js"></script>
+  <script defer src="/ui/auth-screen.js"></script>
+  <script defer src="/ui/account-login.js"></script>
   <script defer src="/ui/integrations.js"></script>
   <script defer src="/ui/chat-markup.js"></script>
+  <script defer src="/ui/chat-sounds.js"></script>
+  <script defer src="/ui/model-label.js"></script>
   <script defer src="/ui/web-chat.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
-  <div id="app">
+  <div id="web-auth-gate" hidden>
+    <div class="web-auth-card">
+      <div class="web-auth-brand">
+        <img src="/assets/sheep-logo.png" alt="" width="44" height="44">
+        <h1 id="web-auth-heading" data-text="620"></h1>
+      </div>
+      <form id="web-auth-form">
+        <label class="web-auth-field">
+          <span data-text="581"></span>
+          <input id="web-auth-user" type="text" autocomplete="username" required maxlength="64">
+        </label>
+        <label class="web-auth-field">
+          <span data-text="583"></span>
+          <input id="web-auth-pass" type="password" autocomplete="current-password" required maxlength="256">
+        </label>
+        <label id="web-auth-confirm-row" class="web-auth-field" hidden>
+          <span data-text="621"></span>
+          <input id="web-auth-confirm" type="password" autocomplete="new-password" maxlength="256">
+        </label>
+        <label id="web-auth-setup-code-row" class="web-auth-field" hidden>
+          <span data-text="700"></span>
+          <input id="web-auth-setup-code" type="text" autocomplete="off" maxlength="64">
+        </label>
+        <label id="web-auth-code-row" class="web-auth-field" hidden>
+          <span data-text="623"></span>
+          <input id="web-auth-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="32">
+        </label>
+        <p id="web-auth-error" role="alert" hidden></p>
+        <div class="web-auth-actions">
+          <button type="submit" id="web-auth-submit" class="action primary" data-text="37"></button>
+          <button type="button" id="web-auth-toggle-code" class="action" data-text="624" hidden></button>
+        </div>
+      </form>
+      <div class="web-auth-footer">
+        <select id="web-auth-lang" aria-label="Language">
+          <option value="auto" data-text="4"></option>
+          <option value="en" data-text="392"></option>
+          <option value="ru" data-text="393"></option>
+        </select>
+      </div>
+    </div>
+  </div>
+  <div id="app" hidden>
     <header id="topbar">
       <div id="top-left">
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1"></button>
@@ -56,15 +108,15 @@
         </div>
         <div id="sidebar-scroll"></div>
         <footer id="sidebar-footer">
-          <button type="button" class="action" id="open-integrations" data-text="220" aria-haspopup="dialog" hidden></button>
           <div class="sidebar-settings-actions">
-            <button type="button" class="action" id="open-settings" data-text="295" popovertarget="settings-popover"></button>
+            <button type="button" class="action" id="open-settings" data-text="295" aria-haspopup="dialog"></button>
             <button type="button" class="action" id="open-dev-settings" popovertarget="dev-settings-popover" hidden>Dev</button>
           </div>
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
         </footer>
       </aside>
+      <div id="sidebar-backdrop" hidden></div>
       <div id="sidebar-resizer"></div>
       <main id="workspace">
         <div id="session-controls">
@@ -78,6 +130,37 @@
           </header>
         </div>
         <div id="empty" data-text="11"></div>
+        <section id="login-view" aria-labelledby="login-title" hidden>
+          <div class="login-card">
+            <header>
+              <h2 id="login-title" tabindex="-1"></h2>
+              <button id="login-dismiss" type="button" class="icon-btn" data-title="27">×</button>
+            </header>
+            <div id="login-methods" hidden>
+              <button id="login-code" type="button" class="action"></button>
+              <button id="login-oauth" type="button" class="action" data-text="252"></button>
+            </div>
+            <progress id="login-progress" max="100" aria-describedby="login-stage" hidden></progress>
+            <p id="login-stage" role="status" hidden></p>
+            <a id="login-link" class="action primary" target="_blank" rel="noopener noreferrer" data-text="24" hidden></a>
+            <div id="login-device" hidden>
+              <code id="login-device-code"></code>
+              <button id="login-copy-code" type="button" class="icon-btn">
+                <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+            <form id="login-entry" hidden>
+              <label for="login-value" data-text="25"></label>
+              <div class="login-entry-row">
+                <input id="login-value" type="password" maxlength="8192" autocomplete="off" required>
+                <button type="submit" class="action" data-text="251"></button>
+              </div>
+            </form>
+            <p id="login-error" role="alert" hidden></p>
+            <a id="login-device-help" href="https://learn.chatgpt.com/docs/auth#login-on-headless-devices"
+              target="_blank" rel="noopener noreferrer" data-text="528" hidden></a>
+          </div>
+        </section>
         <div id="terminal-view" hidden>
           <div id="terminal-pane"></div>
           <div id="terminal-auth" hidden>
@@ -106,34 +189,38 @@
                 <span data-text="313"></span>
               </button>
             </div>
+            <div id="web-chat-queue" hidden></div>
             <div id="web-chat-approvals" hidden></div>
             <div id="web-chat-controls">
-              <div id="web-chat-input-panel">
+              <form id="web-chat-input-panel">
                 <div id="web-chat-resizer" role="separator" aria-orientation="horizontal"
                   aria-controls="web-chat-input" tabindex="0" data-label="381"></div>
-                <form id="web-chat-compose">
-                  <div id="web-chat-files" hidden></div>
-                  <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
-                  <div id="web-chat-toolbar">
-                    <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
-                    <input id="web-chat-file-picker" type="file" multiple hidden>
-                    <span id="web-chat-draft-command" hidden></span>
-                    <div id="web-chat-send-controls">
-                      <select id="web-chat-mode" data-label="320" hidden></select>
-                      <select id="web-chat-model" data-label="308"></select>
-                      <select id="web-chat-effort" data-label="309"></select>
-                      <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
-                    </div>
+                <div id="web-chat-drop-hint" aria-hidden="true">
+                  <span class="web-drop-plus">+</span>
+                  <span data-text="548"></span>
+                </div>
+                <div id="web-chat-files" hidden></div>
+                <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
+                <div id="web-chat-toolbar">
+                  <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
+                  <input id="web-chat-file-picker" type="file" multiple hidden>
+                  <span id="web-chat-draft-command" hidden></span>
+                  <div id="web-chat-send-controls">
+                    <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
+                      data-label="320" hidden></button>
+                    <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
+                      data-label="308" hidden></button>
+                    <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
                   </div>
-                </form>
-              </div>
+                </div>
+              </form>
             </div>
           </div>
         </section>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
-            <span class="copy-status-icon" aria-hidden="true"></span><span class="copy-status-check" aria-hidden="true">✓</span>
+            <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
           </button>
           <button type="button" class="icon-btn" id="dismiss-status" data-title="27">×</button>
         </div>
@@ -141,69 +228,429 @@
     </div>
   </div>
   <div id="web-chat-command-list" popover></div>
-  <div id="settings-popover" popover role="region" aria-labelledby="open-settings">
-    <label class="settings-row">
-      <span data-text="303"></span>
-      <select id="chat-view-preference"><option value="cli">CLI</option><option value="utaru" selected>Utaru</option></select>
-    </label>
-    <label class="settings-row">
-      <span data-text="369"></span>
-      <select id="chat-density-preference">
-        <option value="full" data-text="370"></option>
-        <option value="compact" data-text="371" selected></option>
-        <option value="minimal" data-text="372"></option>
-      </select>
-    </label>
-    <div class="settings-row">
-      <span data-text="55"></span>
-      <button id="font" class="action appearance-trigger" type="button" data-label="55"
-        popovertarget="font-menu" aria-haspopup="menu"></button>
-      <div id="font-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="font"></div>
-    </div>
-    <label class="settings-row">
-      <span data-text="56"></span>
-      <input id="font-size" type="number" min="8" max="32" value="13">
-    </label>
-    <label class="settings-row">
-      <span data-text="296"></span>
-      <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90" data-label="296">
-    </label>
-    <div class="settings-row">
-      <span data-text="3"></span>
-      <button id="theme" class="action appearance-trigger" type="button" popovertarget="theme-menu" aria-haspopup="menu" data-label="3"></button>
-      <div id="theme-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="theme"></div>
-    </div>
-    <label class="settings-row">
-      <span data-text="7"></span>
-      <select id="language">
-        <option value="auto" data-text="4"></option>
-        <option value="en" data-text="392">English</option>
-        <option value="ru" data-text="393">Russian</option>
-      </select>
-    </label>
-    <label class="settings-row">
-      <span data-text="262"></span>
-      <select id="interface-scale">
-        <option value="80">80%</option>
-        <option value="90">90%</option>
-        <option value="100" selected>100%</option>
-        <option value="110">110%</option>
-        <option value="120">120%</option>
-        <option value="130">130%</option>
-        <option value="150">150%</option>
-      </select>
-    </label>
-    <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
-    <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+  <div id="web-chat-mode-list" popover></div>
+  <div id="web-chat-model-list" popover>
+    <div id="web-chat-model-items"></div>
+    <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
+    <div id="web-chat-effort-list" popover></div>
   </div>
+  <dialog id="settings-dialog" class="modal-dialog" aria-labelledby="settings-dialog-title">
+    <header id="settings-dialog-handle">
+      <h2 id="settings-dialog-title" data-text="295"></h2>
+      <div class="settings-tabs" role="tablist">
+        <button type="button" id="settings-tab-main" class="action settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel-main" data-tab="main" data-text="573"></button>
+        <button type="button" id="settings-tab-vault" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-vault" data-tab="vault" data-text="574"></button>
+        <button type="button" id="settings-tab-security" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-security" data-tab="security" data-text="615"></button>
+        <button type="button" id="settings-tab-notifications" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-notifications" data-tab="notifications" data-text="616"></button>
+      </div>
+      <button type="button" id="settings-dialog-close" class="icon-btn" data-title="27">×</button>
+    </header>
+    <div id="settings-dialog-body">
+      <section id="settings-panel-main" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-main">
+        <div class="settings-row">
+          <span data-text="303"></span>
+          <button id="chat-view-preference" class="action appearance-trigger" type="button"
+            popovertarget="chat-view-menu" aria-haspopup="menu" data-label="303"></button>
+          <div id="chat-view-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-view-preference"></div>
+        </div>
+        <div class="settings-row">
+          <span data-text="369"></span>
+          <button id="chat-density-preference" class="action appearance-trigger" type="button"
+            popovertarget="chat-density-menu" aria-haspopup="menu" data-label="369"></button>
+          <div id="chat-density-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-density-preference"></div>
+        </div>
+        <div class="settings-row">
+          <span data-text="55"></span>
+          <button id="font" class="action appearance-trigger" type="button" data-label="55"
+            popovertarget="font-menu" aria-haspopup="menu"></button>
+          <div id="font-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="font"></div>
+        </div>
+        <label class="settings-row">
+          <span data-text="56"></span>
+          <input id="font-size" type="number" min="8" max="32" value="13">
+        </label>
+        <label class="settings-row">
+          <span data-text="296"></span>
+          <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90" data-label="296">
+        </label>
+        <div class="settings-row">
+          <span data-text="3"></span>
+          <button id="theme" class="action appearance-trigger" type="button" popovertarget="theme-menu" aria-haspopup="menu" data-label="3"></button>
+          <div id="theme-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="theme"></div>
+        </div>
+        <div class="settings-row">
+          <span data-text="7"></span>
+          <button id="language" class="action appearance-trigger" type="button"
+            popovertarget="language-menu" aria-haspopup="menu" data-label="7"></button>
+          <div id="language-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="language"></div>
+        </div>
+        <div class="settings-row">
+          <span data-text="262"></span>
+          <button id="interface-scale" class="action appearance-trigger" type="button"
+            popovertarget="interface-scale-menu" aria-haspopup="menu" data-label="262"></button>
+          <div id="interface-scale-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="interface-scale"></div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-row">
+            <span data-text="532"></span>
+            <div class="sound-picker-control">
+              <button type="button" class="icon-btn sound-preview-btn" id="sound-done-play" data-title="547"></button>
+              <button type="button" class="action appearance-trigger" id="sound-done"
+                popovertarget="sound-done-menu" aria-haspopup="menu" data-label="532"></button>
+            </div>
+            <div id="sound-done-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-done"></div>
+          </div>
+          <label class="settings-row">
+            <span data-text="533"></span>
+            <div class="sound-volume-control">
+              <input id="sound-done-volume" type="range" min="0" max="100" step="1" value="70">
+              <span id="sound-done-volume-value">70%</span>
+            </div>
+          </label>
+          <div class="settings-row">
+            <span data-text="534"></span>
+            <div class="sound-picker-control">
+              <button type="button" class="icon-btn sound-preview-btn" id="sound-waiting-play" data-title="547"></button>
+              <button type="button" class="action appearance-trigger" id="sound-waiting"
+                popovertarget="sound-waiting-menu" aria-haspopup="menu" data-label="534"></button>
+            </div>
+            <div id="sound-waiting-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-waiting"></div>
+          </div>
+          <label class="settings-row">
+            <span data-text="535"></span>
+            <div class="sound-volume-control">
+              <input id="sound-waiting-volume" type="range" min="0" max="100" step="1" value="70">
+              <span id="sound-waiting-volume-value">70%</span>
+            </div>
+          </label>
+          <div class="settings-row">
+            <span data-text="536"></span>
+            <div class="sound-picker-control">
+              <button type="button" class="icon-btn sound-preview-btn" id="sound-error-play" data-title="547"></button>
+              <button type="button" class="action appearance-trigger" id="sound-error"
+                popovertarget="sound-error-menu" aria-haspopup="menu" data-label="536"></button>
+            </div>
+            <div id="sound-error-menu" class="sidebar-menu appearance-menu sound-menu" popover role="menu" aria-labelledby="sound-error"></div>
+          </div>
+          <label class="settings-row">
+            <span data-text="537"></span>
+            <div class="sound-volume-control">
+              <input id="sound-error-volume" type="range" min="0" max="100" step="1" value="70">
+              <span id="sound-error-volume-value">70%</span>
+            </div>
+          </label>
+        </div>
+        <div class="settings-footer-actions">
+          <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
+          <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+          <button type="button" class="action" id="reset-permissions" data-text="694" aria-haspopup="dialog"></button>
+          <button type="button" class="action" id="open-recovery" data-text="701" aria-haspopup="dialog"></button>
+        </div>
+        <div class="settings-footer-actions" id="android-settings-actions" hidden>
+          <button type="button" class="action" id="android-switch-server" data-text="698"></button>
+          <button type="button" class="action" id="android-app-settings" data-text="699"></button>
+        </div>
+      </section>
+      <section id="settings-panel-vault" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
+        <div class="vault-section">
+          <h3 data-text="575"></h3>
+          <div class="integration-row">
+            <strong>GitHub</strong>
+            <span id="github-status" role="status" hidden></span>
+            <button type="button" class="action" id="github-action"></button>
+            <button type="button" class="icon-btn danger" id="github-disconnect" data-title="223" data-label="223" hidden>×</button>
+          </div>
+          <div id="github-device" hidden>
+            <div class="github-code-box">
+              <input id="github-device-code" type="text" readonly aria-label="GitHub device code">
+              <button type="button" class="icon-btn" id="github-device-copy" data-title="526" data-label="526">
+                <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
+            <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
+          </div>
+        </div>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3>MCP</h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-mcp-add" data-title="240" data-label="240">+</button>
+          </div>
+          <div id="integration-servers"></div>
+        </div>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="576"></h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-ssh-add" data-title="587" data-label="587">+</button>
+          </div>
+          <div id="vault-ssh-list"></div>
+        </div>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="577"></h3>
+            <button type="button" class="icon-btn vault-add-btn" id="vault-secret-add" data-title="590" data-label="590">+</button>
+          </div>
+          <div id="vault-secrets-list"></div>
+        </div>
+        <p id="integration-error" role="alert" hidden></p>
+      </section>
+      <section id="settings-panel-security" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-security" hidden>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="627"></h3>
+            <div class="vault-row-actions">
+              <button type="button" class="action" id="security-logout-btn" data-text="617"></button>
+              <button type="button" class="action danger" id="security-logout-all-btn" data-text="618"></button>
+            </div>
+          </div>
+          <form id="security-credentials-form" class="vault-form" autocomplete="off">
+            <label><span data-text="581"></span><input id="security-username" required maxlength="64"></label>
+            <label><span data-text="625"></span><input id="security-current-password" type="password" required maxlength="256" autocomplete="current-password"></label>
+            <label><span data-text="626"></span><input id="security-new-password" type="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
+            <div class="vault-form-actions">
+              <button type="submit" class="action primary" data-text="14"></button>
+            </div>
+          </form>
+        </div>
+        <div class="vault-section">
+          <div class="vault-section-header">
+            <h3 data-text="628"></h3>
+            <span id="security-totp-state" class="security-badge"></span>
+          </div>
+          <p id="security-totp-recovery-note" class="vault-empty" hidden></p>
+          <label class="vault-field-inline"><span data-text="625"></span><input id="security-totp-password" type="password" maxlength="256" autocomplete="current-password"></label>
+          <div class="vault-row-actions">
+            <button type="button" class="action primary" id="security-totp-enable-btn" data-text="631"></button>
+            <button type="button" class="action" id="security-totp-regen-btn" data-text="637" hidden></button>
+            <button type="button" class="action danger" id="security-totp-disable-btn" data-text="632" hidden></button>
+          </div>
+          <div id="security-totp-setup" class="security-totp-box" hidden>
+            <p class="vault-empty" data-text="633"></p>
+            <img id="security-totp-qr" class="security-qr" alt="TOTP QR">
+            <code id="security-totp-secret" class="security-secret"></code>
+            <label><span data-text="634"></span><input id="security-totp-verify-code" inputmode="numeric" maxlength="16"></label>
+            <button type="button" class="action primary" id="security-totp-confirm-btn" data-text="635"></button>
+          </div>
+          <div id="security-totp-disable-box" class="security-totp-box" hidden>
+            <label><span data-text="623"></span><input id="security-totp-disable-code" maxlength="32"></label>
+            <button type="button" class="action danger" id="security-totp-disable-confirm" data-text="632"></button>
+          </div>
+          <div id="security-recovery-box" class="security-totp-box" hidden>
+            <p class="vault-empty" data-text="636"></p>
+            <pre id="security-recovery-list" class="security-recovery"></pre>
+          </div>
+        </div>
+        <div class="vault-section">
+          <h3 data-text="639"></h3>
+          <div id="security-sessions-list" class="security-list"></div>
+        </div>
+        <div class="vault-section">
+          <h3 data-text="640"></h3>
+          <div id="security-devices-list" class="security-list"></div>
+        </div>
+        <p id="security-status-msg" class="settings-status-ok" role="status" hidden></p>
+        <p id="security-error-msg" role="alert" hidden></p>
+      </section>
+      <section id="settings-panel-notifications" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-notifications" hidden>
+        <form id="notifications-settings-form" class="vault-form" autocomplete="off">
+          <label class="settings-row">
+            <span data-text="644"></span>
+            <input id="notif-enabled" type="checkbox">
+          </label>
+          <label class="settings-row">
+            <span data-text="645"></span>
+            <input id="notif-only-away" type="checkbox">
+          </label>
+          <label class="settings-row">
+            <span data-text="646"></span>
+            <select id="notif-channel">
+              <option value="direct" data-text="647"></option>
+              <option value="firebase" data-text="648"></option>
+              <option value="ntfy" data-text="649"></option>
+            </select>
+          </label>
+          <label class="settings-row">
+            <span data-text="670"></span>
+            <select id="notif-detail">
+              <option value="short" data-text="671"></option>
+              <option value="full" data-text="672"></option>
+            </select>
+          </label>
+          <label class="settings-row">
+            <span data-text="673"></span>
+            <select id="notif-language">
+              <option value="ru" data-text="393"></option>
+              <option value="en" data-text="392"></option>
+            </select>
+          </label>
+          <div id="notif-firebase-box" class="vault-section" hidden>
+            <div class="vault-section-header">
+              <strong data-text="674"></strong>
+              <span id="notif-sa-state" class="vault-item-sub"></span>
+            </div>
+            <div class="vault-row-actions">
+              <label class="action file-btn">
+                <span>JSON</span>
+                <input id="notif-sa-file" type="file" accept=".json,application/json" hidden>
+              </label>
+              <button type="button" class="action danger" id="notif-sa-clear" data-text="680" hidden></button>
+            </div>
+            <textarea id="notif-sa-json" rows="3" placeholder="{&quot;type&quot;:&quot;service_account&quot;,...}"></textarea>
+            <label class="action file-btn">
+              <span data-text="675"></span>
+              <input id="notif-gs-file" type="file" accept=".json,application/json" hidden>
+            </label>
+            <label><span data-text="676"></span><input id="notif-fb-project"></label>
+            <label><span data-text="677"></span><input id="notif-fb-app"></label>
+            <label><span data-text="678"></span><input id="notif-fb-key"></label>
+            <label><span data-text="679"></span><input id="notif-fb-sender"></label>
+          </div>
+          <div id="notif-ntfy-box" class="vault-section" hidden>
+            <label><span data-text="682"></span><input id="notif-ntfy-url" type="url" placeholder="https://ntfy.sh"></label>
+            <label><span data-text="683"></span><input id="notif-ntfy-topic" placeholder="utaru-alerts"></label>
+            <label><span data-text="684"></span>
+              <select id="notif-ntfy-auth">
+                <option value="none" data-text="685"></option>
+                <option value="bearer" data-text="686"></option>
+                <option value="basic" data-text="687"></option>
+              </select>
+            </label>
+            <div id="notif-ntfy-bearer-box" hidden>
+              <label><span data-text="686"></span><input id="notif-ntfy-token" type="password"></label>
+            </div>
+            <div id="notif-ntfy-basic-box" class="vault-row-2" hidden>
+              <label><span data-text="581"></span><input id="notif-ntfy-user"></label>
+              <label><span data-text="583"></span><input id="notif-ntfy-pass" type="password"></label>
+            </div>
+          </div>
+          <div class="vault-form-actions">
+            <button type="button" class="action" id="notif-test-btn" data-text="688"></button>
+            <button type="submit" class="action primary" data-text="14"></button>
+          </div>
+        </form>
+        <p id="notif-status-msg" class="settings-status-ok" role="status" hidden></p>
+        <p id="notif-error-msg" role="alert" hidden></p>
+      </section>
+    </div>
+  </dialog>
+  <dialog id="permissions-dialog" class="permissions-dialog" aria-labelledby="permissions-dialog-title">
+    <div class="vault-modal-header">
+      <h2 id="permissions-dialog-title" data-text="695"></h2>
+      <button type="button" class="icon-btn" id="permissions-dialog-close" data-title="27">×</button>
+    </div>
+    <div id="permissions-dialog-list" class="permissions-list"></div>
+    <p id="permissions-dialog-empty" class="vault-item-sub" data-text="696" hidden></p>
+    <p id="permissions-dialog-error" role="alert" hidden></p>
+  </dialog>
+  <dialog id="recovery-dialog" class="recovery-dialog" aria-labelledby="recovery-dialog-title">
+    <div class="vault-modal-header">
+      <h2 id="recovery-dialog-title" data-text="702"></h2>
+      <button type="button" class="icon-btn" id="recovery-dialog-close" data-title="27">×</button>
+    </div>
+    <p id="recovery-dialog-intro" class="vault-item-sub" data-text="703"></p>
+    <div id="recovery-dialog-list" class="recovery-list"></div>
+    <p id="recovery-dialog-empty" class="vault-item-sub" data-text="704" hidden></p>
+    <p id="recovery-dialog-error" role="alert" hidden></p>
+    <div class="vault-form-actions recovery-footer">
+      <button type="button" class="action" id="recovery-rescan-btn" data-text="707"></button>
+      <button type="button" class="action primary" id="recovery-fix-all-btn" data-text="706" hidden></button>
+    </div>
+  </dialog>
+  <dialog id="vault-modal" aria-labelledby="vault-modal-title">
+    <div class="vault-modal-header">
+      <h2 id="vault-modal-title"></h2>
+      <button type="button" class="icon-btn" id="vault-modal-close" data-title="27">×</button>
+    </div>
+    <form id="integration-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
+      <label><span data-text="228"></span>
+        <select name="kind">
+          <option value="remote" data-text="229"></option>
+          <option value="local" data-text="230"></option>
+        </select>
+      </label>
+      <fieldset id="integration-remote">
+        <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
+        <label><span data-text="232"></span><input name="bearer" type="password"></label>
+        <details>
+          <summary data-text="233"></summary>
+          <label><span data-text="234"></span><input name="clientId"></label>
+          <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
+          <label><span data-text="236"></span><input id="integration-callback" readonly></label>
+        </details>
+      </fieldset>
+      <fieldset id="integration-local" disabled hidden>
+        <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
+        <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
+        <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
+      </fieldset>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-mcp-submit" class="action primary" data-text="240"></button>
+        <button type="button" id="vault-mcp-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <form id="vault-ssh-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="578"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="prod-server"></label>
+      <div class="vault-row-2">
+        <label><span data-text="579"></span><input name="host" required maxlength="253" placeholder="192.168.1.10"></label>
+        <label><span data-text="580"></span><input name="port" type="number" min="1" max="65535" value="22" required></label>
+      </div>
+      <div class="vault-row-2">
+        <label><span data-text="581"></span><input name="username" required maxlength="128" placeholder="root"></label>
+        <label><span data-text="582"></span>
+          <select name="authType" id="vault-ssh-auth">
+            <option value="password" data-text="583"></option>
+            <option value="key" data-text="584"></option>
+          </select>
+        </label>
+      </div>
+      <fieldset id="vault-ssh-password-box">
+        <label><span data-text="583"></span><input name="secret" type="password" required maxlength="8192"></label>
+      </fieldset>
+      <fieldset id="vault-ssh-key-box" disabled hidden>
+        <label><span data-text="584"></span><textarea name="secret" rows="3" required maxlength="32768" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea></label>
+        <label><span data-text="585"></span><input name="passphrase" type="password" maxlength="4096"></label>
+      </fieldset>
+      <label><span data-text="586"></span><input name="description" maxlength="500"></label>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-ssh-submit" class="action primary" data-text="587"></button>
+        <button type="button" id="vault-ssh-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <form id="vault-secret-form" class="vault-form" autocomplete="off" hidden>
+      <label><span data-text="588"></span><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{0,63}" placeholder="n8n_api_key"></label>
+      <label><span data-text="589"></span><input name="value" type="password" required maxlength="32768"></label>
+      <label><span data-text="586"></span><input name="description" maxlength="500"></label>
+      <div class="vault-form-actions">
+        <button type="submit" id="vault-secret-submit" class="action primary" data-text="590"></button>
+        <button type="button" id="vault-secret-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <p id="vault-modal-error" role="alert" hidden></p>
+  </dialog>
   <div id="dev-settings-popover" popover role="region" aria-labelledby="open-dev-settings">
-    <label class="settings-row">
-      <span data-text="384"></span>
-      <input id="chat-transparent-input" name="chatTransparentInput" type="checkbox" checked>
-    </label>
     <label class="settings-row">
       <span data-text="389"></span>
       <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
+    </label>
+    <label class="settings-row">
+      <span data-text="541"></span>
+      <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="30">
+    </label>
+    <label class="settings-row">
+      <span data-text="542"></span>
+      <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="17">
+    </label>
+    <label class="settings-row">
+      <span data-text="543"></span>
+      <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="22">
+    </label>
+    <label class="settings-row">
+      <span data-text="544"></span>
+      <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="15">
+    </label>
+    <label class="settings-row">
+      <span data-text="545"></span>
+      <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="23">
     </label>
     <label class="settings-row">
       <span data-text="297"></span>
@@ -223,7 +670,7 @@
     </label>
     <label class="settings-row">
       <span data-text="409"></span>
-      <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="28">
+      <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="32">
     </label>
     <label class="settings-row">
       <span data-text="390"></span>
@@ -268,6 +715,19 @@
       <div id="theme-editor-details">
         <label class="settings-row"><span data-text="304"></span><select id="theme-editor-source"></select></label>
         <label id="theme-editor-name-row" class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
+        <label class="settings-row"><span data-text="555"></span><select id="theme-editor-tone"></select></label>
+        <label class="settings-row"><span data-text="558"></span><input id="theme-editor-bg-enabled" type="checkbox"></label>
+        <div id="theme-editor-bg-fields" hidden>
+          <label class="settings-row"><span data-text="559"></span><select id="theme-editor-bg-mode"></select></label>
+          <div class="settings-row">
+            <span data-text="562"></span>
+            <div class="theme-editor-upload">
+              <button type="button" id="theme-editor-bg-pick" class="action" data-text="563"></button>
+              <span id="theme-editor-bg-name"></span>
+              <input id="theme-editor-bg-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif,image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
+            </div>
+          </div>
+        </div>
       </div>
       <div id="theme-editor-picker">
         <div id="theme-editor-spectrum" data-label="414" tabindex="0"><span></span></div>
@@ -277,57 +737,6 @@
       <p id="theme-editor-error" role="alert" hidden></p>
       <footer><button type="submit" class="action primary" data-text="14"></button></footer>
     </form>
-  </dialog>
-  <dialog id="login-dialog" aria-labelledby="login-title">
-    <button type="button" class="icon-btn" id="login-dismiss" data-title="27">×</button>
-    <h2 id="login-title"></h2>
-    <div id="login-methods">
-      <button id="login-code" type="button" class="action" data-text="250"></button>
-      <button id="login-oauth" type="button" class="action" data-text="252"></button>
-    </div>
-    <progress id="login-progress" max="100" value="0" aria-describedby="login-stage"></progress>
-    <p id="login-stage" role="status"></p>
-  </dialog>
-  <dialog id="integrations-dialog" aria-labelledby="integrations-title">
-    <h2 id="integrations-title" data-text="220"></h2>
-    <div class="integration-row">
-      <strong>GitHub</strong>
-      <span id="github-status" role="status"></span>
-      <button type="button" class="action" id="github-action"></button>
-    </div>
-    <div id="github-device" hidden>
-      <code id="github-device-code"></code>
-      <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
-    </div>
-    <h3>MCP</h3>
-    <div id="integration-servers"></div>
-    <form id="integration-form" autocomplete="off">
-      <label><span data-text="227"></span><input name="name" required maxlength="48" pattern="[a-z0-9][a-z0-9_\-]{0,47}" placeholder="n8n"></label>
-      <label><span data-text="228"></span>
-        <select name="kind">
-          <option value="remote" data-text="229"></option>
-          <option value="local" data-text="230"></option>
-        </select>
-      </label>
-      <fieldset id="integration-remote">
-        <label><span data-text="231"></span><input name="url" type="url" required placeholder="https://example.com/mcp"></label>
-        <label><span data-text="232"></span><input name="bearer" type="password"></label>
-        <details>
-          <summary data-text="233"></summary>
-          <label><span data-text="234"></span><input name="clientId"></label>
-          <label><span data-text="235"></span><input name="clientSecret" type="password"></label>
-          <label><span data-text="236"></span><input id="integration-callback" readonly></label>
-        </details>
-      </fieldset>
-      <fieldset id="integration-local" disabled hidden>
-        <label><span data-text="237"></span><input name="command" required placeholder="npx"></label>
-        <label><span data-text="238"></span><input name="args" placeholder='["-y", "example-mcp"]'></label>
-        <label><span data-text="239"></span><textarea name="env" rows="2" placeholder="{}"></textarea></label>
-      </fieldset>
-      <button type="submit" class="action primary" data-text="240"></button>
-    </form>
-    <p id="integration-error" role="alert" hidden></p>
-    <footer><button type="button" class="action" id="close-integrations" data-text="27"></button></footer>
   </dialog>
 </body>
 </html>

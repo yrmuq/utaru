@@ -24,6 +24,7 @@ if [ "$2" = token ]; then
     exit
 fi
 test "$NO_COLOR" = 1 || exit 1
+case " $* " in *" --scopes workflow "*) ;; *) exit 1 ;; esac
 printf '! First copy your one-time code: \033[0;1;39mAB12'
 sleep 0.05
 printf '%b' '-CD34\033[0m\nPress Enter to open GitHub in your browser...'
@@ -39,6 +40,13 @@ printf 'fixture-token' > "$GH_CONFIG_DIR/token"
     }
     assert.fail('GitHub sign-in did not reach the expected state')
   }
+  github.login()
+  assert.deepEqual(await until(status => status.code), {
+    connected: false, state: 'pending', code: 'AB12-CD34', url: 'https://github.com/login/device',
+  })
+  assert.equal(github.cancel(), true)
+  assert.deepEqual(await until(status => status.state === 'idle'), { connected: false, state: 'idle' })
+
   github.login()
   assert.deepEqual(await until(status => status.code), {
     connected: false, state: 'pending', code: 'AB12-CD34', url: 'https://github.com/login/device',

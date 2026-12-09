@@ -8,7 +8,7 @@ import WebSocket from 'ws'
 const image = process.argv[2] || 'utaru:local'
 const password = randomBytes(24).toString('hex')
 const name = 'utaru-test-' + password.slice(0, 10)
-const authenticate = 'Basic ' + Buffer.from('admin:' + password).toString('base64')
+let sessionCookie = ''
 const webhookToken = randomBytes(24).toString('hex')
 const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8' }).trim()
 const chats = {
@@ -43,7 +43,7 @@ function startContainer(container, ...environment) {
 async function api(path, payload, expected = 200) {
   const res = await fetch(origin + path, {
     method: payload === undefined ? 'GET' : 'POST',
-    headers: { Authorization: authenticate, 'Content-Type': 'application/json', Origin: origin },
+    headers: { Cookie: sessionCookie, 'Content-Type': 'application/json', Origin: origin },
     body: payload === undefined ? undefined : JSON.stringify(payload),
     signal: AbortSignal.timeout(10_000),
   })
@@ -75,7 +75,7 @@ async function webhookResult(payload) {
 async function terminal(profile, project, mode, chat, input, marker, interact, loginMethod) {
   const active = await api('/api/sessions/start', { profile, project, mode, chat, loginMethod })
   const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/' + active.id, {
-    headers: { Authorization: authenticate, Origin: origin },
+    headers: { Cookie: sessionCookie, Origin: origin },
   })
   let tty = ''
   let inputSent = false
@@ -120,9 +120,19 @@ try {
   const openOrigin = startContainer(openContainer)
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
-  assert.equal((await fetch(openOrigin + '/api/state')).status, 200)
-  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 404)
+  assert.deepEqual(await (await fetch(openOrigin + '/api/auth/status')).json(), { setupRequired: true, authenticated: false })
+  assert.equal((await fetch(openOrigin + '/api/state')).status, 401)
+  assert.equal((await fetch(openOrigin + '/api/integrations')).status, 401)
   assert.equal((await fetch(openOrigin + '/api/webhook', { method: 'POST' })).status, 503)
+  const setupRes = await fetch(openOrigin + '/api/auth/setup', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: openOrigin },
+    body: JSON.stringify({ username: 'smokeadmin', password }),
+  })
+  assert.equal(setupRes.status, 200)
+  const openCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0]
+  assert.ok(openCookie.startsWith('utaru_session='))
+  assert.equal((await fetch(openOrigin + '/api/state', { headers: { Cookie: openCookie } })).status, 200)
   docker('exec', openContainer, 'sh', '-ec', `
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
@@ -136,19 +146,39 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   docker('rm', '-f', openContainer)
   origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
-    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`, '-e', 'UTARU_SHARED_AUTH=true')
+    '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
-  assert.equal((await fetch(origin + '/')).status, 401)
-  const page = await fetch(origin + '/', { headers: { Authorization: authenticate } })
+  assert.equal((await fetch(origin + '/api/state')).status, 401)
+  assert.deepEqual(await (await fetch(origin + '/api/auth/status')).json(), { setupRequired: false, authenticated: false })
+  const loginRes = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: origin },
+    body: JSON.stringify({ username: 'admin', password }),
+  })
+  assert.equal(loginRes.status, 200)
+  sessionCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0]
+  assert.ok(sessionCookie.startsWith('utaru_session='))
+  const devLoginRes = await fetch(origin + '/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'admin', password, mode: 'device', deviceName: 'Smoke Pixel', platform: 'android' }),
+  })
+  assert.equal(devLoginRes.status, 200)
+  const devData = await devLoginRes.json()
+  assert.ok(devData.device.token.startsWith('utd_'))
+  assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 200)
+  await api('/api/auth/devices/revoke', { id: devData.device.id })
+  assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 401)
+  const page = await fetch(origin + '/', { headers: { Cookie: sessionCookie } })
   const markup = await page.text()
   assert.ok(markup.includes('<title>Utaru</title>'))
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
-    const asset = await fetch(origin + script, { headers: { Authorization: authenticate } })
+    const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
     assert.match(asset.headers.get('content-type'), /javascript/)
     await asset.arrayBuffer()
@@ -158,7 +188,7 @@ try {
     ['/assets/favicon-large.ico', 'favicon-large.ico', 'image/x-icon'],
     ['/assets/sheep-logo.png', 'sheep-logo.png', 'image/png'],
   ]) {
-    const asset = await fetch(origin + path, { headers: { Authorization: authenticate } })
+    const asset = await fetch(origin + path, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
     assert.equal(asset.headers.get('content-type'), format)
     assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
@@ -176,36 +206,40 @@ try {
   await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
   await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
   assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
-  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Authorization: authenticate } })
+  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Cookie: sessionCookie } })
   assert.equal(image.headers.get('content-type'), 'image/webp')
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
   assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
   docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
   const initialAppearance = await api('/api/appearance')
   assert.ok(initialAppearance.fonts.includes('Fira Code.woff2'))
+  assert.deepEqual(initialAppearance.builtInThemes.map(item => item.id), ['dark', 'light', 'silver'])
   assert.deepEqual(initialAppearance.themes, [])
+  const silverBg = await fetch(origin + '/theme-images/built-in/Silver/silver.png', { headers: { Cookie: sessionCookie } })
+  assert.equal(silverBg.status, 200)
+  assert.equal(silverBg.headers.get('content-type'), 'image/png')
   docker('exec', name, 'sh', '-ec', `
     cp '/terminal/fonts/Fira Code.woff2' '/terminal/fonts/Test font.woff2'
     mkdir /terminal/themes/Forest
-    printf '%s\\n' '# Interface' 'background = #18232F' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
+    printf '%s\\n' '# Interface' 'background = #18232F' 'panel = #202E38' 'text = #EDF5F0' > /terminal/themes/Forest/Forest.ini
   `)
   const updatedAppearance = await api('/api/appearance?refresh=1')
   assert.ok(updatedAppearance.fonts.includes('Test font.woff2'))
-  assert.deepEqual(updatedAppearance.themes, [
-    { id: 'custom:Forest', name: 'Forest', colors: { background: '#18232f', text: '#edf5f0' } },
-  ])
-  const example = readFileSync(new URL('../terminal/themes/Forest/Forest.ini', import.meta.url), 'utf8')
-  const colors = Object.fromEntries([...example.matchAll(/^(\w+) = (#[\da-f]{6})$/gim)]
-    .map(([, field, color]) => [field, color.toLowerCase()]))
-  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', colors }, 201)
-  assert.deepEqual(createdTheme, { id: 'custom:Midnight', name: 'Midnight', colors })
-  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /background = #18232f/)
-  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', colors }, 409)).code, 'UTR-372')
+  assert.equal(updatedAppearance.themes.length, 1)
+  assert.equal(updatedAppearance.themes[0].id, 'custom:Forest')
+  assert.equal(updatedAppearance.themes[0].legacy, true)
+  const colors = { ...initialAppearance.builtInThemes[0].colors, background: '#18232f', light_text: '#edf5f0' }
+  const createdTheme = await api('/api/appearance/themes', { name: 'Midnight', tone: 'Black', colors }, 201)
+  assert.deepEqual(createdTheme, {
+    id: 'custom:Midnight', name: 'Midnight', tone: 'Black', mode: 'dark', legacy: false, colors, backgroundImage: null,
+  })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Midnight/Midnight.ini'), /^theme = Black\nbackground = #18232f/)
+  assert.equal((await api('/api/appearance/themes', { name: 'Midnight', tone: 'Black', colors }, 409)).code, 'UTR-372')
   assert.deepEqual((await api('/api/appearance')).themes.at(-1), createdTheme)
-  const edit = { id: 'custom:Forest', colors: { ...colors, input: '#225588' } }
+  const edit = { id: 'custom:Forest', tone: 'Black', colors: { ...colors, input: '#225588' } }
   const editedTheme = await api('/api/appearance/themes', edit)
-  assert.deepEqual(editedTheme, { ...edit, name: 'Forest' })
-  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^# Interface\n[\s\S]*input = #225588/)
+  assert.deepEqual(editedTheme, { ...edit, mode: 'dark', legacy: false, name: 'Forest', backgroundImage: null })
+  assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^theme = Black\n# Interface\n[\s\S]*input = #225588/)
   assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
   const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
@@ -224,6 +258,8 @@ try {
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', '/core/' + operator.folder + '/.gemini/antigravity-cli/settings.json')),
     { verbosity: 'high' })
   docker('exec', name, 'sh', '-ec', 'for tool in gh git-lfs mise uv uvx npm npx fd fzf ss lsof shellcheck playwright chromium chrome-devtools-mcp; do command -v "$tool"; done')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'command -v gh'), '/usr/local/bin/gh')
+  assert.match(docker('exec', name, 'git', 'config', '--system', '--get-all', 'credential.https://github.com.helper'), /!\/usr\/bin\/gh auth git-credential/)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
     mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
@@ -238,8 +274,8 @@ try {
   `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
-    docker('exec', name, 'install', '-d', '-m', '0755', '/downloads/' + folder)
-    docker('exec', name, 'sh', '-ec', `echo ${folder} > /downloads/${folder}/seed`)
+    docker('exec', name, 'install', '-d', '-m', '0755', '/uploads/' + folder)
+    docker('exec', name, 'sh', '-ec', `echo ${folder} > /uploads/${folder}/seed`)
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
@@ -258,7 +294,7 @@ try {
   ])
   const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
-    { path: '/personal-skills' }, { path: '/skills' },
+    { path: '/personal-skills' }, { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
   ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
@@ -270,8 +306,8 @@ try {
     'UTARU_HEREDOC_OK')
 
   await terminal(operator.id, 'one', 'shell', null,
-    'test "$(cat "$UTARU_DOWNLOADS_DIR/seed")" = one && ! touch "$UTARU_DOWNLOADS_DIR/write" 2>/dev/null && ! cat /downloads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_DOWNLOADS_%s\\n" OK',
-    'UTARU_DOWNLOADS_OK')
+    'test "$(cat "$UTARU_UPLOADS_DIR/seed")" = one && ! touch "$UTARU_UPLOADS_DIR/write" 2>/dev/null && ! cat /uploads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_UPLOADS_%s\\n" OK',
+    'UTARU_UPLOADS_OK')
 
   const toolChecks = [
     'actionlint -version',
@@ -328,7 +364,7 @@ try {
     "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
   await terminal(codex.id, 'one', 'shell', null,
     "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
     'UTARU_DETACH_OK')
@@ -374,16 +410,22 @@ try {
       '  printf "%s\\n" "Remote control on for this session."',
       '  sleep 45',
       'elif test "$1" = usage; then',
+      '  if test -f "$HOME/.mock-requires-login" && ! test -f "$HOME/.mock-login"; then echo "Not logged in" >&2; exit 1; fi',
       emit({ command: { data: { groups: [{ buckets: [{ remaining_fraction: 0.62, window: '5h' }] }] } } }),
       'elif test "$1" = models; then',
       '  echo "gemini-4-neon-high      Gemini 4 Neon (High)"',
       '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
       'elif test "$*" = "acp --login"; then',
-      '  echo UTARU_AGY_CODE && sleep 45',
+      '  echo UTARU_AGY_CODE',
+      '  echo "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
+      '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'elif test "$*" = acp; then',
       '  exec /usr/local/bin/node /core/cli/antigravity/.local/bin/mock-acp.mjs',
       'elif test "$#" = 0; then',
-      '  echo UTARU_AGY_OAUTH && sleep 45',
+      '  printf "UTARU_AGY_OAUTH\\nSelect login method:\\n > 1. Google OAuth\\n"',
+      '  IFS= read -r selection && test -z "$selection" || exit 1',
+      '  "$BROWSER" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
+      '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
@@ -404,7 +446,12 @@ try {
       'elif test "$1" = login; then',
       '  case "$2" in',
       '    status) test -f "$CODEX_HOME/.mock-login" || { echo "Not logged in" >&2; exit 1; } ;;',
-      '    --device-auth) touch "$CODEX_HOME/.mock-login" ;;',
+      '    --device-auth)',
+      '      printf "https://auth.openai.com/codex/device\\nEnter this one-time code\\nTEST-CODE\\n"',
+      '      if test -f "$HOME/.mock-hold-signin"; then',
+      '        while ! test -f "$HOME/.mock-device-approved"; do sleep 0.1; done',
+      '      fi',
+      '      touch "$CODEX_HOME/.mock-login" ;;',
       '    "") exec /usr/local/bin/node /core/cli/codex/.local/bin/mock-oauth.mjs ;;',
       '    *) exit 1 ;;',
       '  esac',
@@ -422,11 +469,13 @@ try {
     ])
     writeFileSync('/core/cli/codex/.local/bin/mock-oauth.mjs', [
       'import { execFileSync } from "node:child_process"',
+      'import { writeFileSync } from "node:fs"',
       'import { createServer } from "node:http"',
       'const server = createServer((request, response) => {',
       '  if (request.url === "/auth/callback?code=fixture&state=login") {',
       '    response.writeHead(302, { Location: "/success" }).end()',
       '  } else if (request.url === "/success") {',
+      '    writeFileSync(process.env.CODEX_HOME + "/.mock-login", "")',
       '    response.end("Signed in")',
       '    server.close()',
       '  } else response.writeHead(400).end()',
@@ -557,12 +606,12 @@ try {
     assert.equal(saved.view, 'utaru')
     assert.equal(saved.writable, owner.id === codex.id)
     if (owner.id === operator.id) {
-      assert.equal(docker('exec', name, 'cat', '/downloads/one moved/seed'), 'one')
+      assert.equal(docker('exec', name, 'cat', '/uploads/one moved/seed'), 'one')
       const file = Buffer.from([0xef, 0xbb, 0xbf, 65, 13, 10])
       await api('/api/chat/prompt', { id: saved.id, files: [{ name: 'note.txt', kind: 'text', data: file.toString('base64') }] })
       await until(async () => (await api('/api/state')).sessions.some(session =>
         session.id === saved.id && session.status === 'idle'), 'attachment turn completes')
-      assert.equal(docker('exec', name, 'base64', '/downloads/one moved/note.txt'), file.toString('base64'))
+      assert.equal(docker('exec', name, 'base64', '/uploads/one moved/note.txt'), file.toString('base64'))
     }
     const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
     assert.equal(cli.chat, chat)
@@ -624,6 +673,53 @@ try {
   assert.equal(login.percent, 100)
   assert.equal(login.session.profile, codex.id)
   await until(async () => (await api('/api/state')).profiles.find(profile => profile.id === codex.id).signedIn, 'signed-in account')
+
+  async function signInCard(profile, loginMethod, expectChallenge) {
+    const path = '/api/profiles/' + profile.id + '/login'
+    const start = () => api('/api/profiles/login', { profile: profile.id, loginMethod, view: 'utaru' })
+    const { attempt } = await start()
+    assert.ok(attempt)
+    assert.equal((await start()).attempt, attempt)
+    const challenge = await until(async () => {
+      const progress = await api(path)
+      return progress.authUrl && progress
+    }, 'Utaru ' + profile.provider + ' ' + loginMethod + ' challenge')
+    const session = (await api('/api/state')).sessions.find(item => item.id === challenge.session.id)
+    assert.equal(session.view, 'utaru')
+    assert.equal(session.authUrl, undefined)
+    assert.equal(session.deviceCode, undefined)
+    await expectChallenge(challenge)
+    await until(async () => (await api(path)).stage === 'complete', 'Utaru sign-in confirmation')
+    await until(async () => !(await api('/api/state')).sessions.some(item => item.id === session.id), 'Utaru sign-in exit')
+  }
+
+  for (const loginMethod of ['code', 'oauth']) {
+    const account = await api('/api/profiles', { provider: 'antigravity', label: 'Utaru Google ' + loginMethod })
+    docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-requires-login')
+    await signInCard(account, loginMethod, async ({ session, input }) => {
+      assert.equal(input, 'code')
+      await api('/api/sessions/login-code', { id: session.id, code: 'http://localhost/?code=first%0Asecond' }, 400)
+      await api('/api/sessions/login-code', { id: session.id, code: 'http://localhost/?code=fixture-code' })
+    })
+  }
+  for (const loginMethod of ['code', 'oauth']) {
+    const account = await api('/api/profiles', { provider: 'codex', label: 'Utaru Codex ' + loginMethod })
+    docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-hold-signin')
+    await signInCard(account, loginMethod, async ({ authUrl, deviceCode, input, session }) => {
+      assert.equal(session.loginMethod, 'code')
+      assert.equal(authUrl, 'https://auth.openai.com/codex/device')
+      assert.equal(deviceCode, 'TEST-CODE')
+      assert.equal(input, undefined)
+      await api('/api/sessions/oauth', { id: session.id, callback: 'http://127.0.0.1:1455/auth/callback?code=fixture&state=login' }, 404)
+      docker('exec', name, 'touch', '/core/' + account.folder + '/.mock-device-approved')
+    })
+  }
+
+  const cancelledAccount = await api('/api/profiles', { provider: 'codex', label: 'Utaru Cancelled' })
+  const { attempt: cancelledAttempt } = await api('/api/profiles/login', { profile: cancelledAccount.id, loginMethod: 'oauth', view: 'utaru' })
+  await api('/api/profiles/login/cancel', { profile: cancelledAccount.id, attempt: randomUUID() }, 404)
+  await api('/api/profiles/login/cancel', { profile: cancelledAccount.id, attempt: cancelledAttempt })
+  await api('/api/profiles/' + cancelledAccount.id + '/login', undefined, 404)
 
   const editedAccount = await api('/api/profiles/edit', {
     profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',

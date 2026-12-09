@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { readdirSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { PROJECTS, UUID, projectPath, validProject } from './paths.mjs'
@@ -27,7 +27,17 @@ function regular(path) {
 
 function withDatabase(path, action, callback) {
   if (!path || !regular(path)) return null
-  const db = new DatabaseSync(path, { readOnly: action === 'list' })
+  let db
+  if (action === 'list') {
+    try {
+      db = new DatabaseSync(path, { readOnly: true })
+    } catch {
+      // WAL recovery after an abrupt restart can require read-write open even for SELECT-only reads.
+      db = new DatabaseSync(path)
+    }
+  } else {
+    db = new DatabaseSync(path)
+  }
   try {
     db.exec('PRAGMA busy_timeout = 5000')
     return callback(db)
@@ -47,10 +57,40 @@ function atomicWrite(path, text) {
 }
 
 function pathFromUri(value) {
+  if (typeof value !== 'string' || !value) return null
+  if (value.startsWith('/')) return value
   try {
     return fileURLToPath(value)
   } catch {
     return null
+  }
+}
+
+function readFirstLine(path) {
+  let fd
+  try {
+    fd = openSync(path, 'r')
+    const stat = fstatSync(fd)
+    const buffer = Buffer.alloc(16_384)
+    let text = ''
+    let offset = 0
+    while (offset < 65_536) {
+      const read = readSync(fd, buffer, 0, buffer.length, offset)
+      if (read <= 0) break
+      const chunk = buffer.toString('utf8', 0, read)
+      const nl = chunk.indexOf('\n')
+      if (nl >= 0) {
+        text += chunk.slice(0, nl)
+        break
+      }
+      text += chunk
+      offset += read
+    }
+    return { line: text, mtimeMs: stat.mtimeMs }
+  } catch {
+    return { line: '', mtimeMs: 0 }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
   }
 }
 
@@ -66,25 +106,54 @@ function projectOf(path) {
 }
 
 function array(value) {
+  if (Array.isArray(value)) return value
+  if (typeof value !== 'string' || !value.trim()) return []
   try {
     const parsed = JSON.parse(value)
-    return Array.isArray(parsed) ? parsed : []
+    if (Array.isArray(parsed)) return parsed
+    return typeof parsed === 'string' ? [parsed] : []
   } catch {
-    return []
+    return value.startsWith('file://') || value.startsWith('/') ? [value.trim()] : []
   }
 }
 
 function agyHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.gemini', 'antigravity-cli')
   const uiPath = join(dir, 'terminal-ui.json')
-  const archive = regular(uiPath) ? JSON.parse(readFileSync(uiPath, 'utf8')) : {}
-  const archived = new Set(archive.archivedChats || [])
+  let archive = {}
+  if (regular(uiPath)) {
+    try { archive = JSON.parse(readFileSync(uiPath, 'utf8')) || {} } catch { archive = {} }
+  }
+  const archived = new Set(Array.isArray(archive.archivedChats) ? archive.archivedChats : [])
   return withDatabase(join(dir, 'conversation_summaries.db'), action, db => {
     const rows = db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries').all()
       .filter(row => UUID.test(row.conversation_id))
     if (action === 'list') {
+      let ftsWorkspaces = null
+      const lookupFtsWorkspace = conversationId => {
+        if (ftsWorkspaces === null) {
+          ftsWorkspaces = new Map()
+          const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()
+          if (hasFts) {
+            try {
+              for (const row of db.prepare("SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''").all()) {
+                const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
+                  ? projectOf(pathFromUri(row.workspace))
+                  : (validProject(row.workspace) ? row.workspace : null)
+                if (!candidate) continue
+                if (!ftsWorkspaces.has(row.conversation_id)) ftsWorkspaces.set(row.conversation_id, new Set())
+                ftsWorkspaces.get(row.conversation_id).add(candidate)
+              }
+            } catch { /* Ignore if FTS schema differs. */ }
+          }
+        }
+        return ftsWorkspaces.get(conversationId) ?? new Set()
+      }
       return rows.flatMap(row => {
         const projects = new Set(array(row.workspace_uris).map(uri => projectOf(pathFromUri(uri))).filter(Boolean))
+        if (!projects.size) {
+          for (const fallback of lookupFtsWorkspace(row.conversation_id)) projects.add(fallback)
+        }
         return Array.from(projects, project => ({
           id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
           project, archived: archived.has(row.conversation_id),
@@ -211,18 +280,23 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
     const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
     const byId = new Map(rows.filter(row => UUID.test(row.id)).map(row => [row.id, row]))
     const paths = new Map()
-    if (action !== 'list' || !db) {
-      for (const section of ['sessions', 'archived_sessions']) {
-        for (const path of codexRolloutPaths(join(dir, section))) {
-          const id = basename(path).match(filename)[1]
-          if (!paths.has(id)) paths.set(id, [])
-          paths.get(id).push(path)
-          if (byId.has(id)) continue
-          const firstLine = readFileSync(path, 'utf8').split('\n', 1)[0]
-          const meta = parseLine(firstLine)
-          if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
-          byId.set(id, { id, cwd: meta.payload.cwd, archived: section === 'archived_sessions', updated_at: meta.timestamp })
-        }
+    for (const section of ['sessions', 'archived_sessions']) {
+      for (const path of codexRolloutPaths(join(dir, section))) {
+        const id = basename(path).match(filename)[1]
+        if (!paths.has(id)) paths.set(id, [])
+        paths.get(id).push(path)
+        const existing = byId.get(id)
+        if (existing?.cwd) continue
+        const { line: firstLine, mtimeMs } = readFirstLine(path)
+        const meta = parseLine(firstLine)
+        if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
+        byId.set(id, {
+          ...(existing ?? {}),
+          id,
+          cwd: meta.payload.cwd,
+          archived: existing?.archived ?? (section === 'archived_sessions'),
+          updated_at: existing?.updated_at_ms || existing?.updated_at || meta.timestamp || mtimeMs,
+        })
       }
     }
     if (action === 'list') return Array.from(byId.values()).filter(row => projectOf(row.cwd)).map(row => ({
@@ -308,8 +382,395 @@ function relocateCodexHome(home) {
   return updated
 }
 
+function detectProjectFromText(text, sortedProjects) {
+  if (!text || !sortedProjects.length) return null
+  for (const name of sortedProjects) {
+    const encoded = encodeURIComponent(name)
+    if (text.includes(`file:///projects/${encoded}`) || text.includes(`/projects/${name}`)) return name
+  }
+  return null
+}
+
+function readHeadChunk(path, maxBytes = 65_536) {
+  let fd
+  try {
+    fd = openSync(path, 'r')
+    const stat = fstatSync(fd)
+    const size = Math.min(stat.size, maxBytes)
+    const buffer = Buffer.alloc(size)
+    const read = size > 0 ? readSync(fd, buffer, 0, size, 0) : 0
+    return { text: buffer.toString('utf8', 0, read), mtimeMs: stat.mtimeMs, size: stat.size }
+  } catch {
+    return { text: '', mtimeMs: 0, size: 0 }
+  } finally {
+    if (fd !== undefined) closeSync(fd)
+  }
+}
+
+function hasCodexConversationContent(text, fileSize = 0) {
+  if (fileSize > 262_144) return true
+  if (!text) return false
+  for (const line of text.split('\n')) {
+    const item = parseLine(line)
+    if (!item) continue
+    if (item.type === 'response_item' && (['user', 'assistant'].includes(item.payload?.role) || item.payload?.type === 'message')) {
+      return true
+    }
+    if (item.type === 'event_msg' && ['user_message', 'agent_message'].includes(item.payload?.type)) {
+      return true
+    }
+    if (item.type === 'message' && ['user', 'assistant'].includes(item.role)) {
+      return true
+    }
+  }
+  return false
+}
+
+function readAgyAnnotationTitle(dir, id) {
+  const path = join(dir, 'annotations', id + '.pbtxt')
+  if (!regular(path)) return ''
+  try {
+    const raw = readFileSync(path, 'utf8')
+    const match = /\btitle:\s*("(?:\\.|[^"\\])*")/.exec(raw)
+    return match ? JSON.parse(match[1]) : ''
+  } catch {
+    return ''
+  }
+}
+
+function inspectAgyConversation(convDbPath, sortedProjects) {
+  if (!regular(convDbPath)) return { hasContent: false, isSubagent: false, suggestedProject: null }
+  try {
+    return withDatabase(convDbPath, 'list', db => {
+      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name))
+      let isSubagent = false
+      if (tables.has('parent_references')) {
+        if (db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()) isSubagent = true
+      }
+      let hasContent = false
+      if (tables.has('steps')) {
+        hasContent = Boolean(db.prepare('SELECT 1 FROM steps LIMIT 1').get())
+      } else if (tables.has('trajectory_metadata_blob')) {
+        hasContent = Boolean(db.prepare('SELECT 1 FROM trajectory_metadata_blob WHERE length(data) > 0 LIMIT 1').get())
+      }
+      let suggestedProject = null
+      if (hasContent && !isSubagent && sortedProjects.length) {
+        const parts = []
+        if (tables.has('trajectory_metadata_blob')) {
+          for (const row of db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 5').all()) {
+            if (row.data) parts.push(Buffer.from(row.data).toString('latin1'))
+          }
+        }
+        suggestedProject = detectProjectFromText(parts.join('\n'), sortedProjects)
+        if (!suggestedProject && tables.has('steps')) {
+          const stepParts = []
+          for (const row of db.prepare('SELECT metadata, step_payload FROM steps LIMIT 15').all()) {
+            if (row.metadata) stepParts.push(Buffer.from(row.metadata).toString('latin1'))
+            if (row.step_payload) stepParts.push(Buffer.from(row.step_payload).toString('latin1'))
+          }
+          suggestedProject = detectProjectFromText(stepParts.join('\n'), sortedProjects)
+        }
+      }
+      return { hasContent, isSubagent, suggestedProject }
+    })
+  } catch {
+    return { hasContent: false, isSubagent: false, suggestedProject: null }
+  }
+}
+
+function agyDiagnose(home, projects) {
+  const dir = join(home, '.gemini', 'antigravity-cli')
+  const existing = new Set((projects || []).filter(validProject))
+  const sorted = [...existing].sort((a, b) => b.length - a.length)
+  const issues = []
+  const uiPath = join(dir, 'terminal-ui.json')
+  if (regular(uiPath)) {
+    try {
+      JSON.parse(readFileSync(uiPath, 'utf8'))
+    } catch {
+      issues.push({
+        kind: 'corrupt-ui-json',
+        id: 'terminal-ui.json',
+        title: 'terminal-ui.json',
+        reason: 'corrupt-ui-json',
+        previousProject: null,
+        suggestedProject: null,
+        updated: readHeadChunk(uiPath, 1).mtimeMs,
+      })
+    }
+  }
+  const summaryMap = new Map()
+  const ftsWorkspaces = new Map()
+  const summaryPath = join(dir, 'conversation_summaries.db')
+  if (regular(summaryPath)) {
+    try {
+      withDatabase(summaryPath, 'list', db => {
+        for (const row of db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries').all()) {
+          if (UUID.test(row.conversation_id)) summaryMap.set(row.conversation_id, row)
+        }
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()) {
+          try {
+            for (const row of db.prepare("SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''").all()) {
+              const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
+                ? projectOf(pathFromUri(row.workspace))
+                : (validProject(row.workspace) ? row.workspace : null)
+              if (!candidate) continue
+              if (!ftsWorkspaces.has(row.conversation_id)) ftsWorkspaces.set(row.conversation_id, new Set())
+              ftsWorkspaces.get(row.conversation_id).add(candidate)
+            }
+          } catch { /* Ignore FTS differences. */ }
+        }
+      })
+    } catch { /* Treat missing/unreadable summaries as missing index for on-disk conversations. */ }
+  }
+  for (const entry of files(join(dir, 'conversations'))) {
+    if (!entry.isFile() || !entry.name.endsWith('.db')) continue
+    const id = entry.name.slice(0, -3)
+    if (!UUID.test(id)) continue
+    const summary = summaryMap.get(id)
+    const uriProjects = summary ? array(summary.workspace_uris).map(uri => projectOf(pathFromUri(uri))).filter(Boolean) : []
+    const fallbackProjects = [...(ftsWorkspaces.get(id) ?? [])]
+    const listedProjects = uriProjects.length ? uriProjects : fallbackProjects
+    if (listedProjects.some(name => existing.has(name))) continue
+    const convPath = join(dir, 'conversations', entry.name)
+    const inspected = inspectAgyConversation(convPath, sorted)
+    if (!inspected.hasContent || inspected.isSubagent) continue
+    const stat = lstatSync(convPath)
+    const previousProject = listedProjects[0] || null
+    const reason = !summary ? 'missing-index' : previousProject ? 'missing-project' : 'empty-workspace'
+    issues.push({
+      kind: 'chat',
+      id,
+      title: summary?.title || readAgyAnnotationTitle(dir, id) || '',
+      reason,
+      previousProject,
+      suggestedProject: inspected.suggestedProject,
+      updated: timestamp(summary?.last_modified_time) || stat.mtimeMs,
+    })
+  }
+  return issues.sort((a, b) => b.updated - a.updated)
+}
+
+function agyRecover(home, { id, project, kind }) {
+  const dir = join(home, '.gemini', 'antigravity-cli')
+  if (kind === 'corrupt-ui-json') {
+    const uiPath = join(dir, 'terminal-ui.json')
+    if (regular(uiPath)) {
+      try { renameSync(uiPath, uiPath + '.bak') } catch {}
+    }
+    mkdirSync(dir, { recursive: true })
+    atomicWrite(uiPath, '{}\n')
+    return { ok: true }
+  }
+  if (typeof id !== 'string' || !UUID.test(id) || !validProject(project)) throw new Error('Invalid recovery request')
+  const convPath = join(dir, 'conversations', id + '.db')
+  if (!regular(convPath)) throw new Error('Conversation database not found')
+  const summaryPath = join(dir, 'conversation_summaries.db')
+  mkdirSync(dir, { recursive: true })
+  const db = new DatabaseSync(summaryPath)
+  try {
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec(`CREATE TABLE IF NOT EXISTS conversation_summaries(
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL DEFAULT '[]',
+      last_modified_time TEXT NOT NULL DEFAULT ''
+    )`)
+    const workspaceUris = JSON.stringify([pathToFileURL(join(PROJECTS, project)).href])
+    const existing = db.prepare('SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?').get(id)
+    if (existing) {
+      db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?').run(workspaceUris, id)
+    } else {
+      const mtimeIso = new Date(lstatSync(convPath).mtimeMs || Date.now()).toISOString()
+      const title = readAgyAnnotationTitle(dir, id) || ''
+      const columns = db.prepare('PRAGMA table_info(conversation_summaries)').all()
+      const known = {
+        conversation_id: id,
+        title,
+        workspace_uris: workspaceUris,
+        last_modified_time: mtimeIso,
+        last_user_input_time: mtimeIso,
+      }
+      const insertCols = []
+      const insertVals = []
+      for (const col of columns) {
+        if (Object.hasOwn(known, col.name)) {
+          insertCols.push(col.name)
+          insertVals.push(known[col.name])
+        } else if (col.notnull && col.dflt_value === null) {
+          insertCols.push(col.name)
+          insertVals.push(/int|num|real/i.test(col.type || '') ? 0 : '')
+        }
+      }
+      db.prepare(`INSERT INTO conversation_summaries (${insertCols.join(', ')}) VALUES (${insertCols.map(() => '?').join(', ')})`)
+        .run(...insertVals)
+    }
+    return { ok: true }
+  } finally {
+    db.close()
+  }
+}
+
+function codexDiagnose(home, projects) {
+  const dir = join(home, '.codex')
+  const existing = new Set((projects || []).filter(validProject))
+  const sorted = [...existing].sort((a, b) => b.length - a.length)
+  const index = readCodexIndex(join(dir, 'session_index.jsonl'))
+  const names = new Map(index.map(parseLine).filter(entry => entry && UUID.test(entry.id))
+    .map(entry => [entry.id, entry.thread_name]))
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  const byId = new Map()
+  if (dbPath) {
+    try {
+      withDatabase(join(dir, dbPath), 'list', db => {
+        const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(r => r.name))
+        if (!fields.has('id') || !fields.has('cwd')) return
+        const optional = ['title', 'name', 'updated_at_ms', 'updated_at', 'archived'].filter(f => fields.has(f))
+        for (const row of db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all()) {
+          if (UUID.test(row.id)) byId.set(row.id, row)
+        }
+      })
+    } catch { /* Fall back to rollouts on disk. */ }
+  }
+  const seen = new Set()
+  const issues = []
+  for (const section of ['sessions', 'archived_sessions']) {
+    for (const path of codexRolloutPaths(join(dir, section))) {
+      const id = basename(path).match(filename)[1]
+      if (seen.has(id)) continue
+      seen.add(id)
+      const row = byId.get(id)
+      const { line: firstLine, mtimeMs } = readFirstLine(path)
+      const meta = parseLine(firstLine)
+      const effectiveCwd = row?.cwd || (meta?.type === 'session_meta' ? meta.payload?.cwd : '')
+      const proj = projectOf(effectiveCwd)
+      if (proj && existing.has(proj)) continue
+      const { text, size } = readHeadChunk(path, 262_144)
+      if (!hasCodexConversationContent(text, size)) continue
+      issues.push({
+        kind: 'chat',
+        id,
+        title: names.get(id) || row?.name || row?.title || '',
+        reason: proj ? 'missing-project' : 'empty-workspace',
+        previousProject: proj || null,
+        suggestedProject: detectProjectFromText(text, sorted),
+        updated: timestamp(row?.updated_at_ms || row?.updated_at || meta?.timestamp) || mtimeMs,
+      })
+    }
+  }
+  return issues.sort((a, b) => b.updated - a.updated)
+}
+
+function codexRecover(home, { id, project }) {
+  if (typeof id !== 'string' || !UUID.test(id) || !validProject(project)) throw new Error('Invalid recovery request')
+  const dir = join(home, '.codex')
+  const newCwd = join(PROJECTS, project)
+  const rollouts = []
+  for (const section of ['sessions', 'archived_sessions']) {
+    for (const path of codexRolloutPaths(join(dir, section))) {
+      if (basename(path).match(filename)[1] === id) rollouts.push(path)
+    }
+  }
+  if (!rollouts.length) throw new Error('Codex rollout file not found')
+  for (const path of rollouts) {
+    const raw = readFileSync(path, 'utf8')
+    const lines = raw.split('\n')
+    let hasMeta = false
+    const updated = lines.map((line, idx) => {
+      const item = parseLine(line)
+      if (!item || !['session_meta', 'turn_context'].includes(item.type)) return line
+      if (item.type === 'session_meta' && idx === 0) hasMeta = true
+      item.payload = { ...(item.payload ?? {}), cwd: newCwd }
+      if (item.type === 'session_meta') item.payload.id = id
+      return JSON.stringify(item)
+    })
+    if (!hasMeta) {
+      const mtimeIso = new Date(lstatSync(path).mtimeMs || Date.now()).toISOString()
+      updated.unshift(JSON.stringify({ type: 'session_meta', timestamp: mtimeIso, payload: { id, cwd: newCwd } }))
+    }
+    atomicWrite(path, updated.join('\n'))
+  }
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  if (dbPath) {
+    withDatabase(join(dir, dbPath), 'recover', db => {
+      const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(r => r.name))
+      if (fields.has('id') && fields.has('cwd')) {
+        db.prepare('UPDATE threads SET cwd = ? WHERE id = ?').run(newCwd, id)
+      }
+    })
+  }
+  return { ok: true }
+}
+
+function agyDeleteOrphan(home, { id }) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Invalid recovery delete request')
+  const dir = join(home, '.gemini', 'antigravity-cli')
+  rmSync(join(dir, 'conversations', id + '.db'), { force: true })
+  rmSync(join(dir, 'conversations', id + '.db-wal'), { force: true })
+  rmSync(join(dir, 'conversations', id + '.db-shm'), { force: true })
+  rmSync(join(dir, 'annotations', id + '.pbtxt'), { force: true })
+  const summaryPath = join(dir, 'conversation_summaries.db')
+  if (regular(summaryPath)) {
+    try {
+      withDatabase(summaryPath, 'delete', db => {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get()) {
+          db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id)
+        }
+      })
+    } catch { /* Best-effort index cleanup. */ }
+  }
+  const uiPath = join(dir, 'terminal-ui.json')
+  if (regular(uiPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(uiPath, 'utf8'))
+      if (parsed && Array.isArray(parsed.archivedChats) && parsed.archivedChats.includes(id)) {
+        parsed.archivedChats = parsed.archivedChats.filter(entry => entry !== id)
+        atomicWrite(uiPath, JSON.stringify(parsed) + '\n')
+      }
+    } catch { /* Ignore corrupt UI file during orphan delete. */ }
+  }
+  return { ok: true }
+}
+
+function codexDeleteOrphan(home, { id }) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Invalid recovery delete request')
+  const dir = join(home, '.codex')
+  for (const section of ['sessions', 'archived_sessions']) {
+    for (const path of codexRolloutPaths(join(dir, section))) {
+      if (basename(path).match(filename)[1] === id) rmSync(path, { force: true })
+    }
+  }
+  const indexPath = join(dir, 'session_index.jsonl')
+  if (regular(indexPath)) {
+    const keep = readCodexIndex(indexPath).filter(line => parseLine(line)?.id !== id)
+    atomicWrite(indexPath, keep.length ? keep.join('\n') + '\n' : '')
+  }
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  if (dbPath) {
+    try {
+      withDatabase(join(dir, dbPath), 'delete', db => {
+        const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(r => r.name))
+        if (fields.has('id')) db.prepare('DELETE FROM threads WHERE id = ?').run(id)
+      })
+    } catch { /* Best-effort SQLite cleanup. */ }
+  }
+  return { ok: true }
+}
+
 export function history(provider, action, payload = {}, home = process.env.HOME) {
   if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
+  if (action === 'diagnose' && ['antigravity', 'codex'].includes(provider)) {
+    return provider === 'antigravity' ? agyDiagnose(home, payload?.projects) : codexDiagnose(home, payload?.projects)
+  }
+  if (action === 'recover' && ['antigravity', 'codex'].includes(provider)) {
+    return provider === 'antigravity' ? agyRecover(home, payload || {}) : codexRecover(home, payload || {})
+  }
+  if (action === 'recover-delete' && ['antigravity', 'codex'].includes(provider)) {
+    return provider === 'antigravity' ? agyDeleteOrphan(home, payload || {}) : codexDeleteOrphan(home, payload || {})
+  }
   if (provider === 'antigravity' && action === 'chat-times') {
     if (typeof payload.id !== 'string' || !UUID.test(payload.id)) throw new Error('Invalid chat request')
     const path = join(home, '.gemini', 'antigravity-cli', 'history.jsonl')

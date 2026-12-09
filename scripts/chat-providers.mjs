@@ -5,7 +5,39 @@ import { antigravityModelVariant } from './webhook-models.mjs'
 
 const textContent = blocks => Array.isArray(blocks)
   ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
-const downloadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
+const uploadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
+const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const imageExt = /\.(?:png|jpe?g|webp|gif)$/i
+const dataImageUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+
+function uploadImageUrl(project, filePath) {
+  if (typeof filePath !== 'string' || !project) return null
+  const prefix = `/uploads/${project}/`
+  if (!filePath.startsWith(prefix)) return null
+  const name = filePath.slice(prefix.length)
+  if (!name || name.includes('/') || !imageExt.test(name)) return null
+  return `/api/uploads/${encodeURIComponent(project)}/${encodeURIComponent(name)}`
+}
+
+function promptAttachmentFiles(project, files) {
+  return files.map(file => {
+    if (!file.data) return file.name
+    const url = uploadImageUrl(project, file.path) ?? `data:${file.mime};base64,${file.data}`
+    return { type: 'image', name: file.name, url }
+  })
+}
+
+function textUploadImages(project, text) {
+  if (typeof text !== 'string' || !project) return []
+  const found = []
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^"([^"]+)" → "(\/uploads\/[^"]+)"$/.exec(line.trim())
+    if (!match) continue
+    const url = uploadImageUrl(project, match[2])
+    if (url) found.push({ type: 'image', name: match[1], url })
+  }
+  return found
+}
 const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
 const valueOptions = options => (options ?? []).flatMap(option =>
   Array.isArray(option.options) ? valueOptions(option.options) :
@@ -33,17 +65,26 @@ function noSearchMatches(item) {
 
 export class CodexChat {
   approvalMode = 'ask'
+  reportedError = null
+  idleGraceTimer = null
 
   constructor(sandbox, profile, context) {
     this.context = context
     this.rpc = new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+      authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
       experimental: true, // Include the decisions offered for each command approval.
     }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
-  async open(chat) {
+  async open(chat, saved) {
     await this.rpc.ready
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+    let staleMode = false
+    if (savedSettings.mode) {
+      if (Object.hasOwn(codexApprovalModes, savedSettings.mode)) this.approvalMode = savedSettings.mode
+      else staleMode = true
+    }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
@@ -59,10 +100,11 @@ export class CodexChat {
         this.context.prepend(this.transcript(previous?.thread?.turns ?? []))
       }
     }
-    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort)
+    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
+      { ...savedSettings, staleMode })
   }
 
-  async models(model, effort) {
+  async models(model, effort, saved = {}) {
     try {
       const models = []
       let cursor
@@ -72,8 +114,30 @@ export class CodexChat {
         cursor = page?.nextCursor
       } while (cursor && models.length < 500)
       this.modelsById = new Map(models.filter(m => !m.hidden && m.model).map(m => [m.model, m]))
-      this.model = model || models.find(m => m.isDefault)?.model
-      this.effort = effort
+      const cliModel = model || models.find(m => m.isDefault)?.model
+      const stale = {}
+      if (saved.staleMode) stale.mode = null
+      let activeModel = cliModel
+      if (saved.model) {
+        if (this.modelsById.has(saved.model)) activeModel = saved.model
+        else {
+          stale.model = null
+          stale.effort = null
+        }
+      }
+      const selectedModel = this.modelsById.get(activeModel)
+      const supportedEfforts = selectedModel?.supportedReasoningEfforts ?? []
+      let activeEffort = activeModel === cliModel ? effort : selectedModel?.defaultReasoningEffort
+      if (stale.effort !== null && saved.effort) {
+        if (supportedEfforts.some(row => row.reasoningEffort === saved.effort)) activeEffort = saved.effort
+        else {
+          stale.effort = null
+          activeEffort = selectedModel?.defaultReasoningEffort
+        }
+      }
+      this.model = activeModel
+      this.effort = activeEffort
+      if (Object.keys(stale).length) this.context.saveSettings?.(stale)
       this.updateOptions()
     } catch {
       this.context.options({ model: { current: model, values: [] }, effort: { current: effort, values: [] } })
@@ -145,8 +209,23 @@ export class CodexChat {
 
   item(item) {
     if (!item?.id) return null
-    if (item.type === 'userMessage') return { role: 'user', text: textContent(item.content),
-      files: (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(() => ({ type: 'image' })) }
+    if (item.type === 'userMessage') {
+      const text = textContent(item.content)
+      const fromText = textUploadImages(this.context.info.project, text)
+      let textIndex = 0
+      const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
+        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
+          return { type: 'image', url: block.url }
+        }
+        if (block.type === 'localImage') {
+          const url = uploadImageUrl(this.context.info.project, block.path)
+          if (url) return { type: 'image', name: block.path.split('/').pop(), url }
+        }
+        const matched = fromText[textIndex++]
+        return matched ?? { type: 'image' }
+      })
+      return { role: 'user', text, files: files.length ? files : fromText }
+    }
     if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
@@ -177,21 +256,59 @@ export class CodexChat {
     return null
   }
 
+  #clearIdleGrace() {
+    clearTimeout(this.idleGraceTimer)
+    this.idleGraceTimer = null
+  }
+
+  #reportError(message) {
+    if (!message || message === this.reportedError) return
+    this.reportedError = message
+    this.context.error(message)
+  }
+
+  #finishTurn(completed, errorMessage) {
+    this.#clearIdleGrace()
+    this.turn = null
+    this.cancelRequested = false
+    this.compacting = false
+    if (errorMessage) this.#reportError(errorMessage)
+    this.context.finish(completed)
+  }
+
   event(method, params) {
     if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) return
+    this.context.touch?.()
     if (method === 'turn/started') {
+      this.#clearIdleGrace()
+      this.reportedError = null
       this.turn = params.turn?.id
       this.context.working()
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
-      this.turn = null
-      this.cancelRequested = false
-      this.compacting = false
-      if (params.turn?.error?.message) this.context.error(params.turn.error.message)
-      this.context.finish(params.turn?.status === 'completed')
-    } else if (method === 'thread/compacted' && this.compacting && !this.turn) {
-      this.compacting = false
-      this.context.finish(true)
+      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message)
+    } else if (method === 'thread/compacted' && this.compacting) {
+      this.#finishTurn(true)
+    } else if (method === 'error') {
+      if (params.willRetry === false) {
+        this.#finishTurn(false, params.error?.message || params.message)
+      }
+    } else if (method === 'thread/status/changed') {
+      const type = params.status?.type
+      if (type === 'systemError') {
+        this.#finishTurn(false, params.status?.message || params.error?.message)
+      } else if (type === 'idle' && this.context.info.status !== 'idle') {
+        if (!this.idleGraceTimer) {
+          this.idleGraceTimer = setTimeout(() => {
+            this.idleGraceTimer = null
+            if (this.context.info.status === 'idle') return
+            this.#finishTurn(!this.cancelRequested)
+          }, 1500)
+          this.idleGraceTimer.unref()
+        }
+      } else if (type === 'active') {
+        this.#clearIdleGrace()
+      }
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = this.item(params.item)
       if (item) this.context.item(params.item.id, item)
@@ -248,23 +365,45 @@ export class CodexChat {
     }
   }
 
-  async prompt(text, files) {
+  #buildInput(text, files) {
     const input = []
-    const plain = [text, downloadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
+    const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    return input
+  }
+
+  async steer(text, files) {
+    if (!this.turn) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    await this.rpc.request('turn/steer', {
+      threadId: this.thread, expectedTurnId: this.turn, input: this.#buildInput(text, files),
+    }, 45_000)
+  }
+
+  async prompt(text, files) {
+    this.reportedError = null
+    this.#clearIdleGrace()
+    const input = this.#buildInput(text, files)
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
       approvalPolicy, approvalsReviewer,
     }, 45_000)
+    const status = result?.turn?.status
+    if (status && status !== 'inProgress') {
+      this.#finishTurn(status === 'completed', result?.turn?.error?.message)
+      return
+    }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
     if (this.turn && this.cancelRequested) await this.cancel()
   }
 
   async command(name) {
     if (name === 'compact') {
+      this.turn = null
+      this.reportedError = null
+      this.#clearIdleGrace()
       this.compacting = true
       try { await this.rpc.request('thread/compact/start', { threadId: this.thread }) }
       catch (error) { this.compacting = false; throw error }
@@ -272,29 +411,144 @@ export class CodexChat {
   }
 
   async cancel() {
+    this.#clearIdleGrace()
     this.cancelRequested = !this.turn
     if (!this.turn) return
-    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn })
+    try {
+      await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn })
+    } catch (error) {
+      if (this.context.info.status !== 'idle') this.#finishTurn(false)
+      else throw error
+    }
   }
 
-  close() { return this.rpc.close() }
+  async checkTurnHealth() {
+    if (!this.thread || this.compacting || this.context.info.status !== 'working') return
+    try {
+      const state = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 15_000)
+      if (this.context.info.status !== 'working') return
+      const turns = state?.thread?.turns ?? []
+      const current = this.turn ? turns.find(turn => turn.id === this.turn) : turns.at(-1)
+      if (current?.status && current.status !== 'inProgress') {
+        this.#finishTurn(current.status === 'completed', current.error?.message)
+        return
+      }
+      const threadStatus = state?.thread?.status?.type
+      if (threadStatus === 'idle' || threadStatus === 'systemError') {
+        this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
+        return
+      }
+      this.context.touch?.()
+    } catch (error) {
+      if (error?.code === 'ETIMEDOUT' && this.context.info.status === 'working') {
+        this.#finishTurn(false, error.message)
+      }
+    }
+  }
+
+  close() {
+    this.#clearIdleGrace()
+    return this.rpc.close()
+  }
+}
+
+const multiSubcommandClis = new Set([
+  'git', 'npm', 'pnpm', 'yarn', 'docker', 'gh', 'kubectl', 'cargo',
+  'pip', 'pip3', 'go', 'apt', 'apt-get', 'systemctl', 'uv', 'poetry',
+])
+
+export function antigravityPermissionRule(toolCall, meta) {
+  const rawKind = (toolCall?.kind || meta?.kind || '').trim().toLowerCase()
+  const title = (toolCall?.title || meta?.title || '').trim().replace(/\s+/g, ' ')
+  const kind = rawKind || (title ? 'tool' : 'unknown')
+  let signature = kind
+  if (kind === 'execute' && title) {
+    const stripped = title.replace(/^(?:[\w./-]+\/)?(?:bash|zsh|sh)\s+-[il]*c\s+["']?/, '').trim()
+    const tokens = stripped.split(/\s+/).filter(Boolean)
+    const exe = (tokens[0] || '').replace(/^['"]|['"]$/g, '').split('/').at(-1)?.toLowerCase()
+    if (exe) {
+      const sub = tokens[1] && /^[a-z0-9][a-z0-9:_-]*$/i.test(tokens[1]) && multiSubcommandClis.has(exe) ? tokens[1].toLowerCase() : ''
+      const script = sub === 'run' && exe === 'npm' && tokens[2] && /^[a-z0-9][a-z0-9:_-]*$/i.test(tokens[2]) ? tokens[2].toLowerCase() : ''
+      signature = [exe, sub, script].filter(Boolean).join(' ')
+    }
+  } else if (kind === 'fetch' && title) {
+    try {
+      const match = /https?:\/\/[^\s)<>'"]+/i.exec(title)
+      signature = match ? new URL(match[0]).hostname.toLowerCase() : title.slice(0, 120)
+    } catch {
+      signature = title.slice(0, 120)
+    }
+  } else if (['edit', 'write', 'delete', 'move', 'read', 'search', 'listfiles'].includes(kind)) {
+    signature = kind
+  } else if (title) {
+    signature = title.replace(/\s*\([^)]*\)\s*$/, '').split(':')[0].trim().slice(0, 120) || kind
+  }
+  return { kind, signature, title: title || kind }
 }
 
 export class AntigravityChat {
   constructor(sandbox, profile, context) {
+    this.sandbox = sandbox
+    this.profile = profile
     this.context = context
+    this.turbo = false
+    this.toolCalls = new Map()
+    this.promptSeq = 0
+    this.canLoadSession = false
+    this.suppressReplay = false
+    this.restarting = false
     this.promptTimes = chat => sandbox.metadata?.(profile, 'chat-times', { id: chat }).catch(() => []) ?? []
-    this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
-      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+    this.rpc = this.#spawnRpc()
+  }
+
+  #spawnRpc() {
+    return new StdioRPC(this.sandbox.spawnCli(this.profile, ['acp'], {
+      project: this.context.info.project, writable: this.context.info.writable, captureStderr: true, prepareChat: true,
+      authSocketDir: this.context.chatSocket?.dir, authSocketPath: this.context.chatSocket?.socketPath,
     }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
       respond: (method, params, id) => this.request(method, params, id) })
   }
 
-  async open(chat) {
+  async #applySavedSettings(savedSettings, persistStale = false) {
+    const stale = {}
+    if (savedSettings.mode) {
+      if (savedSettings.mode === 'turbo' && this.options?.mode?.values?.some(option => option.id === 'turbo')) {
+        this.turbo = true
+        await this.#ensureNonPlanMode()
+        this.configure()
+      } else if (this.options?.mode?.values?.some(option => option.id === savedSettings.mode)) {
+        if (this.options.mode.current !== savedSettings.mode) {
+          try { await this.setting('mode', savedSettings.mode) } catch { /* Fall back to the CLI's default mode. */ }
+        }
+      } else stale.mode = null
+    }
+    if (savedSettings.model) {
+      if (this.options?.model?.values?.some(option => option.id === savedSettings.model)) {
+        if (this.options.model.current !== savedSettings.model) {
+          try { await this.setting('model', savedSettings.model) } catch { stale.model = null; stale.effort = null }
+        }
+      } else {
+        stale.model = null
+        stale.effort = null
+      }
+    }
+    if (stale.effort !== null && savedSettings.effort) {
+      if (this.options?.effort?.values?.some(option => option.id === savedSettings.effort)) {
+        if (this.options.effort.current !== savedSettings.effort) {
+          try { await this.setting('effort', savedSettings.effort) } catch { stale.effort = null }
+        }
+      } else stale.effort = null
+    }
+    if (persistStale && Object.keys(stale).length) this.context.saveSettings?.(stale)
+  }
+
+  async open(chat, saved) {
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
       clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
     const capabilities = result.agentCapabilities ?? {}
+    this.canLoadSession = Boolean(capabilities.loadSession)
     this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
     this.embedded = capabilities.promptCapabilities?.embeddedContext === true
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
@@ -310,6 +564,7 @@ export class AntigravityChat {
     this.context.identify(this.session)
     if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
+    await this.#applySavedSettings(savedSettings, true)
   }
 
   configure(params) {
@@ -330,6 +585,12 @@ export class AntigravityChat {
     }
     if (!this.categories.has('mode') && Array.isArray(this.modes?.availableModes)) {
       options.mode = withDefault(this.modes.availableModes.map(row => selector(row.id, row.name)), this.modes.currentModeId)
+    }
+    if (options.mode.values.length) {
+      if (!options.mode.values.some(option => option.id === 'turbo')) {
+        options.mode = { ...options.mode, values: [...options.mode.values, selector('turbo', 'Turbo')] }
+      }
+      if (this.turbo) options.mode = { ...options.mode, current: 'turbo' }
     }
     this.variants = null
     if (!this.categories.has('effort') && options.model.values.length) {
@@ -353,12 +614,38 @@ export class AntigravityChat {
     this.context.options(options)
   }
 
+  async #ensureNonPlanMode() {
+    const configId = this.categories?.get('mode')
+    const current = configId
+      ? this.config?.find(option => option.id === configId)?.currentValue
+      : this.modes?.currentModeId
+    if (current !== 'plan') return
+    const fallback = this.options?.mode?.values?.find(option => ['auto', 'default', 'ask'].includes(option.id))?.id
+    if (!fallback) return
+    try {
+      if (configId) {
+        const result = await this.rpc.request('session/set_config_option', { sessionId: this.session, configId, value: fallback })
+        this.configure(result)
+      } else {
+        await this.rpc.request('session/set_mode', { sessionId: this.session, modeId: fallback })
+        this.modes.currentModeId = fallback
+      }
+    } catch { /* Leave the current ACP mode as-is if the switch is rejected. */ }
+  }
+
   async setting(kind, value) {
     if (!this.options?.[kind]?.values.some(option => option.id === value)) throw new Fault('UTR-241', 'This chat option is unavailable.')
     const sessionId = this.session
+    if (kind === 'mode' && value === 'turbo') {
+      await this.#ensureNonPlanMode()
+      this.turbo = true
+      this.configure()
+      return
+    }
+    if (kind === 'mode') this.turbo = false
     if (this.variants && (kind === 'model' || kind === 'effort')) {
       value = this.variant(kind === 'model' ? value : this.options.model.current,
-        kind === 'effort' ? value : this.options.effort.current)?.id
+        kind === 'effort' ? value : undefined)?.id
       if (!value) throw new Fault('UTR-241', 'This chat option is unavailable.')
       kind = 'model'
     }
@@ -397,26 +684,46 @@ export class AntigravityChat {
 
   event(method, params) {
     if (method !== 'session/update' || !params?.update || (this.session && params.sessionId !== this.session)) return
+    this.context.touch?.()
     const update = params.update
     const type = update.sessionUpdate
     const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
     if (role) {
+      if (this.suppressReplay) return
       if (!this.replaying && role === 'user') return
       const id = update.messageId ? `${role}:${update.messageId}` :
         this.lastMessage?.role === role ? this.lastMessage.id : this.context.id()
       if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
-      if (update.content?.type === 'text') this.context.append(id, role, update.content.text)
-      else if (update.content?.type === 'image') this.context.item(id, { role, files: [{ type: 'image' }] })
+      if (update.content?.type === 'text') {
+        this.context.append(id, role, update.content.text)
+        if (role === 'user') {
+          const fromText = textUploadImages(this.context.info.project, update.content.text)
+          if (fromText.length) this.context.item(id, { role, files: fromText })
+        }
+      } else if (update.content?.type === 'image') {
+        const image = typeof update.content.data === 'string' && imageMimes.has(update.content.mimeType)
+          ? { type: 'image', url: `data:${update.content.mimeType};base64,${update.content.data}` }
+          : { type: 'image' }
+        this.context.item(id, { role, files: [image] })
+      }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
+      if (this.suppressReplay) return
       if (type === 'tool_call') this.lastMessage = null
       const text = (update.content ?? []).map(item => item.type === 'diff'
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
+        const prev = this.toolCalls.get(update.toolCallId)
+        this.toolCalls.set(update.toolCallId, {
+          kind: update.kind ?? prev?.kind,
+          title: update.title ?? prev?.title,
+        })
+        if (this.toolCalls.size > 200) this.toolCalls.delete(this.toolCalls.keys().next().value)
         this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
           ...(text && { text }), status: update.status, warning: reportedWarning(update) })
       }
     } else if (type === 'plan') {
+      if (this.suppressReplay) return
       this.planId ??= this.context.id()
       this.context.item(this.planId, { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
@@ -435,18 +742,45 @@ export class AntigravityChat {
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }
+    const rawOptions = params.options ?? []
+    const allowOnce = rawOptions.find(option => option.kind === 'allow_once')
+    if (this.turbo && allowOnce) {
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+    }
+    const meta = params.toolCall?.toolCallId ? this.toolCalls.get(params.toolCall.toolCallId) : null
+    const rule = antigravityPermissionRule(params.toolCall, meta)
+    if (allowOnce && this.context.hasProjectPermission?.(rule)) {
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+    }
+    const alwaysOptionId = '__utaru_allow_always__'
+    const options = []
+    let hasAlways = false
+    for (const option of rawOptions) {
+      if (option.kind === 'allow_always') hasAlways = true
+      options.push({ ...selector(option.optionId, option.name), kind: option.kind })
+    }
+    if (allowOnce && !hasAlways) {
+      const onceIndex = options.findIndex(option => option.kind === 'allow_once')
+      options.splice(onceIndex + 1, 0, { id: alwaysOptionId, label: 'Always allow', kind: 'allow_always' })
+    }
     this.context.approve(id, {
-      title: params.toolCall?.title,
-      options: (params.options ?? []).map(option => ({ ...selector(option.optionId, option.name), kind: option.kind })),
-    }, optionId => this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } }),
-    () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
+      title: params.toolCall?.title || meta?.title,
+      options,
+    }, optionId => {
+      if (allowOnce && (optionId === alwaysOptionId || rawOptions.find(option => option.optionId === optionId)?.kind === 'allow_always')) {
+        this.context.saveProjectPermission?.(rule)
+        return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+      }
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } })
+    }, () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
   }
 
   async prompt(text, files) {
+    const seq = ++this.promptSeq
     this.lastMessage = null
     this.planId = undefined
-    const message = [text, downloadedPaths(files)].filter(Boolean).join('\n\n')
-    this.context.item(this.context.id(), { role: 'user', text: message, files: files.map(file => file.name) })
+    const message = [text, uploadedPaths(files)].filter(Boolean).join('\n\n')
+    this.context.item(this.context.id(), { role: 'user', text: message, files: promptAttachmentFiles(this.context.info.project, files) })
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
       if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
@@ -455,7 +789,14 @@ export class AntigravityChat {
       } })
       else prompt.push({ type: 'text', text: file.name + ':\n' + file.text })
     }
-    const result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
+    let result
+    try {
+      result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
+    } catch (error) {
+      if (seq !== this.promptSeq) return
+      throw error
+    }
+    if (seq !== this.promptSeq) return
     this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
   }
 
@@ -465,5 +806,50 @@ export class AntigravityChat {
   }
 
   cancel() { this.rpc.notify('session/cancel', { sessionId: this.session }) }
-  close() { return this.rpc.close() }
+
+  async recoverAfterHang() {
+    this.promptSeq++
+    if (!this.session || !this.canLoadSession) {
+      await this.rpc.close().catch(() => {})
+      return false
+    }
+    const previous = {
+      mode: this.turbo ? 'turbo' : this.options?.mode?.current,
+      model: this.options?.model?.current,
+      effort: this.options?.effort?.current,
+    }
+    this.restarting = true
+    const oldRpc = this.rpc
+    try {
+      await oldRpc.close().catch(() => {})
+      this.rpc = this.#spawnRpc()
+      const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
+        clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+      if (result?.protocolVersion !== 1 || !result.agentCapabilities?.loadSession) return false
+      this.suppressReplay = true
+      this.replaying = true
+      const opened = await this.rpc.request('session/load',
+        { cwd: this.context.cwd, mcpServers: [], sessionId: this.session }, 45_000)
+      this.replaying = false
+      this.suppressReplay = false
+      this.lastMessage = null
+      this.planId = undefined
+      this.configure(opened)
+      await this.#applySavedSettings(previous, false)
+      this.restarting = false
+      this.context.watchRpc?.(this.rpc)
+      return true
+    } catch {
+      this.replaying = false
+      this.suppressReplay = false
+      this.restarting = false
+      await this.rpc?.close?.().catch(() => {})
+      return false
+    }
+  }
+
+  close() {
+    this.promptSeq++
+    return this.rpc.close()
+  }
 }

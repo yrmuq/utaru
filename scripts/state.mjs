@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { validChatTheme } from './chat-appearance.mjs'
+import { validChatTheme, validSoundChoice } from './chat-appearance.mjs'
 import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
@@ -22,6 +22,7 @@ function chatKey(profile, project, conversation) {
 
 export class State {
   #tail = Promise.resolve()
+  recovery = { scannedAt: 0, issues: [] }
 
   constructor(data, projects, sandbox, sessions) {
     this.data = data
@@ -58,6 +59,16 @@ export class State {
         digest TEXT NOT NULL, sentAt INTEGER NOT NULL, durationMs INTEGER, completed INTEGER,
         PRIMARY KEY (profile, conversation, ordinal)
       );
+      CREATE TABLE IF NOT EXISTS web_chat_modes(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, mode TEXT NOT NULL,
+        PRIMARY KEY (profile, conversation)
+      );
+      CREATE TABLE IF NOT EXISTS project_permissions(
+        project TEXT NOT NULL, kind TEXT NOT NULL, signature TEXT NOT NULL,
+        title TEXT NOT NULL, createdAt INTEGER NOT NULL,
+        PRIMARY KEY (project, kind, signature)
+      );
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
@@ -66,6 +77,9 @@ export class State {
     if (!this.db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'position')) {
       this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
     }
+    const chatModeColumns = this.db.prepare('PRAGMA table_info(web_chat_modes)').all().map(column => column.name)
+    if (!chatModeColumns.includes('model')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN model TEXT')
+    if (!chatModeColumns.includes('effort')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN effort TEXT')
   }
 
   #migrateProfiles() {
@@ -289,22 +303,36 @@ export class State {
 
   savePreferences(patch) {
     const values = {}
+    const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
     if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
-    for (const key of ['chatTransparentInput', 'sidebarShowAddButtons']) {
-      if (typeof patch[key] === 'boolean') values[key] = patch[key]
+    for (const key of ['sidebarShowAddButtons']) {
+      if (patch[key] === null) cleared.push(key)
+      else if (typeof patch[key] === 'boolean') values[key] = patch[key]
+    }
+    for (const key of ['soundWorkDone', 'soundNeedsInput', 'soundTaskError']) {
+      if (validSoundChoice(patch[key])) values[key] = patch[key]
     }
     for (const [key, min, max] of [
       ['headerHeightPx', 34, 160], ['brandLogoSize', 16, 64], ['chatWorkRowHeight', 22, 100],
       ['chatUserWidth', 1, 100], ['chatAgentWidth', 1, 100],
+      ['chatInputRadius', 0, 48], ['chatInputBottomMargin', 0, 120],
+      ['chatInputTopGap', 0, 80], ['chatInputToolbarGap', 0, 80], ['chatInputSideGap', 0, 120],
+      ['soundWorkDoneVolume', 0, 100], ['soundNeedsInputVolume', 0, 100], ['soundTaskErrorVolume', 0, 100],
       ['chatWorkTitleOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
       ['chatWorkCodeOffset', Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
     ]) {
-      if (Number.isFinite(patch[key])) values[key] = Math.round(Math.max(min, Math.min(max, patch[key])))
+      if (patch[key] === null) cleared.push(key)
+      else if (Number.isFinite(patch[key])) values[key] = Math.round(Math.max(min, Math.min(max, patch[key])))
+    }
+    if (cleared.length) {
+      const placeholders = cleared.map(() => '?').join(', ')
+      this.db.prepare(`DELETE FROM preferences WHERE key IN (${placeholders})`).run(...cleared)
     }
     const entries = Object.entries(values)
     if (entries.length) {
@@ -327,6 +355,62 @@ export class State {
       project = excluded.project, digest = excluded.digest, sentAt = excluded.sentAt,
       durationMs = excluded.durationMs, completed = excluded.completed`)
       .run(profile, project, chat, ordinal, digest, sentAt, durationMs ?? null, completed === undefined ? null : Number(completed))
+  }
+
+  chatSettings({ profile, chat }) {
+    if (!profile || !chat) return null
+    const row = this.db.prepare('SELECT mode, model, effort FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)
+    if (!row) return null
+    return { mode: row.mode || null, model: row.model || null, effort: row.effort || null }
+  }
+
+  saveChatSettings({ profile, project, chat }, patch = {}) {
+    if (!profile || !project || !chat || !patch || typeof patch !== 'object') return
+    const current = this.chatSettings({ profile, chat }) ?? { mode: null, model: null, effort: null }
+    const next = { ...current }
+    for (const key of ['mode', 'model', 'effort']) {
+      if (!Object.hasOwn(patch, key)) continue
+      const value = patch[key]
+      next[key] = typeof value === 'string' && value ? value : null
+    }
+    if (!next.mode && !next.model && !next.effort) {
+      this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(profile, chat)
+      return
+    }
+    this.db.prepare(`INSERT INTO web_chat_modes(profile, project, conversation, mode, model, effort) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(profile, conversation) DO UPDATE SET
+      project = excluded.project, mode = excluded.mode, model = excluded.model, effort = excluded.effort`)
+      .run(profile, project, chat, next.mode ?? '', next.model ?? null, next.effort ?? null)
+  }
+
+  chatMode(chat) {
+    return this.chatSettings(chat)?.mode ?? null
+  }
+
+  saveChatMode(chat, mode) {
+    this.saveChatSettings(chat, { mode })
+  }
+
+  hasProjectPermission(project, kind, signature) {
+    if (!validProject(project) || typeof kind !== 'string' || typeof signature !== 'string' || !signature) return false
+    return Boolean(this.db.prepare('SELECT 1 FROM project_permissions WHERE project = ? AND kind = ? AND signature = ?')
+      .get(project, kind, signature))
+  }
+
+  addProjectPermission(project, kind, signature, title = '') {
+    if (!validProject(project) || typeof kind !== 'string' || !kind || typeof signature !== 'string' || !signature) return
+    this.db.prepare(`INSERT OR REPLACE INTO project_permissions(project, kind, signature, title, createdAt)
+      VALUES (?, ?, ?, ?, ?)`).run(project, kind, signature, String(title || '').slice(0, 240), Date.now())
+  }
+
+  listPermissionProjects() {
+    return this.db.prepare('SELECT project, count(*) AS count FROM project_permissions GROUP BY project ORDER BY project').all()
+      .map(row => ({ project: row.project, count: row.count }))
+  }
+
+  resetProjectPermissions(project) {
+    if (!validProject(project)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
+    this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(project)
   }
 
   async editChat(action, { project, profile, id, title, archived, confirm }) {
@@ -352,6 +436,7 @@ export class State {
     if (action === 'chat-delete') {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -367,14 +452,22 @@ export class State {
       SELECT id, ?, ? FROM profiles WHERE id = ?`).run(project, chat, profile)
   }
 
-  #ensureFree(name) {
+  async #ensureFree(name, { closeIdleChats = false } = {}) {
     if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
       throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
+    }
+    if (this.remote?.forProject(name)) throw new Fault('UTR-059', 'Disable Remote Control for this project first.', 409)
+    if (closeIdleChats) {
+      const open = this.sessions.list().filter(session => session.project === name)
+      const isBusy = session => !['new', 'resume', 'shell'].includes(session.mode) || (this.sessions.isBusy?.(session) ?? session.status !== 'idle')
+      if (open.some(isBusy)) {
+        throw new Fault('UTR-015', 'Close the project’s active terminals after their work finishes.', 409)
+      }
+      if (open.length) await Promise.all(open.map(session => this.sessions.stopAndWait(session.id)))
     }
     if (this.sessions.forProject(name)) {
       throw new Fault('UTR-015', 'Close the project’s active terminals after their work finishes.', 409)
     }
-    if (this.remote?.forProject(name)) throw new Fault('UTR-059', 'Disable Remote Control for this project first.', 409)
   }
 
   #operations() {
@@ -387,13 +480,17 @@ export class State {
     }
   }
 
-  bind(name, profile) {
+  async bind(name, profile) {
     this.project(name)
     this.ensureAvailable(name)
     const next = profile === null ? null : this.profile(profile)
     const current = this.binding(name)
     if (current === profile) return
-    this.#ensureFree(name)
+    await this.#ensureFree(name, { closeIdleChats: true })
+    this.#applyBind(name, current, next, profile)
+  }
+
+  #applyBind(name, current, next, profile) {
     const previous = current === null ? null : this.profile(current)
     const path = join(this.projects, name)
     try {
@@ -449,7 +546,7 @@ export class State {
     if (process.getuid() === 0) chownSync(target, 1000, 1000)
     try {
       if (profile === null) this.sandbox.assignAccess?.(target, null, null)
-      else this.bind(name, profile)
+      else this.#applyBind(name, null, this.profile(profile), profile)
     } catch (error) {
       rmdirSync(target)
       throw error
@@ -502,6 +599,64 @@ export class State {
         a.name.localeCompare(b.name))
   }
 
+  async scanRecovery() {
+    const profiles = this.profiles().filter(profile => !profile.deleting)
+    const workspaceProjects = this.#workspaceProjects(this.#operations())
+    const projects = workspaceProjects.map(project => project.name)
+    const profileById = new Map(profiles.map(profile => [profile.id, profile]))
+    const projectList = workspaceProjects.map(project => {
+      const owner = project.profile ? profileById.get(project.profile) : null
+      return {
+        name: project.name,
+        profile: project.profile ?? null,
+        profileLabel: owner?.label ?? null,
+        provider: owner?.provider ?? null,
+      }
+    })
+    const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'diagnose', { projects })))
+    const issues = []
+    results.forEach((result, index) => {
+      const profile = profiles[index]
+      if (result.status !== 'fulfilled' || !Array.isArray(result.value)) return
+      for (const issue of result.value) {
+        issues.push({
+          ...issue,
+          profile: profile.id,
+          profileLabel: profile.label,
+          provider: profile.provider,
+        })
+      }
+    })
+    issues.sort((a, b) => (b.updated || 0) - (a.updated || 0))
+    this.recovery = { scannedAt: Date.now(), issues }
+    return { ...this.recovery, projects, projectList }
+  }
+
+  async recoverChat({ profile, id, project, kind = 'chat' }) {
+    const owner = this.profile(profile)
+    if (kind !== 'corrupt-ui-json') {
+      this.project(project)
+      this.ensureAvailable(project)
+      if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    }
+    await this.sandbox.metadata(owner, 'recover', { id, project, kind })
+    return this.scanRecovery()
+  }
+
+  async deleteRecoveryChat({ profile, id }) {
+    const owner = this.profile(profile)
+    if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    if (this.sessions.list().some(session => session.profile === owner.id && session.chat === id)) {
+      throw new Fault('UTR-035', 'Close this chat before deleting it.', 409)
+    }
+    await this.sandbox.metadata(owner, 'recover-delete', { id })
+    this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    return this.scanRecovery()
+  }
+
   async list() {
     const profiles = this.profiles()
     const readable = profiles.filter(profile => !profile.deleting)
@@ -527,7 +682,7 @@ export class State {
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
-    return { profiles, projects, pending: operations, unavailable,
+    return { profiles, projects, pending: operations, unavailable, recovery: this.recovery,
       sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }
@@ -535,12 +690,12 @@ export class State {
   async mutate(action, oldName, newName) {
     this.project(oldName)
     this.ensureAvailable(oldName)
-    this.#ensureFree(oldName)
+    await this.#ensureFree(oldName, { closeIdleChats: action === 'rename' })
     if (action === 'rename') {
       if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
       if (newName === oldName) return
       this.ensureAvailable(newName)
-      if (exists(join(this.projects, newName)) || this.sandbox.shared?.downloads?.exists(newName)) {
+      if (exists(join(this.projects, newName)) || this.sandbox.shared?.uploads?.exists(newName)) {
         throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
       }
     } else {
@@ -565,7 +720,7 @@ export class State {
     try {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
-      this.sandbox.shared?.downloads?.move(operation)
+      this.sandbox.shared?.uploads?.move(operation)
       for (const profile of this.profiles().filter(profile => !profile.deleting)) {
         await this.sandbox.metadata(profile, action, { oldName, newName })
       }
@@ -578,11 +733,15 @@ export class State {
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

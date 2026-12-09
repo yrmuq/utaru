@@ -174,3 +174,41 @@ test('recovers from silent CLI timeouts and throttles manual retries of unclassi
   assert.equal(recovered[0], recovered[1])
   assert.equal(recovered[0].windows[0].remaining, 60)
 })
+
+test('verifies Antigravity sign-in without GNOME Keyring and drops stale pre-login quota cache', async () => {
+  let resolvePreLogin
+  let token = { present: true, mtimeMs: 1000 }
+  let usageResponse = () => Promise.reject(new Error('Please sign in to view account usage.'))
+  const sandbox = {
+    binary: () => process.execPath,
+    bus: async () => { throw new Error('UTR-031: No gnome-keyring available') },
+    antigravityToken: () => token,
+    hasAntigravityKeyring: async () => false,
+    runCli: () => usageResponse(),
+  }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  const profile = { id: 'agy-test', provider: 'antigravity' }
+
+  // Old token rejected by CLI -> explicitly signed out even without keyring.
+  assert.equal(await auth.verify(profile, { afterLogin: false }), false)
+  // Simulate expired-token auth error cached before sign-in, plus slow in-flight read racing login completion.
+  usageResponse = () => new Promise(resolve => { resolvePreLogin = resolve })
+  usage.forget(profile.id)
+  const staleRead = usage.read(profile, { checkingSignIn: false })
+  await setImmediate()
+  const startedAt = 5000
+  token = { present: true, mtimeMs: 5500 }
+  usage.forget(profile.id)
+  usageResponse = async () => { throw new Error('HTTP 429 Too Many Requests') }
+  assert.equal(await auth.verify(profile, { afterLogin: true, startedAt }), true)
+  resolvePreLogin({ stdout: '' })
+  await staleRead
+  assert.equal(auth.status(profile, false), true)
+
+  // With working quota response and no token file on disk, login still verifies cleanly.
+  token = null
+  usageResponse = async () => ({ stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.8}]}]}}}' })
+  usage.refresh(profile.id, { afterLogin: true })
+  assert.equal(await auth.verify(profile, { afterLogin: true, startedAt: 6000 }), true)
+})

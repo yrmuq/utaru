@@ -41,7 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       else \
         groupadd -g 1000 coder && useradd -u 1000 -g coder -d /core -s /usr/bin/zsh coder; \
       fi \
-    && install -d -m 0755 /projects /utilities /skills /downloads /terminal/fonts /terminal/themes \
+    && install -d -m 0755 /projects /utilities /skills /uploads /terminal/fonts /terminal/themes \
     && install -d -m 0755 /etc/codex && ln -s /skills /etc/codex/skills \
     && install -d -m 0711 /core /run/utaru
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
@@ -57,12 +57,13 @@ COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
 RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
 COPY terminal/ terminal/
-COPY assets/favicon.ico assets/favicon-large.ico assets/sheep-logo.png assets/
+COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/
 COPY languages/ languages/
 COPY tmux.conf /etc/tmux.conf
 COPY scripts/codex-hooks.json /etc/codex/hooks.json
 COPY scripts/chrome-mcp.sh /usr/local/bin/utaru-chrome-mcp
-ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright
+ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
+    GH_NO_UPDATE_NOTIFIER=1
 RUN set -eu; \
     case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) exit 1 ;; esac; \
     locale-gen en_US.UTF-8 ru_RU.UTF-8; \
@@ -84,7 +85,12 @@ RUN set -eu; \
     test -x "$chrome_bin"; \
     ln -s "$chrome_bin" /usr/local/bin/chromium; \
     ln -s "$chrome_bin" /usr/local/bin/google-chrome; \
-    chmod a+x /usr/local/bin/utaru-chrome-mcp; \
+    ln -s /opt/utaru/scripts/gh-wrapper.py /usr/local/bin/gh; \
+    chmod a+x /opt/utaru/scripts/gh-wrapper.py /usr/local/bin/utaru-chrome-mcp; \
+    git config --system --add credential.https://github.com.helper ''; \
+    git config --system --add credential.https://github.com.helper '!/usr/bin/gh auth git-credential'; \
+    git config --system --add credential.https://gist.github.com.helper ''; \
+    git config --system --add credential.https://gist.github.com.helper '!/usr/bin/gh auth git-credential'; \
     chmod -R a+rX /usr/local/share/ms-playwright; \
     printf '\nsource /opt/utaru/scripts/shell-status.zsh\n' >> /etc/zsh/zshrc
 EXPOSE 7681

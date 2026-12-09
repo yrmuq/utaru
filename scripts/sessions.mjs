@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
 import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
+import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
 const idleTimeout = 24 * 60 * 60 * 1000
@@ -39,6 +40,18 @@ export class Sessions {
     this.reaper.unref()
   }
 
+  isBusy(sessionOrId) {
+    const id = typeof sessionOrId === 'string' ? sessionOrId : sessionOrId?.id
+    const chat = this.web?.get(id)
+    if (chat) return chat.busy
+    const native = this.#running.get(id)
+    if (native) {
+      this.#refresh(native)
+      return Boolean(native.switching || native.info.status !== 'idle')
+    }
+    return Boolean(sessionOrId && sessionOrId.status !== 'idle')
+  }
+
   forProject(name) {
     return Array.from(this.#running.values()).some(session => session.info.project === name) ||
       Boolean(this.web?.list().some(session => session.project === name))
@@ -64,20 +77,27 @@ export class Sessions {
   }
 
   #refresh(session) {
-    if (session.oauthPath && !session.info.authUrl) {
+    if (session.codexOAuth && !session.info.authUrl) {
       const url = authorizationUrl(readSessionFile(session.oauthPath, session.uid, 8192))
       if (url) session.info.authUrl = url.href
     }
     const now = Date.now()
     const event = readStatus(session.statusPath, session.uid)
+    const nextState = event?.state === 'ready' ? 'idle' : event?.state
     if (event && ['ready', 'idle', 'working', 'waiting'].includes(event.state) &&
-        Number.isSafeInteger(event.at) && event.at > session.reportedAt && event.at <= now) {
+        Number.isSafeInteger(event.at) && event.at <= now &&
+        (event.at > session.reportedAt || (event.at === session.reportedAt && nextState === 'idle' && session.info.status !== 'idle'))) {
+      const previousStatus = session.info.status
       session.reportedAt = event.at
       session.activity = Math.max(session.activity, event.at)
-      session.info.status = event.state === 'ready' ? 'idle' : event.state
+      session.info.status = nextState
       if (typeof event.chat === 'string' && UUID.test(event.chat) && event.chat !== session.info.chat) {
         session.info.chat = event.chat
         if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
+      }
+      if (session.info.status !== previousStatus) {
+        this.onStatusChanged?.()
+        if (session.info.status === 'waiting') this.onChatAttention?.({ ...session.info })
       }
     }
     if (!session.completionPath) return
@@ -112,34 +132,40 @@ export class Sessions {
     await this.sandbox.bus(profile)
   }
 
-  start(profile, { project, writable, mode, chat, loginMethod = 'code' }) {
+  start(profile, { project, writable, mode, chat, view, loginMethod: requestedMethod }) {
     if (this.updating?.has(profile.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
-    const active = this.list().find(session => session.profile === profile.id && session.view !== 'utaru' &&
-      ((mode === 'resume' && session.chat === chat && session.project === project) ||
+    const loginMethod = accountLoginMethod(profile.provider, view, requestedMethod)
+    const active = this.list().find(session => session.profile === profile.id &&
+      ((mode === 'resume' && session.view !== 'utaru' && session.chat === chat && session.project === project) ||
         (mode === 'shell' && session.mode === 'shell' && session.project === project) ||
         (mode === 'login' && session.mode === 'login')))
     if (active) {
-      if (mode === 'login' && active.loginMethod !== loginMethod) {
-        throw new Fault('UTR-099', 'Close the current sign-in terminal before switching methods.', 409)
+      if (mode === 'login' && (active.loginMethod !== loginMethod || (active.view === 'utaru') !== (view === 'utaru'))) {
+        throw new Fault('UTR-099', 'Close the current sign-in before switching methods.', 409)
       }
       return active
     }
     const codexOAuth = mode === 'login' && profile.provider === 'codex' && loginMethod === 'oauth'
-    if (codexOAuth && [...this.#running.values()].some(session => session.oauthPath)) {
+    if (codexOAuth && [...this.#running.values()].some(session => session.codexOAuth)) {
       throw new Fault('UTR-111', 'Finish the other Codex browser sign-in first.', 409)
     }
     const id = randomUUID()
     const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
+    const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
+    if (loginCard) info.view = 'utaru'
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
     const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
+    const env = { PATH: '/usr/bin:/bin' }
+    if (loginCard) env.UTARU_LOGIN_PTY = '1'
     const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
-      { stdio: ['pipe', 'pipe', 'inherit'], env: { PATH: '/usr/bin:/bin' } })
+      { stdio: ['pipe', 'pipe', 'inherit'], env })
     const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
-      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider,
+      startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,
+      activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
       statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
-    if (codexOAuth) session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
+    if (mode === 'login') session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
     this.#running.set(id, session)
     process.stdin.on('error', () => {})
     process.stdout.on('data', data => {
@@ -150,6 +176,8 @@ export class Sessions {
       if (session.provider === 'antigravity' && session.info.status === 'working' &&
           waiting.test(data.toString('utf8').replace(ansi, ''))) {
         session.info.status = 'waiting'
+        this.onStatusChanged?.()
+        this.onChatAttention?.({ ...session.info })
       }
       if (mode === 'remote' && !session.remote) {
         const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
@@ -164,9 +192,11 @@ export class Sessions {
     })
     process.once('error', error => console.error('UTR-033', id, error.message))
     session.closed = new Promise(resolve => process.once('close', code => {
+      session.exitCode = code
       this.#refresh(session)
       this.#running.delete(id)
-      this.onClosed?.(info)
+      this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
+      this.onStatusChanged?.()
       try { rmSync(session.statusPath, { force: true }) } catch {}
       if (session.completionPath) {
         try { rmSync(session.completionPath, { force: true }) } catch {}
@@ -176,7 +206,7 @@ export class Sessions {
       }
       for (const client of session.clients) {
         if (client.readyState !== 1) continue
-        client.send(JSON.stringify({ exit: code }))
+        client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
         client.close(1000)
       }
       resolve()
@@ -184,9 +214,48 @@ export class Sessions {
     return info
   }
 
+  signInChallenge(id) {
+    const session = this.#running.get(id)
+    if (!session?.loginCard) return null
+    const url = readSessionFile(session.oauthPath, session.uid, 8192)
+    const { selectGoogle, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
+      session.buffer.subarray(-128 * 1024).toString('utf8'))
+    if (parsed.authUrl) session.authChallenge = parsed
+    else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
+        session.googleSelectAttempts < 5 && (!session.googleSelectedAt || Date.now() - session.googleSelectedAt >= 1500)) {
+      session.googleSelectedAt = Date.now()
+      session.googleSelectAttempts += 1
+      this.#loginInput(session, '\r')
+    }
+    const challenge = parsed.authUrl ? parsed : (session.authChallenge ? { ...session.authChallenge } : parsed)
+    if (session.loginSubmitted) {
+      delete challenge.input
+      challenge.submitted = true
+    }
+    return challenge
+  }
+
+  #loginInput(session, input) {
+    session.activity = Date.now()
+    session.process.stdin.write(JSON.stringify({ input: Buffer.from(input).toString('base64') }) + '\n')
+  }
+
+  submitLoginCode(id, value) {
+    const session = this.#running.get(id)
+    if (!session?.loginCard || session.provider !== 'antigravity' || !session.process.stdin.writable ||
+        (session.authChallenge?.input !== 'code' && this.signInChallenge(id)?.input !== 'code')) {
+      throw new Fault('UTR-078', 'This sign-in attempt is no longer available.', 404)
+    }
+    if (this.updating?.has(session.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
+    const code = loginCode(value)
+    if (!code) throw new Fault('UTR-406', 'Enter a valid authorization code or callback address.')
+    session.loginSubmitted = true
+    this.#loginInput(session, code + '\r')
+  }
+
   async completeOAuth(id, callback) {
     const session = this.#running.get(id)
-    if (!session?.oauthPath) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
+    if (!session?.codexOAuth) throw new Fault('UTR-112', 'Start a Codex browser sign-in first.', 404)
     this.#refresh(session)
     if (!session.info.authUrl || session.oauthPending) {
       throw new Fault('UTR-113', 'Wait for Codex to get ready for the browser sign-in.', 409)
@@ -210,7 +279,7 @@ export class Sessions {
     const chat = this.web?.get(id)
     if (chat) return chat.attach(client)
     const session = this.#running.get(id)
-    if (!session) {
+    if (!session || session.loginCard) {
       client.close(1008, 'UTR-034')
       return
     }
@@ -225,7 +294,7 @@ export class Sessions {
     client.on('message', (message, binary) => {
       if (!session.process.stdin.writable) return
       if (binary) {
-        if (session.switching || (this.updating?.has(session.provider) && session.info.mode !== 'shell')) return
+        if (session.stopping || session.switching || (this.updating?.has(session.provider) && session.info.mode !== 'shell')) return
         session.activity = Date.now()
         if (!session.process.stdin.write(JSON.stringify({ input: message.toString('base64') }) + '\n')) client.close(1013)
         return
@@ -258,6 +327,7 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (session.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
+    session.stopping = true
     session.process.kill()
   }
 
@@ -266,6 +336,7 @@ export class Sessions {
     if (chat) return chat.close()
     const session = this.#running.get(id)
     if (!session) return
+    session.stopping = true
     session.process.kill()
     await session.closed
   }

@@ -9,6 +9,9 @@ export UTARU_SESSION_ID=$4
 if [[ $mode == login || $mode == shell || $mode == new || $mode == resume ]]; then
     export BROWSER=/opt/utaru/scripts/open-url.sh
 fi
+if [[ $mode == login ]]; then
+    export UTARU_OAUTH_FILE="$XDG_RUNTIME_DIR/$UTARU_SESSION_ID.oauth"
+fi
 cli="/core/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
 if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
@@ -26,11 +29,7 @@ else
     args=()
     if [[ $mode == login ]]; then
         args=(login)
-        if [[ $5 == code ]]; then
-            args+=(--device-auth)
-        else
-            export UTARU_OAUTH_FILE="$XDG_RUNTIME_DIR/$UTARU_SESSION_ID.oauth"
-        fi
+        if [[ $5 == code ]]; then args+=(--device-auth); fi
     fi
     if [[ $mode == new || $mode == resume ]]; then
         # Utaru has already confined this session. Keep Codex's approvals enabled.
