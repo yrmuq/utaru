@@ -21,7 +21,7 @@ FROM ghcr.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG UTARU_REVISION=unknown
-ARG UTARU_VERSION=0.3.0
+ARG UTARU_VERSION=0.4.0
 ARG TARGETARCH
 LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.revision="${UTARU_REVISION}" \
