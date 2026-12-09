@@ -556,6 +556,7 @@ export class SharedAuth {
               const allowed = await this.#authorize(ctx, {
                 kind: 'vault:github',
                 signature: sub || 'gh',
+                allSignature: '*',
                 title: 'GitHub',
                 text: detail ? `gh ${detail}` : 'GitHub token',
               })
@@ -579,6 +580,7 @@ export class SharedAuth {
               const allowed = Boolean(server && tool) && await this.#authorize(ctx, {
                 kind: 'vault:mcp',
                 signature: `${server}:${tool}`,
+                allSignature: `${server}:*`,
                 title: `MCP · ${server}`,
                 text: `${tool}${req?.args && typeof req.args === 'object' ? '\n' + JSON.stringify(req.args).slice(0, 240) : ''}`,
               })

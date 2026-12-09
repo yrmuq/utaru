@@ -296,3 +296,37 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     db.close()
   }
 })
+
+test('exchangeDeviceForSession replaces prior WebView sessions for the same device without touching browser sessions', async () => {
+  const db = new DatabaseSync(':memory:')
+  const auth = new Auth(db)
+  await auth.bootstrap('admin', 'StrongPass123!')
+  const browserReq = mockRequest({ headers: { 'user-agent': 'Mozilla/5.0 Desktop' }, remoteAddress: '10.0.0.10' })
+  const phoneReq = mockRequest({ headers: { 'user-agent': 'okhttp/4.12.0' }, remoteAddress: '10.0.0.11' })
+
+  const browserLogin = await auth.login({ username: 'admin', password: 'StrongPass123!' }, browserReq)
+  assert.equal(browserLogin.ok, true)
+
+  const deviceLogin = await auth.login({
+    username: 'admin',
+    password: 'StrongPass123!',
+    mode: 'device',
+    deviceName: 'Pixel Phone',
+    platform: 'android',
+  }, phoneReq)
+  const device = { id: deviceLogin.device.id }
+
+  const first = auth.exchangeDeviceForSession(device, phoneReq)
+  const second = auth.exchangeDeviceForSession(device, phoneReq)
+  const third = auth.exchangeDeviceForSession(device, phoneReq)
+
+  assert.notEqual(first.id, second.id)
+  assert.notEqual(second.id, third.id)
+  const listed = auth.listSessions()
+  assert.equal(listed.sessions.length, 2) // 1 browser session + 1 latest phone WebView session
+  assert.ok(listed.sessions.some(s => s.id === third.id))
+  assert.equal(listed.sessions.some(s => s.id === first.id || s.id === second.id), false)
+  assert.equal(auth.authenticate(mockRequest({ headers: { cookie: first.cookie.split(';')[0] } })), null)
+  assert.ok(auth.authenticate(mockRequest({ headers: { cookie: third.cookie.split(';')[0] } })))
+  db.close()
+})

@@ -22,7 +22,7 @@
     never: 'free',
     turbo: 'free',
   };
-  const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
+  const permissionKinds = { allow_once: 396, allow_always: 397, allow_all: 714, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],

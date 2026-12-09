@@ -123,9 +123,10 @@ class WebChat {
     return mode === 'never' || mode === 'turbo'
   }
 
-  authorizeVault({ kind, signature, title, text }) {
+  authorizeVault({ kind, signature, allSignature, title, text }) {
     if (this.#closed) return Promise.resolve(false)
     if (this.isFreeMode()) return Promise.resolve(true)
+    if (kind && allSignature && this.hasProjectPermission({ kind, signature: allSignature })) return Promise.resolve(true)
     if (kind && signature && this.hasProjectPermission({ kind, signature })) return Promise.resolve(true)
     const requestId = `vault:${randomUUID()}`
     return new Promise(resolve => {
@@ -135,18 +136,22 @@ class WebChat {
         settled = true
         if (decision === 'always' && kind && signature) {
           this.saveProjectPermission({ kind, signature, title })
+        } else if (decision === 'allow_all' && kind && allSignature) {
+          this.saveProjectPermission({ kind, signature: allSignature, title })
         }
-        resolve(decision === 'allow' || decision === 'always')
+        resolve(decision === 'allow' || decision === 'always' || decision === 'allow_all')
       }
+      const options = [
+        { id: 'allow', label: 'allow', kind: 'allow_once' },
+        { id: 'always', label: 'always allow', kind: 'allow_always' },
+        ...(allSignature ? [{ id: 'allow_all', label: 'allow all', kind: 'allow_all' }] : []),
+        { id: 'deny', label: 'deny', kind: 'reject_once' },
+      ]
       this.approve(requestId, {
         tone: 'vault',
         title,
         ...(text ? { text } : {}),
-        options: [
-          { id: 'allow', label: 'allow', kind: 'allow_once' },
-          { id: 'always', label: 'always allow', kind: 'allow_always' },
-          { id: 'deny', label: 'deny', kind: 'reject_once' },
-        ],
+        options,
       }, finish, () => finish('deny'), () => finish('deny'))
     })
   }

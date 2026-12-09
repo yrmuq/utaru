@@ -253,6 +253,22 @@ export class Auth {
     if (!sessionCols.some(col => col.name === 'device_id')) {
       this.db.exec('ALTER TABLE auth_sessions ADD COLUMN device_id TEXT')
     }
+    this.#pruneDuplicateDeviceSessions()
+  }
+
+  #pruneDuplicateDeviceSessions() {
+    this.db.exec(`
+      DELETE FROM auth_sessions
+      WHERE device_id IS NOT NULL
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id, ROW_NUMBER() OVER (PARTITION BY device_id ORDER BY last_seen_at DESC, created_at DESC) AS rn
+            FROM auth_sessions
+            WHERE device_id IS NOT NULL
+          )
+          WHERE rn = 1
+        )
+    `)
   }
 
   initSetupCode() {
@@ -501,6 +517,7 @@ export class Auth {
 
   exchangeDeviceForSession(device, request) {
     if (!device?.id) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    this.db.prepare('DELETE FROM auth_sessions WHERE device_id = ?').run(device.id)
     return this.#createSession(request, device.id)
   }
 
@@ -639,6 +656,7 @@ export class Auth {
   listSessions(currentAuth) {
     const now = Date.now()
     this.db.prepare('DELETE FROM auth_sessions WHERE expires_at <= ?').run(now)
+    this.#pruneDuplicateDeviceSessions()
     const sessions = this.db.prepare('SELECT id, user_agent, ip, created_at, last_seen_at, expires_at FROM auth_sessions ORDER BY last_seen_at DESC').all()
       .map(row => ({
         id: row.id,

@@ -679,6 +679,29 @@ test('WebChat vault authorization shows blue vault prompt, honors always-allow, 
   assert.equal(await chat.authorizeVault({ kind: 'vault:ssh', signature: 'prod uptime', title: 'SSH · prod', text: 'uptime' }), true)
   assert.deepEqual(state.listPermissionProjects(), [{ project: 'alpha', count: 1 }])
 
+  // GitHub and MCP vault prompts offer "allow all" which grants wildcard access on the project.
+  const ghPromise = chat.authorizeVault({ kind: 'vault:github', signature: 'run list', allSignature: '*', title: 'GitHub', text: 'gh run list' })
+  await until(() => packets.some(p => p.approvals?.some(a => a.title === 'GitHub')))
+  const ghCard = packets.findLast(p => p.approvals?.length).approvals[0]
+  assert.deepEqual(ghCard.options.map(o => o.id), ['allow', 'always', 'allow_all', 'deny'])
+  await chat.act('answer', { request: ghCard.id, answer: 'allow_all' })
+  assert.equal(await ghPromise, true)
+  assert.equal(await chat.authorizeVault({ kind: 'vault:github', signature: 'release create', allSignature: '*', title: 'GitHub', text: 'gh release create' }), true)
+
+  const mcpPromise = chat.authorizeVault({ kind: 'vault:mcp', signature: 'n8n:list_workflows', allSignature: 'n8n:*', title: 'MCP · n8n', text: 'list_workflows' })
+  await until(() => packets.some(p => p.approvals?.some(a => a.title === 'MCP · n8n')))
+  const mcpCard = packets.findLast(p => p.approvals?.length).approvals[0]
+  assert.deepEqual(mcpCard.options.map(o => o.id), ['allow', 'always', 'allow_all', 'deny'])
+  await chat.act('answer', { request: mcpCard.id, answer: 'allow_all' })
+  assert.equal(await mcpPromise, true)
+  assert.equal(await chat.authorizeVault({ kind: 'vault:mcp', signature: 'n8n:run_workflow', allSignature: 'n8n:*', title: 'MCP · n8n', text: 'run_workflow' }), true)
+  // Different MCP server still prompts.
+  const otherMcpPromise = chat.authorizeVault({ kind: 'vault:mcp', signature: 'other:ping', allSignature: 'other:*', title: 'MCP · other', text: 'ping' })
+  await until(() => packets.some(p => p.approvals?.some(a => a.title === 'MCP · other')))
+  const otherMcpCard = packets.findLast(p => p.approvals?.length).approvals[0]
+  await chat.act('answer', { request: otherMcpCard.id, answer: 'deny' })
+  assert.equal(await otherMcpPromise, false)
+
   // Turbo mode skips vault prompts even for unsaved vault requests.
   await chat.act('settings', { kind: 'mode', value: 'turbo' })
   assert.equal(await chat.authorizeVault({ kind: 'vault:secret', signature: 'api GET api.example.com', title: 'Secret · api', text: 'GET https://api.example.com' }), true)
