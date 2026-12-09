@@ -630,7 +630,7 @@ const server = createServer(async (request, response) => {
       if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
     }
-    else if (/^\/api\/chat\/(prompt|cancel|command|settings|answer|history)$/.test(path)) {
+    else if (/^\/api\/chat\/(prompt|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       await chat.act(path.split('/').at(-1), payload)

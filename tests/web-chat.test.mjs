@@ -121,6 +121,12 @@ function fixture(provider, { resumeError } = {}) {
           ] }], nextCursor: null })
           break
         case 'model/list': result({ data: codexModels }); break
+        case 'turn/steer':
+          assert.equal(params.threadId, chatId)
+          assert.equal(params.expectedTurnId, 'turn1')
+          notify('item/completed', { threadId: chatId, item: { type: 'userMessage', id: 'steered', content: params.input } })
+          result({ turnId: params.expectedTurnId })
+          break
         case 'turn/start':
           result({ turn: { id: 'turn1' } })
           notify('turn/started', { threadId: chatId, turn: { id: 'turn1' } })
@@ -492,3 +498,42 @@ for (const [provider, nextModel, nextEffort, desiredMode] of [
     assert.equal(state.chatSettings({ profile: profile.id, chat: chatId }), null)
   })
 }
+
+test('codex steers active turns and antigravity queues follow-up messages mid-task', async t => {
+  const noopState = { completeChat() {}, markChatRead() {} }
+  const codex = fixture('codex')
+  const codexChats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => codex.child }, noopState)
+  t.after(() => codexChats.close())
+  const codexInfo = await codexChats.start({ id: 'a1', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const codexChat = codexChats.get(codexInfo.id)
+  await codexChat.act('prompt', { text: 'Initial prompt' })
+  await until(() => codexChat.info.status === 'waiting')
+  await codexChat.act('prompt', { text: 'Steer mid-task' })
+  assert.equal(codex.calls.some(c => c.method === 'turn/steer' && c.params.expectedTurnId === 'turn1'), true)
+  await codexChat.act('answer', { request: 'approval', answer: 'accept' })
+  await until(() => codexChat.info.status === 'idle')
+
+  const agy = fixture('antigravity')
+  const agyChats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => agy.child }, noopState)
+  t.after(() => agyChats.close())
+  const agyInfo = await agyChats.start({ id: 'a2', provider: 'antigravity' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const agyChat = agyChats.get(agyInfo.id)
+  const packets = []
+  const socket = new class extends EventEmitter {
+    readyState = 1
+    send(msg) { packets.push(JSON.parse(msg)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }()
+  agyChat.attach(socket)
+  await agyChat.act('prompt', { text: 'First prompt' })
+  await until(() => agyChat.info.status === 'waiting')
+  await agyChat.act('prompt', { text: 'Drop me' })
+  await agyChat.act('prompt', { text: 'Follow-up prompt' })
+  await until(() => packets.some(p => p.queued?.length === 2))
+  const dropId = packets.findLast(p => p.queued?.length === 2).queued[0].id
+  await agyChat.act('cancel-queued', { itemId: dropId })
+  await until(() => packets.some(p => p.queued?.length === 1 && p.queued[0].text === 'Follow-up prompt'))
+  await agyChat.act('answer', { request: 'approval', answer: 'allowed' })
+  await until(() => agy.calls.filter(c => c.method === 'session/prompt').length === 2)
+  assert.equal(agy.calls.filter(c => c.method === 'session/prompt')[1].params.prompt[0].text, 'Follow-up prompt')
+})

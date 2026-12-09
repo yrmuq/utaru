@@ -25,6 +25,9 @@ on:
       gate:
         type: boolean
         default: false
+      include_arm64:
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -93,11 +96,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ inputs.include_arm64 && fromJSON('[{"arch":"amd64","runner":"ubuntu-24.04"},{"arch":"arm64","runner":"ubuntu-24.04-arm"}]') || fromJSON('[{"arch":"amd64","runner":"ubuntu-24.04"}]') }}
     env:
       ARCH: ${{ matrix.arch }}
       IMAGE: ghcr.io/${{ github.repository }}

@@ -62,6 +62,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 | **Approval mode** in a Codex conversation | Ask for confirmation, use Codex auto-review, or run without approval prompts. Utaru's workspace isolation applies in every mode. When Codex supports a session grant, its approval card offers **Allow for this session**. |
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
+| **Send** while busy | Steer an active Codex turn immediately or queue follow-up messages for Antigravity to run next (removable from the queue dock). |
 | **Stop** above the Utaru composer | Interrupt the current turn. The button displays its elapsed time. |
 | Message formatting in Utaru | Render Markdown with GitHub-style tables, task lists, and strikethrough, alongside sanitized HTML. |
 | **CLI** beside a native command or **Utaru** in the terminal header | Switch the current conversation between views using its existing account and history. A busy chat switches once its current turn ends. |

@@ -65,11 +65,12 @@ import importlib.util, sys
 spec = importlib.util.spec_from_file_location('gh_wrapper', sys.argv[1])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
-assert not mod.is_interactive_login(['auth', 'status'], stdin_tty=False, stdout_tty=False)
-assert not mod.is_interactive_login(['auth', 'login', '--with-token'], stdin_tty=False, stdout_tty=False)
-assert not mod.is_interactive_login(['auth', 'login', '--help'], stdin_tty=False, stdout_tty=False)
-assert not mod.is_interactive_login(['auth', 'login', '--web'], stdin_tty=True, stdout_tty=True)
-assert mod.is_interactive_login(['auth', 'login', '--web'], stdin_tty=False, stdout_tty=False)
+assert not mod.is_interactive_login(['auth', 'status'], stdin_tty=False, stdout_tty=False, env={})
+assert not mod.is_interactive_login(['auth', 'login', '--with-token'], stdin_tty=False, stdout_tty=False, env={})
+assert not mod.is_interactive_login(['auth', 'login', '--help'], stdin_tty=False, stdout_tty=False, env={})
+assert not mod.is_interactive_login(['auth', 'login', '--web'], stdin_tty=True, stdout_tty=True, env={})
+assert mod.is_interactive_login(['auth', 'login', '--web'], stdin_tty=True, stdout_tty=True, env={'ANTIGRAVITY_SOURCE_METADATA': '{}'})
+assert mod.is_interactive_login(['auth', 'login', '--web'], stdin_tty=False, stdout_tty=False, env={})
 assert mod.login_args(['auth', 'login', '--web']) == ['auth', 'login', '--web', '--git-protocol', 'https']
 assert mod.login_args(['auth', 'login', '-p', 'ssh']) == ['auth', 'login', '-p', 'ssh']
 print('ok')

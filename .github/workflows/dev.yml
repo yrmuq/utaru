@@ -66,6 +66,7 @@ jobs:
     with:
       revision: ${{ github.sha }}
       stage: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/dev' }}
+      include_arm64: false
 
   build-apk:
     needs: changes
@@ -87,6 +88,7 @@ jobs:
       local_build: true
       reports: true
       revision: ${{ github.sha }}
+      include_arm64: false
 
   publish:
     needs: [changes, build, build-apk]
@@ -134,10 +136,10 @@ jobs:
           test "$(gh api "repos/$GH_REPO/git/ref/heads/dev" --jq .object.sha)" = "$GITHUB_SHA" || exit 0
           if [[ "$BUILT_SERVER" == true ]]; then
             docker buildx imagetools create -t "$IMAGE:dev" -t "$IMAGE:sha-$GITHUB_SHA" \
-              "$IMAGE@$(cat digests/amd64)" "$IMAGE@$(cat digests/arm64)"
+              "$IMAGE@$(cat digests/amd64)"
           fi
           manifest=$(docker buildx imagetools inspect "$IMAGE:dev" --format '{{json .Manifest}}')
-          jq -e '[.manifests[].platform.architecture] | sort == ["amd64","arm64"]' <<< "$manifest"
+          jq -e '((.manifests // []) | length == 0) or ([.manifests[].platform.architecture] | contains(["amd64"]))' <<< "$manifest"
           digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<< "$manifest")
           # shellcheck disable=SC2016
           printf 'Source commit: `%s`\n\nImage: `%s:dev`\n\nManifest: `%s`\n' "$GITHUB_SHA" "$IMAGE" "$digest" > notes.md

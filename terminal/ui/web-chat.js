@@ -115,6 +115,7 @@
     const resizer = byId('resizer');
     const form = byId('input-panel');
     const history = byId('history');
+    const queueBox = byId('queue');
     const confirmation = byId('approvals');
     const elapsed = byId('elapsed');
     const picker = byId('file-picker');
@@ -136,7 +137,7 @@
     const elements = new Map();
     const groups = new Map();
     let density = initialDensity;
-    let active, provider, draft, current, localAction, previousApprovals = '', sending = false, settingsKey = '';
+    let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
 
@@ -658,7 +659,29 @@
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      send.disabled = !idle || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+    }
+
+    function renderQueue() {
+      const queued = current?.queued ?? [];
+      const key = JSON.stringify([queued, document.documentElement.lang]);
+      if (key === previousQueued) return;
+      previousQueued = key;
+      queueBox.hidden = !queued.length;
+      queueBox.replaceChildren(...queued.map(item => {
+        const row = node('div', 'web-queue-item');
+        const preview = [item.text?.trim(), ...(item.files ?? [])].filter(Boolean).join(' · ');
+        const text = node('span', 'web-queue-text', preview);
+        text.title = preview;
+        const remove = button('×', () => {
+          remove.disabled = true;
+          void action('cancel-queued', { itemId: item.id }).finally(() => { remove.disabled = false; });
+        }, 'icon-btn danger');
+        remove.title = t(27);
+        remove.setAttribute('aria-label', t(27));
+        row.append(node('span', 'web-queue-badge', t(692)), text, remove);
+        return row;
+      }));
     }
 
     function renderApprovals() {
@@ -723,7 +746,7 @@
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
-      if (packet.info || packet.settings || packet.approvals) current = { ...current, ...packet };
+      if (packet.info || packet.settings || packet.approvals || packet.queued) current = { ...current, ...packet };
       if (packet.info) {
         onSoundEvent?.(packet.info);
         showElapsed(packet.info.status, packet.taskElapsedMs);
@@ -743,6 +766,7 @@
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
       if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
       updateControls();
+      renderQueue();
       renderApprovals();
       sizeDock(false);
       const heightChange = scroll.scrollHeight - previousHeight;
@@ -855,7 +879,7 @@
       settingsWrite = undefined;
       wrapper.hidden = !session;
       current = null;
-      settingsKey = previousApprovals = '';
+      settingsKey = previousApprovals = previousQueued = '';
       records.clear();
       elements.clear();
       groups.clear();
@@ -871,6 +895,7 @@
       input.placeholder = t(307);
       renderFiles();
       renderTimeline();
+      renderQueue();
       renderApprovals();
       updateControls();
       syncEnterHint();
@@ -1067,6 +1092,7 @@
       }
       renderTimeline();
       updateControls();
+      renderQueue();
       renderApprovals();
     } };
   };

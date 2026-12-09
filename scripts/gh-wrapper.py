@@ -16,18 +16,22 @@ REAL_GH = '/usr/bin/gh'
 ANSI_RE = re.compile(rb'\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]')
 
 
-def is_interactive_login(argv, stdin_tty=None, stdout_tty=None):
+def is_interactive_login(argv, stdin_tty=None, stdout_tty=None, env=None):
     """Return True when `gh auth login` needs PTY emulation."""
+    if env is None:
+        env = os.environ
+    positionals = [arg for arg in argv if not arg.startswith('-')]
+    if positionals[:2] != ['auth', 'login']:
+        return False
+    if any(arg in ('-h', '--help', '--with-token') for arg in argv):
+        return False
+    if env.get('ANTIGRAVITY_SOURCE_METADATA') or env.get('CODEX_CI') or env.get('CI'):
+        return True
     if stdin_tty is None:
         stdin_tty = sys.stdin.isatty()
     if stdout_tty is None:
         stdout_tty = sys.stdout.isatty()
-    if stdin_tty and stdout_tty:
-        return False
-    positionals = [arg for arg in argv if not arg.startswith('-')]
-    if positionals[:2] != ['auth', 'login']:
-        return False
-    return not any(arg in ('-h', '--help', '--with-token') for arg in argv)
+    return not (stdin_tty and stdout_tty)
 
 
 def login_args(argv):

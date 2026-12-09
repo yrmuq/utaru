@@ -51,6 +51,7 @@ class WebChat {
   #turnEdited = false
   #cancelled = false
   #soundSeq = 0
+  #queue = []
 
   constructor(sandbox, state, profile, options) {
     this.info = { id: randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
@@ -180,7 +181,8 @@ class WebChat {
     }
     const wasCancelled = this.#cancelled
     this.#turnEdited = this.#cancelled = false
-    if (active && completed) this.state.completeChat(this.info)
+    if (wasCancelled) this.#queue.length = 0
+    if (active && completed) this.state.completeChat?.(this.info)
     if (active && !wasCancelled) {
       this.state.onChatNotification?.({
         event: completed ? 'completed' : 'failed',
@@ -193,7 +195,15 @@ class WebChat {
     } else if (active) {
       this.state.onStatusChanged?.()
     }
+    const queued = !wasCancelled && !this.#closed ? this.#queue.shift() : null
     this.#publish()
+    if (queued) {
+      void this.#startTurn(queued.action, queued, queued.files).catch(error => {
+        if (this.#closed) return
+        this.error(error.message)
+        this.finish(false)
+      })
+    }
   }
 
   #emitSound(kind) {
@@ -298,6 +308,7 @@ class WebChat {
     return JSON.stringify({ type: 'web-chat', full,
       items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
         info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
+        queued: this.#queue.map(item => ({ id: item.id, text: item.text || (item.name ? '/' + item.name : ''), files: (item.files ?? []).map(f => f.name) })),
         taskElapsedMs: this.#taskStartedAt === undefined ? null :
           Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
       }) })
@@ -342,8 +353,18 @@ class WebChat {
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
     if (action === 'answer') return this.answer(payload)
+    if (action === 'cancel-queued') {
+      const before = this.#queue.length
+      this.#queue = this.#queue.filter(item => item.id !== payload.itemId)
+      if (this.#queue.length !== before) this.#publish()
+      return
+    }
     if (action === 'cancel') {
-      if (this.info.status === 'idle') return
+      this.#queue.length = 0
+      if (this.info.status === 'idle') {
+        this.#publish()
+        return
+      }
       this.#cancelled = true
       for (const approval of this.#approvals.values()) approval.cancel()
       this.#approvals.clear()
@@ -367,10 +388,35 @@ class WebChat {
       this.#publish()
       return
     }
-    if (this.info.status !== 'idle' || this.setting) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     const files = action === 'prompt' ? promptInput(payload, this.#settings.attachments) : []
     if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    if (files.length && this.uploads) {
+      const paths = this.uploads.save(this.info.project, files)
+      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
+    }
+    if (this.info.status !== 'idle' || this.setting) {
+      if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
+          !this.agent.compacting && !this.setting) {
+        try {
+          await this.agent.steer(payload.text ?? '', files)
+          this.lastActivity = Date.now()
+          return
+        } catch {
+          // Fall through to queuing or starting directly if turn just completed.
+        }
+      }
+      if (this.info.status !== 'idle' || this.setting) {
+        if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+        this.#queue.push({ id: this.id(), action, name: payload.name, text: payload.text ?? '', files })
+        this.#publish()
+        return
+      }
+    }
+    await this.#startTurn(action, payload, files)
+  }
+
+  async #startTurn(action, payload, files) {
     const pending = this.#applyingSettings = this.#nextSettings
     this.#nextSettings = {}
     this.setting = true
@@ -389,10 +435,6 @@ class WebChat {
     } finally {
       this.#applyingSettings = undefined
       this.setting = false
-    }
-    if (files.length && this.uploads) {
-      const paths = this.uploads.save(this.info.project, files)
-      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
     }
     this.working()
     // A turn outlives the HTTP request and the browser tab that started it.
