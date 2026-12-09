@@ -6,6 +6,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 data class AuthStatusResult(
@@ -37,19 +39,62 @@ object UtaruApi {
         .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .pingInterval(25, TimeUnit.SECONDS)
+        .addNetworkInterceptor { chain ->
+            val request = chain.request()
+            if (!request.url.isHttps && !isLocalHost(request.url.host)) {
+                throw IOException("Cleartext HTTP is allowed only for local or VPN addresses")
+            }
+            chain.proceed(request)
+        }
         .build()
+
+    private val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+    private val ipv6CharsRegex = Regex("""^[0-9a-f:]+$""")
+    private val singleLabelRegex = Regex("""^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$""")
+
+    fun isLocalHost(rawHost: String): Boolean {
+        val clean = rawHost.trim().removeSurrounding("[", "]").substringBefore('%').lowercase()
+        if (clean.isEmpty()) return false
+        if (clean == "localhost" || clean.endsWith(".localhost") || clean.endsWith(".local")) return true
+        val ipv4 = ipv4Regex.matchEntire(clean)
+        if (ipv4 != null) {
+            val parts = ipv4.groupValues.drop(1).mapNotNull { it.toIntOrNull() }
+            if (parts.size != 4 || parts.any { it !in 0..255 }) return false
+            val (a, b, _, _) = parts
+            return a == 127 ||
+                a == 10 ||
+                (a == 192 && b == 168) ||
+                (a == 172 && b in 16..31) ||
+                (a == 100 && b in 64..127) ||
+                (a == 169 && b == 254)
+        }
+        if (clean.contains(':')) {
+            if (!ipv6CharsRegex.matches(clean)) return false
+            val addr = runCatching { InetAddress.getByName(clean) }.getOrNull() ?: return false
+            val bytes = addr.address
+            val isUla = bytes.size == 16 && (bytes[0].toInt() and 0xfe) == 0xfc
+            return addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || isUla
+        }
+        return !clean.contains('.') && singleLabelRegex.matches(clean)
+    }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
-        val withScheme = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-            trimmed
+        if (trimmed.isEmpty()) throw IllegalArgumentException("Укажите адрес сервера")
+        val hasExplicitScheme = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""").containsMatchIn(trimmed)
+        val withScheme = if (hasExplicitScheme) {
+            val idx = trimmed.indexOf("://")
+            val scheme = trimmed.substring(0, idx).lowercase()
+            if (scheme !in setOf("http", "https")) throw IllegalArgumentException("Поддерживаются только http:// и https://")
+            "$scheme${trimmed.substring(idx)}"
         } else {
-            "https://$trimmed"
+            val probeHost = Uri.parse("https://$trimmed").host
+            if (probeHost != null && isLocalHost(probeHost)) "http://$trimmed" else "https://$trimmed"
         }
         val uri = Uri.parse(withScheme)
         val host = uri.host ?: throw IllegalArgumentException("Некорректный адрес сервера")
         val scheme = uri.scheme?.lowercase() ?: "https"
-        if (scheme == "http" && host !in setOf("localhost", "127.0.0.1", "10.0.2.2")) {
+        if (scheme == "http" && !isLocalHost(host)) {
             throw IllegalArgumentException("Для внешних адресов и доменов используйте https://")
         }
         return withScheme
