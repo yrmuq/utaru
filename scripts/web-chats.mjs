@@ -52,6 +52,15 @@ class WebChat {
   #cancelled = false
   #soundSeq = 0
   #queue = []
+  #turnActivityAt = 0
+  #cancelTimer
+  #watchdogTimer
+  #healthChecking = false
+  #recovering = null
+  #cancelTimeoutMs
+  #healthCheckIntervalMs
+  #turnStallTimeoutMs
+  #endedResolve
 
   constructor(sandbox, state, profile, options) {
     this.info = { id: options.id || randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
@@ -63,13 +72,31 @@ class WebChat {
     this.cwd = join(sandbox.shared.projects, options.project)
     this.uploads = sandbox.shared.uploads
     this.lastActivity = Date.now()
+    this.#cancelTimeoutMs = options.cancelTimeoutMs ?? 5_000
+    this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? 45_000
+    this.#turnStallTimeoutMs = options.turnStallTimeoutMs ?? 15 * 60_000
+    this.ended = new Promise(resolve => { this.#endedResolve = resolve })
     const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
     this.agent = new Agent(sandbox, profile, this)
+    this.watchRpc(this.agent.rpc)
+  }
+
+  watchRpc(rpc) {
+    if (!rpc?.closed) return
+    void rpc.closed.then(() => {
+      if (this.agent.rpc === rpc && !this.agent.restarting) this.#endedResolve?.()
+    })
+  }
+
+  touch() {
+    const now = Date.now()
+    this.lastActivity = now
+    this.#turnActivityAt = now
   }
 
   get inUse() { return this.#clients.size > 0 }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
-  get busy() { return !this.loaded || Boolean(this.switching || this.setting || this.#queue.length || this.info.status !== 'idle') }
+  get busy() { return !this.loaded || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
 
   id() { return randomUUID() }
 
@@ -176,6 +203,7 @@ class WebChat {
     }
     this.#items.set(id, next)
     this.#changes.set(id, next)
+    if (this.info.status !== 'idle') this.touch()
     this.#publish(false)
   }
 
@@ -190,6 +218,64 @@ class WebChat {
     this.#publish()
   }
 
+  #clearWatchdog() {
+    clearInterval(this.#watchdogTimer)
+    this.#watchdogTimer = undefined
+  }
+
+  #armWatchdog() {
+    if (this.#closed || this.#watchdogTimer || this.info.status !== 'working') return
+    const checkPeriod = Math.min(15_000, Math.max(25, Math.floor(Math.min(this.#healthCheckIntervalMs, this.#turnStallTimeoutMs) / 2)))
+    this.#watchdogTimer = setInterval(() => {
+      if (this.#closed || this.info.status !== 'working' || this.#approvals.size) return
+      const silentMs = Date.now() - this.#turnActivityAt
+      if (silentMs >= this.#turnStallTimeoutMs) {
+        this.#clearWatchdog()
+        this.error('The provider stopped responding.')
+        this.#finishAndRecover(false)
+        return
+      }
+      if (typeof this.agent.checkTurnHealth === 'function' && silentMs >= this.#healthCheckIntervalMs && !this.#healthChecking) {
+        this.#healthChecking = true
+        void Promise.resolve().then(() => this.agent.checkTurnHealth()).catch(() => {}).finally(() => {
+          this.#healthChecking = false
+        })
+      }
+    }, checkPeriod)
+    this.#watchdogTimer.unref()
+  }
+
+  #drainQueue() {
+    if (this.#closed || this.#recovering || this.setting || this.info.status !== 'idle') return
+    const queued = this.#queue.shift()
+    if (!queued) return
+    this.#publish()
+    void this.#startTurn(queued.action, queued, queued.files).catch(error => {
+      if (this.#closed) return
+      this.error(error.message)
+      this.finish(false)
+    })
+  }
+
+  #finishAndRecover(completed) {
+    const canRecover = !this.#closed && typeof this.agent.recoverAfterHang === 'function'
+    let startRecovery
+    if (canRecover && !this.#recovering) {
+      this.#recovering = new Promise(resolve => { startRecovery = resolve })
+        .then(() => this.agent.recoverAfterHang())
+        .catch(() => false)
+        .then(recovered => {
+          if (recovered === false && !this.#closed) this.#endedResolve?.()
+        })
+        .finally(() => {
+          this.#recovering = null
+          this.#drainQueue()
+        })
+    }
+    this.finish(completed)
+    startRecovery?.()
+  }
+
   working() {
     const now = Date.now()
     if (this.info.status === 'idle') {
@@ -202,11 +288,17 @@ class WebChat {
     const prev = this.info.status
     this.info.status = this.#approvals.size ? 'waiting' : 'working'
     this.lastActivity = now
+    this.#turnActivityAt = now
+    if (this.info.status === 'working') this.#armWatchdog()
+    else this.#clearWatchdog()
     if (this.info.status !== prev) this.state.onStatusChanged?.()
     this.#publish()
   }
 
   finish(completed) {
+    clearTimeout(this.#cancelTimer)
+    this.#cancelTimer = undefined
+    this.#clearWatchdog()
     const active = this.info.status !== 'idle'
     this.info.status = 'idle'
     this.#approvals.clear()
@@ -240,7 +332,7 @@ class WebChat {
     } else if (active) {
       this.state.onStatusChanged?.()
     }
-    const queued = !wasCancelled && !this.#closed ? this.#queue.shift() : null
+    const queued = !wasCancelled && !this.#closed && !this.#recovering ? this.#queue.shift() : null
     this.#publish()
     if (queued) {
       void this.#startTurn(queued.action, queued, queued.files).catch(error => {
@@ -376,8 +468,18 @@ class WebChat {
     client.on('error', detach)
     client.on('message', (message, binary) => {
       if (binary) return
-      let viewing
-      try { viewing = JSON.parse(message)?.viewing } catch { return }
+      let parsed
+      try { parsed = JSON.parse(message) } catch { return }
+      if (!parsed || typeof parsed !== 'object') return
+      if (parsed.ping === true) {
+        this.#send(client, JSON.stringify({ type: 'pong', at: Date.now() }))
+        return
+      }
+      if (parsed.sync === true) {
+        this.#send(client, this.#packet(true))
+        return
+      }
+      const { viewing } = parsed
       if (viewing === true) {
         this.#viewers.add(client)
         this.state.markChatRead(this.info)
@@ -415,7 +517,23 @@ class WebChat {
       for (const approval of this.#approvals.values()) approval.cancel()
       this.#approvals.clear()
       this.working()
-      return this.agent.cancel()
+      clearTimeout(this.#cancelTimer)
+      this.#cancelTimer = setTimeout(() => {
+        this.#cancelTimer = undefined
+        if (this.#closed || this.info.status === 'idle') return
+        this.#finishAndRecover(false)
+      }, this.#cancelTimeoutMs)
+      this.#cancelTimer.unref()
+      try {
+        await this.agent.cancel()
+      } catch {
+        if (!this.#closed && this.info.status !== 'idle') {
+          clearTimeout(this.#cancelTimer)
+          this.#cancelTimer = undefined
+          this.#finishAndRecover(false)
+        }
+      }
+      return
     }
     if (action === 'history') {
       if (!this.#settings.history || !this.agent.history || this.loadingHistory) return
@@ -441,18 +559,18 @@ class WebChat {
       const paths = this.uploads.save(this.info.project, files)
       files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
     }
-    if (this.info.status !== 'idle' || this.setting) {
+    if (this.info.status !== 'idle' || this.setting || this.#recovering) {
       if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
-          !this.agent.compacting && !this.setting) {
+          !this.agent.compacting && !this.setting && !this.#recovering) {
         try {
           await this.agent.steer(payload.text ?? '', files)
-          this.lastActivity = Date.now()
+          this.touch()
           return
         } catch {
           // Fall through to queuing or starting directly if turn just completed.
         }
       }
-      if (this.info.status !== 'idle' || this.setting) {
+      if (this.info.status !== 'idle' || this.setting || this.#recovering) {
         if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
         this.#queue.push({ id: this.id(), action, name: payload.name, text: payload.text ?? '', files })
         this.#publish()
@@ -496,6 +614,9 @@ class WebChat {
     const coordinated = this.#closed
     this.#closed = true
     clearTimeout(this.#timer)
+    clearTimeout(this.#cancelTimer)
+    this.#cancelTimer = undefined
+    this.#clearWatchdog()
     for (const approval of this.#approvals.values()) approval.onDisconnect?.()
     this.#approvals.clear()
     for (const client of this.#clients) {
@@ -506,7 +627,10 @@ class WebChat {
 
   close() {
     this.#closed = true
-    return this.agent.close()
+    clearTimeout(this.#cancelTimer)
+    this.#cancelTimer = undefined
+    this.#clearWatchdog()
+    return Promise.resolve(this.agent.close()).finally(() => this.#endedResolve?.())
   }
 }
 
@@ -532,7 +656,7 @@ export class WebChats {
       throw error
     }
     this.#sessions.set(chat.info.id, chat)
-    chat.agent.rpc.closed.then(() => {
+    chat.ended.then(() => {
       chat.disconnected()
       this.sandbox.shared?.closeChatSocket?.(chat.info.id)
       this.#sessions.delete(chat.info.id)

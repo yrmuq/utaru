@@ -1079,7 +1079,7 @@
         effortList.hidePopover();
       }
     });
-    return { show, receive, fitDraft, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

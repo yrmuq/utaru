@@ -65,6 +65,8 @@ function noSearchMatches(item) {
 
 export class CodexChat {
   approvalMode = 'ask'
+  reportedError = null
+  idleGraceTimer = null
 
   constructor(sandbox, profile, context) {
     this.context = context
@@ -254,21 +256,59 @@ export class CodexChat {
     return null
   }
 
+  #clearIdleGrace() {
+    clearTimeout(this.idleGraceTimer)
+    this.idleGraceTimer = null
+  }
+
+  #reportError(message) {
+    if (!message || message === this.reportedError) return
+    this.reportedError = message
+    this.context.error(message)
+  }
+
+  #finishTurn(completed, errorMessage) {
+    this.#clearIdleGrace()
+    this.turn = null
+    this.cancelRequested = false
+    this.compacting = false
+    if (errorMessage) this.#reportError(errorMessage)
+    this.context.finish(completed)
+  }
+
   event(method, params) {
     if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) return
+    this.context.touch?.()
     if (method === 'turn/started') {
+      this.#clearIdleGrace()
+      this.reportedError = null
       this.turn = params.turn?.id
       this.context.working()
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
-      this.turn = null
-      this.cancelRequested = false
-      this.compacting = false
-      if (params.turn?.error?.message) this.context.error(params.turn.error.message)
-      this.context.finish(params.turn?.status === 'completed')
-    } else if (method === 'thread/compacted' && this.compacting && !this.turn) {
-      this.compacting = false
-      this.context.finish(true)
+      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message)
+    } else if (method === 'thread/compacted' && this.compacting) {
+      this.#finishTurn(true)
+    } else if (method === 'error') {
+      if (params.willRetry === false) {
+        this.#finishTurn(false, params.error?.message || params.message)
+      }
+    } else if (method === 'thread/status/changed') {
+      const type = params.status?.type
+      if (type === 'systemError') {
+        this.#finishTurn(false, params.status?.message || params.error?.message)
+      } else if (type === 'idle' && this.context.info.status !== 'idle') {
+        if (!this.idleGraceTimer) {
+          this.idleGraceTimer = setTimeout(() => {
+            this.idleGraceTimer = null
+            if (this.context.info.status === 'idle') return
+            this.#finishTurn(!this.cancelRequested)
+          }, 1500)
+          this.idleGraceTimer.unref()
+        }
+      } else if (type === 'active') {
+        this.#clearIdleGrace()
+      }
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = this.item(params.item)
       if (item) this.context.item(params.item.id, item)
@@ -342,18 +382,28 @@ export class CodexChat {
   }
 
   async prompt(text, files) {
+    this.reportedError = null
+    this.#clearIdleGrace()
     const input = this.#buildInput(text, files)
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
       approvalPolicy, approvalsReviewer,
     }, 45_000)
+    const status = result?.turn?.status
+    if (status && status !== 'inProgress') {
+      this.#finishTurn(status === 'completed', result?.turn?.error?.message)
+      return
+    }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
     if (this.turn && this.cancelRequested) await this.cancel()
   }
 
   async command(name) {
     if (name === 'compact') {
+      this.turn = null
+      this.reportedError = null
+      this.#clearIdleGrace()
       this.compacting = true
       try { await this.rpc.request('thread/compact/start', { threadId: this.thread }) }
       catch (error) { this.compacting = false; throw error }
@@ -361,12 +411,45 @@ export class CodexChat {
   }
 
   async cancel() {
+    this.#clearIdleGrace()
     this.cancelRequested = !this.turn
     if (!this.turn) return
-    await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn })
+    try {
+      await this.rpc.request('turn/interrupt', { threadId: this.thread, turnId: this.turn })
+    } catch (error) {
+      if (this.context.info.status !== 'idle') this.#finishTurn(false)
+      else throw error
+    }
   }
 
-  close() { return this.rpc.close() }
+  async checkTurnHealth() {
+    if (!this.thread || this.compacting || this.context.info.status !== 'working') return
+    try {
+      const state = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 15_000)
+      if (this.context.info.status !== 'working') return
+      const turns = state?.thread?.turns ?? []
+      const current = this.turn ? turns.find(turn => turn.id === this.turn) : turns.at(-1)
+      if (current?.status && current.status !== 'inProgress') {
+        this.#finishTurn(current.status === 'completed', current.error?.message)
+        return
+      }
+      const threadStatus = state?.thread?.status?.type
+      if (threadStatus === 'idle' || threadStatus === 'systemError') {
+        this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
+        return
+      }
+      this.context.touch?.()
+    } catch (error) {
+      if (error?.code === 'ETIMEDOUT' && this.context.info.status === 'working') {
+        this.#finishTurn(false, error.message)
+      }
+    }
+  }
+
+  close() {
+    this.#clearIdleGrace()
+    return this.rpc.close()
+  }
 }
 
 const multiSubcommandClis = new Set([
@@ -405,38 +488,28 @@ export function antigravityPermissionRule(toolCall, meta) {
 
 export class AntigravityChat {
   constructor(sandbox, profile, context) {
+    this.sandbox = sandbox
+    this.profile = profile
     this.context = context
     this.turbo = false
     this.toolCalls = new Map()
+    this.promptSeq = 0
+    this.canLoadSession = false
+    this.suppressReplay = false
+    this.restarting = false
     this.promptTimes = chat => sandbox.metadata?.(profile, 'chat-times', { id: chat }).catch(() => []) ?? []
-    this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
-      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
-      authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
+    this.rpc = this.#spawnRpc()
+  }
+
+  #spawnRpc() {
+    return new StdioRPC(this.sandbox.spawnCli(this.profile, ['acp'], {
+      project: this.context.info.project, writable: this.context.info.writable, captureStderr: true, prepareChat: true,
+      authSocketDir: this.context.chatSocket?.dir, authSocketPath: this.context.chatSocket?.socketPath,
     }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
       respond: (method, params, id) => this.request(method, params, id) })
   }
 
-  async open(chat, saved) {
-    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
-    const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
-    if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
-    const capabilities = result.agentCapabilities ?? {}
-    this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
-    this.embedded = capabilities.promptCapabilities?.embeddedContext === true
-    if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
-    const base = { cwd: this.context.cwd, mcpServers: [] }
-    this.session = chat
-    this.replaying = Boolean(chat)
-    const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
-      chat ? { ...base, sessionId: chat } : base, 45_000)
-    this.session = opened?.sessionId || this.session
-    if (!this.session) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
-    this.replaying = false
-    this.lastMessage = null
-    this.context.identify(this.session)
-    if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
-    this.configure(opened)
+  async #applySavedSettings(savedSettings, persistStale = false) {
     const stale = {}
     if (savedSettings.mode) {
       if (savedSettings.mode === 'turbo' && this.options?.mode?.values?.some(option => option.id === 'turbo')) {
@@ -466,7 +539,32 @@ export class AntigravityChat {
         }
       } else stale.effort = null
     }
-    if (Object.keys(stale).length) this.context.saveSettings?.(stale)
+    if (persistStale && Object.keys(stale).length) this.context.saveSettings?.(stale)
+  }
+
+  async open(chat, saved) {
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+    const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
+      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+    if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
+    const capabilities = result.agentCapabilities ?? {}
+    this.canLoadSession = Boolean(capabilities.loadSession)
+    this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
+    this.embedded = capabilities.promptCapabilities?.embeddedContext === true
+    if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
+    const base = { cwd: this.context.cwd, mcpServers: [] }
+    this.session = chat
+    this.replaying = Boolean(chat)
+    const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
+      chat ? { ...base, sessionId: chat } : base, 45_000)
+    this.session = opened?.sessionId || this.session
+    if (!this.session) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    this.replaying = false
+    this.lastMessage = null
+    this.context.identify(this.session)
+    if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
+    this.configure(opened)
+    await this.#applySavedSettings(savedSettings, true)
   }
 
   configure(params) {
@@ -586,10 +684,12 @@ export class AntigravityChat {
 
   event(method, params) {
     if (method !== 'session/update' || !params?.update || (this.session && params.sessionId !== this.session)) return
+    this.context.touch?.()
     const update = params.update
     const type = update.sessionUpdate
     const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
     if (role) {
+      if (this.suppressReplay) return
       if (!this.replaying && role === 'user') return
       const id = update.messageId ? `${role}:${update.messageId}` :
         this.lastMessage?.role === role ? this.lastMessage.id : this.context.id()
@@ -608,6 +708,7 @@ export class AntigravityChat {
         this.context.item(id, { role, files: [image] })
       }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
+      if (this.suppressReplay) return
       if (type === 'tool_call') this.lastMessage = null
       const text = (update.content ?? []).map(item => item.type === 'diff'
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
@@ -622,6 +723,7 @@ export class AntigravityChat {
           ...(text && { text }), status: update.status, warning: reportedWarning(update) })
       }
     } else if (type === 'plan') {
+      if (this.suppressReplay) return
       this.planId ??= this.context.id()
       this.context.item(this.planId, { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
@@ -674,6 +776,7 @@ export class AntigravityChat {
   }
 
   async prompt(text, files) {
+    const seq = ++this.promptSeq
     this.lastMessage = null
     this.planId = undefined
     const message = [text, uploadedPaths(files)].filter(Boolean).join('\n\n')
@@ -686,7 +789,14 @@ export class AntigravityChat {
       } })
       else prompt.push({ type: 'text', text: file.name + ':\n' + file.text })
     }
-    const result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
+    let result
+    try {
+      result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
+    } catch (error) {
+      if (seq !== this.promptSeq) return
+      throw error
+    }
+    if (seq !== this.promptSeq) return
     this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
   }
 
@@ -696,5 +806,50 @@ export class AntigravityChat {
   }
 
   cancel() { this.rpc.notify('session/cancel', { sessionId: this.session }) }
-  close() { return this.rpc.close() }
+
+  async recoverAfterHang() {
+    this.promptSeq++
+    if (!this.session || !this.canLoadSession) {
+      await this.rpc.close().catch(() => {})
+      return false
+    }
+    const previous = {
+      mode: this.turbo ? 'turbo' : this.options?.mode?.current,
+      model: this.options?.model?.current,
+      effort: this.options?.effort?.current,
+    }
+    this.restarting = true
+    const oldRpc = this.rpc
+    try {
+      await oldRpc.close().catch(() => {})
+      this.rpc = this.#spawnRpc()
+      const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
+        clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+      if (result?.protocolVersion !== 1 || !result.agentCapabilities?.loadSession) return false
+      this.suppressReplay = true
+      this.replaying = true
+      const opened = await this.rpc.request('session/load',
+        { cwd: this.context.cwd, mcpServers: [], sessionId: this.session }, 45_000)
+      this.replaying = false
+      this.suppressReplay = false
+      this.lastMessage = null
+      this.planId = undefined
+      this.configure(opened)
+      await this.#applySavedSettings(previous, false)
+      this.restarting = false
+      this.context.watchRpc?.(this.rpc)
+      return true
+    } catch {
+      this.replaying = false
+      this.suppressReplay = false
+      this.restarting = false
+      await this.rpc?.close?.().catch(() => {})
+      return false
+    }
+  }
+
+  close() {
+    this.promptSeq++
+    return this.rpc.close()
+  }
 }

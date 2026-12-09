@@ -683,3 +683,193 @@ test('WebChat vault authorization shows blue vault prompt, honors always-allow, 
   await chat.act('settings', { kind: 'mode', value: 'turbo' })
   assert.equal(await chat.authorizeVault({ kind: 'vault:secret', signature: 'api GET api.example.com', title: 'Secret · api', text: 'GET https://api.example.com' }), true)
 })
+
+test('WebChat supports ping/sync resync and recovers Codex from non-retrying errors, missed turn/completed, and failed interrupts', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-codex-stuck-'))
+  let turnSeq = 0
+  let readStatus = { turnStatus: 'inProgress', threadStatus: 'active' }
+  let failInterrupt = false
+  const child = new EventEmitter()
+  child.stdout = new PassThrough()
+  child.stdin = new PassThrough()
+  child.kill = () => { child.stdout.end(); child.emit('close', 0) }
+  const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+  const notify = (method, params) => send({ method, params })
+  child.stdin.on('data', data => {
+    for (const line of data.toString().trim().split('\n')) {
+      const { id, method, params } = JSON.parse(line)
+      const reply = result => send({ id, result })
+      if (method === 'initialize') reply({})
+      else if (method === 'thread/resume') reply({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
+      else if (method === 'thread/turns/list') reply({ data: [], nextCursor: null })
+      else if (method === 'model/list') reply({ data: codexModels })
+      else if (method === 'turn/start') {
+        const turnId = `turn-${++turnSeq}`
+        reply({ turn: { id: turnId, status: 'inProgress' } })
+        notify('turn/started', { threadId: chatId, turn: { id: turnId } })
+      } else if (method === 'turn/interrupt') {
+        if (failInterrupt) send({ id, error: { code: -32000, message: 'Turn already gone' } })
+        else reply({})
+      } else if (method === 'thread/read') {
+        reply({ thread: {
+          id: chatId,
+          status: { type: readStatus.threadStatus },
+          turns: [{ id: `turn-${turnSeq}`, status: readStatus.turnStatus }],
+        } })
+      }
+    }
+  })
+
+  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: () => child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('codex', 'Codex')
+  state.create('alpha', profile.id)
+  const chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+
+  const info = await chats.start(profile, {
+    project: 'alpha', writable: true, mode: 'resume', chat: chatId,
+    healthCheckIntervalMs: 80, cancelTimeoutMs: 80,
+  })
+  const chat = chats.get(info.id)
+  const packets = []
+  const socket = new class extends EventEmitter {
+    readyState = 1
+    send(msg) { packets.push(JSON.parse(msg)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }()
+  chat.attach(socket)
+
+  // Application-level ping and sync resync work over the chat socket.
+  socket.emit('message', Buffer.from(JSON.stringify({ ping: true })), false)
+  assert.equal(packets.at(-1).type, 'pong')
+  const beforeSync = packets.length
+  socket.emit('message', Buffer.from(JSON.stringify({ sync: true })), false)
+  assert.equal(packets.length, beforeSync + 1)
+  assert.equal(packets.at(-1).full, true)
+
+  // 1. Retrying error keeps working; non-retrying error exits working immediately.
+  await chat.act('prompt', { text: 'First turn' })
+  await until(() => info.status === 'working' && chat.agent.turn === 'turn-1')
+  notify('error', { threadId: chatId, willRetry: true, error: { message: 'Temporary hiccup' } })
+  await sleep(30)
+  assert.equal(info.status, 'working')
+  notify('error', { threadId: chatId, willRetry: false, error: { message: 'Stream terminated' } })
+  await until(() => info.status === 'idle')
+  await until(() => packets.some(p => p.items?.some(item => item.role === 'error' && item.text === 'Stream terminated')))
+
+  // 2. Missed turn/completed is recovered automatically via thread/read health check.
+  readStatus = { turnStatus: 'completed', threadStatus: 'idle' }
+  await chat.act('prompt', { text: 'Second turn drops completion' })
+  await until(() => info.status === 'working')
+  await until(() => info.status === 'idle', 2000)
+
+  // 3. Failed turn/interrupt exits working instead of hanging forever.
+  readStatus = { turnStatus: 'inProgress', threadStatus: 'active' }
+  failInterrupt = true
+  await chat.act('prompt', { text: 'Third turn interrupt fails' })
+  await until(() => info.status === 'working' && chat.agent.turn === 'turn-3')
+  await chat.act('cancel', {})
+  await until(() => info.status === 'idle')
+})
+
+test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls silently', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-agy-hang-'))
+  let spawnCount = 0
+  let hangPrompt = true
+  const spawnFakeAgy = () => {
+    spawnCount++
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stdin = new PassThrough()
+    child.kill = () => { child.stdout.end(); child.emit('close', 0) }
+    const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+    const notify = (method, params) => send({ method, params })
+    child.stdin.on('data', data => {
+      for (const line of data.toString().trim().split('\n')) {
+        const { id, method, params } = JSON.parse(line)
+        const reply = result => send({ id, result })
+        if (method === 'initialize') {
+          reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
+        } else if (method === 'session/load') {
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'History Q' } } })
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'History A' } } })
+          reply({
+            models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' },
+            modes: { currentModeId: 'ask', availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'plan', name: 'Plan' }] },
+          })
+        } else if (method === 'session/set_mode' || method === 'session/set_model') {
+          reply({})
+        } else if (method === 'session/prompt') {
+          if (hangPrompt) continue // Intentionally hang without responding to session/prompt or session/cancel!
+          notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered reply' } } })
+          reply({ stopReason: 'end_turn' })
+        }
+      }
+    })
+    return child
+  }
+
+  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: spawnFakeAgy }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('antigravity', 'Agy')
+  state.create('alpha', profile.id)
+  const chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+
+  const info = await chats.start(profile, {
+    project: 'alpha', writable: true, mode: 'resume', chat: chatId,
+    cancelTimeoutMs: 60, turnStallTimeoutMs: 120,
+  })
+  const chat = chats.get(info.id)
+  const packets = []
+  const socket = new class extends EventEmitter {
+    readyState = 1
+    send(msg) { packets.push(JSON.parse(msg)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }()
+  chat.attach(socket)
+  await chat.act('settings', { kind: 'mode', value: 'turbo' })
+
+  // 1. User cancels a hung Antigravity prompt: exits working, restarts ACP silently, keeps turbo, and next prompt works.
+  await chat.act('prompt', { text: 'Hung prompt 1' })
+  await until(() => info.status === 'working')
+  await chat.act('cancel', {})
+  await until(() => info.status === 'idle', 2000)
+  assert.equal(socket.readyState, 1)
+  hangPrompt = false
+  await chat.act('prompt', { text: 'After cancel recovery' })
+  await until(() => packets.some(p => p.items?.some(item => item.role === 'agent' && item.text === 'Recovered reply')), 2000)
+  await until(() => info.status === 'idle')
+  assert.equal(spawnCount, 2)
+  assert.equal(chat.agent.turbo, true)
+
+  // Verify replay during restart did not duplicate initial history messages.
+  socket.emit('message', Buffer.from(JSON.stringify({ sync: true })), false)
+  const fullItems = packets.at(-1).items
+  assert.equal(fullItems.filter(item => item.role === 'user' && item.text === 'History Q').length, 1)
+
+  // 2. Silent stall timeout without user cancel also finishes with error and recovers ACP.
+  hangPrompt = true
+  await chat.act('prompt', { text: 'Silent stall prompt' })
+  await until(() => info.status === 'working')
+  await until(() => info.status === 'idle', 2000)
+  await until(() => packets.some(p => p.items?.some(item => item.role === 'error')))
+  assert.equal(socket.readyState, 1)
+  hangPrompt = false
+  await chat.act('prompt', { text: 'After stall recovery' })
+  await until(() => info.status === 'idle', 2000)
+  assert.equal(spawnCount, 3)
+})

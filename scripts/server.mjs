@@ -796,6 +796,24 @@ server.headersTimeout = 15_000
 server.requestTimeout = 120_000
 
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
+const wsHeartbeat = setInterval(() => {
+  for (const client of sockets.clients) {
+    if (client.readyState !== 1) continue
+    if (client.isAlive === false) {
+      try { client.terminate() } catch {}
+      continue
+    }
+    client.isAlive = false
+    try { client.ping() } catch {}
+  }
+}, 25_000)
+wsHeartbeat.unref()
+
+function markWsAlive(client) {
+  client.isAlive = true
+  client.on('pong', () => { client.isAlive = true })
+}
+
 server.on('upgrade', (request, socket, head) => {
   if (fromContainer(request)) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
@@ -808,6 +826,7 @@ server.on('upgrade', (request, socket, head) => {
   }
   if (request.url === '/ws/mobile') {
     sockets.handleUpgrade(request, socket, head, client => {
+      markWsAlive(client)
       if (notifications.attachWs(client)) {
         const untrack = trackAuthConnection(authContext, () => { try { client.close(4001, 'Session revoked') } catch {} })
         client.on('close', untrack)
@@ -822,6 +841,7 @@ server.on('upgrade', (request, socket, head) => {
     return
   }
   sockets.handleUpgrade(request, socket, head, client => {
+    markWsAlive(client)
     const untrack = trackAuthConnection(authContext, () => { try { client.close(4001, 'Session revoked') } catch {} })
     client.on('close', untrack)
     client.on('error', untrack)
@@ -849,6 +869,7 @@ void appRelease.check()
 setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
+    clearInterval(wsHeartbeat)
     sessions.close()
     remote.close()
     webhook.close()

@@ -80,6 +80,7 @@ const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
 let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
+let socketPingTimer, socketPongTimer, socketSyncTimer
 let disposeTerminalAuth, authPositionFrame, terminalScreen
 let switchingChat, pendingChatSwitch
 const chatViewOverrides = readChatViewOverrides()
@@ -383,8 +384,10 @@ async function refresh() {
       refreshUsage(previous)
       render()
       maybePromptStartupRecovery(next)
+      syncActiveWebChat(next)
     } else {
       refreshUsage(snapshot)
+      syncActiveWebChat(snapshot)
     }
   } catch (error) {
     if (error.code === 'UTR-006') return
@@ -1570,7 +1573,57 @@ function sendChatViewing() {
   }
 }
 
+function clearSocketTimers() {
+  clearInterval(socketPingTimer)
+  clearTimeout(socketPongTimer)
+  clearTimeout(socketSyncTimer)
+  socketPingTimer = socketPongTimer = socketSyncTimer = null
+}
+
+function reconnectActiveSocket(id = active) {
+  if (!id || active !== id) return
+  clearTimeout(reconnect)
+  clearSocketTimers()
+  const stale = socket
+  socket = null
+  if (stale) {
+    try { stale.close() } catch {}
+  }
+  connect(id)
+}
+
+function resyncActiveSocket(id = active) {
+  if (!id || active !== id || appearanceDemo || accountLogin.profile()) return
+  const session = snapshot.sessions.find(item => item.id === id)
+  if (session?.view !== 'utaru') return
+  if (!socket || socket.readyState === WebSocket.CLOSING || socket.readyState === WebSocket.CLOSED) {
+    reconnectActiveSocket(id)
+    return
+  }
+  if (socket.readyState !== WebSocket.OPEN) return
+  const target = socket
+  clearTimeout(socketSyncTimer)
+  try {
+    target.send(JSON.stringify({ sync: true }))
+  } catch {
+    reconnectActiveSocket(id)
+    return
+  }
+  socketSyncTimer = setTimeout(() => {
+    if (active === id && socket === target) reconnectActiveSocket(id)
+  }, 3500)
+}
+
+function syncActiveWebChat(state) {
+  if (!active || appearanceDemo || accountLogin.profile()) return
+  const live = state?.sessions?.find(item => item.id === active)
+  if (!live || live.view !== 'utaru') return
+  const displayed = webChat.status()
+  if (displayed && displayed !== live.status) resyncActiveSocket(active)
+}
+
 function connect(id) {
+  clearSocketTimers()
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const connection = new WebSocket(`${scheme}//${location.host}/ws/${id}`)
   socket = connection
@@ -1580,12 +1633,31 @@ function connect(id) {
     terminal?.reset()
     resizeTerminal()
     sendChatViewing()
+    if (snapshot.sessions.find(item => item.id === id)?.view === 'utaru') {
+      socketPingTimer = setInterval(() => {
+        if (active !== id || socket !== connection || connection.readyState !== WebSocket.OPEN) return
+        clearTimeout(socketPongTimer)
+        try {
+          connection.send(JSON.stringify({ ping: true }))
+        } catch {
+          reconnectActiveSocket(id)
+          return
+        }
+        socketPongTimer = setTimeout(() => {
+          if (active === id && socket === connection) reconnectActiveSocket(id)
+        }, 8000)
+      }, 20_000)
+    }
   }
   connection.onmessage = event => {
     if (socket !== connection) return
+    clearTimeout(socketPongTimer)
+    clearTimeout(socketSyncTimer)
+    socketPongTimer = socketSyncTimer = null
     if (typeof event.data !== 'string') terminal?.write(new Uint8Array(event.data))
     else {
       const notice = JSON.parse(event.data)
+      if (notice.type === 'pong') return
       if (notice.type === 'web-chat') return webChat.receive(notice)
       if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
       const exit = notice.exit
@@ -1595,6 +1667,7 @@ function connect(id) {
   }
   connection.onclose = () => {
     if (active !== id || socket !== connection) return
+    clearSocketTimers()
     void refresh()
     reconnect = setTimeout(() => {
       if (active === id && socket === connection) connect(id)
@@ -1616,6 +1689,7 @@ function selectSession(id, skipRender = false) {
   callback.reset()
   callback.hidden = true
   clearTimeout(reconnect)
+  clearSocketTimers()
   if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ viewing: false }))
   socket?.close()
   socket = null
@@ -2852,6 +2926,10 @@ document.addEventListener('visibilitychange', syncAccountTheme)
 document.addEventListener('visibilitychange', recoverVisibleQuotas)
 window.addEventListener('focus', recoverVisibleQuotas)
 document.addEventListener('visibilitychange', sendChatViewing)
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resyncActiveSocket()
+})
+window.addEventListener('online', () => resyncActiveSocket())
 window.addEventListener('focus', sendChatViewing)
 window.addEventListener('blur', sendChatViewing)
 window.addEventListener('resize', () => {

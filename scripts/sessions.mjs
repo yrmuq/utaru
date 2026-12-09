@@ -83,12 +83,14 @@ export class Sessions {
     }
     const now = Date.now()
     const event = readStatus(session.statusPath, session.uid)
+    const nextState = event?.state === 'ready' ? 'idle' : event?.state
     if (event && ['ready', 'idle', 'working', 'waiting'].includes(event.state) &&
-        Number.isSafeInteger(event.at) && event.at > session.reportedAt && event.at <= now) {
+        Number.isSafeInteger(event.at) && event.at <= now &&
+        (event.at > session.reportedAt || (event.at === session.reportedAt && nextState === 'idle' && session.info.status !== 'idle'))) {
       const previousStatus = session.info.status
       session.reportedAt = event.at
       session.activity = Math.max(session.activity, event.at)
-      session.info.status = event.state === 'ready' ? 'idle' : event.state
+      session.info.status = nextState
       if (typeof event.chat === 'string' && UUID.test(event.chat) && event.chat !== session.info.chat) {
         session.info.chat = event.chat
         if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
