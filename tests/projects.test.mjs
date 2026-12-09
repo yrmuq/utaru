@@ -127,7 +127,7 @@ test('persists project order by account through migration, rename and reassignme
   assert.throws(() => state.reorderProject('other', second, 'beta'), { code: 'UTR-119' })
 
   await state.mutate('rename', 'gamma', 'renamed')
-  state.bind('alpha', second)
+  await state.bind('alpha', second)
   assert.throws(() => state.reorderProject('alpha', first, null), { code: 'UTR-119' })
   state.db.close()
   state = new State(root, projects, sandbox, sessions)
@@ -165,10 +165,10 @@ test('assigns a project once and recovers a cross-account rename before deleting
   uploads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
 
   assert.equal((await state.list()).projects[0].profile, null)
-  assert.throws(() => state.bind('mako', agy.id), { code: 'UTR-015' })
+  await assert.rejects(state.bind('mako', agy.id), { code: 'UTR-015' })
   locked = false
-  state.bind('mako', agy.id)
-  state.bind('mako', codex.id)
+  await state.bind('mako', agy.id)
+  await state.bind('mako', codex.id)
   const assigned = (await state.list()).projects
   assert.equal(assigned.length, 1)
   assert.equal(assigned[0].profile, codex.id)
@@ -341,4 +341,70 @@ test('resumes incomplete account deletion during startup', async t => {
   assert.equal(restarted.binding('keep'), null)
   assert.deepEqual(restarted.profiles(), [])
   assert.deepEqual(readdirSync(projects), ['keep'])
+})
+
+test('closes idle open chats automatically on bind and rename unless work is running', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-autoclose-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const stopped = []
+  let activeSessions = []
+  const sandbox = { async metadata() { return [] } }
+  const sessions = {
+    list: () => activeSessions,
+    forProject: name => activeSessions.some(session => session.project === name),
+    isBusy: session => session.busy ?? session.status !== 'idle',
+    async stopAndWait(id) {
+      stopped.push(id)
+      activeSessions = activeSessions.filter(session => session.id !== id)
+    },
+  }
+  const state = new State(root, projects, sandbox, sessions)
+  t.after(() => state.db.close())
+  const first = state.addProfile('codex', 'First').id
+  const second = state.addProfile('antigravity', 'Second').id
+  state.create('alpha', first)
+
+  // Busy chat or open shell blocks bind without closing anything.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 'c2', project: 'alpha', mode: 'new', status: 'working' },
+  ]
+  await assert.rejects(state.bind('alpha', second), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
+  assert.equal(activeSessions.length, 2)
+
+  // Active shell blocks rename without closing anything; idle shell closes alongside idle chats.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 's1', project: 'alpha', mode: 'shell', status: 'working' },
+  ]
+  await assert.rejects(state.mutate('rename', 'alpha', 'beta'), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
+  assert.equal(activeSessions.length, 2)
+
+  // Idle open chats and idle shell auto-close cleanly during bind and rename.
+  activeSessions = [
+    { id: 'c1', project: 'alpha', mode: 'resume', status: 'idle' },
+    { id: 'c3', project: 'alpha', mode: 'new', status: 'idle' },
+    { id: 's1', project: 'alpha', mode: 'shell', status: 'idle' },
+  ]
+  await state.bind('alpha', second)
+  assert.deepEqual(stopped, ['c1', 'c3', 's1'])
+  assert.equal(state.binding('alpha'), second)
+  assert.equal(activeSessions.length, 0)
+
+  stopped.length = 0
+  activeSessions = [{ id: 'c4', project: 'alpha', mode: 'resume', status: 'idle' }]
+  await state.mutate('rename', 'alpha', 'beta')
+  assert.deepEqual(stopped, ['c4'])
+  assert.equal(state.binding('beta'), second)
+  assert.deepEqual(readdirSync(projects), ['beta'])
+
+  // Delete still refuses while chats remain open.
+  stopped.length = 0
+  activeSessions = [{ id: 'c5', project: 'beta', mode: 'resume', status: 'idle' }]
+  await assert.rejects(state.mutate('delete', 'beta', 'beta'), { code: 'UTR-015' })
+  assert.deepEqual(stopped, [])
 })

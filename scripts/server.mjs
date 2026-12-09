@@ -575,6 +575,7 @@ const server = createServer(async (request, response) => {
       return
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
+    if (method === 'GET' && path === '/api/projects/permissions') return json(response, 200, { projects: state.listPermissionProjects() })
     if (method === 'GET' && path === '/api/appearance') {
       if (new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1') appearance = readAppearance()
       return json(response, 200, appearance)
@@ -653,10 +654,14 @@ const server = createServer(async (request, response) => {
           logins.delete(payload.profile)
           break
         case '/api/projects': state.create(payload.name, payload.profile ?? null); break
-        case '/api/projects/bind': state.bind(payload.name, payload.profile ?? null); break
+        case '/api/projects/bind': await state.bind(payload.name, payload.profile ?? null); break
         case '/api/projects/reorder': state.reorderProject(payload.name, payload.profile ?? null, payload.before ?? null); break
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
         case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
+        case '/api/projects/permissions/reset':
+          state.resetProjectPermissions(payload.project)
+          result = { projects: state.listPermissionProjects() }
+          break
         case '/api/projects/retry': await state.retry(payload.id); break
         case '/api/projects/remote': result = await remote.toggle(payload.project, payload.enabled); break
         case '/api/chats/title': await state.editChat('chat-title', payload); break

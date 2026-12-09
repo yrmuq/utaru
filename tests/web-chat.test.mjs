@@ -8,7 +8,7 @@ import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { WebChats } from '../scripts/web-chats.mjs'
-import { CodexChat } from '../scripts/chat-providers.mjs'
+import { AntigravityChat, CodexChat, antigravityPermissionRule } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
 import { State } from '../scripts/state.mjs'
 import { ProjectUploads } from '../scripts/uploads.mjs'
@@ -536,4 +536,102 @@ test('codex steers active turns and antigravity queues follow-up messages mid-ta
   await agyChat.act('answer', { request: 'approval', answer: 'allowed' })
   await until(() => agy.calls.filter(c => c.method === 'session/prompt').length === 2)
   assert.equal(agy.calls.filter(c => c.method === 'session/prompt')[1].params.prompt[0].text, 'Follow-up prompt')
+})
+
+test('antigravity turbo replies allow_once and always-allow saves resettable project rules', async t => {
+  assert.deepEqual(antigravityPermissionRule({ kind: 'execute', title: 'npm test -- --grep foo' }),
+    { kind: 'execute', signature: 'npm test', title: 'npm test -- --grep foo' })
+  assert.deepEqual(antigravityPermissionRule({ kind: 'edit', title: 'Edit /projects/alpha/a.js' }),
+    { kind: 'edit', signature: 'edit', title: 'Edit /projects/alpha/a.js' })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-agy-perms-'))
+  const sandbox = { shared: { projects: root }, async metadata() { return [] } }
+  const sessions = new Sessions(sandbox)
+  let currentFixture = null
+  sandbox.spawnCli = () => currentFixture.child
+  let state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('antigravity', 'Agy')
+  state.create('alpha', profile.id)
+  state.create('other', profile.id)
+  let chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+
+  // Turbo mode auto-answers allow_once (never allow_always), switches cleanly back, and persists.
+  currentFixture = fixture('antigravity')
+  const f1 = currentFixture
+  const c1Info = await chats.start(profile, { project: 'alpha', writable: true, mode: 'resume', chat: chatId })
+  const c1 = chats.get(c1Info.id)
+  await c1.act('settings', { kind: 'mode', value: 'turbo' })
+  assert.equal(state.chatMode({ profile: profile.id, chat: chatId }), 'turbo')
+  await c1.act('prompt', { text: 'Run in turbo' })
+  await until(() => c1Info.status === 'idle')
+  assert.equal(c1.agent.options.mode.current, 'turbo')
+  assert.deepEqual(f1.approvals, [{ outcome: { outcome: 'selected', optionId: 'allowed' } }])
+  assert.deepEqual(state.listPermissionProjects(), [])
+
+  // Reopening a chat saved in turbo restores turbo directly without emitting allow_always.
+  currentFixture = fixture('antigravity')
+  const fReopen = currentFixture
+  await c1.close()
+  const cReopenInfo = await chats.start(profile, { project: 'alpha', writable: true, mode: 'resume', chat: chatId })
+  const cReopen = chats.get(cReopenInfo.id)
+  assert.equal(cReopen.agent.options.mode.current, 'turbo')
+  await cReopen.act('prompt', { text: 'Run after reopen in turbo' })
+  await until(() => cReopenInfo.status === 'idle')
+  assert.deepEqual(fReopen.approvals, [{ outcome: { outcome: 'selected', optionId: 'allowed' } }])
+
+  // Switching out of turbo restores approval prompts and injects allow_always option.
+  await cReopen.act('settings', { kind: 'mode', value: 'ask' })
+  const wsPackets = []
+  const socket = new class extends EventEmitter {
+    readyState = 1
+    send(msg) { wsPackets.push(JSON.parse(msg)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }()
+  cReopen.attach(socket)
+  await cReopen.act('prompt', { text: 'Ask normally' })
+  await until(() => cReopenInfo.status === 'waiting' && wsPackets.some(p => p.approvals?.length))
+  const offered = wsPackets.findLast(p => p.approvals?.length).approvals[0].options
+  assert.deepEqual(offered.map(o => o.kind), ['allow_once', 'allow_always'])
+  await cReopen.act('answer', { request: 'approval', answer: '__utaru_allow_always__' })
+  await until(() => cReopenInfo.status === 'idle')
+  assert.equal(fReopen.approvals.at(-1).outcome.optionId, 'allowed')
+  assert.deepEqual(state.listPermissionProjects(), [{ project: 'alpha', count: 1 }])
+
+  // Similar request on alpha auto-approves cleanly while other project still prompts.
+  await cReopen.act('prompt', { text: 'Should auto allow' })
+  await until(() => cReopenInfo.status === 'idle')
+  assert.equal(fReopen.approvals.length, 3)
+
+  currentFixture = fixture('antigravity')
+  const fOther = currentFixture
+  const cOtherInfo = await chats.start(profile, { project: 'other', writable: true, mode: 'resume', chat: chatId })
+  const cOther = chats.get(cOtherInfo.id)
+  await cOther.act('prompt', { text: 'Other project must ask' })
+  await until(() => cOtherInfo.status === 'waiting')
+  await cOther.act('answer', { request: 'approval', answer: 'allowed' })
+  await until(() => cOtherInfo.status === 'idle')
+  assert.equal(fOther.approvals.length, 1)
+
+  // Renaming project keeps rules; resetting removes project from list and resumes prompts.
+  await cReopen.close()
+  await cOther.close()
+  await state.mutate('rename', 'alpha', 'alpha-renamed')
+  assert.deepEqual(state.listPermissionProjects(), [{ project: 'alpha-renamed', count: 1 }])
+  state.resetProjectPermissions('alpha-renamed')
+  assert.deepEqual(state.listPermissionProjects(), [])
+
+  currentFixture = fixture('antigravity')
+  const c2Info = await chats.start(profile, { project: 'alpha-renamed', writable: true, mode: 'resume', chat: chatId })
+  const c2 = chats.get(c2Info.id)
+  await c2.act('settings', { kind: 'mode', value: 'ask' })
+  await c2.act('prompt', { text: 'Prompt again after reset' })
+  await until(() => c2Info.status === 'waiting')
+  await c2.act('answer', { request: 'approval', answer: 'allowed' })
+  await until(() => c2Info.status === 'idle')
 })

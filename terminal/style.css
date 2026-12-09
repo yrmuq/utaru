@@ -316,7 +316,7 @@
 #settings-dialog-close { margin-inline-start: auto; }
 #settings-dialog-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 12px 14px; }
 .settings-panel { display: grid; gap: 8px; }
-.settings-footer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.settings-footer-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
 .settings-row > :is(button, input, select) { width: 100%; min-width: 0; }
 .settings-row > input[type="checkbox"] { width: auto; justify-self: start; accent-color: var(--utaru-accent, var(--accent)); }
@@ -625,6 +625,12 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .vault-add-btn { font-size: 16px; font-weight: 700; line-height: 1; }
 .vault-modal-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
 #vault-modal { width: min(440px, calc((100vw - 28px) / var(--interface-scale))); box-shadow: 0 12px 30px #0006; }
+#permissions-dialog { width: min(440px, calc((100vw - 28px) / var(--interface-scale))); max-height: calc((78dvh - 12px) / var(--interface-scale)); box-shadow: 0 12px 30px #0006; }
+#permissions-dialog-title { margin: 0; font-size: 16px; }
+.permissions-list { display: grid; gap: 6px; overflow-y: auto; max-height: calc((56dvh) / var(--interface-scale)); }
+.permissions-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; }
+.permissions-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+#permissions-dialog-error { color: var(--danger); margin: 8px 0 0; }
 #vault-modal-title { margin: 0; font-size: 16px; }
 #vault-modal details > summary { cursor: pointer; font-size: 12px; color: var(--link, var(--accent)); padding-block: 2px; }
 .vault-form { display: grid; gap: 8px; }

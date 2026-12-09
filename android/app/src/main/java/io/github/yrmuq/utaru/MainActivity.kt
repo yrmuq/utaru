@@ -257,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { url ->
                     binding.loginContainer.visibility = View.GONE
                     binding.workspaceContainer.visibility = View.VISIBLE
-                    binding.serverTitle.text = binding.inputServerName.text?.toString()?.ifBlank { url } ?: url
+                    binding.serverTitle.text = Uri.parse(url).host ?: url
                     binding.webView.loadUrl(url)
                 }
                 .onFailure { showLoginError(it.message ?: "Ошибка URL") }
@@ -300,7 +300,7 @@ class MainActivity : AppCompatActivity() {
             showLoginError(e.message)
             return
         }
-        val name = binding.inputServerName.text?.toString()?.trim()?.ifEmpty { Uri.parse(serverUrl).host ?: "Utaru" } ?: "Utaru"
+        val name = Uri.parse(serverUrl).host ?: "Utaru"
         val user = binding.inputUsername.text?.toString()?.trim().orEmpty()
         val pass = binding.inputPassword.text?.toString().orEmpty()
         val totp = binding.inputTotp.text?.toString()?.trim()
@@ -450,7 +450,6 @@ class MainActivity : AppCompatActivity() {
             .setTitle(R.string.switch_server)
             .setItems(labels.toTypedArray()) { _, which ->
                 if (which == servers.size) {
-                    binding.inputServerName.setText("")
                     binding.inputServerUrl.setText("")
                     binding.inputUsername.setText("")
                     binding.inputPassword.setText("")

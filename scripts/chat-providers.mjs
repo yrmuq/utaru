@@ -368,9 +368,45 @@ export class CodexChat {
   close() { return this.rpc.close() }
 }
 
+const multiSubcommandClis = new Set([
+  'git', 'npm', 'pnpm', 'yarn', 'docker', 'gh', 'kubectl', 'cargo',
+  'pip', 'pip3', 'go', 'apt', 'apt-get', 'systemctl', 'uv', 'poetry',
+])
+
+export function antigravityPermissionRule(toolCall, meta) {
+  const rawKind = (toolCall?.kind || meta?.kind || '').trim().toLowerCase()
+  const title = (toolCall?.title || meta?.title || '').trim().replace(/\s+/g, ' ')
+  const kind = rawKind || (title ? 'tool' : 'unknown')
+  let signature = kind
+  if (kind === 'execute' && title) {
+    const stripped = title.replace(/^(?:[\w./-]+\/)?(?:bash|zsh|sh)\s+-[il]*c\s+["']?/, '').trim()
+    const tokens = stripped.split(/\s+/).filter(Boolean)
+    const exe = (tokens[0] || '').replace(/^['"]|['"]$/g, '').split('/').at(-1)?.toLowerCase()
+    if (exe) {
+      const sub = tokens[1] && /^[a-z0-9][a-z0-9:_-]*$/i.test(tokens[1]) && multiSubcommandClis.has(exe) ? tokens[1].toLowerCase() : ''
+      const script = sub === 'run' && exe === 'npm' && tokens[2] && /^[a-z0-9][a-z0-9:_-]*$/i.test(tokens[2]) ? tokens[2].toLowerCase() : ''
+      signature = [exe, sub, script].filter(Boolean).join(' ')
+    }
+  } else if (kind === 'fetch' && title) {
+    try {
+      const match = /https?:\/\/[^\s)<>'"]+/i.exec(title)
+      signature = match ? new URL(match[0]).hostname.toLowerCase() : title.slice(0, 120)
+    } catch {
+      signature = title.slice(0, 120)
+    }
+  } else if (['edit', 'write', 'delete', 'move', 'read', 'search', 'listfiles'].includes(kind)) {
+    signature = kind
+  } else if (title) {
+    signature = title.replace(/\s*\([^)]*\)\s*$/, '').split(':')[0].trim().slice(0, 120) || kind
+  }
+  return { kind, signature, title: title || kind }
+}
+
 export class AntigravityChat {
   constructor(sandbox, profile, context) {
     this.context = context
+    this.turbo = false
+    this.toolCalls = new Map()
     this.promptTimes = chat => sandbox.metadata?.(profile, 'chat-times', { id: chat }).catch(() => []) ?? []
     this.rpc = new StdioRPC(sandbox.spawnCli(profile, ['acp'], {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
@@ -401,7 +437,11 @@ export class AntigravityChat {
     this.configure(opened)
     const stale = {}
     if (savedSettings.mode) {
-      if (this.options?.mode?.values?.some(option => option.id === savedSettings.mode)) {
+      if (savedSettings.mode === 'turbo' && this.options?.mode?.values?.some(option => option.id === 'turbo')) {
+        this.turbo = true
+        await this.#ensureNonPlanMode()
+        this.configure()
+      } else if (this.options?.mode?.values?.some(option => option.id === savedSettings.mode)) {
         if (this.options.mode.current !== savedSettings.mode) {
           try { await this.setting('mode', savedSettings.mode) } catch { /* Fall back to the CLI's default mode. */ }
         }
@@ -446,6 +486,12 @@ export class AntigravityChat {
     if (!this.categories.has('mode') && Array.isArray(this.modes?.availableModes)) {
       options.mode = withDefault(this.modes.availableModes.map(row => selector(row.id, row.name)), this.modes.currentModeId)
     }
+    if (options.mode.values.length) {
+      if (!options.mode.values.some(option => option.id === 'turbo')) {
+        options.mode = { ...options.mode, values: [...options.mode.values, selector('turbo', 'Turbo')] }
+      }
+      if (this.turbo) options.mode = { ...options.mode, current: 'turbo' }
+    }
     this.variants = null
     if (!this.categories.has('effort') && options.model.values.length) {
       const byBase = new Map()
@@ -468,9 +514,35 @@ export class AntigravityChat {
     this.context.options(options)
   }
 
+  async #ensureNonPlanMode() {
+    const configId = this.categories?.get('mode')
+    const current = configId
+      ? this.config?.find(option => option.id === configId)?.currentValue
+      : this.modes?.currentModeId
+    if (current !== 'plan') return
+    const fallback = this.options?.mode?.values?.find(option => ['auto', 'default', 'ask'].includes(option.id))?.id
+    if (!fallback) return
+    try {
+      if (configId) {
+        const result = await this.rpc.request('session/set_config_option', { sessionId: this.session, configId, value: fallback })
+        this.configure(result)
+      } else {
+        await this.rpc.request('session/set_mode', { sessionId: this.session, modeId: fallback })
+        this.modes.currentModeId = fallback
+      }
+    } catch { /* Leave the current ACP mode as-is if the switch is rejected. */ }
+  }
+
   async setting(kind, value) {
     if (!this.options?.[kind]?.values.some(option => option.id === value)) throw new Fault('UTR-241', 'This chat option is unavailable.')
     const sessionId = this.session
+    if (kind === 'mode' && value === 'turbo') {
+      await this.#ensureNonPlanMode()
+      this.turbo = true
+      this.configure()
+      return
+    }
+    if (kind === 'mode') this.turbo = false
     if (this.variants && (kind === 'model' || kind === 'effort')) {
       value = this.variant(kind === 'model' ? value : this.options.model.current,
         kind === 'effort' ? value : undefined)?.id
@@ -538,6 +610,12 @@ export class AntigravityChat {
       const text = (update.content ?? []).map(item => item.type === 'diff'
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
+        const prev = this.toolCalls.get(update.toolCallId)
+        this.toolCalls.set(update.toolCallId, {
+          kind: update.kind ?? prev?.kind,
+          title: update.title ?? prev?.title,
+        })
+        if (this.toolCalls.size > 200) this.toolCalls.delete(this.toolCalls.keys().next().value)
         this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
           ...(text && { text }), status: update.status, warning: reportedWarning(update) })
       }
@@ -560,11 +638,37 @@ export class AntigravityChat {
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }
+    const rawOptions = params.options ?? []
+    const allowOnce = rawOptions.find(option => option.kind === 'allow_once')
+    if (this.turbo && allowOnce) {
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+    }
+    const meta = params.toolCall?.toolCallId ? this.toolCalls.get(params.toolCall.toolCallId) : null
+    const rule = antigravityPermissionRule(params.toolCall, meta)
+    if (allowOnce && this.context.hasProjectPermission?.(rule)) {
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+    }
+    const alwaysOptionId = '__utaru_allow_always__'
+    const options = []
+    let hasAlways = false
+    for (const option of rawOptions) {
+      if (option.kind === 'allow_always') hasAlways = true
+      options.push({ ...selector(option.optionId, option.name), kind: option.kind })
+    }
+    if (allowOnce && !hasAlways) {
+      const onceIndex = options.findIndex(option => option.kind === 'allow_once')
+      options.splice(onceIndex + 1, 0, { id: alwaysOptionId, label: 'Always allow', kind: 'allow_always' })
+    }
     this.context.approve(id, {
-      title: params.toolCall?.title,
-      options: (params.options ?? []).map(option => ({ ...selector(option.optionId, option.name), kind: option.kind })),
-    }, optionId => this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } }),
-    () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
+      title: params.toolCall?.title || meta?.title,
+      options,
+    }, optionId => {
+      if (allowOnce && (optionId === alwaysOptionId || rawOptions.find(option => option.optionId === optionId)?.kind === 'allow_always')) {
+        this.context.saveProjectPermission?.(rule)
+        return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId: allowOnce.optionId } })
+      }
+      return this.rpc.reply(id, { outcome: { outcome: 'selected', optionId } })
+    }, () => this.rpc.reply(id, { outcome: { outcome: 'cancelled' } }))
   }
 
   async prompt(text, files) {

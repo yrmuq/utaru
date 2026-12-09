@@ -40,6 +40,18 @@ export class Sessions {
     this.reaper.unref()
   }
 
+  isBusy(sessionOrId) {
+    const id = typeof sessionOrId === 'string' ? sessionOrId : sessionOrId?.id
+    const chat = this.web?.get(id)
+    if (chat) return chat.busy
+    const native = this.#running.get(id)
+    if (native) {
+      this.#refresh(native)
+      return Boolean(native.switching || native.info.status !== 'idle')
+    }
+    return Boolean(sessionOrId && sessionOrId.status !== 'idle')
+  }
+
   forProject(name) {
     return Array.from(this.#running.values()).some(session => session.info.project === name) ||
       Boolean(this.web?.list().some(session => session.project === name))
@@ -192,7 +204,7 @@ export class Sessions {
       }
       for (const client of session.clients) {
         if (client.readyState !== 1) continue
-        client.send(JSON.stringify({ exit: code }))
+        client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
         client.close(1000)
       }
       resolve()
@@ -280,7 +292,7 @@ export class Sessions {
     client.on('message', (message, binary) => {
       if (!session.process.stdin.writable) return
       if (binary) {
-        if (session.switching || (this.updating?.has(session.provider) && session.info.mode !== 'shell')) return
+        if (session.stopping || session.switching || (this.updating?.has(session.provider) && session.info.mode !== 'shell')) return
         session.activity = Date.now()
         if (!session.process.stdin.write(JSON.stringify({ input: message.toString('base64') }) + '\n')) client.close(1013)
         return
@@ -313,6 +325,7 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (session.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
+    session.stopping = true
     session.process.kill()
   }
 
@@ -321,6 +334,7 @@ export class Sessions {
     if (chat) return chat.close()
     const session = this.#running.get(id)
     if (!session) return
+    session.stopping = true
     session.process.kill()
     await session.closed
   }

@@ -2,8 +2,7 @@
 <resources>
     <string name="app_name">Utaru</string>
     <string name="server_label">Сервер</string>
-    <string name="server_url_hint">https://utaru.duckdns.org</string>
-    <string name="server_name_hint">Мой сервер / KeenDNS друга</string>
+    <string name="server_url_hint">Адрес сервера</string>
     <string name="username_hint">Логин</string>
     <string name="password_hint">Пароль</string>
     <string name="totp_hint">Код из аутентификатора (2FA)</string>

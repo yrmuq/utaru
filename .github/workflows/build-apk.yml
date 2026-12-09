@@ -12,6 +12,18 @@ on:
       asset_name:
         type: string
         default: utaru-dev
+      require_signing:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
 
 jobs:
   apk:
@@ -40,8 +52,38 @@ jobs:
         env:
           VERSION_ARG: ${{ inputs.version }}
           ASSET_NAME: ${{ inputs.asset_name }}
+          REQUIRE_SIGNING: ${{ inputs.require_signing }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          ks_file=""
+          cleanup() {
+            if [[ -n "$ks_file" ]]; then
+              rm -f "$ks_file"
+            fi
+          }
+          trap cleanup EXIT
+          set_count=0
+          for var in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -n "${!var:-}" ]]; then
+              set_count=$((set_count + 1))
+            fi
+          done
+          if (( set_count == 4 )); then
+            ks_file=$(mktemp --suffix=.keystore)
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$ks_file"
+            test -s "$ks_file"
+            export ANDROID_KEYSTORE_PATH="$ks_file"
+          elif (( set_count > 0 )); then
+            echo "::error::Incomplete Android release signing secrets ($set_count/4 provided)" >&2
+            exit 1
+          elif [[ "$REQUIRE_SIGNING" == true ]]; then
+            echo "::error::Missing Android release signing secrets for release build" >&2
+            exit 1
+          fi
           version="${VERSION_ARG:-$(tr -d '[:space:]' < VERSION)}"
           gradle -p android --no-daemon assembleRelease -PutaruVersion="$version"
           mkdir -p dist

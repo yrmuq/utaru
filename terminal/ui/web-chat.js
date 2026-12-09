@@ -11,6 +11,7 @@
     ask: 501, default: 501,
     'auto-review': 502, auto: 502,
     never: 503,
+    turbo: 693,
     'accept-edits': 538,
     plan: 539,
   };
@@ -19,6 +20,7 @@
     'accept-edits': 'edits',
     plan: 'plan',
     never: 'free',
+    turbo: 'free',
   };
   const permissionKinds = { allow_once: 396, allow_always: 397, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };

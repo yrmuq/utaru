@@ -67,6 +67,7 @@ class WebChat {
 
   get inUse() { return this.#clients.size > 0 }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
+  get busy() { return !this.loaded || Boolean(this.switching || this.setting || this.#queue.length || this.info.status !== 'idle') }
 
   id() { return randomUUID() }
 
@@ -77,6 +78,15 @@ class WebChat {
       return
     }
     if (patch.mode) this.state.saveChatMode?.(this.info, patch.mode)
+  }
+
+  hasProjectPermission(rule) {
+    return Boolean(this.info.project && rule && this.state.hasProjectPermission?.(this.info.project, rule.kind, rule.signature))
+  }
+
+  saveProjectPermission(rule) {
+    if (!this.info.project || !rule) return
+    this.state.addProjectPermission?.(this.info.project, rule.kind, rule.signature, rule.title)
   }
 
   identify(chat) {
@@ -350,6 +360,7 @@ class WebChat {
   }
 
   async act(action, payload) {
+    if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
     if (action === 'answer') return this.answer(payload)

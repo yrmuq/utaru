@@ -3,7 +3,7 @@
 - Run all account profiles within a single deployment container. Isolate their CLI homes and keyrings, and enforce workspace access outside the CLI process so a shell follows the same rules as an agent.
 - Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.
 - Filter project chat history by the assigned account in the sidebar. The all-accounts toggle reveals chat histories from previous assignments without changing ownership or webhook routing.
-- Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Prevent reassignment, rename and deletion while the affected project has live terminals so stale rules cannot be used.
+- Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Reassignment and rename automatically close idle open chats and project shells (`new`/`resume`/`shell`) first, while active work, Remote Control, and project deletion still require closing or finishing live sessions so stale rules cannot be used.
 - Give each project session read-only access to that project's uploads folder. Preserve a deleted project's attachments outside the paths granted to active sessions so reusing its name cannot expose old uploads.
 - A project rename changes the actual directory and its saved workspace metadata across account histories. Project deletion removes its local chats, including archives, across all profiles.
 - Deleting an account requires its exact display name. It removes the account's local home, credentials and automation history, and unassigns its projects while preserving their folders. Never reissue a deleted account's UID.
@@ -29,6 +29,7 @@
 - Authenticate web and mobile clients with Utaru's built-in session cookies and revocable device tokens (`scrypt` password hashes, optional TOTP 2FA with replay-checked steps and single-use recovery codes, and per-IP rate limiting) instead of HTTP Basic Auth. An empty `UTARU_WEB_PASSWORD` requires browser first-run setup rather than granting unauthenticated access.
 - Keep Firebase Service Account private keys strictly on the server while serving only public Firebase Android client fields to authenticated devices so one public APK works dynamically across independent Utaru instances; deliver `ntfy` topic credentials only to authenticated device clients.
 - Split `dev` draft builds in CI by changed component (`server` vs `android`), building `amd64`-only Docker images for `dev` drafts (while keeping `amd64` and `arm64` for stable releases) and carrying forward unchanged artifacts on the `dev` draft unless missing.
+- `AntigravityChat` exposes an instant `turbo` shield mode (answering `allow_once`) and intercepts/provides project-scoped "Always allow" rules persisted in SQLite (`project_permissions`) with per-project reset in Settings.
 
 ## Compatibility Workarounds
 

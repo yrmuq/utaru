@@ -339,6 +339,7 @@
         <div class="settings-footer-actions">
           <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
           <button type="button" class="action" id="connect-terminal" data-text="91" aria-haspopup="dialog" disabled></button>
+          <button type="button" class="action" id="reset-permissions" data-text="694" aria-haspopup="dialog"></button>
         </div>
       </section>
       <section id="settings-panel-vault" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
@@ -521,6 +522,15 @@
         <p id="notif-error-msg" role="alert" hidden></p>
       </section>
     </div>
+  </dialog>
+  <dialog id="permissions-dialog" class="permissions-dialog" aria-labelledby="permissions-dialog-title">
+    <div class="vault-modal-header">
+      <h2 id="permissions-dialog-title" data-text="695"></h2>
+      <button type="button" class="icon-btn" id="permissions-dialog-close" data-title="27">×</button>
+    </div>
+    <div id="permissions-dialog-list" class="permissions-list"></div>
+    <p id="permissions-dialog-empty" class="vault-item-sub" data-text="696" hidden></p>
+    <p id="permissions-dialog-error" role="alert" hidden></p>
   </dialog>
   <dialog id="vault-modal" aria-labelledby="vault-modal-title">
     <div class="vault-modal-header">

@@ -158,12 +158,14 @@ jobs:
     needs: [version, resume]
     if: ${{ !cancelled() && (needs.version.result == 'success' || needs.resume.result == 'success') }}
     uses: ./.github/workflows/build-apk.yml
+    secrets: inherit
     permissions:
       contents: read
     with:
       revision: ${{ needs.version.outputs.revision || needs.resume.outputs.revision }}
       version: ${{ needs.version.outputs.version || needs.resume.outputs.version }}
       asset_name: utaru-v${{ needs.version.outputs.version || needs.resume.outputs.version }}
+      require_signing: true
 
   scan:
     needs: [version, build, resume]

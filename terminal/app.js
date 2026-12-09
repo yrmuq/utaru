@@ -1583,7 +1583,7 @@ function connect(id) {
       if (notice.type === 'web-chat') return webChat.receive(notice)
       if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
       const exit = notice.exit
-      if (exit) report({ code: 'UTR-033' })
+      if (exit && !notice.coordinated) report({ code: 'UTR-033' })
       void refresh()
     }
   }
@@ -2286,6 +2286,49 @@ function closeOnBackdrop(modal, canClose = () => true) {
   modal.addEventListener('close', () => { pressed = false })
 }
 closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogSave.disabled)
+const permissionsDialog = byId('permissions-dialog')
+const permissionsList = byId('permissions-dialog-list')
+const permissionsEmpty = byId('permissions-dialog-empty')
+const permissionsError = byId('permissions-dialog-error')
+closeOnBackdrop(permissionsDialog)
+byId('permissions-dialog-close').onclick = () => permissionsDialog.close()
+
+function renderPermissionsProjects(projects) {
+  permissionsList.replaceChildren(...projects.map(entry => {
+    const row = element('div', 'permissions-row')
+    row.append(element('span', 'permissions-project-name', entry.project))
+    const reset = control('↺', t(410), async () => {
+      reset.disabled = true
+      permissionsError.hidden = true
+      try {
+        await api('/projects/permissions/reset', { project: entry.project })
+        row.remove()
+        permissionsEmpty.hidden = permissionsList.childElementCount > 0
+      } catch (error) {
+        reset.disabled = false
+        permissionsError.textContent = errorText(error)
+        permissionsError.hidden = false
+      }
+    }, 'icon-btn')
+    row.append(reset)
+    return row
+  }))
+  permissionsEmpty.hidden = projects.length > 0
+}
+
+byId('reset-permissions').onclick = async () => {
+  permissionsError.hidden = true
+  permissionsList.replaceChildren()
+  permissionsEmpty.hidden = true
+  if (!permissionsDialog.open) permissionsDialog.showModal()
+  try {
+    const data = await api('/projects/permissions')
+    renderPermissionsProjects(data?.projects ?? [])
+  } catch (error) {
+    permissionsError.textContent = errorText(error)
+    permissionsError.hidden = false
+  }
+}
 dialog.addEventListener('cancel', event => {
   if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
 })
