@@ -753,6 +753,9 @@ const server = createServer(async (request, response) => {
         case '/api/recovery/fix':
           result = await state.recoverChat(payload)
           break
+        case '/api/recovery/delete':
+          result = await state.deleteRecoveryChat(payload)
+          break
         case '/api/recovery/fix-all': {
           const items = Array.isArray(payload.items) ? payload.items : []
           for (const item of items) {

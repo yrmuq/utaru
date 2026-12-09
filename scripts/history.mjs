@@ -399,12 +399,31 @@ function readHeadChunk(path, maxBytes = 65_536) {
     const size = Math.min(stat.size, maxBytes)
     const buffer = Buffer.alloc(size)
     const read = size > 0 ? readSync(fd, buffer, 0, size, 0) : 0
-    return { text: buffer.toString('utf8', 0, read), mtimeMs: stat.mtimeMs }
+    return { text: buffer.toString('utf8', 0, read), mtimeMs: stat.mtimeMs, size: stat.size }
   } catch {
-    return { text: '', mtimeMs: 0 }
+    return { text: '', mtimeMs: 0, size: 0 }
   } finally {
     if (fd !== undefined) closeSync(fd)
   }
+}
+
+function hasCodexConversationContent(text, fileSize = 0) {
+  if (fileSize > 262_144) return true
+  if (!text) return false
+  for (const line of text.split('\n')) {
+    const item = parseLine(line)
+    if (!item) continue
+    if (item.type === 'response_item' && (['user', 'assistant'].includes(item.payload?.role) || item.payload?.type === 'message')) {
+      return true
+    }
+    if (item.type === 'event_msg' && ['user_message', 'agent_message'].includes(item.payload?.type)) {
+      return true
+    }
+    if (item.type === 'message' && ['user', 'assistant'].includes(item.role)) {
+      return true
+    }
+  }
+  return false
 }
 
 function readAgyAnnotationTitle(dir, id) {
@@ -419,31 +438,43 @@ function readAgyAnnotationTitle(dir, id) {
   }
 }
 
-function detectAgyProject(convDbPath, sortedProjects) {
-  if (!sortedProjects.length || !regular(convDbPath)) return null
+function inspectAgyConversation(convDbPath, sortedProjects) {
+  if (!regular(convDbPath)) return { hasContent: false, isSubagent: false, suggestedProject: null }
   try {
     return withDatabase(convDbPath, 'list', db => {
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name))
-      const parts = []
-      if (tables.has('trajectory_metadata_blob')) {
-        for (const row of db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 5').all()) {
-          if (row.data) parts.push(Buffer.from(row.data).toString('latin1'))
-        }
+      let isSubagent = false
+      if (tables.has('parent_references')) {
+        if (db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()) isSubagent = true
       }
-      const fromMeta = detectProjectFromText(parts.join('\n'), sortedProjects)
-      if (fromMeta) return fromMeta
+      let hasContent = false
       if (tables.has('steps')) {
-        const stepParts = []
-        for (const row of db.prepare('SELECT metadata, step_payload FROM steps LIMIT 15').all()) {
-          if (row.metadata) stepParts.push(Buffer.from(row.metadata).toString('latin1'))
-          if (row.step_payload) stepParts.push(Buffer.from(row.step_payload).toString('latin1'))
-        }
-        return detectProjectFromText(stepParts.join('\n'), sortedProjects)
+        hasContent = Boolean(db.prepare('SELECT 1 FROM steps LIMIT 1').get())
+      } else if (tables.has('trajectory_metadata_blob')) {
+        hasContent = Boolean(db.prepare('SELECT 1 FROM trajectory_metadata_blob WHERE length(data) > 0 LIMIT 1').get())
       }
-      return null
+      let suggestedProject = null
+      if (hasContent && !isSubagent && sortedProjects.length) {
+        const parts = []
+        if (tables.has('trajectory_metadata_blob')) {
+          for (const row of db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 5').all()) {
+            if (row.data) parts.push(Buffer.from(row.data).toString('latin1'))
+          }
+        }
+        suggestedProject = detectProjectFromText(parts.join('\n'), sortedProjects)
+        if (!suggestedProject && tables.has('steps')) {
+          const stepParts = []
+          for (const row of db.prepare('SELECT metadata, step_payload FROM steps LIMIT 15').all()) {
+            if (row.metadata) stepParts.push(Buffer.from(row.metadata).toString('latin1'))
+            if (row.step_payload) stepParts.push(Buffer.from(row.step_payload).toString('latin1'))
+          }
+          suggestedProject = detectProjectFromText(stepParts.join('\n'), sortedProjects)
+        }
+      }
+      return { hasContent, isSubagent, suggestedProject }
     })
   } catch {
-    return null
+    return { hasContent: false, isSubagent: false, suggestedProject: null }
   }
 }
 
@@ -502,6 +533,8 @@ function agyDiagnose(home, projects) {
     const listedProjects = uriProjects.length ? uriProjects : fallbackProjects
     if (listedProjects.some(name => existing.has(name))) continue
     const convPath = join(dir, 'conversations', entry.name)
+    const inspected = inspectAgyConversation(convPath, sorted)
+    if (!inspected.hasContent || inspected.isSubagent) continue
     const stat = lstatSync(convPath)
     const previousProject = listedProjects[0] || null
     const reason = !summary ? 'missing-index' : previousProject ? 'missing-project' : 'empty-workspace'
@@ -511,7 +544,7 @@ function agyDiagnose(home, projects) {
       title: summary?.title || readAgyAnnotationTitle(dir, id) || '',
       reason,
       previousProject,
-      suggestedProject: detectAgyProject(convPath, sorted),
+      suggestedProject: inspected.suggestedProject,
       updated: timestamp(summary?.last_modified_time) || stat.mtimeMs,
     })
   }
@@ -613,7 +646,8 @@ function codexDiagnose(home, projects) {
       const effectiveCwd = row?.cwd || (meta?.type === 'session_meta' ? meta.payload?.cwd : '')
       const proj = projectOf(effectiveCwd)
       if (proj && existing.has(proj)) continue
-      const { text } = readHeadChunk(path, 65_536)
+      const { text, size } = readHeadChunk(path, 262_144)
+      if (!hasCodexConversationContent(text, size)) continue
       issues.push({
         kind: 'chat',
         id,
@@ -670,6 +704,62 @@ function codexRecover(home, { id, project }) {
   return { ok: true }
 }
 
+function agyDeleteOrphan(home, { id }) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Invalid recovery delete request')
+  const dir = join(home, '.gemini', 'antigravity-cli')
+  rmSync(join(dir, 'conversations', id + '.db'), { force: true })
+  rmSync(join(dir, 'conversations', id + '.db-wal'), { force: true })
+  rmSync(join(dir, 'conversations', id + '.db-shm'), { force: true })
+  rmSync(join(dir, 'annotations', id + '.pbtxt'), { force: true })
+  const summaryPath = join(dir, 'conversation_summaries.db')
+  if (regular(summaryPath)) {
+    try {
+      withDatabase(summaryPath, 'delete', db => {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get()) {
+          db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id)
+        }
+      })
+    } catch { /* Best-effort index cleanup. */ }
+  }
+  const uiPath = join(dir, 'terminal-ui.json')
+  if (regular(uiPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(uiPath, 'utf8'))
+      if (parsed && Array.isArray(parsed.archivedChats) && parsed.archivedChats.includes(id)) {
+        parsed.archivedChats = parsed.archivedChats.filter(entry => entry !== id)
+        atomicWrite(uiPath, JSON.stringify(parsed) + '\n')
+      }
+    } catch { /* Ignore corrupt UI file during orphan delete. */ }
+  }
+  return { ok: true }
+}
+
+function codexDeleteOrphan(home, { id }) {
+  if (typeof id !== 'string' || !UUID.test(id)) throw new Error('Invalid recovery delete request')
+  const dir = join(home, '.codex')
+  for (const section of ['sessions', 'archived_sessions']) {
+    for (const path of codexRolloutPaths(join(dir, section))) {
+      if (basename(path).match(filename)[1] === id) rmSync(path, { force: true })
+    }
+  }
+  const indexPath = join(dir, 'session_index.jsonl')
+  if (regular(indexPath)) {
+    const keep = readCodexIndex(indexPath).filter(line => parseLine(line)?.id !== id)
+    atomicWrite(indexPath, keep.length ? keep.join('\n') + '\n' : '')
+  }
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  if (dbPath) {
+    try {
+      withDatabase(join(dir, dbPath), 'delete', db => {
+        const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(r => r.name))
+        if (fields.has('id')) db.prepare('DELETE FROM threads WHERE id = ?').run(id)
+      })
+    } catch { /* Best-effort SQLite cleanup. */ }
+  }
+  return { ok: true }
+}
+
 export function history(provider, action, payload = {}, home = process.env.HOME) {
   if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
   if (action === 'diagnose' && ['antigravity', 'codex'].includes(provider)) {
@@ -677,6 +767,9 @@ export function history(provider, action, payload = {}, home = process.env.HOME)
   }
   if (action === 'recover' && ['antigravity', 'codex'].includes(provider)) {
     return provider === 'antigravity' ? agyRecover(home, payload || {}) : codexRecover(home, payload || {})
+  }
+  if (action === 'recover-delete' && ['antigravity', 'codex'].includes(provider)) {
+    return provider === 'antigravity' ? agyDeleteOrphan(home, payload || {}) : codexDeleteOrphan(home, payload || {})
   }
   if (provider === 'antigravity' && action === 'chat-times') {
     if (typeof payload.id !== 'string' || !UUID.test(payload.id)) throw new Error('Invalid chat request')

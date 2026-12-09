@@ -601,7 +601,18 @@ export class State {
 
   async scanRecovery() {
     const profiles = this.profiles().filter(profile => !profile.deleting)
-    const projects = this.#workspaceProjects(this.#operations()).map(project => project.name)
+    const workspaceProjects = this.#workspaceProjects(this.#operations())
+    const projects = workspaceProjects.map(project => project.name)
+    const profileById = new Map(profiles.map(profile => [profile.id, profile]))
+    const projectList = workspaceProjects.map(project => {
+      const owner = project.profile ? profileById.get(project.profile) : null
+      return {
+        name: project.name,
+        profile: project.profile ?? null,
+        profileLabel: owner?.label ?? null,
+        provider: owner?.provider ?? null,
+      }
+    })
     const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'diagnose', { projects })))
     const issues = []
     results.forEach((result, index) => {
@@ -618,7 +629,7 @@ export class State {
     })
     issues.sort((a, b) => (b.updated || 0) - (a.updated || 0))
     this.recovery = { scannedAt: Date.now(), issues }
-    return { ...this.recovery, projects }
+    return { ...this.recovery, projects, projectList }
   }
 
   async recoverChat({ profile, id, project, kind = 'chat' }) {
@@ -629,6 +640,20 @@ export class State {
       if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
     }
     await this.sandbox.metadata(owner, 'recover', { id, project, kind })
+    return this.scanRecovery()
+  }
+
+  async deleteRecoveryChat({ profile, id }) {
+    const owner = this.profile(profile)
+    if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+    if (this.sessions.list().some(session => session.profile === owner.id && session.chat === id)) {
+      throw new Fault('UTR-035', 'Close this chat before deleting it.', 409)
+    }
+    await this.sandbox.metadata(owner, 'recover-delete', { id })
+    this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
     return this.scanRecovery()
   }
 

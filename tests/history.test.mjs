@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { history } from '../scripts/history.mjs'
+import { Sessions } from '../scripts/sessions.mjs'
+import { State } from '../scripts/state.mjs'
 
 const target = '108c3875-3305-4591-aca9-623933b0d517'
 const neighbor = '39aeb191-8d0c-4787-b99d-053a19dbef1f'
@@ -134,7 +136,9 @@ test('Codex discovers rollout chats missing from a newer state SQLite and Antigr
 })
 
 test('diagnose and recover restore orphaned Antigravity conversations, corrupt terminal-ui.json, and unlinked Codex rollouts', t => {
-  // Antigravity: conversation DB exists on disk, missing from conversation_summaries.db, plus corrupt terminal-ui.json.
+  const emptyId = '11111111-1111-4111-8111-111111111111'
+  const subagentId = '22222222-2222-4222-8222-222222222222'
+  // Antigravity: real orphaned conversation DB + empty DB + subagent DB + corrupt terminal-ui.json.
   const agyHome = tempHome(t)
   const agyDir = join(agyHome, '.gemini', 'antigravity-cli')
   mkdirSync(join(agyDir, 'conversations'), { recursive: true })
@@ -143,8 +147,20 @@ test('diagnose and recover restore orphaned Antigravity conversations, corrupt t
   writeFileSync(join(agyDir, 'annotations', `${target}.pbtxt`), 'title: "Recovered Agy Chat"\n')
   const convDb = new DatabaseSync(join(agyDir, 'conversations', `${target}.db`))
   convDb.exec('CREATE TABLE trajectory_metadata_blob(id TEXT, data BLOB)')
+  convDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  convDb.exec('CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB)')
   convDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', Buffer.from('file:///projects/utaru'))
+  convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, Buffer.from(''), Buffer.from('hello'))
   convDb.close()
+  const emptyConvDb = new DatabaseSync(join(agyDir, 'conversations', `${emptyId}.db`))
+  emptyConvDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  emptyConvDb.close()
+  const subagentConvDb = new DatabaseSync(join(agyDir, 'conversations', `${subagentId}.db`))
+  subagentConvDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  subagentConvDb.exec('CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB)')
+  subagentConvDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, Buffer.from(''), Buffer.from('subagent work'))
+  subagentConvDb.prepare('INSERT INTO parent_references VALUES (?, ?)').run(0, Buffer.from(target))
+  subagentConvDb.close()
   const sumDb = new DatabaseSync(join(agyDir, 'conversation_summaries.db'))
   sumDb.exec('CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_uris TEXT NOT NULL, last_modified_time TEXT NOT NULL, last_user_input_time TEXT NOT NULL)')
   sumDb.close()
@@ -156,6 +172,7 @@ test('diagnose and recover restore orphaned Antigravity conversations, corrupt t
   assert.equal(agyChatIssue.reason, 'missing-index')
   assert.equal(agyChatIssue.title, 'Recovered Agy Chat')
   assert.equal(agyChatIssue.suggestedProject, 'utaru')
+  assert.equal(agyIssues.some(item => item.id === emptyId || item.id === subagentId), false)
 
   history('antigravity', 'recover', { kind: 'corrupt-ui-json', id: 'terminal-ui.json' }, agyHome)
   history('antigravity', 'recover', { kind: 'chat', id: target, project: 'utaru' }, agyHome)
@@ -166,7 +183,7 @@ test('diagnose and recover restore orphaned Antigravity conversations, corrupt t
   assert.equal(listedAgy[0].project, 'utaru')
   assert.equal(listedAgy[0].title, 'Recovered Agy Chat')
 
-  // Codex: rollout points to a removed project folder; recovery rebinds rollout + state sqlite.
+  // Codex: rollout with real message points to removed project; empty rollout is ignored.
   const codexHome = tempHome(t)
   const codexDir = join(codexHome, '.codex')
   mkdirSync(join(codexDir, 'sessions', '2026', '12', '09'), { recursive: true })
@@ -174,6 +191,12 @@ test('diagnose and recover restore orphaned Antigravity conversations, corrupt t
   writeFileSync(rollout, [
     JSON.stringify({ type: 'session_meta', timestamp: '2026-12-09T11:00:00Z', payload: { id: neighbor, cwd: '/projects/old-name' } }),
     JSON.stringify({ type: 'turn_context', payload: { cwd: '/projects/old-name', note: '/projects/utaru' } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'Please check /projects/utaru' } }),
+  ].join('\n') + '\n')
+  const emptyRollout = join(codexDir, 'sessions', '2026', '12', '09', `rollout-2026-12-09T11-05-00-${emptyId}.jsonl`)
+  writeFileSync(emptyRollout, [
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-09T11:05:00Z', payload: { id: emptyId, cwd: '/core' } }),
+    JSON.stringify({ type: 'turn_context', payload: { cwd: '/core' } }),
   ].join('\n') + '\n')
   const codexDb = new DatabaseSync(join(codexDir, 'state_5.sqlite'))
   codexDb.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, title TEXT, archived INTEGER)')
@@ -193,4 +216,70 @@ test('diagnose and recover restore orphaned Antigravity conversations, corrupt t
   assert.equal(listedCodex.length, 1)
   assert.equal(listedCodex[0].id, neighbor)
   assert.equal(listedCodex[0].project, 'utaru')
+})
+
+test('recover-delete removes orphaned Antigravity and Codex chats and State.scanRecovery includes project owners', async t => {
+  const orphanAgy = '33333333-3333-4333-8333-333333333333'
+  const orphanCodex = '44444444-4444-4444-8444-444444444444'
+  const root = tempHome(t)
+  const agyHome = join(root, 'agy-home')
+  const codexHome = join(root, 'codex-home')
+
+  // Prepare orphaned Antigravity chat with summary, annotation, and archived entry.
+  const agyDir = join(agyHome, '.gemini', 'antigravity-cli')
+  mkdirSync(join(agyDir, 'conversations'), { recursive: true })
+  mkdirSync(join(agyDir, 'annotations'), { recursive: true })
+  writeFileSync(join(agyDir, 'terminal-ui.json'), JSON.stringify({ archivedChats: [orphanAgy] }))
+  writeFileSync(join(agyDir, 'annotations', `${orphanAgy}.pbtxt`), 'title: "Delete Me Agy"\n')
+  const agyConv = new DatabaseSync(join(agyDir, 'conversations', `${orphanAgy}.db`))
+  agyConv.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  agyConv.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, Buffer.from(''), Buffer.from('hello'))
+  agyConv.close()
+
+  // Prepare orphaned Codex chat with rollout, index, and threads row.
+  const codexDir = join(codexHome, '.codex')
+  mkdirSync(join(codexDir, 'sessions', '2026', '12', '09'), { recursive: true })
+  const rollout = join(codexDir, 'sessions', '2026', '12', '09', `rollout-2026-12-09T12-00-00-${orphanCodex}.jsonl`)
+  writeFileSync(rollout, [
+    JSON.stringify({ type: 'session_meta', timestamp: '2026-12-09T12:00:00Z', payload: { id: orphanCodex, cwd: '/projects/gone' } }),
+    JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'hello' } }),
+  ].join('\n') + '\n')
+  writeFileSync(join(codexDir, 'session_index.jsonl'), JSON.stringify({ id: orphanCodex, thread_name: 'Delete Me Codex' }) + '\n')
+  const codexDb = new DatabaseSync(join(codexDir, 'state_5.sqlite'))
+  codexDb.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, title TEXT, archived INTEGER)')
+  codexDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(orphanCodex, '/projects/gone', 'Delete Me Codex', 0)
+  codexDb.close()
+
+  const projectsRoot = join(root, 'projects')
+  mkdirSync(projectsRoot, { recursive: true })
+  const sandbox = {
+    shared: { projects: projectsRoot },
+    async metadata(profile, action, payload) {
+      return history(profile.provider, action, payload, profile.provider === 'antigravity' ? agyHome : codexHome)
+    },
+  }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, projectsRoot, sandbox, sessions)
+  t.after(() => {
+    sessions.close()
+    state.db.close()
+  })
+  const agyProfile = state.addProfile('antigravity', 'Agy Main')
+  const codexProfile = state.addProfile('codex', 'Codex Main')
+  state.create('alpha', agyProfile.id)
+  state.create('beta', null)
+
+  const scanned = await state.scanRecovery()
+  assert.equal(scanned.issues.length, 2)
+  assert.deepEqual(scanned.projectList, [
+    { name: 'alpha', profile: agyProfile.id, profileLabel: 'Agy Main', provider: 'antigravity' },
+    { name: 'beta', profile: null, profileLabel: null, provider: null },
+  ])
+
+  const afterAgyDelete = await state.deleteRecoveryChat({ profile: agyProfile.id, id: orphanAgy })
+  assert.equal(afterAgyDelete.issues.length, 1)
+  assert.equal(afterAgyDelete.issues[0].id, orphanCodex)
+
+  const afterCodexDelete = await state.deleteRecoveryChat({ profile: codexProfile.id, id: orphanCodex })
+  assert.deepEqual(afterCodexDelete.issues, [])
 })

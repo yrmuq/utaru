@@ -2428,10 +2428,36 @@ function recoveryReasonText(issue) {
   return t(710)
 }
 
+function recoveryProjectOptions(data) {
+  if (Array.isArray(data?.projectList) && data.projectList.length) return data.projectList
+  const byName = new Map(snapshot.projects.map(project => [project.name, project]))
+  const names = Array.isArray(data?.projects) ? data.projects : snapshot.projects.map(project => project.name)
+  return names.map(name => {
+    const existing = byName.get(name)
+    const owner = existing?.profile ? profile(existing.profile) : null
+    return {
+      name,
+      profile: existing?.profile ?? null,
+      profileLabel: owner?.label ?? null,
+      provider: owner?.provider ?? null,
+    }
+  })
+}
+
+function recoveryProjectLabel(item) {
+  if (item.profileLabel) {
+    const prov = item.provider ? ` (${providerLabel(item.provider)})` : ''
+    return `${item.name} · ${item.profileLabel}${prov}`
+  }
+  return `${item.name} · ${t(17)}`
+}
+
 function renderRecoveryDialog(data) {
+  const projectList = recoveryProjectOptions(data)
   recoveryState = {
     issues: Array.isArray(data?.issues) ? data.issues : [],
-    projects: Array.isArray(data?.projects) ? data.projects : snapshot.projects.map(p => p.name),
+    projects: projectList.map(item => item.name),
+    projectList,
   }
   recoveryError.hidden = true
   recoveryList.replaceChildren()
@@ -2455,10 +2481,12 @@ function renderRecoveryDialog(data) {
       placeholder.value = ''
       placeholder.textContent = t(712)
       select.append(placeholder)
-      for (const projectName of recoveryState.projects) {
+      const rank = item => item.profile === issue.profile ? 0 : item.provider === issue.provider ? 1 : item.profile ? 2 : 3
+      const ordered = [...recoveryState.projectList].sort((a, b) => rank(a) - rank(b))
+      for (const projectItem of ordered) {
         const option = document.createElement('option')
-        option.value = projectName
-        option.textContent = projectName
+        option.value = projectItem.name
+        option.textContent = recoveryProjectLabel(projectItem)
         select.append(option)
       }
       if (issue.suggestedProject && recoveryState.projects.includes(issue.suggestedProject)) {
@@ -2493,6 +2521,30 @@ function renderRecoveryDialog(data) {
       }
     }
     controls.append(fixBtn)
+    if (issue.kind !== 'corrupt-ui-json') {
+      const delBtn = element('button', 'action danger', t(29))
+      delBtn.type = 'button'
+      delBtn.onclick = () => {
+        const label = issue.title || issue.id.slice(0, 8)
+        ask(t(29), [element('p', '', t(713, { title: label }))], async () => {
+          delBtn.disabled = true
+          fixBtn.disabled = true
+          recoveryError.hidden = true
+          try {
+            const next = await api('/recovery/delete', { profile: issue.profile, id: issue.id })
+            renderRecoveryDialog(next)
+            await refresh()
+          } catch (error) {
+            recoveryError.textContent = errorText(error)
+            recoveryError.hidden = false
+            delBtn.disabled = false
+            syncBtn()
+            throw error
+          }
+        }, { main: t(29), danger: true })
+      }
+      controls.append(delBtn)
+    }
     row.append(meta, controls)
     recoveryList.append(row)
     if (select) fixBtn.disabled = !select.value
