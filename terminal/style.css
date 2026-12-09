@@ -637,6 +637,11 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .vault-item-meta { display: grid; gap: 2px; min-width: 0; margin-right: auto; }
 .vault-item-sub { font-size: 11px; color: var(--window-muted, var(--subtle)); overflow-wrap: anywhere; }
 .integration-row, #github-device { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.github-code-box { display: inline-flex; align-items: center; gap: 4px; }
+#github-device-code {
+  width: 112px; font-family: monospace; font-size: 13px; font-weight: 650;
+  letter-spacing: 0.06em; text-align: center; user-select: all;
+}
 .integration-row { min-height: 32px; }
 .integration-row strong { margin-right: auto; font-size: 13px; overflow-wrap: anywhere; }
 .integration-row .vault-item-meta strong { margin-right: 0; }

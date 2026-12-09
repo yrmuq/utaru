@@ -350,7 +350,12 @@
             <button type="button" class="icon-btn danger" id="github-disconnect" data-title="223" data-label="223" hidden>×</button>
           </div>
           <div id="github-device" hidden>
-            <code id="github-device-code"></code>
+            <div class="github-code-box">
+              <input id="github-device-code" type="text" readonly aria-label="GitHub device code">
+              <button type="button" class="icon-btn" id="github-device-copy" data-title="526" data-label="526">
+                <span class="copy-icon" aria-hidden="true"></span><span class="copy-check" aria-hidden="true">✓</span>
+              </button>
+            </div>
             <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
           </div>
         </div>

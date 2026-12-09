@@ -404,6 +404,7 @@ async function integrationRequest(path, request, response) {
   const payload = await body(request, false, 64 * 1024)
   switch (path) {
     case '/api/integrations/github/login': integrations.github.login(); break
+    case '/api/integrations/github/cancel': integrations.github.cancel(); break
     case '/api/integrations/github/logout': await integrations.github.logout(); break
     case '/api/integrations/mcp/add': {
       const origin = request.headers.origin

@@ -37,14 +37,15 @@ export class SharedGitHub {
   login() {
     if (this.#login?.state === 'pending') return
     const process = spawn('/usr/bin/python3', [this.pty, this.gh, 'auth', 'login',
-      '--hostname', githubHost, '--git-protocol', 'https', '--web', '--insecure-storage'], {
-      env: this.env, cwd: this.env.HOME, stdio: ['pipe', 'pipe', 'ignore'],
+      '--hostname', githubHost, '--git-protocol', 'https', '--web', '--insecure-storage', '--scopes', 'workflow'], {
+      env: this.env, cwd: this.env.HOME, stdio: ['pipe', 'pipe', 'pipe'],
     })
-    const login = { process, state: 'pending' }
+    const login = { process, state: 'pending', cancelled: false }
     this.#login = login
     let output = ''
     let continued = false
     const codeTimeout = setTimeout(() => {
+      if (login.cancelled) return
       login.error = 'UTR-116'
       process.kill()
     }, 30_000)
@@ -52,7 +53,7 @@ export class SharedGitHub {
     codeTimeout.unref()
     timeout.unref()
     process.stdin.on('error', () => {})
-    process.stdout.setEncoding('utf8').on('data', chunk => {
+    const onData = chunk => {
       output = (output + chunk).slice(-4096)
       const plain = stripVTControlCharacters(output)
       const code = /(?:one-time code|code)\s*[:(]\s*([A-Z0-9]{4}-[A-Z0-9]{4})\b/i.exec(plain)?.[1]
@@ -64,13 +65,25 @@ export class SharedGitHub {
         continued = true
         process.stdin.write(JSON.stringify({ input: 'DQ==' }) + '\n')
       }
-    })
-    process.once('error', () => { login.state = 'failed' })
+    }
+    process.stdout.setEncoding('utf8').on('data', onData)
+    process.stderr.setEncoding('utf8').on('data', onData)
+    process.once('error', () => { if (!login.cancelled) login.state = 'failed' })
     process.once('close', async code => {
       clearTimeout(codeTimeout)
       clearTimeout(timeout)
+      if (login.cancelled) return
       login.state = code === 0 && await this.token() ? 'idle' : 'failed'
     })
+  }
+
+  cancel() {
+    const active = this.#login
+    if (!active || active.state !== 'pending') return false
+    active.cancelled = true
+    active.process.kill()
+    this.#login = undefined
+    return true
   }
 
   close() {

@@ -326,13 +326,15 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
       githubStatus.replaceChildren(statusCircle('ok', t(221)))
       githubStatus.hidden = false
       githubAction.hidden = true
+      githubAction.classList.remove('danger')
       githubDisconnect.hidden = false
     } else if (signingIn) {
       githubStatus.textContent = t(github.code ? 224 : 261)
       githubStatus.hidden = false
       githubAction.hidden = false
-      githubAction.textContent = t(225)
-      githubAction.disabled = true
+      githubAction.textContent = t(313)
+      githubAction.disabled = false
+      githubAction.classList.add('danger')
       githubDisconnect.hidden = true
     } else {
       githubStatus.replaceChildren()
@@ -340,10 +342,16 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
       githubAction.hidden = false
       githubAction.textContent = t(225)
       githubAction.disabled = false
+      githubAction.classList.remove('danger')
       githubDisconnect.hidden = true
     }
     githubAction.onclick = () => void run(async () => {
-      await api('/integrations/github/login', {})
+      if (signingIn) {
+        await api('/integrations/github/cancel', {})
+      } else {
+        await api('/integrations/github/login', {})
+        setTimeout(() => { if (!busy) void refresh().catch(() => {}) }, 1100)
+      }
     })
     githubDisconnect.onclick = () => void run(async () => {
       if (!confirmDelete) {
@@ -356,8 +364,11 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
         await refresh()
       })
     })
+    const deviceCodeEl = id('github-device-code')
     id('github-device').hidden = !github.code
-    id('github-device-code').textContent = github.code ?? ''
+    if (deviceCodeEl.value !== (github.code ?? '')) {
+      deviceCodeEl.value = github.code ?? ''
+    }
     if (github.state === 'failed' && !github.connected) {
       showError(github.error ? errorText({ code: github.error }) : t(243))
     }
@@ -577,6 +588,21 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     closeVaultModal()
   })
   id('integration-callback').value = location.origin + '/api/integrations/oauth/callback'
+  const deviceCodeInput = id('github-device-code')
+  const deviceCopyBtn = id('github-device-copy')
+  let deviceCopyTimer
+  deviceCodeInput?.addEventListener('focus', () => deviceCodeInput.select())
+  deviceCopyBtn && (deviceCopyBtn.onclick = async () => {
+    const value = deviceCodeInput?.value || ''
+    if (!value) return
+    const copied = window.TerminalClipboard?.copy
+      ? await window.TerminalClipboard.copy(value, deviceCopyBtn)
+      : await navigator.clipboard.writeText(value).then(() => true, () => false)
+    if (!copied) return
+    clearTimeout(deviceCopyTimer)
+    deviceCopyBtn.dataset.copied = 'true'
+    deviceCopyTimer = setTimeout(() => { delete deviceCopyBtn.dataset.copied }, 1500)
+  })
 
   return {
     setActive,
