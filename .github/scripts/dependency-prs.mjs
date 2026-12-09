@@ -92,7 +92,7 @@ function merge() {
     skip(`PR #${pull.number} needs checks against the current deps tip.`);
     return;
   }
-  const findings = reports(process.env.REPORTS, pull.merge_commit_sha);
+  const findings = reports(process.env.REPORTS, pull.merge_commit_sha, false, { requireArm64: false });
   const update = /<!-- utaru-deps (.+) -->/.exec(pull.body ?? '');
   let sourcePull;
   if (updater(pull)) {

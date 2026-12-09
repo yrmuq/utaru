@@ -73,7 +73,7 @@ jobs:
 
   build-apk:
     needs: changes
-    if: needs.changes.outputs.android == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'deps')
+    if: needs.changes.outputs.android == 'true'
     uses: ./.github/workflows/build-apk.yml
     secrets: inherit
     permissions:

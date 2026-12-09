@@ -388,6 +388,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   #web-chat-files { padding-inline: 9px; }
   .web-message { padding: 9px 10px; }
   .web-message:has(> .web-message-copy) { padding-block-end: 6px; }
+  .web-message[data-role="user"] { max-inline-size: 100%; }
+  .web-message[data-role="agent"], .web-work-group { inline-size: 100%; }
   #web-chat-toolbar { gap: 6px; }
   #web-chat-send-controls { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
   #web-chat #web-chat-model { max-width: none; flex: 0 1 auto; min-width: 0; }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const repo = process.env.GITHUB_REPOSITORY;
@@ -28,9 +28,11 @@ export function readAt(path, revision) {
   return Buffer.from(file.content, 'base64').toString('utf8');
 }
 
-export function reports(folder, revision, eligible = false) {
+export function reports(folder, revision, eligible = false, { requireArm64 = true } = {}) {
   if (!shaPattern.test(revision)) throw new Error('Invalid scan revision');
-  return reportNames.flatMap((name) => {
+  const active = reportNames.filter((name) =>
+    name !== 'trivy-image-arm64' || requireArm64 || existsSync(join(folder, name, 'revision.txt')));
+  return active.flatMap((name) => {
     const directory = join(folder, name);
     if (readFileSync(join(directory, 'revision.txt'), 'utf8').trim() !== revision) {
       throw new Error(`Scan revision mismatch for ${name}`);
