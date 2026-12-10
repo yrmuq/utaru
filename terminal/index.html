@@ -203,6 +203,13 @@
                 <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
                 <div id="web-chat-toolbar">
                   <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
+                  <button type="button" class="action web-schedule-btn" id="web-chat-schedule" data-title="715" disabled>
+                    <svg class="web-schedule-clock" viewBox="0 0 24 24" aria-hidden="true">
+                      <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.9"></circle>
+                      <path class="web-schedule-hands" d="M12 7v5l3.2 2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"></path>
+                    </svg>
+                    <span class="web-schedule-badge" id="web-chat-schedule-badge" hidden></span>
+                  </button>
                   <input id="web-chat-file-picker" type="file" multiple hidden>
                   <span id="web-chat-draft-command" hidden></span>
                   <div id="web-chat-send-controls">
@@ -737,6 +744,59 @@
       <p id="theme-editor-error" role="alert" hidden></p>
       <footer><button type="submit" class="action primary" data-text="14"></button></footer>
     </form>
+  </dialog>
+  <dialog id="schedule-dialog" aria-labelledby="schedule-dialog-title">
+    <div class="schedule-dialog-box">
+      <header class="schedule-dialog-header">
+        <div class="schedule-dialog-heading">
+          <h2 id="schedule-dialog-title" data-text="715"></h2>
+          <span id="schedule-server-clock" class="schedule-server-clock"></span>
+        </div>
+        <button type="button" id="schedule-dialog-close" class="icon-btn" data-title="27">×</button>
+      </header>
+      <form id="schedule-form" class="schedule-form">
+        <div class="schedule-kind-tabs" role="tablist">
+          <button type="button" id="schedule-tab-time" class="schedule-kind-tab is-active" role="tab" aria-selected="true" data-text="716"></button>
+          <button type="button" id="schedule-tab-timer" class="schedule-kind-tab" role="tab" aria-selected="false" data-text="717"></button>
+        </div>
+        <div id="schedule-time-fields" class="schedule-when-fields">
+          <div class="schedule-time-inputs">
+            <input id="schedule-hour" type="number" inputmode="numeric" min="0" max="23" placeholder="00" aria-label="HH">
+            <span class="schedule-time-sep" aria-hidden="true">:</span>
+            <input id="schedule-minute" type="number" inputmode="numeric" min="0" max="59" placeholder="00" aria-label="MM">
+          </div>
+          <span class="schedule-hint" data-text="721"></span>
+        </div>
+        <div id="schedule-timer-fields" class="schedule-when-fields" hidden>
+          <div class="schedule-timer-inputs">
+            <label class="schedule-timer-unit">
+              <input id="schedule-timer-hours" type="number" inputmode="numeric" min="0" max="168" value="0">
+              <span data-text="718"></span>
+            </label>
+            <label class="schedule-timer-unit">
+              <input id="schedule-timer-minutes" type="number" inputmode="numeric" min="0" max="59" value="0">
+              <span data-text="719"></span>
+            </label>
+          </div>
+        </div>
+        <div class="schedule-composer">
+          <textarea id="schedule-text" rows="3" maxlength="200000" data-label="727"></textarea>
+          <div class="schedule-composer-bar">
+            <div class="schedule-mode-wrap" id="schedule-mode-wrap" hidden>
+              <span id="schedule-mode-icon" class="schedule-mode-icon"></span>
+              <select id="schedule-mode" class="schedule-mode-select"></select>
+            </div>
+            <div class="schedule-composer-actions">
+              <button type="button" id="schedule-cancel-edit" class="action" data-text="27" hidden></button>
+              <button type="submit" id="schedule-submit" class="action primary" data-text="722" disabled></button>
+            </div>
+          </div>
+        </div>
+      </form>
+      <p id="schedule-error" class="schedule-error" role="alert" hidden></p>
+      <div id="schedule-list" class="schedule-list"></div>
+      <p id="schedule-empty" class="schedule-empty" data-text="725" hidden></p>
+    </div>
   </dialog>
 </body>
 </html>

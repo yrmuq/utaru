@@ -288,13 +288,115 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-input[data-caret-visible] { caret-color: currentColor; }
 #web-chat-input:focus { outline: none; }
 #web-chat-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-inline: 16px; }
-#web-chat #web-chat-attach, #web-chat #web-chat-mode {
+#web-chat #web-chat-attach, #web-chat #web-chat-schedule, #web-chat #web-chat-mode {
   display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
   background: transparent; color: var(--input-fg, var(--bar-fg));
 }
 #web-chat #web-chat-mode { background: var(--menu-bg, var(--tab-bg)); color: var(--menu-fg, var(--bar-fg)); }
 #web-chat #web-chat-attach { font-size: 19px; font-weight: 750; line-height: 1; }
-#web-chat #web-chat-attach:hover { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
+#web-chat #web-chat-attach:hover, #web-chat #web-chat-schedule:hover:not(:disabled) {
+  background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg));
+}
+#web-chat #web-chat-schedule { position: relative; flex-shrink: 0; }
+#web-chat #web-chat-schedule:disabled { opacity: .45; }
+#web-chat .web-schedule-clock { width: 18px; height: 18px; display: block; }
+#web-chat #web-chat-schedule[data-state="pending"] .web-schedule-hands,
+#web-chat #web-chat-schedule[data-state="missed"] .web-schedule-hands { display: none; }
+#web-chat #web-chat-schedule[data-state="pending"] { color: var(--utaru-accent, var(--accent)); }
+#web-chat #web-chat-schedule[data-state="missed"] { color: var(--danger); }
+#web-chat .web-schedule-badge {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  font-size: 10px; font-weight: 800; line-height: 1; pointer-events: none;
+  font-variant-numeric: tabular-nums;
+}
+#schedule-dialog {
+  width: min(460px, calc((100vw - 24px) / var(--interface-scale)));
+  max-height: calc((84dvh - 12px) / var(--interface-scale));
+  padding: 0; border: 1px solid var(--border); border-radius: 12px;
+  background: var(--window-bg, var(--bar-bg)); color: var(--window-fg, var(--bar-fg));
+  box-shadow: 0 14px 36px #0007; overflow: hidden;
+}
+#schedule-dialog::backdrop { background: #0007; }
+.schedule-dialog-box { display: flex; flex-direction: column; gap: 12px; padding: 16px; max-height: inherit; overflow: auto; }
+.schedule-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.schedule-dialog-heading { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.schedule-dialog-heading h2 { margin: 0; font-size: 16px; }
+.schedule-server-clock { font-size: 12px; color: var(--window-muted, var(--subtle)); font-variant-numeric: tabular-nums; }
+.schedule-form { display: flex; flex-direction: column; gap: 10px; }
+.schedule-kind-tabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 3px;
+  background: var(--tab-bg); border: 1px solid var(--border); border-radius: 9px;
+}
+.schedule-kind-tab {
+  border: 0; border-radius: 6px; padding: 6px 10px; background: transparent;
+  color: var(--window-muted, var(--subtle)); font-size: 12px; font-weight: 600; cursor: pointer;
+}
+.schedule-kind-tab.is-active {
+  background: var(--tab-active-bg, var(--chat-input)); color: var(--window-fg, var(--bar-fg));
+}
+.schedule-when-fields { display: flex; flex-direction: column; gap: 6px; }
+.schedule-time-inputs, .schedule-timer-inputs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.schedule-time-inputs input, .schedule-timer-unit input {
+  width: 68px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--chat-input, var(--tab-bg)); color: var(--input-fg, var(--bar-fg));
+  font: 600 15px "JetBrains Mono", monospace; text-align: center; font-variant-numeric: tabular-nums;
+}
+.schedule-time-sep { font: 700 16px "JetBrains Mono", monospace; color: var(--window-muted, var(--subtle)); }
+.schedule-timer-unit { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--window-muted, var(--subtle)); }
+.schedule-hint { font-size: 11px; color: var(--window-muted, var(--subtle)); }
+.schedule-composer {
+  display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px;
+  background: var(--chat-input, var(--tab-bg)); overflow: hidden;
+}
+.schedule-composer textarea {
+  width: 100%; min-height: 76px; max-height: 220px; resize: vertical; border: 0; outline: 0;
+  padding: 10px 12px 6px; background: transparent; color: var(--input-fg, var(--bar-fg));
+  font-family: var(--chat-font-family, "JetBrains Mono", monospace); font-size: 13px; line-height: 1.45;
+}
+.schedule-composer-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px 8px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+.schedule-mode-wrap {
+  display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  padding: 3px 8px; border-radius: 7px; background: var(--menu-bg, var(--tab-bg));
+}
+.schedule-mode-icon { display: inline-flex; align-items: center; flex-shrink: 0; }
+.schedule-mode-select {
+  border: 0; background: transparent; color: var(--menu-fg, var(--bar-fg)); font-size: 12px;
+  min-width: 0; max-width: 170px; outline: 0; cursor: pointer;
+}
+.schedule-mode-select option { background: var(--menu-bg, var(--bar-bg)); color: var(--menu-fg, var(--bar-fg)); }
+.schedule-composer-actions { display: inline-flex; align-items: center; gap: 6px; margin-inline-start: auto; }
+.schedule-error { margin: 0; font-size: 12px; color: var(--danger); }
+.schedule-list { display: flex; flex-direction: column; gap: 8px; }
+.schedule-item {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px;
+  background: color-mix(in srgb, var(--chat-input, var(--tab-bg)) 70%, transparent);
+}
+.schedule-item[data-status="missed"] { border-color: var(--danger); }
+.schedule-item-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.schedule-item-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.schedule-item-time {
+  font-family: "JetBrains Mono", monospace; font-weight: 700; font-variant-numeric: tabular-nums;
+  color: var(--utaru-accent, var(--accent));
+}
+.schedule-item[data-status="missed"] .schedule-item-time { color: var(--danger); }
+.schedule-item-badge {
+  display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px;
+  font-size: 11px; background: var(--tab-bg); color: var(--window-muted, var(--subtle));
+}
+.schedule-item-badge.is-missed {
+  background: color-mix(in srgb, var(--danger) 18%, transparent); color: var(--danger); font-weight: 600;
+}
+.schedule-item-badge .web-mode-shield { width: 13px; height: 13px; }
+.schedule-item-text {
+  font-size: 13px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.schedule-item-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.schedule-empty { margin: 0; font-size: 12px; color: var(--window-muted, var(--subtle)); text-align: center; padding: 6px 0; }
 #web-chat #web-chat-mode:hover { background: color-mix(in srgb, var(--menu-bg, var(--tab-bg)) 88%, var(--menu-fg, #fff)); border-color: var(--border); }
 .web-mode-shield {
   position: relative; display: inline-grid; place-items: center; width: 18px; height: 18px;

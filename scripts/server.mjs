@@ -20,6 +20,8 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { MessageScheduler } from './scheduler.mjs'
+import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
   resolveThemeImagePath, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
@@ -137,6 +139,26 @@ const usageGeneration = randomUUID()
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
+const scheduler = new MessageScheduler({
+  state,
+  webChats,
+  openChat: payload => startSession(payload),
+})
+
+function scheduleResponse(scope) {
+  const tz = serverTimezone()
+  const now = Date.now()
+  const items = state.listScheduled(scope).map(item => ({
+    ...item,
+    wall: formatWallTime(item.runAt, tz),
+  }))
+  return {
+    timezone: tz,
+    serverNow: now,
+    serverWall: formatWallTime(now, tz),
+    items,
+  }
+}
 const accountAuth = new AccountAuth(sandbox, usage)
 const logins = new Map()
 sessions.onClosed = session => {
@@ -660,6 +682,18 @@ const server = createServer(async (request, response) => {
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
     if (method === 'GET' && path === '/api/projects/permissions') return json(response, 200, { projects: state.listPermissionProjects() })
     if (method === 'GET' && path === '/api/recovery') return json(response, 200, await state.scanRecovery())
+    if (method === 'GET' && path === '/api/schedule') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const profile = params.get('profile') || ''
+      const project = params.get('project') || ''
+      const chat = params.get('chat') || ''
+      if (!UUID.test(profile) || !validProject(project) || !UUID.test(chat)) {
+        throw new Fault('UTR-036', 'The chat ID is invalid.')
+      }
+      state.profile(profile)
+      state.project(project)
+      return json(response, 200, scheduleResponse({ profile, project, chat }))
+    }
     if (method === 'GET' && path === '/api/appearance') {
       if (new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1') appearance = readAppearance()
       return json(response, 200, appearance)
@@ -692,7 +726,9 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      path === '/api/chat/prompt' ? promptLimit : path === '/api/appearance/themes' ? 8 * 1024 * 1024 : undefined,
+      path === '/api/chat/prompt' ? promptLimit
+        : path === '/api/appearance/themes' ? 8 * 1024 * 1024
+        : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
       path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
     )
     if (path === '/api/appearance/themes') {
@@ -723,6 +759,35 @@ const server = createServer(async (request, response) => {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       await chat.act(path.split('/').at(-1), payload)
+    }
+    else if (path === '/api/schedule') {
+      const runAt = resolveScheduledRunAt(payload)
+      const created = state.addScheduled({
+        profile: payload.profile,
+        project: payload.project,
+        chat: payload.chat,
+        text: payload.text,
+        mode: payload.mode ?? null,
+        runAt,
+      })
+      scheduler.notifyChat(created.profile, created.project, created.chat)
+      result = scheduleResponse({ profile: created.profile, project: created.project, chat: created.chat })
+    }
+    else if (path === '/api/schedule/update') {
+      const runAt = resolveScheduledRunAt(payload)
+      const updated = state.updateScheduled({
+        id: payload.id,
+        text: payload.text,
+        mode: payload.mode ?? null,
+        runAt,
+      })
+      scheduler.notifyChat(updated.profile, updated.project, updated.chat)
+      result = scheduleResponse({ profile: updated.profile, project: updated.project, chat: updated.chat })
+    }
+    else if (path === '/api/schedule/delete') {
+      const removed = state.deleteScheduled(payload.id)
+      scheduler.notifyChat(removed.profile, removed.project, removed.chat)
+      result = scheduleResponse({ profile: removed.profile, project: removed.project, chat: removed.chat })
     }
     else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod, payload.view)
     else if (path === '/api/profiles/login/cancel') await cancelLogin(payload.profile, payload.attempt)
@@ -860,6 +925,7 @@ try {
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
   await state.scanRecovery().catch(() => {})
+  scheduler.start()
   await integrations?.listen()
   healthy = true
 } catch (error) {
@@ -873,6 +939,7 @@ setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     clearInterval(wsHeartbeat)
+    scheduler.stop()
     sessions.close()
     remote.close()
     webhook.close()

@@ -30,6 +30,7 @@
 - Keep Firebase Service Account private keys strictly on the server while serving only public Firebase Android client fields to authenticated devices so one public APK works dynamically across independent Utaru instances; deliver `ntfy` topic credentials only to authenticated device clients.
 - Split `dev` draft builds in CI by changed component (`server` vs `android`), building `amd64`-only Docker images for `dev` drafts (while keeping `amd64` and `arm64` for stable releases) and carrying forward unchanged artifacts on the `dev` draft unless missing.
 - `AntigravityChat` exposes an instant `turbo` shield mode (answering `allow_once`) and intercepts/provides project-scoped "Always allow" rules persisted in SQLite (`project_permissions`) with per-project reset in Settings.
+- Scheduled messages (`scheduled_messages` in SQLite) can be created per chat via the clock button beside `+` using either 24-hour time in container `TZ` (rolling to tomorrow if already passed) or an hours+minutes timer, with a selectable shield mode. The server dispatches due messages into the chat's queue (reopening closed chats in the background without steering active turns); messages that expired while the container was stopped are marked `missed` on startup and show `!` on the clock badge instead of the pending count.
 
 ## Compatibility Workarounds
 
