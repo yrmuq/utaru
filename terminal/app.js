@@ -81,6 +81,7 @@ const quotaRequests = new Map()
 let openUsageIssue, usageIssueTimer, usageReadyTimer
 let sessionToolsExpanded = false
 let sessionToolsSessionId = null
+let expandedChatActions = null
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
@@ -1161,6 +1162,31 @@ function renderSession(session, project) {
   return row
 }
 
+function collapseChatRowActions(exceptKey = null) {
+  if (expandedChatActions === exceptKey) return
+  expandedChatActions = exceptKey
+  for (const box of document.querySelectorAll('.chat-row-actions[data-expanded="true"]')) {
+    if (exceptKey && box.dataset.chatKey === exceptKey) continue
+    box.dataset.expanded = 'false'
+    const toggle = box.querySelector('.chat-row-actions-toggle')
+    const tray = box.querySelector('.chat-row-actions-tray')
+    toggle?.setAttribute('aria-expanded', 'false')
+    if (tray) tray.inert = true
+  }
+}
+
+function triangleIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('class', 'session-tools-triangle')
+  svg.setAttribute('viewBox', '0 0 12 12')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M8.5 2L3 6l5.5 4V2z')
+  path.setAttribute('fill', 'currentColor')
+  svg.append(path)
+  return svg
+}
+
 function renderChat(project, chat) {
   const owner = profile(chat.profile)
   const row = element('div', 'chat-row')
@@ -1180,12 +1206,30 @@ function renderChat(project, chat) {
   if (foreign) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
   }
+  const chatKey = `${project.name}/${chat.profile}/${chat.id}`
+  const isOpen = expandedChatActions === chatKey
   const actions = element('div', 'chat-row-actions')
-  actions.append(
-    control('✎', t(47), () => editChat(project, chat, 'title')),
-    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => editChat(project, chat, 'archive')),
-    control('×', t(292), () => editChat(project, chat, 'delete'), 'icon-btn danger', t(21, { name: title })),
+  actions.dataset.chatKey = chatKey
+  actions.dataset.expanded = String(isOpen)
+  const tray = element('div', 'chat-row-actions-tray')
+  tray.inert = !isOpen
+  const inner = element('div', 'chat-row-actions-inner')
+  inner.append(
+    control('✎', t(47), () => { collapseChatRowActions(); editChat(project, chat, 'title') }),
+    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => { collapseChatRowActions(); editChat(project, chat, 'archive') }),
+    control('×', t(292), () => { collapseChatRowActions(); editChat(project, chat, 'delete') }, 'icon-btn danger', t(21, { name: title })),
   )
+  tray.append(inner)
+  const toggle = control('', t(729), () => {
+    const nextOpen = actions.dataset.expanded !== 'true'
+    collapseChatRowActions(nextOpen ? chatKey : null)
+    actions.dataset.expanded = String(nextOpen)
+    toggle.setAttribute('aria-expanded', String(nextOpen))
+    tray.inert = !nextOpen
+  }, 'icon-btn chat-row-actions-toggle', t(729))
+  toggle.setAttribute('aria-expanded', String(isOpen))
+  toggle.append(triangleIcon())
+  actions.append(toggle, tray)
   row.append(button, actions)
   if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id)) row.append(control('⌘ CLI', t(306), () => void start({
     profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'cli',
@@ -2987,9 +3031,12 @@ activeSessionToolsToggle.onclick = () => {
   setSessionToolsExpanded(!sessionToolsExpanded, true)
 }
 document.addEventListener('click', event => {
-  if (!sessionToolsExpanded) return
-  if (activeSessionTools.contains(event.target) || webChatCommandList.contains(event.target)) return
-  setSessionToolsExpanded(false, true)
+  if (sessionToolsExpanded && !activeSessionTools.contains(event.target) && !webChatCommandList.contains(event.target)) {
+    setSessionToolsExpanded(false, true)
+  }
+  if (expandedChatActions && !event.target.closest?.('.chat-row-actions')) {
+    collapseChatRowActions()
+  }
 })
 bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
