@@ -54,6 +54,9 @@ const settingsClose = byId('settings-dialog-close')
 const devSettingsButton = byId('open-dev-settings')
 const devSettingsPopover = byId('dev-settings-popover')
 const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
+const activeSessionTools = byId('active-session-tools')
+const activeSessionToolsToggle = byId('active-session-tools-toggle')
+const activeSessionToolsTray = byId('active-session-tools-tray')
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
@@ -76,6 +79,8 @@ const archives = new Set()
 const quotas = new Map()
 const quotaRequests = new Map()
 let openUsageIssue, usageIssueTimer, usageReadyTimer
+let sessionToolsExpanded = false
+let sessionToolsSessionId = null
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
@@ -1377,6 +1382,31 @@ function renderAccount(account, projects) {
   return group
 }
 
+function clampHeaderPart(value, limit = 15) {
+  if (!value) return ''
+  const chars = Array.from(String(value))
+  if (chars.length <= limit) return String(value)
+  return chars.slice(0, limit).join('').trimEnd() + '…'
+}
+
+function setSessionToolsExpanded(open, collapsible = Boolean(byId('active-session-bar')?.hasAttribute('data-chat'))) {
+  sessionToolsExpanded = collapsible && Boolean(open)
+  if (!collapsible) {
+    delete activeSessionTools.dataset.expanded
+    activeSessionToolsToggle.hidden = true
+    activeSessionToolsToggle.setAttribute('aria-expanded', 'false')
+    activeSessionToolsTray.inert = false
+    return
+  }
+  activeSessionToolsToggle.hidden = false
+  activeSessionTools.dataset.expanded = String(sessionToolsExpanded)
+  activeSessionToolsToggle.setAttribute('aria-expanded', String(sessionToolsExpanded))
+  activeSessionToolsTray.inert = !sessionToolsExpanded
+  if (!sessionToolsExpanded && webChatCommandList.matches(':popover-open')) {
+    webChatCommandList.hidePopover()
+  }
+}
+
 function sessionLabel(session, withContext = true) {
   const owner = profile(session.profile)
   let action = session.mode === 'login' ? t(37) : session.mode === 'shell' ? t(33) : t(39)
@@ -1487,14 +1517,29 @@ function render() {
   const chatSession = ['new', 'resume'].includes(session?.mode)
   header.hidden = !session
   header.toggleAttribute('data-chat', chatSession)
+  const sessionKey = session ? (appearanceDemo ? '__demo__' : session.id) : null
+  if (sessionKey !== sessionToolsSessionId) {
+    sessionToolsSessionId = sessionKey
+    sessionToolsExpanded = false
+  }
+  setSessionToolsExpanded(sessionToolsExpanded, chatSession)
   identity.replaceChildren()
   actions.replaceChildren()
   webChatCommands.hidden = session?.view !== 'utaru'
   if (session) {
     const owner = profile(session.profile)
-    const label = appearanceDemo ? t(432) : [owner?.label, session.project, sessionLabel(session, false),
-      session.project && !session.writable && t(31)].filter(Boolean).join(' · ')
-    identity.append(avatar(owner), element('span', 'active-session-label', label))
+    const chatTitle = sessionLabel(session, false)
+    const readOnly = session.project && !session.writable && t(31)
+    const fullLabel = appearanceDemo ? t(432) : [owner?.label, session.project, chatTitle, readOnly].filter(Boolean).join(' · ')
+    const displayLabel = appearanceDemo ? t(432) : [
+      clampHeaderPart(owner?.label, 15),
+      clampHeaderPart(session.project, 15),
+      clampHeaderPart(chatTitle, 15),
+      readOnly,
+    ].filter(Boolean).join(' · ')
+    const labelNode = element('span', 'active-session-label', displayLabel)
+    if (fullLabel && fullLabel !== displayLabel) labelNode.title = fullLabel
+    identity.append(avatar(owner), labelNode)
     if (session.view !== 'utaru') identity.append(activityDot(session.status))
     if (chatSession) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
@@ -2938,6 +2983,14 @@ function bindPopoverTrigger(button, popover, place) {
   })
 }
 
+activeSessionToolsToggle.onclick = () => {
+  setSessionToolsExpanded(!sessionToolsExpanded, true)
+}
+document.addEventListener('click', event => {
+  if (!sessionToolsExpanded) return
+  if (activeSessionTools.contains(event.target) || webChatCommandList.contains(event.target)) return
+  setSessionToolsExpanded(false, true)
+})
 bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)

@@ -123,9 +123,19 @@
           <header id="active-session-bar" hidden>
             <div id="active-session-identity"></div>
             <div id="active-session-tools">
-              <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
-                data-text="311" hidden></button>
-              <div id="active-session-actions"></div>
+              <button type="button" class="icon-btn" id="active-session-tools-toggle" aria-expanded="false"
+                aria-controls="active-session-tools-tray" data-title="729" data-label="729" hidden>
+                <svg class="session-tools-triangle" viewBox="0 0 12 12" aria-hidden="true">
+                  <path d="M8.5 2L3 6l5.5 4V2z" fill="currentColor"></path>
+                </svg>
+              </button>
+              <div id="active-session-tools-tray">
+                <div id="active-session-tools-inner">
+                  <button type="button" class="action" id="web-chat-commands" popovertarget="web-chat-command-list"
+                    data-text="311" hidden></button>
+                  <div id="active-session-actions"></div>
+                </div>
+              </div>
             </div>
           </header>
         </div>

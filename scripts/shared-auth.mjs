@@ -724,12 +724,14 @@ export class SharedAuth {
     const forwardLine = async message => {
       if (closing || socket.destroyed) return
       if (message.method === 'tools/call' && isJSONRPCRequest(message)) {
+        const serverName = remote.name || remote.entry?.name || ''
         const tool = String(message.params?.name || '')
         const args = message.params?.arguments
         const allowed = await this.#authorize(ctx, {
           kind: 'vault:mcp',
-          signature: `${remote.name}:${tool}`,
-          title: `MCP · ${remote.name}`,
+          signature: `${serverName}:${tool}`,
+          allSignature: `${serverName}:*`,
+          title: `MCP · ${serverName}`,
           text: `${tool}${args && typeof args === 'object' ? '\n' + JSON.stringify(args).slice(0, 240) : ''}`,
         })
         if (!allowed) {
