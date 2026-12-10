@@ -6,8 +6,10 @@ import { UUID, validProject } from './paths.mjs'
 import { modelPattern, resolveWebhookModel, supportsReasoning } from './webhook-models.mjs'
 
 const aliasPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const mcpServerPattern = /^[A-Za-z0-9._-]+$/
+const mcpToolPattern = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._*-]+$/
 const modes = {
-  antigravity: new Set(['plan', 'accept-edits', 'auto']),
+  antigravity: new Set(['plan', 'accept-edits', 'auto', 'turbo']),
   codex: new Set(['plan', 'read-only', 'accept-edits', 'workspace-write', 'auto', 'danger-full-access']),
 }
 const retention = 200
@@ -44,6 +46,33 @@ function callbackUrl(raw) {
   throw new Fault('UTR-046', 'Invalid callbackUrl. Use an HTTP or HTTPS URL.')
 }
 
+function parseAllowMcp(raw) {
+  if (raw === undefined || raw === null || raw === false || raw === '') return null
+  if (raw === true) return ['mcp(*)']
+  const list = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : null
+  if (!list || !list.length || list.length > 64) {
+    throw new Fault('UTR-053', 'Invalid allowMcp value. Use true, "*", a server name, or a non-empty array of server or server/tool entries.')
+  }
+  const rules = new Set()
+  for (const item of list) {
+    if (typeof item !== 'string') {
+      throw new Fault('UTR-053', 'Invalid allowMcp value. Use true, "*", a server name, or a non-empty array of server or server/tool entries.')
+    }
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > 128) {
+      throw new Fault('UTR-053', 'Invalid allowMcp value. Use true, "*", a server name, or a non-empty array of server or server/tool entries.')
+    }
+    const inner = (/^mcp\((.+)\)$/.exec(trimmed)?.[1] ?? trimmed).trim()
+    if (inner === '*') rules.add('mcp(*)')
+    else if (mcpServerPattern.test(inner)) rules.add(`mcp(${inner}/*)`)
+    else if (mcpToolPattern.test(inner)) rules.add(`mcp(${inner})`)
+    else {
+      throw new Fault('UTR-053', 'Invalid allowMcp value. Use true, "*", a server name, or a non-empty array of server or server/tool entries.')
+    }
+  }
+  return rules.has('mcp(*)') ? ['mcp(*)'] : [...rules]
+}
+
 function readOptions(body, defaults) {
   const { project, message, jsonSchema } = body
   if (!validProject(project)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
@@ -69,8 +98,16 @@ function readOptions(body, defaults) {
     }
   }
   if (Object.hasOwn(body, 'effort')) throw new Fault('UTR-052', 'Use the reasoning field for the reasoning level.')
+  const hasAllowMcp = Object.hasOwn(body, 'allowMcp')
+  const hasAllowMcpSnake = Object.hasOwn(body, 'allow_mcp')
+  const allowMcpCamel = hasAllowMcp ? parseAllowMcp(body.allowMcp) : null
+  const allowMcpSnake = hasAllowMcpSnake ? parseAllowMcp(body.allow_mcp) : null
+  if (hasAllowMcp && hasAllowMcpSnake && JSON.stringify(allowMcpCamel) !== JSON.stringify(allowMcpSnake)) {
+    throw new Fault('UTR-053', 'Conflicting allowMcp and allow_mcp values.')
+  }
+  const allowMcp = hasAllowMcp ? allowMcpCamel : allowMcpSnake
   return {
-    project, message, chat, mode, model, effort,
+    project, message, chat, mode, model, effort, allowMcp,
     schema: jsonSchema == null ? null : JSON.stringify(jsonSchema),
     callback: callbackUrl(optional(body.callbackUrl, defaults.callback)),
   }

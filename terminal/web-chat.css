@@ -326,8 +326,6 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat .web-schedule-clock { width: 18px; height: 18px; display: block; }
 #web-chat #web-chat-schedule[data-state="pending"] .web-schedule-hands,
 #web-chat #web-chat-schedule[data-state="missed"] .web-schedule-hands { display: none; }
-#web-chat #web-chat-schedule[data-state="pending"] { color: var(--utaru-accent, var(--accent)); }
-#web-chat #web-chat-schedule[data-state="missed"] { color: var(--danger); }
 #web-chat .web-schedule-badge {
   position: absolute; inset: 0; display: grid; place-items: center;
   font-size: 10px; font-weight: 800; line-height: 1; pointer-events: none;
@@ -359,15 +357,13 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   background: var(--tab-active-bg, var(--chat-input)); color: var(--window-fg, var(--bar-fg));
 }
 .schedule-when-fields { display: flex; flex-direction: column; gap: 6px; }
-.schedule-time-inputs, .schedule-timer-inputs { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.schedule-time-inputs input, .schedule-timer-unit input {
+.schedule-time-inputs, .schedule-timer-inputs { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.schedule-time-inputs input, .schedule-timer-inputs input {
   width: 68px; padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px;
   background: var(--chat-input, var(--tab-bg)); color: var(--input-fg, var(--bar-fg));
   font: 600 15px "JetBrains Mono", monospace; text-align: center; font-variant-numeric: tabular-nums;
 }
 .schedule-time-sep { font: 700 16px "JetBrains Mono", monospace; color: var(--window-muted, var(--subtle)); }
-.schedule-timer-unit { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--window-muted, var(--subtle)); }
-.schedule-hint { font-size: 11px; color: var(--window-muted, var(--subtle)); }
 .schedule-composer {
   display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 10px;
   background: var(--chat-input, var(--tab-bg)); overflow: hidden;

@@ -184,7 +184,8 @@ Submit a JSON body to `POST /api/webhook` and fetch the response later from the 
 | --- | --- |
 | `project`, `message` | Required project folder name and prompt. The project assignment selects the CLI and account. |
 | `chat` | Omit it or use `new` for a new conversation. An alias continues a conversation for its account and project. A saved chat UUID resumes in the original account with read-only project access if ownership changed. |
-| `mode` | Antigravity supports `plan`, `accept-edits` and `auto`. Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `mode` | Antigravity supports `plan`, `accept-edits`, `auto` and `turbo` (auto-approves all tools via `--dangerously-skip-permissions`). Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `allowMcp` | Optional per-request MCP allowlist for Antigravity (alias: `allow_mcp`), applied via one-shot `--settings` without changing saved preferences. Accepts `true` / `"*"`, a server name (`"utaru-n8n"`), or an array of server or `server/tool` rules (works in `plan` mode too). |
 | `model` | A model ID, a family name such as `sol` or `neon`, or an array of either in priority order. Utaru chooses the first entry available to the job’s account at the requested reasoning level. A family name selects the highest available version in that family. |
 | `reasoning` | Optional reasoning level for the run. Both CLIs support `low`, `medium`, `high`, `xhigh` and `max` on compatible models. Codex also accepts `none`, `minimal` and `ultra` on compatible models. |
 | `jsonSchema` | Optional JSON schema for structured output. |

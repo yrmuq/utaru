@@ -4,14 +4,21 @@ import { UUID } from './paths.mjs'
 
 const script = '/opt/utaru/scripts'
 
-function commandFor(provider, { message, conversation, mode, model, effort }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, allowMcp }) {
   if (provider === 'antigravity') {
     const args = ['--output-format', 'stream-json']
     const slash = message.trimStart().startsWith('/')
     if (slash) args.push('--prompt=' + message)
     else args.push('--input-format', 'stream-json')
     if (conversation) args.push('--conversation', conversation)
-    if (mode) args.push('--mode', mode)
+    if (mode === 'turbo') args.push('--dangerously-skip-permissions')
+    else if (mode) args.push('--mode', mode)
+    if (Array.isArray(allowMcp) && allowMcp.length && mode !== 'turbo') {
+      args.push('--settings', JSON.stringify({
+        enableTerminalSandbox: false,
+        permissions: { allow: allowMcp },
+      }))
+    }
     if (model) args.push('--model', model)
     if (effort) args.push('--effort', effort)
     // Plain prompts go through stdin. Antigravity's print mode also supports slash commands.

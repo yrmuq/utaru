@@ -761,22 +761,16 @@
         </div>
         <div id="schedule-time-fields" class="schedule-when-fields">
           <div class="schedule-time-inputs">
-            <input id="schedule-hour" type="number" inputmode="numeric" min="0" max="23" placeholder="00" aria-label="HH">
+            <input id="schedule-hour" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="00" aria-label="HH">
             <span class="schedule-time-sep" aria-hidden="true">:</span>
-            <input id="schedule-minute" type="number" inputmode="numeric" min="0" max="59" placeholder="00" aria-label="MM">
+            <input id="schedule-minute" type="text" inputmode="numeric" pattern="[0-9]*" placeholder="00" aria-label="MM">
           </div>
-          <span class="schedule-hint" data-text="721"></span>
         </div>
         <div id="schedule-timer-fields" class="schedule-when-fields" hidden>
           <div class="schedule-timer-inputs">
-            <label class="schedule-timer-unit">
-              <input id="schedule-timer-hours" type="number" inputmode="numeric" min="0" max="168" value="0">
-              <span data-text="718"></span>
-            </label>
-            <label class="schedule-timer-unit">
-              <input id="schedule-timer-minutes" type="number" inputmode="numeric" min="0" max="59" value="0">
-              <span data-text="719"></span>
-            </label>
+            <input id="schedule-timer-hours" type="text" inputmode="numeric" pattern="[0-9]*" value="0" data-label="718">
+            <span class="schedule-time-sep" aria-hidden="true">:</span>
+            <input id="schedule-timer-minutes" type="text" inputmode="numeric" pattern="[0-9]*" value="0" data-label="719">
           </div>
         </div>
         <div class="schedule-composer">

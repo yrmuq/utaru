@@ -1200,8 +1200,14 @@
         scheduleModeIcon?.replaceChildren(shieldIcon(scheduleModeSelect.value));
       };
     }
-    for (const field of [scheduleText, scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
-      field?.addEventListener('input', syncScheduleSubmit);
+    scheduleText?.addEventListener('input', syncScheduleSubmit);
+    for (const field of [scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
+      field?.addEventListener('input', () => {
+        const digits = field.value.replace(/\D+/g, '');
+        const next = digits.length > 2 ? digits.slice(-2) : digits;
+        if (field.value !== next) field.value = next;
+        syncScheduleSubmit();
+      });
     }
     if (scheduleForm) {
       scheduleForm.onsubmit = async event => {
