@@ -2694,6 +2694,8 @@ function centerPopover(popover, maxHeight = Infinity) {
   const vh = visualViewport?.height ?? innerHeight
   const ox = visualViewport?.offsetLeft ?? 0
   const oy = visualViewport?.offsetTop ?? 0
+  popover.style.left = '0px'
+  popover.style.top = '0px'
   popover.style.maxHeight = `${Math.min(maxHeight, (vh - margin * 2) / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   popover.style.left = `${(ox + Math.max(margin, (vw - width) / 2)) / scale}px`
@@ -2706,6 +2708,8 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   const margin = 8
   const gap = 6
   const anchor = button.getBoundingClientRect()
+  popover.style.left = '0px'
+  popover.style.top = '0px'
   popover.style.maxHeight = `${Math.min(maxHeight, (innerHeight - margin * 2) / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
@@ -2734,6 +2738,8 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
     menu.hidePopover()
     return
   }
+  menu.style.left = '0px'
+  menu.style.top = '0px'
   let top
   if (alignBottom) {
     const bottom = Math.max(margin + 96 * scale, Math.min(parent.bottom, innerHeight - margin))
@@ -2903,10 +2909,47 @@ document.addEventListener('click', event => {
   localStorage.setItem('utaru.devSettings', String(enabled))
 })
 
-webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
-webChatModeList.addEventListener('toggle', positionSettingsPopovers)
-webChatModelList.addEventListener('toggle', positionSettingsPopovers)
-webChatEffortList.addEventListener('toggle', positionSettingsPopovers)
+function bindPopoverTrigger(button, popover, place) {
+  let syncOpening = false
+  button.addEventListener('click', event => {
+    event.preventDefault()
+    if (popover.matches(':popover-open')) {
+      popover.hidePopover()
+      return
+    }
+    syncOpening = true
+    popover.style.visibility = 'hidden'
+    try {
+      popover.showPopover()
+      place()
+    } finally {
+      popover.style.visibility = ''
+      syncOpening = false
+    }
+  })
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && !syncOpening) popover.style.visibility = 'hidden'
+    if (event.newState === 'closed') popover.style.visibility = ''
+  })
+  popover.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return
+    place()
+    popover.style.visibility = ''
+  })
+}
+
+bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
+bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
+bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
+webChatEffortList.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') webChatEffortList.style.visibility = 'hidden'
+  if (event.newState === 'closed') webChatEffortList.style.visibility = ''
+})
+webChatEffortList.addEventListener('toggle', event => {
+  if (event.newState !== 'open') return
+  positionSettingsPopovers()
+  webChatEffortList.style.visibility = ''
+})
 webChatEffortList.addEventListener('submenu-position', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
@@ -2917,7 +2960,7 @@ webChatModelList.addEventListener('scroll', () => {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 }, { passive: true })
-devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
+bindPopoverTrigger(devSettingsButton, devSettingsPopover, positionSettingsPopovers)
 settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')

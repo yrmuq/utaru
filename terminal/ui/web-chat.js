@@ -161,6 +161,7 @@
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
+    const userEnterStart = new Map();
     let density = initialDensity;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
@@ -366,15 +367,49 @@
         }
         if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
       }
-      if ((item.role === 'user' || item.role === 'agent') && hasText) {
-        result.append(messageCopy(item.text));
-      }
+      const copyAction = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
       if (result.hidden) return result;
       const time = timestamp(item);
+      if (item.role === 'user') {
+        const bubble = copyAction ? node('div', 'web-message-unit') : result;
+        if (copyAction) {
+          bubble.dataset.role = 'user';
+          bubble.append(result, copyAction);
+        }
+        let element = bubble;
+        if (time) {
+          element = node('div', 'web-message-row');
+          element.append(time, bubble);
+        }
+        const enterStartedAt = userEnterStart.get(item.id);
+        if (enterStartedAt !== undefined) {
+          const elapsedMs = Math.max(0, performance.now() - enterStartedAt);
+          if (elapsedMs < 350) {
+            bubble.classList.add('web-message-entering');
+            if (elapsedMs > 0) bubble.style.setProperty('--enter-delay', `-${elapsedMs.toFixed(1)}ms`);
+            bubble.addEventListener('animationend', () => {
+              bubble.classList.remove('web-message-entering');
+              bubble.style.removeProperty('--enter-delay');
+              userEnterStart.delete(item.id);
+            }, { once: true });
+          } else {
+            userEnterStart.delete(item.id);
+          }
+        }
+        return element;
+      }
+      if (item.role === 'agent') {
+        if (!copyAction && !time) return result;
+        const row = node('div', 'web-message-row');
+        const footer = node('div', 'web-message-footer');
+        if (copyAction) footer.append(copyAction);
+        if (time) footer.append(time);
+        row.append(result, footer);
+        return row;
+      }
       if (!time) return result;
       const row = node('div', 'web-message-row');
-      if (item.role === 'user') row.append(time, result);
-      else row.append(result, time);
+      row.append(result, time);
       return row;
     }
 
@@ -986,10 +1021,15 @@
       const reset = packet.full && !records.size;
       if (packet.full) {
         records.clear();
+        userEnterStart.clear();
         messages.replaceChildren();
       }
       for (const item of packet.items ?? []) {
+        const wasKnown = records.has(item.id);
         records.set(item.id, item);
+        if (!packet.full && !wasKnown && item.role === 'user') {
+          userEnterStart.set(item.id, performance.now());
+        }
         if (item.role !== 'boundary') elements.set(item.id, message(item));
       }
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
@@ -1112,6 +1152,7 @@
       records.clear();
       elements.clear();
       groups.clear();
+      userEnterStart.clear();
       messages.replaceChildren();
       jump.hidden = true;
       showElapsed(session?.status);
@@ -1340,8 +1381,17 @@
     function showEffortSubmenu() {
       clearTimeout(effortHoverTimer);
       if (effortTrigger.hidden) return;
-      if (!effortList.matches(':popover-open')) effortList.showPopover();
-      effortList.dispatchEvent(new CustomEvent('submenu-position'));
+      if (!effortList.matches(':popover-open')) {
+        effortList.style.visibility = 'hidden';
+        try {
+          effortList.showPopover();
+          effortList.dispatchEvent(new CustomEvent('submenu-position'));
+        } finally {
+          effortList.style.visibility = '';
+        }
+      } else {
+        effortList.dispatchEvent(new CustomEvent('submenu-position'));
+      }
     }
     function hideEffortSubmenuSoon() {
       clearTimeout(effortHoverTimer);
