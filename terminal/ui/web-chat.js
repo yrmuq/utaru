@@ -169,6 +169,7 @@
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
 
     function isEditor(element) {
+      if (element?.dataset?.utaruCopyHelper === 'true') return false;
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
     }
 
@@ -181,7 +182,7 @@
     }
 
     function focusComposer(force = false) {
-      if (!force && isMobileDevice()) return false;
+      if (force !== true && isMobileDevice()) return false;
       const focused = document.activeElement;
       if (!active || !viewing() || document.querySelector('dialog[open], :popover-open') ||
           (focused !== input && ((isEditor(focused) && focused.getClientRects().length) || confirmation.contains(focused)))) return false;
@@ -1244,19 +1245,19 @@
       };
     }
     document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
-    window.addEventListener('focus', focusComposer);
+    window.addEventListener('focus', () => focusComposer());
     window.addEventListener('resize', () => {
       syncEnterHint();
       fitDraft();
     });
     document.addEventListener('close', event => {
-      if (event.target.matches('dialog')) requestAnimationFrame(focusComposer);
+      if (event.target.matches('dialog')) requestAnimationFrame(() => focusComposer());
     }, true);
     document.addEventListener('toggle', event => {
-      if (event.newState === 'closed' && event.target.matches('[popover]')) requestAnimationFrame(focusComposer);
+      if (event.newState === 'closed' && event.target.matches('[popover]')) requestAnimationFrame(() => focusComposer());
     }, true);
     document.addEventListener('focusout', event => {
-      if (event.target !== input && isEditor(event.target) && !event.relatedTarget) requestAnimationFrame(focusComposer);
+      if (event.target !== input && isEditor(event.target) && !event.relatedTarget) requestAnimationFrame(() => focusComposer());
     });
     document.addEventListener('click', event => {
       if (event.detail && !event.defaultPrevented && !document.getSelection()?.toString() &&

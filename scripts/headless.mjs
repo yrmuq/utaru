@@ -3,20 +3,30 @@ import { createInterface } from 'node:readline'
 import { UUID } from './paths.mjs'
 
 const script = '/opt/utaru/scripts'
+const defaultAntigravityAllow = [
+  'read_file(/skills)',
+  'read_file(/opt/utaru/scripts/agent-skills)',
+]
 
-export function commandFor(provider, { message, conversation, mode, model, effort, allowMcp }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, allowMcp, allowCommands }) {
   if (provider === 'antigravity') {
     const args = ['--output-format', 'stream-json']
     const slash = message.trimStart().startsWith('/')
     if (slash) args.push('--prompt=' + message)
     else args.push('--input-format', 'stream-json')
     if (conversation) args.push('--conversation', conversation)
-    if (mode === 'turbo') args.push('--dangerously-skip-permissions')
-    else if (mode) args.push('--mode', mode)
-    if (Array.isArray(allowMcp) && allowMcp.length && mode !== 'turbo') {
+    if (mode === 'turbo') {
+      args.push('--dangerously-skip-permissions')
+    } else {
+      if (mode) args.push('--mode', mode)
+      const allow = [
+        ...defaultAntigravityAllow,
+        ...(Array.isArray(allowMcp) ? allowMcp : []),
+        ...(Array.isArray(allowCommands) ? allowCommands : []),
+      ]
       args.push('--settings', JSON.stringify({
         enableTerminalSandbox: false,
-        permissions: { allow: allowMcp },
+        permissions: { allow },
       }))
     }
     if (model) args.push('--model', model)

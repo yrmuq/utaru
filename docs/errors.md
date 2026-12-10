@@ -49,7 +49,7 @@
 | `UTR-050` | Idempotency-Key already has a different request. |
 | `UTR-051` | Invalid mode for the project’s CLI. |
 | `UTR-052` | Use the reasoning field for the reasoning level. |
-| `UTR-053` | Invalid or conflicting `allowMcp` value. |
+| `UTR-053` | Invalid or conflicting `allowMcp` or `allowCommands` value. |
 | `UTR-054` | Invalid chat ID. |
 | `UTR-055` | Enter a single-line chat title of up to 120 characters. |
 | `UTR-056` | Invalid archive setting. |
