@@ -157,7 +157,7 @@
       transition: grid-template-columns 200ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
     }
     .chat-row-actions[data-expanded="true"] .chat-row-actions-tray { grid-template-columns: 1fr; opacity: 1; }
-    .chat-row-actions-inner { display: flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; }
+    .chat-row-actions-inner { display: flex; align-items: center; justify-content: flex-end; gap: 1px; min-width: 0; overflow: hidden; }
     .chat-row-actions .icon-btn { width: 21px; height: 21px; font-size: 11px; }
 @font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrains%20Mono.woff2"); font-display: swap; }
 :root {
@@ -470,7 +470,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
   transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1), gap 220ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 #active-session-bar[data-chat] #active-session-tools[data-expanded="true"] {
-  padding-inline: 10px 12px; gap: 6px;
+  padding-inline: 12px 6px; gap: 6px;
 }
 #active-session-tools-toggle {
   display: inline-grid; place-items: center; flex-shrink: 0;
@@ -491,7 +491,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
   display: grid; grid-template-columns: 1fr; align-items: center;
 }
 #active-session-tools-inner {
-  display: flex; align-items: center; gap: 6px; min-width: 0;
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0;
 }
 #active-session-bar[data-chat] #active-session-tools-tray {
   grid-template-columns: 0fr; opacity: 0;
@@ -548,6 +548,10 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
   position: fixed; inset: auto; margin: 0; width: max-content; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--window-bg, var(--bar-bg)); color: var(--window-fg, var(--bar-fg)); font: inherit; font-size: 12px; line-height: 1.4;
   box-shadow: 0 5px 16px #0005;
+}
+#usage-issue-detail {
+  margin-top: 4px; font-family: "JetBrains Mono", monospace; font-size: 11px;
+  color: var(--window-muted, var(--subtle)); overflow-wrap: anywhere; white-space: pre-wrap;
 }
 #usage-issue-link { display: inline-block; margin-top: 5px; color: var(--link, var(--accent)); }
 #usage-issue-retry { margin-top: 5px; }
@@ -786,7 +790,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   #active-session-bar[data-chat] { --session-cap-inset: 10px; gap: 4px; }
   #active-session-bar[data-chat] #active-session-identity { padding-inline-start: 7px; }
   #active-session-bar[data-chat] #active-session-tools { padding-inline: 6px 5px; }
-  #active-session-bar[data-chat] #active-session-tools[data-expanded="true"] { padding-inline: 8px 7px; gap: 4px; }
+  #active-session-bar[data-chat] #active-session-tools[data-expanded="true"] { padding-inline: 8px 5px; gap: 4px; }
   #active-session-bar[data-chat] :is(#active-session-identity, #active-session-tools-inner, #active-session-actions) { gap: 4px; }
   #active-session-bar[data-chat] .action { padding-inline: 5px; }
 }

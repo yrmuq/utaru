@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
-import { quotaWindows, Usage } from '../scripts/usage.mjs'
+import { quotaWindows, Usage, usageErrorDetail } from '../scripts/usage.mjs'
 import { AccountAuth } from '../scripts/account-auth.mjs'
 
 test('normalizes each provider’s remaining usage and reset times', () => {
@@ -211,4 +211,52 @@ test('verifies Antigravity sign-in without GNOME Keyring and drops stale pre-log
   usageResponse = async () => ({ stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.8}]}]}}}' })
   usage.refresh(profile.id, { afterLogin: true })
   assert.equal(await auth.verify(profile, { afterLogin: true, startedAt: 6000 }), true)
+})
+
+test('classifies Go/gRPC Antigravity errors, parses noisy JSON output, and scrubs usage error details', async () => {
+  let behavior = null
+  const sandbox = {
+    binary: () => process.execPath,
+    bus: async () => {},
+    runCli: async () => behavior(),
+  }
+  const usage = new Usage(sandbox)
+  const profile = { id: 'agy-diag', provider: 'antigravity' }
+
+  const cases = [
+    [Object.assign(new Error('Command failed: /usr/bin/setpriv ...'), { code: 1, stderr: 'Get "https://daily-cloudcode-pa.googleapis.com": dial tcp 1.2.3.4:443: i/o timeout' }), 'network'],
+    [Object.assign(new Error('Command failed: /usr/bin/setpriv ...'), { code: 1, stderr: 'rpc error: code = Unauthenticated desc = Bearer ya29.secret_token_123456' }), 'auth'],
+    [Object.assign(new Error('Command failed: /usr/bin/setpriv ...'), { code: 1, stderr: 'rpc error: code = ResourceExhausted desc = quota exceeded' }), 'rate-limit'],
+    [Object.assign(new Error('Command failed: /usr/bin/setpriv ...'), { code: 1, stderr: 'rpc error: code = Unavailable desc = upstream unavailable' }), 'service'],
+  ]
+  for (const [err, expected] of cases) {
+    usage.forget(profile.id)
+    behavior = async () => { throw err }
+    const res = await usage.read(profile)
+    assert.equal(res.issue, expected)
+    assert.ok(res.detail)
+    assert.doesNotMatch(res.detail, /setpriv|ya29\.secret_token_123456/)
+  }
+
+  // Leading non-JSON warning line before JSON output still parses cleanly.
+  usage.forget(profile.id)
+  behavior = async () => ({ stdout: 'WARNING: telemetry disabled\n{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.75}]}]}}}\n' })
+  const ok = await usage.read(profile)
+  assert.equal(ok.unavailable, false)
+  assert.equal(ok.windows[0].remaining, 75)
+
+  // Exit 0 with status ERROR classifies the payload instead of returning no-quota.
+  usage.forget(profile.id)
+  behavior = async () => ({ stdout: JSON.stringify({ status: 'ERROR', error: 'HTTP 403 Forbidden: account not authorized' }) })
+  const payloadErr = await usage.read(profile)
+  assert.equal(payloadErr.issue, 'auth')
+  assert.match(payloadErr.detail, /403 Forbidden/)
+
+  // Detail scrubbing hides bearer tokens, JWTs, and key=value secrets.
+  const scrubbed = usageErrorDetail(Object.assign(new Error('Command failed: /usr/bin/setpriv /bin/agy'), {
+    code: 1,
+    stderr: 'Error: Authorization Bearer secret123 access_token=tok999 eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijkl',
+  }))
+  assert.match(scrubbed, /^exit 1:/)
+  assert.doesNotMatch(scrubbed, /secret123|tok999|eyJhbGci|setpriv/)
 })

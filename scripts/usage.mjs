@@ -14,11 +14,57 @@ function quotaIssue(error) {
   const details = [error.code, error.message, error.stderr, error.stdout, error.rpcData].filter(Boolean).join('\n')
   if (/\b(?:(?:(?:unexpected|unrecogni[sz]ed|unknown|unsupported) (?:option|flag|argument)|no such option|flag provided but not defined)[^\n]*-[\w-]+|invalid value[^\n]*for[^\n]*--[\w-]+|(?:required arguments were not provided|required arguments are missing):\s*\n\s*<?--[\w-]+)/i.test(details)) return 'flags'
   if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) return 'network'
-  if (explicitlySignedOut(error) || /\b(?:HTTP(?: status)?\s+401|401 Unauthorized|token (?:has )?expired|invalid_grant)\b/i.test(details)) return 'auth'
-  if (/\b(?:HTTP(?: status)?\s+429|429 Too Many Requests|rate limit exceeded|rate.limited)\b/i.test(details)) return 'rate-limit'
-  if (/\b(?:HTTP(?: status)?\s+5\d{2}|50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout))\b/i.test(details)) return 'service'
-  if (/\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|no route to host|DNS (?:lookup|resolution)|(?:could not|failed to) resolve host|(?:connection|request) timed out|connection (?:reset|refused)|(?:error|failed) (?:trying )?to connect|error sending request|temporary failure in name resolution)\b/i.test(details)) return 'network'
+  if (explicitlySignedOut(error) || /\b(?:HTTP(?: status)?\s+40[13]|401 Unauthorized|403 Forbidden|token (?:has )?expired|invalid_grant|invalid_token|unauthenticated|permission_denied|permission denied|failed to refresh(?: \w+)? token|no credentials|credentials not found|re-?authenticate|account not authorized)\b/i.test(details)) return 'auth'
+  if (/\b(?:HTTP(?: status)?\s+429|429 Too Many Requests|rate limit exceeded|rate.limited|resource_exhausted|quota exceeded|too many requests)\b/i.test(details)) return 'rate-limit'
+  if (/\b(?:HTTP(?: status)?\s+5\d{2}|50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|code\s*=\s*(?:Unavailable|Internal)\b|\b(?:UNAVAILABLE|INTERNAL)\b)/i.test(details)) return 'service'
+  if (/\b(?:EAI_AGAIN|ENOTFOUND|ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ENETDOWN|network is unreachable|no route to host|DNS (?:lookup|resolution)|(?:could not|failed to) resolve host|no such host|(?:connection|request) timed out|connection (?:reset|refused|closed)|(?:error|failed) (?:trying )?to connect|error sending request|temporary failure in name resolution|context deadline exceeded|deadline_exceeded|i\/o timeout|tls handshake timeout|dial tcp|proxyconnect|unexpected eof|broken pipe|x509:)\b/i.test(details)) return 'network'
   return error instanceof SyntaxError ? 'invalid-response' : 'unknown'
+}
+
+function scrubDetail(text) {
+  return String(text)
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
+    .replace(/\b(?:ya29|gho|ghp|ghu|ghs|sk|xoxb|xoxp)[._-][A-Za-z0-9._-]{8,}\b/g, '[redacted]')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted]')
+    .replace(/\b(access_token|refresh_token|id_token|api[_-]?key|token|secret|password|cookie)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+export function usageErrorDetail(error) {
+  if (!error) return ''
+  if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) {
+    return 'CLI timed out'
+  }
+  const candidates = [error.stderr, error.message, error.stdout, error.rpcData]
+    .filter(value => typeof value === 'string' && value.trim())
+    .flatMap(value => value.split(/\r?\n/))
+    .map(line => scrubDetail(line))
+    .filter(line => line && !/^Command failed:\s*\//i.test(line))
+  let line = candidates[0] || ''
+  if (!line && error.code != null) {
+    line = typeof error.code === 'number' ? `exit ${error.code}` : String(error.code)
+  } else if (line && typeof error.code === 'number' && error.code !== 0 && !line.startsWith(`exit ${error.code}`)) {
+    line = `exit ${error.code}: ${line}`
+  }
+  if (line.length > 180) line = line.slice(0, 179).trimEnd() + '…'
+  return line
+}
+
+function parseUsageJson(stdout) {
+  const raw = typeof stdout === 'string' ? stdout.trim() : ''
+  try {
+    return JSON.parse(raw)
+  } catch (error) {
+    const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
+        try { return JSON.parse(lines[i]) } catch { /* keep trying */ }
+      }
+    }
+    throw error
+  }
 }
 
 function resetAt(value) {
@@ -104,20 +150,22 @@ export class Usage {
     const pending = this.#query(profile)
       .catch(error => {
         const issue = quotaIssue(error)
+        const detail = usageErrorDetail(error)
         if (issue === 'unknown') {
           const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
-          console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
+          console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal, ...(detail && { detail }) })
         }
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
-        return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined }
+        return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined, detail: detail || undefined }
       })
-      .then(({ windows, issue, signedIn, availableResets }) => {
+      .then(({ windows, issue, signedIn, availableResets, detail }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
         const result = windows.length
           ? { at, windows, unavailable: false, retryAt: null, signedIn: true,
             ...(availableResets !== undefined && { availableResets }) }
-          : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn }
+          : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn,
+            ...(detail && { detail }) }
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
           this.#entries.set(profile.id, result)
@@ -152,7 +200,12 @@ export class Usage {
     if (profile.provider === 'antigravity') {
       await this.sandbox.bus(profile).catch(() => {})
       const result = await this.sandbox.runCli(profile, ['usage', '--json'])
-      const data = JSON.parse(result.stdout)
+      const data = parseUsageJson(result.stdout)
+      if ((typeof data?.status === 'string' && data.status.toUpperCase() !== 'SUCCESS') || data?.error) {
+        const message = typeof data.error === 'string' ? data.error
+          : data.error?.message || data.response || data.message || `status=${data.status}`
+        throw new Error(String(message))
+      }
       return { windows: quotaWindows(profile.provider, data),
         signedIn: Array.isArray(data?.command?.data?.groups) ? true : undefined }
     }

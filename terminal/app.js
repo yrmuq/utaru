@@ -557,6 +557,11 @@ function positionUsageIssue() {
   const quota = quotas.get(openUsageIssue.id)
   const text = t(usageIssueLabels[quota?.issue] ?? 267)
   byId('usage-issue-text').textContent = text
+  const detail = byId('usage-issue-detail')
+  if (detail) {
+    detail.textContent = quota?.detail || ''
+    detail.hidden = !quota?.detail
+  }
   byId('usage-issue-link').hidden = quota?.issue !== 'flags'
   usageIssuePopover.setAttribute('aria-label', text)
   usageIssueRetry.hidden = quota?.issue !== 'unknown'
@@ -567,7 +572,7 @@ function positionUsageIssue() {
   }
   const scale = interfaceScale()
   const bounds = anchor.getBoundingClientRect()
-  usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
+  usageIssuePopover.style.maxWidth = `${Math.min(340, (innerWidth - 16) / scale)}px`
   if (narrow.matches) return centerPopover(usageIssuePopover)
   const width = usageIssuePopover.getBoundingClientRect().width
   const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
@@ -1229,7 +1234,7 @@ function renderChat(project, chat) {
   }, 'icon-btn chat-row-actions-toggle', t(729))
   toggle.setAttribute('aria-expanded', String(isOpen))
   toggle.append(triangleIcon())
-  actions.append(toggle, tray)
+  actions.append(tray, toggle)
   row.append(button, actions)
   if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id)) row.append(control('⌘ CLI', t(306), () => void start({
     profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'cli',
