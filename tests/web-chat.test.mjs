@@ -896,3 +896,165 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   await until(() => info.status === 'idle', 2000)
   assert.equal(spawnCount, 3)
 })
+
+test('new Codex and Antigravity chats default to automatic approval mode and still allow switching', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-default-auto-'))
+  const agySetModes = []
+  const spawnCli = profile => {
+    const child = new EventEmitter()
+    child.stdin = new PassThrough()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.kill = () => { child.emit('close', 0, null) }
+    const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+    child.stdin.on('data', data => {
+      for (const line of data.toString().trim().split('\n')) {
+        const { id, method, params } = JSON.parse(line)
+        const reply = result => send({ id, result })
+        if (profile.provider === 'codex') {
+          if (method === 'initialize') reply({ userAgent: 'codex' })
+          else if (method === 'thread/start') reply({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
+          else if (method === 'model/list') reply({ data: codexModels })
+        } else {
+          if (method === 'initialize') {
+            reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
+          } else if (method === 'session/new') {
+            reply({
+              sessionId: chatId,
+              models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' },
+              modes: {
+                currentModeId: 'ask',
+                availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }],
+              },
+            })
+          } else if (method === 'session/set_mode') {
+            agySetModes.push(params.modeId)
+            reply({})
+          }
+        }
+      }
+    })
+    return child
+  }
+  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const codexProfile = state.addProfile('codex', 'Codex')
+  const agyProfile = state.addProfile('antigravity', 'Agy')
+  state.create('p-codex', codexProfile.id)
+  state.create('p-agy', agyProfile.id)
+  const chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+
+  const openAndReadSettings = async (profile, project) => {
+    const info = await chats.start(profile, { project, writable: true, mode: 'new' })
+    const session = chats.get(info.id)
+    const packets = []
+    session.attach({ readyState: 1, send: msg => packets.push(JSON.parse(msg)), close() {}, on() {} })
+    return { info, session, packets }
+  }
+
+  const codexNew = await openAndReadSettings(codexProfile, 'p-codex')
+  assert.equal(codexNew.packets[0].settings.mode.current, 'auto-review')
+  assert.equal(state.chatSettings({ profile: codexProfile.id, chat: chatId })?.mode, 'auto-review')
+  await codexNew.session.act('settings', { kind: 'mode', value: 'ask' })
+  assert.equal(state.chatSettings({ profile: codexProfile.id, chat: chatId })?.mode, 'ask')
+
+  const agyNew = await openAndReadSettings(agyProfile, 'p-agy')
+  assert.equal(agyNew.packets[0].settings.mode.current, 'auto')
+  assert.deepEqual(agySetModes, ['auto'])
+  assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'auto')
+  await agyNew.session.act('settings', { kind: 'mode', value: 'plan' })
+  assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'plan')
+})
+
+test('preserves upload image previews in Codex items and Antigravity history replay', async t => {
+  const project = 'Planlet (аналог Planify)'
+  const pngPath = `/uploads/${project}/изображение (13).png`
+  const jpgPath = `/uploads/${project}/photo "1".jpg`
+  const expectedPngUrl = `/api/uploads/${encodeURIComponent(project)}/${encodeURIComponent('изображение (13).png')}`
+  const expectedJpgUrl = `/api/uploads/${encodeURIComponent(project)}/${encodeURIComponent('photo "1".jpg')}`
+  const sampleData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII='
+
+  // Codex prefers lightweight /api/uploads/ URLs over inline data: URLs and handles escaped quotes.
+  const codexItem = CodexChat.prototype.item.call(
+    { context: { info: { project } } },
+    {
+      id: 'u1',
+      type: 'userMessage',
+      content: [
+        { type: 'text', text: `${JSON.stringify('изображение.png')} → ${JSON.stringify(pngPath)}\n${JSON.stringify('photo "1".jpg')} → ${JSON.stringify(jpgPath)}` },
+        { type: 'image', url: `data:image/png;base64,${sampleData}` },
+        { type: 'image', url: `data:image/jpeg;base64,${sampleData}` },
+      ],
+    },
+  )
+  assert.deepEqual(codexItem.files, [
+    { type: 'image', name: 'изображение.png', url: expectedPngUrl },
+    { type: 'image', name: 'photo "1".jpg', url: expectedJpgUrl },
+  ])
+
+  // Codex still falls back to inline data: URL when no upload path is present in text.
+  const codexInline = CodexChat.prototype.item.call(
+    { context: { info: { project } } },
+    {
+      id: 'u2',
+      type: 'userMessage',
+      content: [{ type: 'image', url: `data:image/png;base64,${sampleData}` }],
+    },
+  )
+  assert.deepEqual(codexInline.files, [{ type: 'image', url: `data:image/png;base64,${sampleData}` }])
+
+  // Antigravity history replay keeps all /api/uploads/ previews even across split text chunks
+  // and trailing image chunks with empty/missing data.
+  const root = mkdtempSync(join(tmpdir(), 'utaru-replay-img-'))
+  const child = new EventEmitter()
+  child.stdin = new PassThrough()
+  child.stdout = new PassThrough()
+  child.stderr = new PassThrough()
+  child.kill = () => { child.emit('close', 0, null) }
+  const send = msg => child.stdout.write(JSON.stringify(msg) + '\n')
+  child.stdin.on('data', data => {
+    for (const line of data.toString().trim().split('\n')) {
+      const { id, method } = JSON.parse(line)
+      if (method === 'initialize') {
+        send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } } })
+      } else if (method === 'session/load') {
+        const line1 = `${JSON.stringify('изображение.png')} → ${JSON.stringify(pngPath)}\n`
+        const line2 = `${JSON.stringify('photo "1".jpg')} → ${JSON.stringify(jpgPath)}`
+        const full = line1 + line2
+        const splitAt = Math.floor(full.length / 2)
+        send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'text', text: full.slice(0, splitAt) } } } })
+        send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'text', text: full.slice(splitAt) } } } })
+        send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'image', mimeType: 'image/png', data: '' } } } })
+        send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'image', mimeType: 'image/jpeg' } } } })
+        send({ id, result: { sessionId: chatId, models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' }, modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] } } })
+      }
+    }
+  })
+  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: () => child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('antigravity', 'Agy')
+  state.create(project, profile.id)
+  const chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const info = await chats.start(profile, { project, writable: true, mode: 'resume', chat: chatId })
+  const packets = []
+  chats.get(info.id).attach({ readyState: 1, send: msg => packets.push(JSON.parse(msg)), close() {}, on() {} })
+  const userItem = packets[0].items.find(item => item.role === 'user')
+  assert.deepEqual(userItem.files, [
+    { type: 'image', name: 'изображение.png', url: expectedPngUrl },
+    { type: 'image', name: 'photo "1".jpg', url: expectedJpgUrl },
+  ])
+})

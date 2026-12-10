@@ -92,16 +92,40 @@
     }
   }
 
+  const imageExtMime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+  const imageMimeExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+  const imageMimeAlias = { 'image/x-png': 'image/png', 'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg' };
+
+  function detectImageMime(file) {
+    const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+    const normalized = imageMimeAlias[raw] || raw;
+    if (Object.hasOwn(imageMimeExt, normalized)) return normalized;
+    if (!raw || raw === 'application/octet-stream') {
+      const ext = /\.([a-z0-9]+)$/i.exec(file.name || '')?.[1]?.toLowerCase();
+      if (ext && Object.hasOwn(imageExtMime, ext)) return imageExtMime[ext];
+    }
+    return '';
+  }
+
   function readFile(file, attachments) {
-    const image = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000;
-    const text = attachments?.text && file.size <= 200_000 && (file.type.startsWith('text/') ||
-      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name));
-    if (!image && !text) return Promise.reject();
+    const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
+    const text = !imageMime && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
+      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
+    if (!imageMime && !text) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
-      reader.onload = () => resolve({ name: file.name || 'image', ...(image ? { mime: file.type } : { kind: 'text' }),
-        data: reader.result.split(',')[1] });
+      reader.onload = () => {
+        const data = typeof reader.result === 'string' ? reader.result.split(',')[1] : '';
+        if (!data) return reject();
+        const rawName = (file.name || '').trim();
+        let name = rawName || 'file.txt';
+        if (imageMime) {
+          const ext = imageMimeExt[imageMime];
+          name = !rawName ? `image.${ext}` : /\.(?:png|jpe?g|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+        }
+        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: 'text' }), data });
+      };
       reader.readAsDataURL(file);
     });
   }
@@ -1280,8 +1304,10 @@
       void submit();
     });
     input.addEventListener('paste', event => {
-      const pasted = event.clipboardData?.files;
-      if (pasted?.length) { event.preventDefault(); void addFiles(pasted); }
+      const pasted = event.clipboardData?.files?.length
+        ? [...event.clipboardData.files]
+        : [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
+      if (pasted.length) { event.preventDefault(); void addFiles(pasted); }
     });
     let dragDepth = 0;
     function setDropping(dropping) {

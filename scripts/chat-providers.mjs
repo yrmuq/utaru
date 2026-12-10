@@ -30,11 +30,18 @@ function promptAttachmentFiles(project, files) {
 function textUploadImages(project, text) {
   if (typeof text !== 'string' || !project) return []
   const found = []
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^"([^"]+)" → "(\/uploads\/[^"]+)"$/.exec(line.trim())
-    if (!match) continue
-    const url = uploadImageUrl(project, match[2])
-    if (url) found.push({ type: 'image', name: match[1], url })
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const sep = line.lastIndexOf('" → "')
+    if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) continue
+    let name, filePath
+    try {
+      name = JSON.parse(line.slice(0, sep + 1))
+      filePath = JSON.parse(line.slice(sep + 4))
+    } catch { continue }
+    if (typeof name !== 'string' || typeof filePath !== 'string') continue
+    const url = uploadImageUrl(project, filePath)
+    if (url) found.push({ type: 'image', name, url })
   }
   return found
 }
@@ -81,9 +88,12 @@ export class CodexChat {
     await this.rpc.ready
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     let staleMode = false
+    const defaultNewMode = !chat && !savedSettings.mode
     if (savedSettings.mode) {
       if (Object.hasOwn(codexApprovalModes, savedSettings.mode)) this.approvalMode = savedSettings.mode
       else staleMode = true
+    } else if (defaultNewMode) {
+      this.approvalMode = 'auto-review'
     }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
@@ -91,6 +101,7 @@ export class CodexChat {
     if (!result?.thread?.id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.thread = result.thread.id
     this.context.identify(this.thread)
+    if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
     this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
     if (chat) {
       try { await this.history() }
@@ -214,15 +225,16 @@ export class CodexChat {
       const fromText = textUploadImages(this.context.info.project, text)
       let textIndex = 0
       const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
-        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
-          return { type: 'image', url: block.url }
-        }
         if (block.type === 'localImage') {
           const url = uploadImageUrl(this.context.info.project, block.path)
           if (url) return { type: 'image', name: block.path.split('/').pop(), url }
         }
         const matched = fromText[textIndex++]
-        return matched ?? { type: 'image' }
+        if (matched) return matched
+        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
+          return { type: 'image', url: block.url }
+        }
+        return { type: 'image' }
       })
       return { role: 'user', text, files: files.length ? files : fromText }
     }
@@ -493,6 +505,7 @@ export class AntigravityChat {
     this.context = context
     this.turbo = false
     this.toolCalls = new Map()
+    this.replayMessages = new Map()
     this.promptSeq = 0
     this.canLoadSession = false
     this.suppressReplay = false
@@ -555,15 +568,23 @@ export class AntigravityChat {
     const base = { cwd: this.context.cwd, mcpServers: [] }
     this.session = chat
     this.replaying = Boolean(chat)
+    this.replayMessages.clear()
     const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
       chat ? { ...base, sessionId: chat } : base, 45_000)
     this.session = opened?.sessionId || this.session
     if (!this.session) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.replaying = false
+    this.replayMessages.clear()
     this.lastMessage = null
     this.context.identify(this.session)
     if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
+    if (!chat && !savedSettings.mode && this.options?.mode?.values?.some(option => option.id === 'auto')) {
+      if (this.options.mode.current !== 'auto') {
+        try { await this.setting('mode', 'auto') } catch { /* Fall back to the CLI's default mode. */ }
+      }
+      if (this.options.mode.current === 'auto') this.context.saveSettings?.({ mode: 'auto' })
+    }
     await this.#applySavedSettings(savedSettings, true)
   }
 
@@ -682,6 +703,22 @@ export class AntigravityChat {
     return options
   }
 
+  #replayEntry(id) {
+    let entry = this.replayMessages.get(id)
+    if (!entry) {
+      entry = { text: '', textFiles: [], images: [] }
+      this.replayMessages.set(id, entry)
+    }
+    return entry
+  }
+
+  #mergeReplayFiles(entry) {
+    if (!entry.images.length) return entry.textFiles
+    const merged = entry.images.map((image, index) => entry.textFiles[index] ?? image)
+    if (entry.textFiles.length > entry.images.length) merged.push(...entry.textFiles.slice(entry.images.length))
+    return merged
+  }
+
   event(method, params) {
     if (method !== 'session/update' || !params?.update || (this.session && params.sessionId !== this.session)) return
     this.context.touch?.()
@@ -697,15 +734,26 @@ export class AntigravityChat {
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') {
         this.context.append(id, role, update.content.text)
-        if (role === 'user') {
-          const fromText = textUploadImages(this.context.info.project, update.content.text)
-          if (fromText.length) this.context.item(id, { role, files: fromText })
+        if (role === 'user' && typeof update.content.text === 'string') {
+          const entry = this.#replayEntry(id)
+          entry.text += update.content.text
+          entry.textFiles = textUploadImages(this.context.info.project, entry.text)
+          const merged = this.#mergeReplayFiles(entry)
+          if (merged.length) this.context.item(id, { role, files: merged })
         }
       } else if (update.content?.type === 'image') {
-        const image = typeof update.content.data === 'string' && imageMimes.has(update.content.mimeType)
-          ? { type: 'image', url: `data:${update.content.mimeType};base64,${update.content.data}` }
-          : { type: 'image' }
-        this.context.item(id, { role, files: [image] })
+        const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
+        const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
+          ? `data:${mime};base64,${update.content.data}`
+          : ''
+        const image = url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' }
+        if (role === 'user') {
+          const entry = this.#replayEntry(id)
+          entry.images.push(image)
+          this.context.item(id, { role, files: this.#mergeReplayFiles(entry) })
+        } else {
+          this.context.item(id, { role, files: [image] })
+        }
       }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (this.suppressReplay) return
