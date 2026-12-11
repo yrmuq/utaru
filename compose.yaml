@@ -1,6 +1,6 @@
 services:
   utaru:
-    image: "${UTARU_IMAGE:-ghcr.io/yrmuq/utaru:v0.2.0@sha256:d1bff7718d26bd5149a8e5256f5a96576135811fb14727ed5ee121b1b28d42cc}"
+    image: "${UTARU_IMAGE:-ghcr.io/yrmuq/utaru:v0.4.0@sha256:6aaeddc255d7625ec8d2d91ec0de39d9ed61277bb0861ece62b5f63b4df95f5e}"
     init: true
     ports:
       - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
