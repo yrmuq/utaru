@@ -27,7 +27,7 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.revision="${UTARU_REVISION}" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && echo 292447897f8189c08f1a > /dev/null && apt-get upgrade -y --no-install-recommends && apt-get install -y --no-install-recommends \
       acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils dos2unix fd-find file fonts-liberation \
       fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
       libsecret-tools locales lsof nano netcat-openbsd ninja-build openssh-client optipng pkg-config poppler-utils procps \
