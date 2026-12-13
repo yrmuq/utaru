@@ -21,6 +21,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
@@ -75,6 +76,7 @@ shared.authCliSocket = integrations.socketPath
 shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
 shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
+const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess())
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const auth = new Auth(state.db, { safeMode })
@@ -661,6 +663,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
       return await integrationRequest(path, request, response)
     }
+    if (method === 'GET' && path === '/api/skills') return json(response, 200, await skills.list())
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
@@ -727,7 +730,7 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      path === '/api/chat/prompt' ? promptLimit
+      (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
       path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
@@ -756,7 +759,7 @@ const server = createServer(async (request, response) => {
       if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
     }
-    else if (/^\/api\/chat\/(prompt|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
+    else if (/^\/api\/chat\/(prompt|edit|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       await chat.act(path.split('/').at(-1), payload)
@@ -963,6 +966,7 @@ setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     clearInterval(wsHeartbeat)
+    skills.close()
     admin.close()
     scheduler.stop()
     sessions.close()

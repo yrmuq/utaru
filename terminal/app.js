@@ -61,6 +61,10 @@ const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
 const webChatModeList = byId('web-chat-mode-list')
+const webChatAttach = byId('web-chat-attach')
+const webChatAddList = byId('web-chat-add-list')
+const webChatSkillsTrigger = byId('web-chat-skills-trigger')
+const webChatSkillsList = byId('web-chat-skills-list')
 const webChatModel = byId('web-chat-model')
 const webChatModelList = byId('web-chat-model-list')
 const webChatEffortTrigger = byId('web-chat-effort-trigger')
@@ -2976,6 +2980,10 @@ function positionSettingsPopovers() {
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
   }
+  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, webChatAttach)
+  if (webChatSkillsList.matches(':popover-open')) {
+    positionSubmenu(webChatSkillsList, webChatSkillsTrigger, webChatAddList, 320, { alignBottom: true })
+  }
   if (webChatModelList.matches(':popover-open')) {
     positionPopover(webChatModelList, webChatModel, { maxHeight: 360 })
   }
@@ -3045,6 +3053,9 @@ document.addEventListener('click', event => {
 })
 bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
+bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
+webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
+webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
 webChatEffortList.addEventListener('beforetoggle', event => {
   if (event.newState === 'open') webChatEffortList.style.visibility = 'hidden'

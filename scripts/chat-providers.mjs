@@ -100,6 +100,7 @@ export class CodexChat {
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
     if (!result?.thread?.id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.thread = result.thread.id
+    this.paginated = result.thread.historyMode === 'paginated'
     this.context.identify(this.thread)
     if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
     this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
@@ -184,6 +185,12 @@ export class CodexChat {
     this.updateOptions()
   }
 
+  async revert(beforeTurnId) {
+    const result = await this.rpc.request('thread/revert', { threadId: this.thread, beforeTurnId }, 45_000)
+    if (result?.thread?.id !== this.thread) throw new Fault('UTR-337', 'Could not confirm the history change.', 502)
+    return result.turnsBackwardsCursor
+  }
+
   async history(cursor) {
     const result = await this.rpc.request('thread/turns/list', {
       threadId: this.thread, cursor, sortDirection: 'desc', limit: 25, itemsView: 'full',
@@ -207,6 +214,7 @@ export class CodexChat {
         if (rendered.role === 'user') {
           rendered.sentAt = item.startedAtMs ?? item.completedAtMs ?? (firstUser && turn.startedAt != null
             ? turn.startedAt * 1000 : undefined)
+          if (this.paginated && firstUser && turn.id) rendered.editTurn = turn.id
           firstUser = false
         }
         if (item === final && (!turn.status || turn.status === 'completed')) {
@@ -295,6 +303,7 @@ export class CodexChat {
       this.#clearIdleGrace()
       this.reportedError = null
       this.turn = params.turn?.id
+      this.firstUserId = null
       this.context.working()
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
@@ -323,6 +332,10 @@ export class CodexChat {
       }
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = this.item(params.item)
+      if (this.paginated && item?.role === 'user' && this.turn) {
+        this.firstUserId ??= params.item.id
+        if (params.item.id === this.firstUserId) item.editTurn = this.turn
+      }
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
       this.context.append(params.itemId, 'agent', params.delta)
@@ -359,9 +372,9 @@ export class CodexChat {
     } else if (method === 'item/tool/requestUserInput' || method === 'tool/requestUserInput') {
       const questions = (params.questions ?? []).map(question => ({
         id: question.id, title: question.header, text: question.question, secret: question.isSecret,
-        options: (question.options ?? []).map(option => selector(option.label, option.label)),
+        options: (question.options ?? []).map(option => ({ label: option.label, description: option.description })),
       }))
-      this.context.approve(id, { questions }, answers => this.rpc.reply(id, {
+      this.context.approve(id, { questions, nonBlocking: params.isBlocking === false }, answers => this.rpc.reply(id, {
         answers: Object.fromEntries(questions.map(question => [question.id, { answers: [answers[question.id]] }])),
       }), () => this.rpc.reply(id, { answers: {} }))
     } else if (method === 'item/permissions/requestApproval') {

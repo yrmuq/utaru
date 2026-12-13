@@ -138,6 +138,27 @@
     const messages = byId('items');
     const jump = byId('jump');
     const input = byId('input');
+    const edit = byId('edit');
+    edit.querySelector('button[type=button]').onclick = () => edit.close();
+    function editMessage(item) {
+      if (current?.info?.status !== 'idle') return;
+      const session = active.id;
+      const latest = [...records.keys()].at(-1);
+      const field = edit.querySelector('textarea');
+      field.value = item.text;
+      edit.querySelector('[data-text="751"]').hidden = !item.files?.length;
+      const submit = edit.querySelector('button[type=submit]');
+      submit.disabled = false;
+      edit.querySelector('form').onsubmit = async event => {
+        event.preventDefault();
+        if (submit.disabled || !field.value.trim() || active?.id !== session) return;
+        submit.disabled = true;
+        edit.close();
+        await action('edit', { itemId: item.id, text: field.value, latest }, session);
+      };
+      edit.showModal();
+      field.focus();
+    }
     const resizer = byId('resizer');
     const form = byId('input-panel');
     const history = byId('history');
@@ -155,6 +176,7 @@
     const effortTrigger = byId('effort-trigger');
     const effortList = byId('effort-list');
     const attach = byId('attach');
+    const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
     const scheduleButton = byId('schedule');
     const scheduleBadge = byId('schedule-badge');
     const scheduleDialog = document.getElementById('schedule-dialog');
@@ -417,6 +439,12 @@
         if (copyAction) {
           bubble.dataset.role = 'user';
           bubble.append(result, copyAction);
+          if (item.editTurn) {
+            const pencil = button('✎', () => editMessage(item), 'icon-btn web-message-edit');
+            pencil.title = t(749);
+            pencil.setAttribute('aria-label', pencil.title);
+            bubble.append(pencil);
+          }
         }
         let element = bubble;
         if (time) {
@@ -742,6 +770,7 @@
     function updateControls() {
       const settings = current?.settings;
       const idle = current?.info?.status === 'idle';
+      wrapper.toggleAttribute('data-allow-edit', idle && !current?.queued?.length && !current?.approvals?.length);
       const key = JSON.stringify([settings, document.documentElement.lang]);
       if (key !== settingsKey) {
         settingsKey = key;
@@ -764,7 +793,7 @@
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length && !draft?.skills.length);
     }
 
     function renderQueue() {
@@ -812,27 +841,40 @@
           actions.append(choice);
         }
         if (approval.questions) {
+          const answers = new Map();
           for (const [index, question] of approval.questions.entries()) {
-            const label = node('label');
-            label.append(node('strong', '', question.title), node('span', '', question.text));
+            const group = node('fieldset');
+            group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
             const field = node('input');
             field.type = question.secret ? 'password' : 'text';
-            field.name = question.id;
             field.maxLength = 4096;
             field.required = true;
-            if (question.options?.length && !question.secret) {
-              const list = node('datalist');
-              list.id = 'web-answer-' + approval.id + '-' + index;
-              for (const option of question.options) {
-                const entry = node('option');
-                entry.value = option.label;
-                list.append(entry);
+            field.setAttribute('aria-label', question.text || t(747));
+            const options = question.secret ? [] : question.options || [];
+            if (options.length) {
+              field.disabled = field.hidden = true;
+              for (const option of [...options, null]) {
+                const label = node('label', 'web-answer');
+                const radio = node('input');
+                radio.type = 'radio';
+                radio.name = 'question-' + index;
+                radio.required = true;
+                radio.onchange = () => {
+                  field.disabled = field.hidden = Boolean(option);
+                  if (!option) field.focus();
+                };
+                const text = node('span', '', option?.label || t(747));
+                if (option?.description) text.append(node('small', '', option.description));
+                label.append(radio, text);
+                group.append(label);
               }
-              field.setAttribute('list', list.id);
-              label.append(list);
             }
-            label.append(field);
-            box.append(label);
+            group.append(field);
+            answers.set(question.id, () => {
+              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
+              return options[selected]?.label ?? field.value;
+            });
+            box.append(group);
           }
           const submit = node('button', 'action', t(312));
           submit.type = 'submit';
@@ -840,7 +882,7 @@
           box.onsubmit = event => {
             event.preventDefault();
             submit.disabled = true;
-            void action('answer', { request: approval.id, answer: Object.fromEntries(new FormData(box)) })
+            void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
               .finally(() => { submit.disabled = false; });
           };
         }
@@ -1103,8 +1145,14 @@
     }
 
     function renderFiles() {
-      files.hidden = !draft?.files.length;
-      files.replaceChildren(...(draft?.files ?? []).map((file, index) => {
+      files.hidden = !draft?.files.length && !draft?.skills.length;
+      files.replaceChildren(...(draft?.skills ?? []).map((skill, index) => {
+        const chip = node('span', 'web-file');
+        const remove = button('×', () => { draft.skills.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
+        remove.setAttribute('aria-label', t(331, { name: skill.name }));
+        chip.append(node('span', '', skill.name), remove);
+        return chip;
+      }), ...(draft?.files ?? []).map((file, index) => {
         const chip = node('span', 'web-file');
         const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
         remove.setAttribute('aria-label', t(331, { name: file.name }));
@@ -1150,20 +1198,23 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
-      if (name && draft.files.length) {
+      if (name && (draft.files.length || draft.skills.length)) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
       }
+      const mentions = saved.skills.map(skill => '$' + skill.name + ' (' + JSON.stringify(skill.path) + ')');
+      const prompt = [...mentions, text].filter(Boolean).join('\n');
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text, files: saved.files }, id));
+        action('prompt', { text: prompt, files: saved.files }, id));
       sending = false;
       if (accepted && saved.text === text) {
         saved.text = '';
         saved.files = [];
+        saved.skills = [];
         if (saved === draft) {
           input.value = '';
           showCaret(false);
@@ -1184,6 +1235,8 @@
       modeList.hidePopover();
       effortList.hidePopover();
       modelList.hidePopover();
+      addList.hidePopover();
+      edit.close();
       showCaret(false);
       active = session;
       localAction = action;
@@ -1203,7 +1256,7 @@
       if (!session) return;
       provider = owner?.provider;
       const key = session.profile + '/' + (session.chat || session.id);
-      if (!drafts.has(key)) drafts.set(key, { text: '', files: [] });
+      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [] });
       draft = drafts.get(key);
       input.value = draft.text;
       input.placeholder = t(307);
@@ -1362,7 +1415,33 @@
       setDropping(false);
     });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
-    attach.onclick = () => picker.click();
+    byId('add-file').onclick = () => { addList.hidePopover(); picker.click(); };
+    async function loadSkills() {
+      try {
+        const skills = await api('/skills');
+        if (!addList.matches(':popover-open')) return;
+        skillsList.replaceChildren(...skills.map(skill => {
+          const entry = button(skill.name, () => {
+            if (!draft.skills.some(item => item.path === skill.path)) draft.skills.push(skill);
+            addList.hidePopover();
+            renderFiles();
+            updateControls();
+            focusComposer();
+          }, 'web-menu-option');
+          entry.title = skill.path;
+          entry.disabled = draft.skills.some(item => item.path === skill.path);
+          return entry;
+        }));
+        if (!skills.length) skillsList.append(node('span', 'web-menu-option', t(745)));
+        skillsList.dispatchEvent(new CustomEvent('submenu-position'));
+      } catch (error) { report(error); }
+    }
+    addList.addEventListener('toggle', event => {
+      if (event.newState === 'open') {
+        skillsList.replaceChildren(node('span', 'web-menu-option', '…'));
+        void loadSkills();
+      }
+    });
     picker.onchange = () => { void addFiles(picker.files); picker.value = ''; };
     history.onclick = () => {
       history.disabled = true;
@@ -1427,46 +1506,50 @@
       });
     }
 
-    let effortHoverTimer;
-    function showEffortSubmenu() {
-      clearTimeout(effortHoverTimer);
-      if (effortTrigger.hidden) return;
-      if (!effortList.matches(':popover-open')) {
-        effortList.style.visibility = 'hidden';
-        try {
-          effortList.showPopover();
-          effortList.dispatchEvent(new CustomEvent('submenu-position'));
-        } finally {
-          effortList.style.visibility = '';
+    function bindSubmenu(parent, trigger, submenu) {
+      let hoverTimer;
+      function showSubmenu() {
+        clearTimeout(hoverTimer);
+        if (trigger.hidden) return;
+        if (!submenu.matches(':popover-open')) {
+          submenu.style.visibility = 'hidden';
+          try {
+            submenu.showPopover();
+            submenu.dispatchEvent(new CustomEvent('submenu-position'));
+          } finally {
+            submenu.style.visibility = '';
+          }
+        } else {
+          submenu.dispatchEvent(new CustomEvent('submenu-position'));
         }
-      } else {
-        effortList.dispatchEvent(new CustomEvent('submenu-position'));
       }
-    }
-    function hideEffortSubmenuSoon() {
-      clearTimeout(effortHoverTimer);
-      effortHoverTimer = setTimeout(() => {
-        if (!effortTrigger.matches(':hover') && !effortList.matches(':hover')) effortList.hidePopover();
-      }, 200);
-    }
-    effortTrigger.onclick = () => {
-      if (isMobileDevice() && effortList.matches(':popover-open')) effortList.hidePopover();
-      else showEffortSubmenu();
-    };
-    for (const target of [effortTrigger, effortList]) {
-      target.addEventListener('pointerenter', event => {
-        if (event.pointerType !== 'touch') showEffortSubmenu();
-      });
-      target.addEventListener('pointerleave', event => {
-        if (event.pointerType !== 'touch') hideEffortSubmenuSoon();
-      });
-    }
-    modelList.addEventListener('toggle', event => {
-      if (event.newState === 'closed') {
-        clearTimeout(effortHoverTimer);
-        effortList.hidePopover();
+      function hideSubmenuSoon() {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
+        }, 200);
       }
-    });
+      trigger.onclick = () => {
+        if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
+        else showSubmenu();
+      };
+      for (const target of [trigger, submenu]) {
+        target.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'touch') showSubmenu();
+        });
+        target.addEventListener('pointerleave', event => {
+          if (event.pointerType !== 'touch') hideSubmenuSoon();
+        });
+      }
+      parent.addEventListener('toggle', event => {
+        if (event.newState === 'closed') {
+          clearTimeout(hoverTimer);
+          submenu.hidePopover();
+        }
+      });
+    }
+    bindSubmenu(modelList, effortTrigger, effortList);
+    bindSubmenu(addList, skillsTrigger, skillsList);
     return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();

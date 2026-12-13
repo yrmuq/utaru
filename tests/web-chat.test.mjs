@@ -67,7 +67,7 @@ test('grants only the requested Codex permission and honors the supported approv
   assert.deepEqual(reply.result, { permissions: {}, scope: 'turn' })
 })
 
-function fixture(provider, { resumeError } = {}) {
+function fixture(provider, { resumeError, paginated = false } = {}) {
   const calls = []
   const approvals = []
   const child = new EventEmitter()
@@ -103,7 +103,10 @@ function fixture(provider, { resumeError } = {}) {
             receive({ id, error: resumeError })
             break
           }
-          result({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
+          result({ thread: { id: chatId, historyMode: paginated ? 'paginated' : undefined }, model: 'gpt-test', reasoningEffort: 'medium' })
+          break
+        case 'thread/revert':
+          result({ thread: { id: chatId }, turnsBackwardsCursor: null })
           break
         case 'thread/turns/list':
           result({ data: [{ id: 'old-turn', status: 'completed', durationMs: 12_345, items: [
@@ -1057,4 +1060,38 @@ test('preserves upload image previews in Codex items and Antigravity history rep
     { type: 'image', name: 'изображение.png', url: expectedPngUrl },
     { type: 'image', name: 'photo "1".jpg', url: expectedJpgUrl },
   ])
+})
+
+test('editing a paginated Codex request reverts the provider turn before resubmitting', async t => {
+  const { child, calls } = fixture('codex', { paginated: true })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, { markChatRead() {} })
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const edit = { itemId: 'old-user', latest: 'old-answer', text: 'Updated' }
+  await assert.rejects(chat.act('edit', { ...edit, latest: 'unseen' }), { code: 'UTR-338' })
+  await assert.rejects(chat.act('edit', { ...edit, text: '' }), { code: 'UTR-245' })
+  assert.ok(!calls.some(call => call.method === 'thread/revert'))
+  await chat.act('edit', edit)
+  await until(() => info.status === 'waiting' || chat.info.status === 'waiting')
+  const reverted = calls.findIndex(call => call.method === 'thread/revert')
+  assert.deepEqual(calls[reverted].params, { threadId: chatId, beforeTurnId: 'old-turn' })
+  assert.equal(calls[reverted + 1].method, 'turn/start')
+  assert.equal(calls[reverted + 1].params.input[0].text, 'Updated')
+  await assert.rejects(chat.act('edit', edit), { code: 'UTR-249' })
+})
+
+test('nonblocking Codex questions survive completion until answered without starting a fake turn', async t => {
+  const { child, calls } = fixture('codex')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, { markChatRead() {} })
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  chat.working()
+  chat.agent.request('item/tool/requestUserInput', { threadId: chatId, isBlocking: false,
+    questions: [{ id: 'choice', question: 'Continue?', options: [{ label: 'Yes', description: 'Proceed' }] }] }, 100)
+  chat.finish(true)
+  await chat.act('answer', { request: '100', answer: { choice: 'Yes' } })
+  assert.equal(chat.info.status, 'idle')
+  assert.deepEqual(calls.at(-1).result, { answers: { choice: { answers: ['Yes'] } } })
 })

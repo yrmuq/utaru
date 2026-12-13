@@ -213,7 +213,7 @@
                 <div id="web-chat-files" hidden></div>
                 <textarea id="web-chat-input" rows="3" maxlength="200000" data-label="307"></textarea>
                 <div id="web-chat-toolbar">
-                  <button type="button" class="action" id="web-chat-attach" data-title="310">+</button>
+                  <button type="button" class="action" id="web-chat-attach" popovertarget="web-chat-add-list" data-label="746" data-title="746">+ <small aria-hidden="true">▾</small></button>
                   <button type="button" class="action web-schedule-btn" id="web-chat-schedule" data-title="715" disabled>
                     <svg class="web-schedule-clock" viewBox="0 0 24 24" aria-hidden="true">
                       <circle cx="12" cy="12" r="9.5" fill="none" stroke="currentColor" stroke-width="1.9"></circle>
@@ -245,8 +245,27 @@
       </main>
     </div>
   </div>
+  <dialog id="web-chat-edit" aria-labelledby="web-chat-edit-title">
+    <form>
+      <h2 id="web-chat-edit-title" data-text="749"></h2>
+      <textarea rows="6" required maxlength="200000" data-label="749"></textarea>
+      <p data-text="750"></p>
+      <p data-text="751" hidden></p>
+      <footer>
+        <button type="button" class="action" data-text="12"></button>
+        <button type="submit" class="action primary" data-text="722"></button>
+      </footer>
+    </form>
+  </dialog>
   <div id="web-chat-command-list" popover></div>
   <div id="web-chat-mode-list" popover></div>
+  <div id="web-chat-add-list" popover>
+    <button type="button" class="web-menu-option" id="web-chat-add-file" data-text="743"></button>
+    <button type="button" class="web-menu-option web-effort-trigger" id="web-chat-skills-trigger" aria-controls="web-chat-skills-list">
+      <span data-text="744"></span><span aria-hidden="true">›</span>
+    </button>
+    <div id="web-chat-skills-list" popover></div>
+  </div>
   <div id="web-chat-model-list" popover>
     <div id="web-chat-model-items"></div>
     <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>

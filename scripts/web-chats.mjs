@@ -52,6 +52,7 @@ class WebChat {
   #cancelled = false
   #soundSeq = 0
   #queue = []
+  #editing = false
   #turnActivityAt = 0
   #cancelTimer
   #watchdogTimer
@@ -96,7 +97,7 @@ class WebChat {
 
   get inUse() { return this.#clients.size > 0 }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
-  get busy() { return !this.loaded || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
+  get busy() { return !this.loaded || this.#editing || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
 
   id() { return randomUUID() }
 
@@ -232,7 +233,7 @@ class WebChat {
     if (this.#closed || this.#watchdogTimer || this.info.status !== 'working') return
     const checkPeriod = Math.min(15_000, Math.max(25, Math.floor(Math.min(this.#healthCheckIntervalMs, this.#turnStallTimeoutMs) / 2)))
     this.#watchdogTimer = setInterval(() => {
-      if (this.#closed || this.info.status !== 'working' || this.#approvals.size) return
+      if (this.#closed || this.info.status !== 'working') return
       const silentMs = Date.now() - this.#turnActivityAt
       if (silentMs >= this.#turnStallTimeoutMs) {
         this.#clearWatchdog()
@@ -299,7 +300,7 @@ class WebChat {
       this.#turnEdited = this.#cancelled = false
     }
     const prev = this.info.status
-    this.info.status = this.#approvals.size ? 'waiting' : 'working'
+    this.info.status = [...this.#approvals.values()].some(entry => !entry.public.nonBlocking) ? 'waiting' : 'working'
     this.lastActivity = now
     this.#turnActivityAt = now
     if (this.info.status === 'working') this.#armWatchdog()
@@ -314,7 +315,9 @@ class WebChat {
     this.#clearWatchdog()
     const active = this.info.status !== 'idle'
     this.info.status = 'idle'
-    this.#approvals.clear()
+    for (const [id, entry] of this.#approvals) {
+      if (!entry.public.nonBlocking || this.#cancelled || !completed) this.#approvals.delete(id)
+    }
     this.lastActivity = Date.now()
     let finalText = ''
     if (active) {
@@ -420,12 +423,14 @@ class WebChat {
         viewing: this.viewing,
       })
     }
-    this.working()
+    if (details.nonBlocking) this.#publish()
+    else this.working()
   }
 
   resolved(id) {
     if (!this.#approvals.delete(String(id))) return
-    this.working()
+    if (this.info.status === 'idle') this.#publish()
+    else this.working()
   }
 
   answer({ request, answer }) {
@@ -434,7 +439,7 @@ class WebChat {
     const { options, questions } = approval.public
     if (options && !options.some(option => option.id === answer)) throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
     if (questions && (!answer || typeof answer !== 'object' || questions.some(question =>
-      typeof answer[question.id] !== 'string' || answer[question.id].length > 4096))) {
+      typeof answer[question.id] !== 'string' || !answer[question.id].trim() || answer[question.id].length > 4096))) {
       throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
     }
     approval.respond(answer)
@@ -515,10 +520,47 @@ class WebChat {
     this.loaded = true
   }
 
+  async #edit({ itemId, text, latest }) {
+    if (this.busy || this.loadingHistory || this.#approvals.size) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    const target = this.#items.get(itemId)
+    if (!target?.editTurn || target.role !== 'user' || !this.agent.revert ||
+        latest !== [...this.#items.keys()].at(-1)) throw new Fault('UTR-338', 'This message can no longer be edited.', 409)
+    promptInput({ text }, this.#settings.attachments)
+    this.#editing = true
+    try {
+      let cursor
+      try {
+        cursor = await this.agent.revert(target.editTurn)
+      } catch (error) {
+        if (error.code === -32601) {
+          this.agent.paginated = false
+          for (const item of this.#items.values()) delete item.editTurn
+          this.#history = true
+          this.#publish()
+        }
+        throw new Fault('UTR-337', 'Could not confirm the history change.', 502)
+      }
+      this.#items.clear()
+      this.#changes.clear()
+      this.#history = true
+      this.#taskStartedAt = this.#taskFinishedAt = undefined
+      this.options({ history: cursor || null })
+      if (cursor) {
+        try { await this.agent.history(cursor) } catch { /* The history button retains the cursor for retry. */ }
+      }
+      await this.#startTurn('prompt', { text }, [])
+    } finally {
+      this.#editing = false
+      this.#drainQueue()
+    }
+  }
+
   async act(action, payload) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
+    if (this.#editing) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    if (action === 'edit') return this.#edit(payload)
     if (action === 'answer') return this.answer(payload)
     if (action === 'cancel-queued') {
       const before = this.#queue.length
@@ -649,7 +691,7 @@ class WebChat {
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     const cleanText = typeof text === 'string' ? text.trim() : ''
     if (!cleanText) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
-    if (this.info.status !== 'idle' || this.setting || this.#recovering) {
+    if (this.#editing || this.info.status !== 'idle' || this.setting || this.#recovering) {
       if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
       this.#queue.push({ id: this.id(), action: 'prompt', text: cleanText, files: [], mode: mode || null })
       this.#publish()

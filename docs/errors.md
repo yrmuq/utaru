@@ -149,3 +149,7 @@
 | `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |
 | `UTR-565` | The emergency 2FA command requires an interactive root terminal inside the container. |
 | `UTR-566` | The local administrator socket or the 2FA reset transaction failed. |
+| `UTR-567` | The shared skills scanner failed or timed out. The last successful catalog is retained. |
+| `UTR-568` | Filesystem notifications for shared skills are unavailable. Periodic scans remain active. |
+| `UTR-337` | The provider did not confirm the requested thread revert. Reopen the chat to check history before retrying. |
+| `UTR-338` | The edit targets an unavailable turn or the chat changed while editing. |

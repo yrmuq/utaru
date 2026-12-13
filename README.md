@@ -24,6 +24,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 
 ## Features
 
+- In Utaru chat, open `+` to attach a file or select multiple shared skills by name. Remove a skill with `×` before sending. Only `SKILL.md` files under `/skills` appear here.
+- Use the pencil beside Copy on the first request of a supported Codex turn to replace it and discard later conversation history. Project files stay unchanged. Native questions show choices and a custom answer field.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
