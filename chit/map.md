@@ -14,6 +14,7 @@
 - `scripts/codex-login.mjs` validates the browser callback for the native Codex sign-in terminal and forwards it to the CLI's loopback listener.
 - `scripts/login-output.mjs` validates provider links and extracts sign-in challenges. `terminal/ui/account-login.js` renders account sign-in in the Utaru chat area and submits codes or callbacks.
 - `scripts/skill-index.mjs` watches the shared skills directory. `scripts/skill-index.py` reads YAML names for the composer with PyYAML.
+- `scripts/scheduler.mjs` dispatches scheduled messages and `scripts/schedule-time.mjs` normalizes timer and clock inputs for SQLite storage.
 - `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account and classifies provider errors. `terminal/ui/usage-policy.js` defines the network retry schedule used by the server and browser. `scripts/releases.mjs` checks and updates shared CLI installations.
 - `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
 - `scripts/web-chats.mjs` owns Utaru chat sessions, streamed messages and pending confirmations. `scripts/chat-providers.mjs` adapts Codex App Server and Antigravity ACP to a shared presentation format. `scripts/stdio-rpc.mjs` handles both stdio transports.
@@ -22,5 +23,5 @@
 - `terminal/ui/appearance-menu.js` handles font and theme previews. `terminal/ui/theme-editor.js` owns the color picker and editor window. `terminal/ui/theme-demo.js` supplies local sample chat messages and interactions to the normal conversation view. `terminal/built-in-themes/` stores system INI themes separately from `/terminal/themes`. `chit/theme.md` documents every theme color region, link, and fallback.
 - `Dockerfile` builds the image and `compose.yaml` deploys the published GHCR image. `scripts/install-agent-tools.sh` verifies and installs agent tool binaries for both image architectures. `tests/` covers history, project state and the Docker integration.
 - `android/` contains the Kotlin Android client (`MainActivity`, `ServerStore` with `EncryptedSharedPreferences`, `UtaruApi`, `UtaruBackgroundService` for Direct WebSocket and built-in `ntfy` listening, and `UtaruFirebaseMessagingService` with dynamic `FirebaseOptions`).
-- `scripts/scheduler.mjs` dispatches scheduled messages and `scripts/schedule-time.mjs` normalizes timer and clock inputs for SQLite storage.
-- `.github/project.yml` defines Docker checks and the Android build. Reusable workflows in `yrmuq/.github` handle draft selection, verification, release, signing, recovery and sync. `renovate.json` inherits shared dependency policy.
+- `.github/workflows/trivy.yml` checks proposed changes and reports scheduled findings. `renovate.json` inherits shared dependency policy. `sync.yml` integrates changes from main into dev.
+- The development, release and recovery workflows call the shared Docker and Android distribution pipeline in `yrmuq/.github`.
