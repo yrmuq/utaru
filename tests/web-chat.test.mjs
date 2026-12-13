@@ -1095,3 +1095,23 @@ test('nonblocking Codex questions survive completion until answered without star
   assert.equal(chat.info.status, 'idle')
   assert.deepEqual(calls.at(-1).result, { answers: { choice: { answers: ['Yes'] } } })
 })
+
+test('only explicit quota failures identify exhausted usage in task alerts', async t => {
+  const { child } = fixture('codex')
+  const events = []
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child },
+    { onChatNotification: event => events.push(event) })
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  for (const [message, codexErrorInfo, expected] of [
+    ['You have hit your weekly usage limit', undefined, '1w'],
+    ['Please try later', 'usageLimitExceeded', null],
+    ['HTTP 429 Too Many Requests', undefined, undefined],
+  ]) {
+    chat.working()
+    chat.agent.event('turn/completed', { threadId: chatId, turn: { status: 'failed', error: { message, codexErrorInfo } } })
+    assert.equal(events.at(-1).exhausted?.label, expected)
+    assert.equal(events.at(-1).event, 'failed')
+  }
+})

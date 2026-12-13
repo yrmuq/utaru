@@ -533,7 +533,7 @@ function refreshUsage(previous) {
     const quota = quotas.get(profile.id)
     if (quota?.unavailable) {
       const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
-      if (signedIn || (quota.issue === 'network' && !quota.manualOnly && now >= quota.retryAt)) void loadQuota(profile)
+      if (signedIn || (!quota.manualOnly && quota.issue !== 'setup' && quota.retryAt != null && now >= quota.retryAt)) void loadQuota(profile)
       continue
     }
     const finished = previous !== snapshot && (previous.sessions.some(session => session.profile === profile.id &&
@@ -546,7 +546,7 @@ function refreshUsage(previous) {
 
 function recoverQuota(account) {
   const quota = quotas.get(account.id)
-  if (quota?.issue === 'network' && quota.manualOnly && Date.now() >= quota.retryAt) void loadQuota(account, true)
+  if (quota?.manualOnly && quota.issue !== 'unknown' && Date.now() >= quota.retryAt) void loadQuota(account, true)
 }
 
 function recoverVisibleQuotas() {
@@ -654,21 +654,22 @@ function renderUsage() {
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
     card.append(identity)
-    if (data?.issue === 'network' && data.manualOnly) {
+    if (data?.manualOnly && data.issue !== 'unknown') {
       const ready = now >= data.retryAt
       const label = ready ? t(54) : t(273, { time: resetTime(data.retryAt) })
       const reload = control('⟳', label, () => recoverQuota(account), 'icon-btn usage-action usage-reload')
       reload.setAttribute('aria-disabled', String(!ready))
       if (!ready) nextReady = Math.min(nextReady, data.retryAt)
       card.append(reload)
-      return card
     }
-    if (data?.issue && (data.retryAt === null || data.issue === 'unknown')) {
+    if (data?.issue && data.issue !== 'setup' && data.issue !== 'network') {
       if (data.issue === 'unknown' && now < data.retryAt) nextReady = Math.min(nextReady, data.retryAt)
       card.append(usageIssueButton(account, data.issue))
-      return card
     }
-    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
+    if (data?.unavailable && data.windows.length) {
+      card.dataset.stale = ''
+      identity.append(element('span', 'usage-stale', t(752)))
+    } else if (data?.issue && card.querySelector('.usage-action')) return card
     const meters = element('span', 'usage-meters')
     for (const window of data?.windows ?? []) {
       const meter = element('span', 'usage-meter')

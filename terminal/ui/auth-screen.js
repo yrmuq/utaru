@@ -226,7 +226,7 @@
       if (enabled) totpSetupBox.hidden = true;
 
       const groups = new Map();
-      for (const item of (list.sessions || []).sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt - a.lastSeenAt)) {
+      for (const item of (list.sessions || []).sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)) || b.lastSeenAt - a.lastSeenAt)) {
         if (!groups.has(item.ip)) groups.set(item.ip, []);
         groups.get(item.ip).push(item);
       }
@@ -483,6 +483,9 @@
       clearSavedSa = false;
       const data = await api('/notifications');
       notifEnabled.checked = Boolean(data.enabled);
+      id('notif-weekly').checked = data.weeklyReset !== false;
+      id('notif-five-hour').checked = data.fiveHourReset !== false;
+      id('notif-minimum').value = data.weeklyMinimum ?? 5;
       notifAway.checked = Boolean(data.onlyWhenAway);
       notifChannel.value = data.channel || 'direct';
       notifDetail.value = data.detailLevel || 'short';
@@ -515,6 +518,9 @@
       showAlert(notifStatus, '');
       const payload = {
         enabled: notifEnabled.checked,
+        weeklyReset: id('notif-weekly').checked,
+        fiveHourReset: id('notif-five-hour').checked,
+        weeklyMinimum: id('notif-minimum').valueAsNumber,
         onlyWhenAway: notifAway.checked,
         channel: notifChannel.value,
         detailLevel: notifDetail.value,

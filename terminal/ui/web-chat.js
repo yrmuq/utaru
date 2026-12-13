@@ -1535,10 +1535,10 @@
       };
       for (const target of [trigger, submenu]) {
         target.addEventListener('pointerenter', event => {
-          if (event.pointerType !== 'touch') showSubmenu();
+          if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
         });
         target.addEventListener('pointerleave', event => {
-          if (event.pointerType !== 'touch') hideSubmenuSoon();
+          if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
         });
       }
       parent.addEventListener('toggle', event => {

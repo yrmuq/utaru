@@ -59,6 +59,26 @@ function formatMessage(payload, settings) {
   }
 
   const head = [payload.accountLabel, payload.project].filter(Boolean).join(' · ') || 'Utaru'
+  if (payload.event === 'reset') {
+    const { weekly, fiveHour, weeklyRemaining, fiveRemaining } = payload
+    const title = lang === 'ru'
+      ? weekly && fiveHour ? 'Обновлены недельный и пятичасовой лимиты' : weekly ? 'Обновлён недельный лимит' : 'Обновлён пятичасовой лимит'
+      : weekly && fiveHour ? 'Weekly and 5-hour limits reset' : weekly ? 'Weekly limit reset' : '5-hour limit reset'
+    const values = [head]
+    if (fiveRemaining != null) values.push((lang === 'ru' ? '5 ч' : '5h') + ' ' + fiveRemaining + '%')
+    if (weeklyRemaining != null) values.push((lang === 'ru' ? 'Неделя' : 'Weekly') + ' ' + weeklyRemaining + '%')
+    return { title, body: values.join(' · ') }
+  }
+  if (payload.event === 'failed' && payload.exhausted) {
+    const { label, resetAt } = payload.exhausted
+    const ru = lang === 'ru'
+    const limit = label === '1w' ? (ru ? 'недельный лимит' : 'weekly limit')
+      : label === '5h' ? (ru ? 'пятичасовой лимит' : '5-hour limit') : (ru ? 'лимит использования' : 'usage limit')
+    const title = ru ? 'Задача остановлена — исчерпан ' + limit : 'Task stopped — ' + limit + ' reached'
+    const reset = resetAt > Date.now() ? new Date(resetAt).toLocaleString(ru ? 'ru-RU' : 'en-GB',
+      { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }) : ''
+    return { title, body: head + (reset ? (ru ? ' · Обновление ' : ' · Resets ') + reset : '') }
+  }
   const statusText = labels[payload.event] || labels.completed
   const shortBody = payload.chatTitle ? `${statusText}: ${payload.chatTitle}` : statusText
 
@@ -119,6 +139,10 @@ export class Notifications {
     this.db = db
     this.auth = auth
     this.db.exec(`
+      CREATE TABLE IF NOT EXISTS quota_snapshots(
+        profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+        windows TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS notification_settings(
         slot INTEGER PRIMARY KEY CHECK(slot = 1),
         data TEXT NOT NULL
@@ -140,6 +164,9 @@ export class Notifications {
     }
     return {
       enabled: parsed.enabled !== false,
+      weeklyReset: parsed.weeklyReset !== false,
+      fiveHourReset: parsed.fiveHourReset !== false,
+      weeklyMinimum: parsed.weeklyMinimum ?? 5,
       channel: CHANNELS.has(parsed.channel) ? parsed.channel : 'direct',
       detailLevel: DETAIL_LEVELS.has(parsed.detailLevel) ? parsed.detailLevel : 'short',
       language: LANGUAGES.has(parsed.language) ? parsed.language : 'ru',
@@ -170,6 +197,9 @@ export class Notifications {
     const hasClient = Boolean(client?.projectId && client?.appId && client?.apiKey && client?.messagingSenderId)
     return {
       enabled: s.enabled,
+      weeklyReset: s.weeklyReset,
+      fiveHourReset: s.fiveHourReset,
+      weeklyMinimum: s.weeklyMinimum,
       channel: s.channel,
       detailLevel: s.detailLevel,
       language: s.language,
@@ -206,6 +236,14 @@ export class Notifications {
       throw new Fault('UTR-560', 'Choose a supported notification channel and detail level.')
     }
     const current = this.#readRaw()
+    if (payload.weeklyReset !== undefined) current.weeklyReset = Boolean(payload.weeklyReset)
+    if (payload.fiveHourReset !== undefined) current.fiveHourReset = Boolean(payload.fiveHourReset)
+    if (payload.weeklyMinimum !== undefined) {
+      if (!Number.isInteger(payload.weeklyMinimum) || payload.weeklyMinimum < 0 || payload.weeklyMinimum > 100) {
+        throw new Fault('UTR-569', 'Enter a whole percentage from 0 to 100.')
+      }
+      current.weeklyMinimum = payload.weeklyMinimum
+    }
     if (payload.enabled !== undefined) current.enabled = Boolean(payload.enabled)
     if (payload.onlyWhenAway !== undefined) current.onlyWhenAway = Boolean(payload.onlyWhenAway)
     if (payload.channel !== undefined) {
@@ -360,12 +398,51 @@ export class Notifications {
     return true
   }
 
+  clearQuota(profile) {
+    this.db.prepare('DELETE FROM quota_snapshots WHERE profile = ?').run(profile)
+  }
+
+  quotaSnapshot(profile) {
+    const row = this.db.prepare('SELECT windows FROM quota_snapshots WHERE profile = ?').get(profile)
+    return row ? JSON.parse(row.windows) : {}
+  }
+
+  async observeQuota(profile, { windows, at }) {
+    const previous = this.quotaSnapshot(profile.id)
+    const current = Object.fromEntries(windows.filter(w => ['5h', '1w'].includes(w.label)).map(w => [w.label, w]))
+    if (!Object.keys(current).length) return
+    const next = { ...previous, ...current }
+    this.db.prepare('INSERT OR REPLACE INTO quota_snapshots(profile, windows) VALUES (?, ?)').run(profile.id, JSON.stringify(next))
+    const settings = this.#readRaw()
+    if (!settings.enabled) return
+    const reset = label => {
+      const old = previous[label], now = current[label]
+      if (!old?.resetAt || !now || old.resetAt > at) return false
+      return now.resetAt > at || (now.resetAt == null && now.remaining === 100)
+    }
+    const weeklyRemaining = current['1w']?.remaining
+    const fiveRemaining = current['5h']?.remaining
+    const weekly = settings.weeklyReset && reset('1w')
+    const fiveHour = settings.fiveHourReset && reset('5h') && weeklyRemaining >= settings.weeklyMinimum &&
+      !(previous['5h'].remaining === 100 && fiveRemaining === 100)
+    if (weekly || fiveHour) {
+      await this.notify({ event: 'reset', profile: profile.id, accountLabel: profile.label,
+        weekly, fiveHour, weeklyRemaining, fiveRemaining })
+    }
+  }
+
   async notify(payload) {
     const settings = this.#readRaw()
     this.broadcastStatus()
     if (!settings.enabled && payload.event !== 'test') return { skipped: true }
     if (payload.event !== 'test' && settings.onlyWhenAway && payload.viewing) return { skipped: true }
 
+    if (payload.event === 'failed' && payload.exhausted && payload.profile) {
+      const known = this.quotaSnapshot(payload.profile)
+      const exhausted = Object.values(known).filter(window => !window.remaining && window.resetAt > Date.now())
+      const label = payload.exhausted.label || (exhausted.length === 1 ? exhausted[0].label : null)
+      payload = { ...payload, exhausted: { label, resetAt: known[label]?.resetAt } }
+    }
     const formatted = formatMessage(payload, settings)
     const eventPacket = {
       type: 'notification',

@@ -45,6 +45,7 @@ class WebChat {
   #taskFinishedAt
   #taskId
   #lastAgent
+  #limitFailure
   #finalAgent
   #userCount = 0
   #previousPrompt
@@ -266,7 +267,7 @@ class WebChat {
     this.#publish()
     void this.#startTurn(queued.action, queued, queued.files).catch(error => {
       if (this.#closed) return
-      this.error(error.message)
+      this.error(error.message, error.rpcData)
       this.finish(false)
     })
   }
@@ -293,6 +294,7 @@ class WebChat {
   working() {
     const now = Date.now()
     if (this.info.status === 'idle') {
+      this.#limitFailure = undefined
       this.#taskStartedAt = now
       this.#taskFinishedAt = undefined
       this.#taskId = this.id()
@@ -344,6 +346,7 @@ class WebChat {
         chat: this.info.chat,
         viewing: this.viewing,
         text: finalText,
+        ...(!completed && this.#limitFailure && { exhausted: this.#limitFailure }),
       })
     } else if (active) {
       this.state.onStatusChanged?.()
@@ -354,7 +357,7 @@ class WebChat {
     if (queued) {
       void this.#startTurn(queued.action, queued, queued.files).catch(error => {
         if (this.#closed) return
-        this.error(error.message)
+        this.error(error.message, error.rpcData)
         this.finish(false)
       })
     }
@@ -401,7 +404,11 @@ class WebChat {
     closeTurn()
   }
 
-  error(message) {
+  error(message, details) {
+    const reason = [message, details].filter(Boolean).join(' ')
+    if (/\busageLimitExceeded\b|(?:usage|weekly|5[- ]?hour|model|account) limit (?:reached|exceeded|exhausted)|(?:hit|reached|exceeded) (?:your |the )?(?:\w+ ){0,3}(?:usage limit|quota)|quota (?:has been )?(?:exceeded|exhausted)|insufficient_quota|(?:закончился|исчерпан) (?:\S+ )?лимит/i.test(reason)) {
+      this.#limitFailure = { label: /week|недел/i.test(reason) ? '1w' : /5[- ]?(?:h|ч)|пятичас/i.test(reason) ? '5h' : null }
+    }
     this.item(this.id(), { role: 'error', text: message || 'UTR-247' })
   }
 
@@ -666,7 +673,7 @@ class WebChat {
     const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files) : this.agent.command(payload.name, payload.text)
     void Promise.resolve().then(start).catch(error => {
       if (this.#closed) return
-      this.error(error.message)
+      this.error(error.message, error.rpcData)
       this.finish(false)
     })
   }

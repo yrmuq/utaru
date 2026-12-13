@@ -29,7 +29,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docke
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
-- Check account limits and reset times in the usage strip. Click an account to refresh its limits.
+- Check account limits and reset times in the usage strip. Click an account to refresh its limits. A stale badge marks the last successful reading during temporary failures.
+- Enable weekly and five-hour reset alerts separately in **Settings → Notifications**. Both default to on. The server checks in the background, combines simultaneous resets, and suppresses unused five-hour windows and five-hour alerts below the weekly balance threshold (default 5%).
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.

@@ -24,6 +24,8 @@ function quotaIssue(error) {
 function scrubDetail(text) {
   return String(text)
     .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]')
+    .replace(/(["']?(?:access_token|refresh_token|id_token|api[_-]?key|token|secret|password|cookie)["']?\s*[:=]\s*)["'][^"']*["']/gi, '$1[redacted]')
     .replace(/\bBearer\s+\S+/gi, 'Bearer [redacted]')
     .replace(/\b(?:ya29|gho|ghp|ghu|ghs|sk|xoxb|xoxp)[._-][A-Za-z0-9._-]{8,}\b/g, '[redacted]')
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, '[redacted]')
@@ -53,10 +55,14 @@ export function usageErrorDetail(error) {
 }
 
 function parseUsageJson(stdout) {
-  const raw = typeof stdout === 'string' ? stdout.trim() : ''
+  const raw = typeof stdout === 'string' ? stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim() : ''
   try {
     return JSON.parse(raw)
   } catch (error) {
+    const start = raw.indexOf('{'), end = raw.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(raw.slice(start, end + 1)) } catch { /* Try individual lines below. */ }
+    }
     const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
     for (let i = lines.length - 1; i >= 0; i--) {
       if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
@@ -68,6 +74,7 @@ function parseUsageJson(stdout) {
 }
 
 function resetAt(value) {
+  if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value)
   if (typeof value === 'string') return Date.parse(value) || null
   return Number.isFinite(value) && value > 0 ? (value < 1e12 ? value * 1000 : value) : null
 }
@@ -91,11 +98,16 @@ export function quotaWindows(provider, data) {
   }
 
   const windows = new Map()
-  for (const group of data?.command?.data?.groups ?? []) {
-    for (const bucket of group.buckets ?? []) {
-      if (!['5h', 'weekly'].includes(bucket.window) || bucket.remaining_fraction == null) continue
+  const groups = data?.command?.data?.groups
+  if (!Array.isArray(groups)) return []
+  for (const group of groups) {
+    if (!Array.isArray(group?.buckets)) continue
+    for (const bucket of group.buckets) {
+      if (!bucket || !['string', 'number'].includes(typeof bucket.remaining_fraction) ||
+          String(bucket.remaining_fraction).trim() === '') continue
+      if (!['5h', 'weekly'].includes(bucket.window)) continue
       const fraction = Number(bucket.remaining_fraction)
-      if (!Number.isFinite(fraction)) continue
+      if (!Number.isFinite(fraction) || fraction < 0 || fraction > 1) continue
       const previous = windows.get(bucket.window)
       if (previous && fraction >= previous.fraction) continue
       windows.set(bucket.window, { fraction, remaining: Math.round(Math.max(0, Math.min(1, fraction)) * 100),
@@ -111,8 +123,9 @@ export class Usage {
   #generations = new Map()
   #flags = new Map()
 
-  constructor(sandbox) {
+  constructor(sandbox, onSnapshot) {
     this.sandbox = sandbox
+    this.onSnapshot = onSnapshot
   }
 
   #generation(id) {
@@ -150,10 +163,10 @@ export class Usage {
     const pending = this.#query(profile)
       .catch(error => {
         const issue = quotaIssue(error)
-        const detail = usageErrorDetail(error)
+        const detail = error instanceof SyntaxError ? 'Invalid CLI JSON' : usageErrorDetail(error)
         if (issue === 'unknown') {
           const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
-          console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal, ...(detail && { detail }) })
+          console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
         }
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined, detail: detail || undefined }
@@ -169,6 +182,10 @@ export class Usage {
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
           this.#entries.set(profile.id, result)
+          if (windows.length) this.onSnapshot?.(profile, result)
+          else if (profile.provider === 'antigravity' && ['service', 'network', 'invalid-response', 'no-quota'].includes(result.issue)) {
+            console.warn('UTR-184', profile.id, result.issue, { attempt: result.attempts, manualOnly: result.manualOnly })
+          }
         }
         return result
       }).finally(() => {
@@ -206,8 +223,8 @@ export class Usage {
           : data.error?.message || data.response || data.message || `status=${data.status}`
         throw new Error(String(message))
       }
-      return { windows: quotaWindows(profile.provider, data),
-        signedIn: Array.isArray(data?.command?.data?.groups) ? true : undefined }
+      if (!Array.isArray(data?.command?.data?.groups)) return { windows: [], issue: 'invalid-response' }
+      return { windows: quotaWindows(profile.provider, data), signedIn: true }
     }
     const data = await this.#codexRequest(profile, 'account/rateLimits/read')
     const count = data?.rateLimitResetCredits?.availableCount

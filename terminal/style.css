@@ -536,6 +536,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
 .usage-meter { display: grid; gap: 3px; min-width: 48px; }
 .usage-meter-label { display: flex; gap: 6px; justify-content: space-between; }
 .usage-meter-label > span, .usage-reset, .usage-unavailable { color: var(--header-muted, var(--subtle)); }
+.usage-stale { font-size: 10px; color: var(--warn); }
 .usage-card[data-stale] { border-block-style: dashed; }
 .usage-action { margin-inline-start: auto; }
 .usage-reload { font-size: 19px; line-height: 1; }
@@ -837,8 +838,15 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 #security-edit h2, #security-totp-title { padding-inline-end: 28px; }
 .security-close { position: absolute; top: 10px; inset-inline-end: 10px; }
 .security-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* Render native password masking glyphs as asterisks without copying secrets into the DOM. */
+@font-face { font-family: "Utaru Mask"; src: url("/ui/mask.woff") format("woff"); }
+.security-input input[type=password] { font-family: "Utaru Mask", monospace; }
 .security-input input { min-width: 0; flex: 1; }
 .security-input input[type=password] + button .slash { display: none; }
 #security-credentials-form button[type=submit] { justify-self: center; }
 #security-totp-dialog[open] { display: grid; gap: 12px; }
 #security-totp-dialog [role=alert], #security-edit [role=alert] { margin: 0; color: var(--danger); }
+
+#notif-limits { display: grid; gap: 8px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
+#notif-limits legend { font-weight: 600; padding-inline: 5px; }
+#notif-minimum { width: 76px; flex: none; }

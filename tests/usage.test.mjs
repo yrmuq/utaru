@@ -260,3 +260,28 @@ test('classifies Go/gRPC Antigravity errors, parses noisy JSON output, and scrub
   assert.match(scrubbed, /^exit 1:/)
   assert.doesNotMatch(scrubbed, /secret123|tok999|eyJhbGci|setpriv/)
 })
+
+test('Antigravity recovers from service failures, malformed and empty results without losing the last reading', async t => {
+  let now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  const account = { id: 'temporary', provider: 'antigravity' }
+  const snapshots = []
+  const success = 'warning\n{\n"command":{"data":{"groups":[null,{"buckets":[null,{"window":"weekly","remaining_fraction":"0.62","reset_time":"1800000100"}]}]}}\n}\n'
+  const replies = [success, '{"status":"ERROR","error":"HTTP 503"}', 'not json', '{"command":{"data":{"groups":[]}}}', success]
+  const usage = new Usage({ binary: () => process.execPath, bus: async () => {},
+    runCli: async () => ({ stdout: replies.shift() }) }, (_, value) => snapshots.push(value))
+  const initial = await usage.read(account)
+  assert.equal(initial.windows[0].resetAt, 1800000100000)
+  now += 300001
+  for (const issue of ['service', 'invalid-response', 'no-quota']) {
+    const failed = await usage.read(account)
+    assert.equal(failed.issue, issue)
+    assert.equal(failed.windows[0].remaining, 62)
+    assert.ok(failed.retryAt > now)
+    assert.equal(await usage.read(account, { force: true }), failed)
+    now = failed.retryAt
+  }
+  assert.equal((await usage.read(account)).unavailable, false)
+  assert.equal(snapshots.length, 2)
+  assert.doesNotMatch(usageErrorDetail({ message: 'user@example.org "access_token":"sensitive secret"' }), /example|sensitive|secret/)
+})

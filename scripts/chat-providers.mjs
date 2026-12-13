@@ -281,18 +281,18 @@ export class CodexChat {
     this.idleGraceTimer = null
   }
 
-  #reportError(message) {
+  #reportError(message, details) {
     if (!message || message === this.reportedError) return
     this.reportedError = message
-    this.context.error(message)
+    this.context.error(message, details)
   }
 
-  #finishTurn(completed, errorMessage) {
+  #finishTurn(completed, errorMessage, details) {
     this.#clearIdleGrace()
     this.turn = null
     this.cancelRequested = false
     this.compacting = false
-    if (errorMessage) this.#reportError(errorMessage)
+    if (errorMessage || details) this.#reportError(errorMessage || String(details), details)
     this.context.finish(completed)
   }
 
@@ -307,12 +307,12 @@ export class CodexChat {
       this.context.working()
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
-      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message)
+      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message, params.turn?.error?.codexErrorInfo)
     } else if (method === 'thread/compacted' && this.compacting) {
       this.#finishTurn(true)
     } else if (method === 'error') {
       if (params.willRetry === false) {
-        this.#finishTurn(false, params.error?.message || params.message)
+        this.#finishTurn(false, params.error?.message || params.message, params.error?.codexErrorInfo)
       }
     } else if (method === 'thread/status/changed') {
       const type = params.status?.type
@@ -417,7 +417,7 @@ export class CodexChat {
     }, 45_000)
     const status = result?.turn?.status
     if (status && status !== 'inProgress') {
-      this.#finishTurn(status === 'completed', result?.turn?.error?.message)
+      this.#finishTurn(status === 'completed', result?.turn?.error?.message, result?.turn?.error?.codexErrorInfo)
       return
     }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
@@ -455,7 +455,7 @@ export class CodexChat {
       const turns = state?.thread?.turns ?? []
       const current = this.turn ? turns.find(turn => turn.id === this.turn) : turns.at(-1)
       if (current?.status && current.status !== 'inProgress') {
-        this.#finishTurn(current.status === 'completed', current.error?.message)
+        this.#finishTurn(current.status === 'completed', current.error?.message, current.error?.codexErrorInfo)
         return
       }
       const threadStatus = state?.thread?.status?.type

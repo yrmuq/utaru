@@ -137,7 +137,26 @@ for (const [option, suffix] of Object.entries({
   delete process.env[key]
 }
 const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
-const usage = new Usage(sandbox)
+const usage = new Usage(sandbox, (profile, snapshot) => {
+  void notifications.observeQuota(profile, snapshot).catch(() => console.warn('UTR-185: Could not process quota snapshot.'))
+})
+let pollingUsage = false
+async function pollUsage() {
+  if (pollingUsage || !healthy) return
+  pollingUsage = true
+  try {
+    const settings = notifications.publicSettings()
+    if (!settings.enabled || !(settings.weeklyReset || settings.fiveHourReset)) return
+    for (const profile of state.profiles()) {
+      const login = logins.get(profile.id)
+      if (!healthy || profile.deleting || releases.updating.has(profile.provider) ||
+          (login && !login.closedAt && ['preparing', 'starting', 'ready'].includes(login.stage))) continue
+      await usage.read(profile, { checkingSignIn: true })
+    }
+  } catch {
+    console.warn('UTR-186: Background quota check failed.')
+  } finally { pollingUsage = false }
+}
 const usageGeneration = randomUUID()
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
@@ -173,6 +192,7 @@ sessions.onClosed = session => {
     }
     accountAuth.forget(session.profile)
     usage.forget(session.profile)
+    notifications.clearQuota(session.profile)
     try {
       const owner = state.profile(session.profile)
       void accountAuth.verify(owner, {
@@ -415,6 +435,7 @@ const types = {
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
+  ['/ui/mask.woff', 'terminal/ui/mask.woff'],
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
@@ -959,12 +980,17 @@ try {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
   process.exit(1)
 }
+void pollUsage()
+const usageTimer = setInterval(pollUsage, 60_000)
+usageTimer.unref()
 server.listen(7681, '0.0.0.0')
 for (const provider of PROVIDERS) void releases.check(provider)
 void appRelease.check()
 setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
+    healthy = false
+    clearInterval(usageTimer)
     clearInterval(wsHeartbeat)
     skills.close()
     admin.close()

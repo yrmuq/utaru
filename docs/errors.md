@@ -153,3 +153,7 @@
 | `UTR-568` | Filesystem notifications for shared skills are unavailable. Periodic scans remain active. |
 | `UTR-337` | The provider did not confirm the requested thread revert. Reopen the chat to check history before retrying. |
 | `UTR-338` | The edit targets an unavailable turn or the chat changed while editing. |
+| `UTR-184` | Antigravity usage is temporarily unavailable. The log records the failure category and retry count. |
+| `UTR-185` | Processing a quota snapshot or dispatching a reset notification failed. |
+| `UTR-186` | The background quota poll could not complete. |
+| `UTR-569` | The minimum weekly balance must be an integer from 0 to 100. |
