@@ -1,0 +1,8 @@
+name: Sync main to dev
+on:
+  push:
+    branches: [main]
+permissions: {contents: write, actions: write}
+jobs:
+  sync:
+    uses: yrmuq/.github/.github/workflows/sync-dev.yml@main

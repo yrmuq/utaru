@@ -1,0 +1,21 @@
+name: Recover stable distribution
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        type: choice
+        options: [investigate, cancel]
+      tag: {type: string}
+      reservation: {type: string}
+      commit: {type: string}
+permissions: {contents: read}
+jobs:
+  recover:
+    uses: yrmuq/.github/.github/workflows/docker-recover.yml@main
+    permissions: {contents: write, actions: read, packages: write}
+    with:
+      action: ${{ inputs.action }}
+      image: ghcr.io/yrmuq/utaru
+      tag: ${{ inputs.tag }}
+      reservation: ${{ inputs.reservation }}
+      commit: ${{ inputs.commit }}
