@@ -613,6 +613,21 @@ export class Auth {
     return { ok: true, totpEnabled: true, recoveryCodes: this.#issueRecoveryCodes() }
   }
 
+  resetTotp() {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db.exec(`UPDATE auth_account SET totp_secret = NULL, totp_pending_secret = NULL,
+        totp_enabled = 0, totp_last_step = NULL, updated_at = unixepoch() * 1000 WHERE slot = 1;
+        DELETE FROM auth_recovery_codes;
+        DELETE FROM auth_sessions;
+        DELETE FROM auth_devices;
+        COMMIT;`)
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   async disableTotp(currentPassword, code, request = null) {
     const account = this.account()
     if (!account?.totp_enabled) return { ok: true, totpEnabled: false }

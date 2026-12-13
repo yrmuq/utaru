@@ -400,9 +400,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .schedule-item-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
 .schedule-item-time {
   font-family: "JetBrains Mono", monospace; font-weight: 700; font-variant-numeric: tabular-nums;
-  color: var(--utaru-accent, var(--accent));
+  color: var(--window-fg, var(--bar-fg));
 }
-.schedule-item[data-status="missed"] .schedule-item-time { color: var(--danger); }
 .schedule-item-badge {
   display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 999px;
   font-size: 11px; background: var(--tab-bg); color: var(--window-muted, var(--subtle));

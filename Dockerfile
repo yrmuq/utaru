@@ -62,6 +62,7 @@ WORKDIR /opt/utaru
 COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
 COPY scripts/ scripts/
+COPY --chmod=0755 scripts/reset-2fa.mjs /usr/local/bin/utaru-reset-2fa
 RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
 COPY terminal/ terminal/
 COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/

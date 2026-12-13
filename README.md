@@ -114,6 +114,8 @@ docker compose up -d
 
 Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is empty on first launch, Utaru prompts you to create the owner username and password in the browser; if set, it seeds the initial credentials in `/core/utaru.sqlite`. Set `SAFE_MODE=true` to require a one-time setup code logged on container startup before first-run account creation. Manage password updates, optional TOTP 2FA with recovery codes, active sessions, and mobile device tokens under **Settings → Security**.
 
+If you lose your authenticator, use a single-use recovery code with your password. If recovery codes are also unavailable, run `docker compose exec utaru utaru-reset-2fa` on the Docker host and type `RESET`. This disables 2FA and revokes all sessions, device tokens and recovery codes. Sign in with your existing password and set up 2FA again.
+
 To expose Utaru on a domain over HTTPS (for example via **Nginx Proxy Manager** with DuckDNS or **KeenDNS** in cloud mode), proxy traffic to `127.0.0.1:7681`, enable WebSocket upgrades, and forward `Host` and `X-Forwarded-Proto: https` headers so origin checks and `Secure` session cookies work properly.
 
 Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.

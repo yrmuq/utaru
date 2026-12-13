@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createServer as createSocketServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
@@ -917,6 +918,29 @@ server.on('upgrade', (request, socket, head) => {
   })
 })
 
+// Only the container administrator can traverse this directory.
+const adminDir = join(runtime, 'admin')
+prepareDirectory(adminDir, { owner: 0, mode: 0o700 })
+const resetSocket = join(adminDir, 'reset-2fa.sock')
+rmSync(resetSocket, { force: true })
+const admin = createSocketServer(socket => {
+  socket.setTimeout(10_000, () => socket.destroy())
+  socket.on('error', () => socket.destroy())
+  socket.once('data', data => {
+    if (String(data) !== 'RESET') return socket.destroy()
+    try {
+      auth.resetTotp()
+      revokeConnections({ all: true })
+      socket.end('OK')
+    } catch {
+      console.error('UTR-566: Could not complete the local 2FA reset.')
+      socket.end('ERROR')
+    }
+  })
+})
+admin.on('error', () => console.error('UTR-566: Local 2FA reset unavailable.'))
+admin.listen(resetSocket)
+
 try {
   await auth.bootstrap(initialUser, initialPassword)
   const setupCode = auth.initSetupCode()
@@ -939,6 +963,7 @@ setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     clearInterval(wsHeartbeat)
+    admin.close()
     scheduler.stop()
     sessions.close()
     remote.close()

@@ -1161,7 +1161,7 @@ function renderSession(session, project) {
   const indicators = element('span', 'chat-row-indicators')
   indicators.append(activityDot(unread ? 'unread' : session.status))
   const owner = profile(session.profile)
-  if (project && isChat && !ownChat && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  if (project && isChat && !ownChat && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   pick.append(indicators, element('span', 'chat-row-title', label))
   row.append(pick)
   return row
@@ -1206,7 +1206,7 @@ function renderChat(project, chat) {
   const indicators = element('span', 'chat-row-indicators')
   if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
   else if (chat.unread && (!session || session.id !== active)) indicators.append(activityDot('unread'))
-  if (foreign && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
@@ -1303,9 +1303,9 @@ function renderProject(project) {
   children.hidden = !isOpen
   block.append(row, children)
   if (isOpen) {
-    const chats = project.chats.filter(chat => showAllChats || chat.profile === project.profile)
+    const chats = project.chats.filter(chat => showAllChats || !project.profile || chat.profile === project.profile)
     for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
-    const liveOnly = projectSessions.filter(session => (showAllChats || session.profile === project.profile || session.mode === 'shell') &&
+    const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
       (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
     if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))

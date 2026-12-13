@@ -330,3 +330,20 @@ test('exchangeDeviceForSession replaces prior WebView sessions for the same devi
   assert.ok(auth.authenticate(mockRequest({ headers: { cookie: third.cookie.split(';')[0] } })))
   db.close()
 })
+
+test('emergency 2FA reset preserves login and invalidates codes, sessions and devices', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const auth = new Auth(db)
+  const credentials = { username: 'owner', password: 'strong-password-2' }
+  await auth.setup(credentials, mockRequest())
+  const { secret } = await auth.beginTotp(credentials.password)
+  auth.enableTotp(generateTotpCode(secret, Math.floor(Date.now() / 30000)))
+  db.exec("INSERT INTO auth_devices VALUES ('1','phone','android','hash',NULL,0,0)")
+  auth.resetTotp()
+  for (const table of ['auth_sessions', 'auth_devices', 'auth_recovery_codes']) {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0)
+  }
+  assert.equal(auth.account().totp_secret, null)
+  assert.equal((await auth.login(credentials, mockRequest())).ok, true)
+})

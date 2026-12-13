@@ -26,7 +26,11 @@
     const secForm = id('security-credentials-form');
     const secCurPass = id('security-current-password');
     const secUser = id('security-username');
-    const secNewPass = id('security-new-password');
+    const first = id('security-first'), repeat = id('security-repeat');
+    const edit = id('security-edit'), totpDialog = id('security-totp-dialog');
+    const editError = edit.querySelector('[role=alert]'), totpError = totpDialog.querySelector('[role=alert]');
+    const save = secForm.querySelector('button[type=submit]');
+    const totpOpen = id('security-totp-open');
     const secStatus = id('security-status-msg');
     const secError = id('security-error-msg');
     const totpState = id('security-totp-state');
@@ -209,21 +213,30 @@
         api('/auth/sessions'),
       ]);
       authStatus = status;
-      secUser.value = status.username || '';
+      secUser.textContent = status.username || '';
       const enabled = Boolean(status.totpEnabled);
       totpState.textContent = t(enabled ? 629 : 630);
       totpState.dataset.enabled = String(enabled);
       totpRecoveryNote.hidden = !enabled;
       if (enabled) totpRecoveryNote.textContent = t(638, { count: status.recoveryRemaining ?? 0 });
+      totpOpen.textContent = t(enabled ? 740 : 739);
       totpEnableBtn.hidden = enabled;
       totpRegenBtn.hidden = !enabled;
       totpDisableBtn.hidden = !enabled;
       if (enabled) totpSetupBox.hidden = true;
 
-      sessionsList.replaceChildren(...(list.sessions || []).map(item =>
-        makeItemRow(
-          item.ip || 'Browser',
-          [item.userAgent, formatDate(item.lastSeenAt)].filter(Boolean).join(' · '),
+      const groups = new Map();
+      for (const item of (list.sessions || []).sort((a, b) => Number(b.current) - Number(a.current) || b.lastSeenAt - a.lastSeenAt)) {
+        if (!groups.has(item.ip)) groups.set(item.ip, []);
+        groups.get(item.ip).push(item);
+      }
+      sessionsList.replaceChildren();
+      for (const [ip, items] of groups) {
+        const heading = document.createElement('strong');
+        heading.textContent = ip || t(742);
+        sessionsList.append(heading, ...items.map(item => makeItemRow(
+          item.userAgent || t(742),
+          formatDate(item.lastSeenAt),
           item.current ? t(641) : '',
           item.current ? null : async btn => {
             btn.disabled = true;
@@ -233,8 +246,8 @@
             } catch (err) { showAlert(secError, errorText(err)); }
             finally { btn.disabled = false; }
           },
-        ),
-      ));
+        )));
+      }
 
       const devices = list.devices || [];
       if (!devices.length) {
@@ -261,27 +274,87 @@
       }
     }
 
+    let changingPassword = false;
+    for (const input of [secCurPass, first, repeat, totpPassInput]) {
+      const row = document.createElement('div');
+      row.className = 'security-input';
+      input.before(row);
+      const eye = document.createElement('button');
+      eye.type = 'button';
+      eye.className = 'icon-btn';
+      eye.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12Q12 -3 22 12Q12 27 2 12Z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M3 3L21 21"/></svg>';
+      row.append(input, eye);
+      eye.onclick = () => {
+        input.type = input.type === 'password' ? 'text' : 'password';
+        eye.setAttribute('aria-label', t(input.type === 'password' ? 737 : 738));
+      };
+    }
+    function mask(input, password = true) {
+      input.type = password ? 'password' : 'text';
+      input.nextSibling.hidden = !password;
+      input.nextSibling.setAttribute('aria-label', t(737));
+    }
+    function validateCredentials() {
+      const mismatch = repeat.value && first.value !== repeat.value;
+      showAlert(editError, mismatch ? t(changingPassword ? 622 : 734) : '');
+      save.disabled = Boolean(mismatch || !secCurPass.value || !repeat.value ||
+        (changingPassword ? first.value.length < 8 : !first.value.trim()));
+    }
+    function changeCredentials(password) {
+      changingPassword = password;
+      secForm.reset();
+      mask(secCurPass);
+      for (const input of [first, repeat]) {
+        mask(input, password);
+        input.autocomplete = password ? 'new-password' : 'username';
+        input.maxLength = password ? 256 : 64;
+        input.minLength = password ? 8 : 1;
+      }
+      id('security-edit-title').textContent = t(password ? 731 : 730);
+      id('security-first-label').textContent = t(password ? 735 : 732);
+      id('security-repeat-label').textContent = t(password ? 736 : 733);
+      validateCredentials();
+      edit.showModal();
+    }
+    id('security-login-edit').onclick = () => changeCredentials(false);
+    id('security-password-edit').onclick = () => changeCredentials(true);
+    for (const dialog of [edit, totpDialog]) {
+      dialog.querySelector('.security-close').onclick = () => dialog.close();
+    }
+    edit.onclose = () => secForm.reset();
+    secForm.oninput = validateCredentials;
     secForm.onsubmit = async event => {
       event.preventDefault();
-      showAlert(secError, '');
+      if (save.disabled || first.value !== repeat.value) return;
+      save.disabled = true;
       showAlert(secStatus, '');
       try {
         await api('/auth/password', {
           currentPassword: secCurPass.value,
-          username: secUser.value.trim(),
-          ...(secNewPass.value ? { newPassword: secNewPass.value } : {}),
+          ...(changingPassword ? { newPassword: first.value } : { username: first.value.trim() }),
         });
-        secCurPass.value = '';
-        secNewPass.value = '';
+        edit.close();
         showAlert(secStatus, t(691));
         await loadSecurity();
       } catch (err) {
-        showAlert(secError, errorText(err));
+        showAlert(edit.open ? editError : secError, errorText(err));
+        save.disabled = false;
       }
+    };
+    totpOpen.onclick = () => {
+      mask(totpPassInput);
+      showAlert(totpError, '');
+      totpDialog.showModal();
+    };
+    totpDialog.onclose = () => {
+      totpPassInput.value = totpVerifyInput.value = totpDisableCode.value = '';
+      totpRecoveryList.textContent = totpSecretEl.textContent = '';
+      totpQrImg.removeAttribute('src');
+      totpRecoveryBox.hidden = totpSetupBox.hidden = totpDisableBox.hidden = true;
     };
 
     totpEnableBtn.onclick = async () => {
-      showAlert(secError, '');
+      showAlert(totpError, '');
       showAlert(secStatus, '');
       totpRecoveryBox.hidden = true;
       try {
@@ -294,12 +367,12 @@
         totpDisableBox.hidden = true;
         totpVerifyInput.focus();
       } catch (err) {
-        showAlert(secError, errorText(err));
+        showAlert(totpError, errorText(err));
       }
     };
 
     totpConfirmBtn.onclick = async () => {
-      showAlert(secError, '');
+      showAlert(totpError, '');
       try {
         const res = await api('/auth/totp/enable', { code: totpVerifyInput.value.trim() });
         totpSetupBox.hidden = true;
@@ -307,12 +380,12 @@
         totpRecoveryBox.hidden = false;
         await loadSecurity();
       } catch (err) {
-        showAlert(secError, errorText(err));
+        showAlert(totpError, errorText(err));
       }
     };
 
     totpRegenBtn.onclick = async () => {
-      showAlert(secError, '');
+      showAlert(totpError, '');
       try {
         const res = await api('/auth/totp/recovery', { currentPassword: totpPassInput.value });
         totpPassInput.value = '';
@@ -320,7 +393,7 @@
         totpRecoveryBox.hidden = false;
         await loadSecurity();
       } catch (err) {
-        showAlert(secError, errorText(err));
+        showAlert(totpError, errorText(err));
       }
     };
 
@@ -330,7 +403,7 @@
     };
 
     totpDisableConfirm.onclick = async () => {
-      showAlert(secError, '');
+      showAlert(totpError, '');
       try {
         await api('/auth/totp/disable', {
           currentPassword: totpPassInput.value,
@@ -340,9 +413,10 @@
         totpDisableCode.value = '';
         totpDisableBox.hidden = true;
         totpRecoveryBox.hidden = true;
+        totpDialog.close();
         await loadSecurity();
       } catch (err) {
-        showAlert(secError, errorText(err));
+        showAlert(totpError, errorText(err));
       }
     };
 

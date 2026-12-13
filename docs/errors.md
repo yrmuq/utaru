@@ -147,3 +147,5 @@
 | `UTR-562` | Enter a valid ntfy server URL and topic. |
 | `UTR-563` | Failed to send test notification. |
 | `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |
+| `UTR-565` | The emergency 2FA command requires an interactive root terminal inside the container. |
+| `UTR-566` | The local administrator socket or the 2FA reset transaction failed. |

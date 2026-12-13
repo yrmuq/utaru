@@ -832,3 +832,13 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 #notif-firebase-box, #notif-ntfy-box { display: grid; gap: 8px; }
 #notif-firebase-box label, #notif-ntfy-box label { display: grid; gap: 4px; font-size: 12px; }
 #notif-sa-json { width: 100%; font-family: monospace; font-size: 11px; }
+
+#security-username, .security-item-row strong { overflow-wrap: anywhere; }
+#security-edit h2, #security-totp-title { padding-inline-end: 28px; }
+.security-close { position: absolute; top: 10px; inset-inline-end: 10px; }
+.security-input { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.security-input input { min-width: 0; flex: 1; }
+.security-input input[type=password] + button .slash { display: none; }
+#security-credentials-form button[type=submit] { justify-self: center; }
+#security-totp-dialog[open] { display: grid; gap: 12px; }
+#security-totp-dialog [role=alert], #security-edit [role=alert] { margin: 0; color: var(--danger); }

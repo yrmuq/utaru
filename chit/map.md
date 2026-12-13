@@ -2,6 +2,7 @@
 
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
 - `scripts/auth.mjs` manages built-in single-owner authentication (`scrypt` passwords, first-run setup, TOTP 2FA with `scripts/qr.mjs` SVG generation, single-use recovery codes, rate limiting, `HttpOnly` session cookies, and revocable mobile device tokens).
+- `scripts/reset-2fa.mjs` connects to the private administrator socket in `scripts/server.mjs` to reset 2FA and revoke sessions through `scripts/auth.mjs`.
 - `scripts/notifications.mjs` dispatches chat completion, failure, and approval alerts over Direct (SSE/WebSocket), Google FCM HTTP v1, and `ntfy` with configurable short or full detail levels.
 - `scripts/chat-appearance.mjs` seeds the shared font directory, discovers fonts and Utaru INI themes, and writes custom theme edits.
 - `scripts/uploads.mjs` stores original chat attachments, resolves file name collisions and moves upload folders as part of project operations.

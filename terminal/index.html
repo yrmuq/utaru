@@ -414,20 +414,27 @@
       <section id="settings-panel-security" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-security" hidden>
         <div class="vault-section">
           <div class="vault-section-header">
-            <h3 data-text="627"></h3>
+            <h3 id="security-username" dir="auto"></h3>
             <div class="vault-row-actions">
               <button type="button" class="action" id="security-logout-btn" data-text="617"></button>
               <button type="button" class="action danger" id="security-logout-all-btn" data-text="618"></button>
             </div>
           </div>
-          <form id="security-credentials-form" class="vault-form" autocomplete="off">
-            <label><span data-text="581"></span><input id="security-username" required maxlength="64"></label>
-            <label><span data-text="625"></span><input id="security-current-password" type="password" required maxlength="256" autocomplete="current-password"></label>
-            <label><span data-text="626"></span><input id="security-new-password" type="password" minlength="8" maxlength="256" autocomplete="new-password"></label>
-            <div class="vault-form-actions">
-              <button type="submit" class="action primary" data-text="14"></button>
-            </div>
-          </form>
+          <div class="vault-row-actions">
+            <button type="button" class="action" id="security-login-edit" data-text="730"></button>
+            <button type="button" class="action" id="security-password-edit" data-text="731"></button>
+          </div>
+          <dialog id="security-edit" aria-labelledby="security-edit-title">
+            <h2 id="security-edit-title"></h2>
+            <form id="security-credentials-form">
+              <label><span data-text="625"></span><input id="security-current-password" type="password" required maxlength="256" autocomplete="current-password"></label>
+              <label><span id="security-first-label"></span><input id="security-first" required></label>
+              <label><span id="security-repeat-label"></span><input id="security-repeat" required></label>
+              <p role="alert" hidden></p>
+              <button type="submit" class="action primary" data-text="14" disabled></button>
+            </form>
+            <button type="button" class="icon-btn security-close" data-label="741">×</button>
+          </dialog>
         </div>
         <div class="vault-section">
           <div class="vault-section-header">
@@ -435,27 +442,33 @@
             <span id="security-totp-state" class="security-badge"></span>
           </div>
           <p id="security-totp-recovery-note" class="vault-empty" hidden></p>
-          <label class="vault-field-inline"><span data-text="625"></span><input id="security-totp-password" type="password" maxlength="256" autocomplete="current-password"></label>
-          <div class="vault-row-actions">
-            <button type="button" class="action primary" id="security-totp-enable-btn" data-text="631"></button>
-            <button type="button" class="action" id="security-totp-regen-btn" data-text="637" hidden></button>
-            <button type="button" class="action danger" id="security-totp-disable-btn" data-text="632" hidden></button>
-          </div>
-          <div id="security-totp-setup" class="security-totp-box" hidden>
-            <p class="vault-empty" data-text="633"></p>
-            <img id="security-totp-qr" class="security-qr" alt="TOTP QR">
-            <code id="security-totp-secret" class="security-secret"></code>
-            <label><span data-text="634"></span><input id="security-totp-verify-code" inputmode="numeric" maxlength="16"></label>
-            <button type="button" class="action primary" id="security-totp-confirm-btn" data-text="635"></button>
-          </div>
-          <div id="security-totp-disable-box" class="security-totp-box" hidden>
-            <label><span data-text="623"></span><input id="security-totp-disable-code" maxlength="32"></label>
-            <button type="button" class="action danger" id="security-totp-disable-confirm" data-text="632"></button>
-          </div>
-          <div id="security-recovery-box" class="security-totp-box" hidden>
-            <p class="vault-empty" data-text="636"></p>
-            <pre id="security-recovery-list" class="security-recovery"></pre>
-          </div>
+          <button type="button" class="action" id="security-totp-open"></button>
+          <dialog id="security-totp-dialog" aria-labelledby="security-totp-title">
+            <h2 id="security-totp-title" data-text="628"></h2>
+            <button type="button" class="icon-btn security-close" data-label="741">×</button>
+            <label class="vault-field-inline"><span data-text="625"></span><input id="security-totp-password" type="password" maxlength="256" autocomplete="current-password"></label>
+            <div class="vault-row-actions">
+              <button type="button" class="action primary" id="security-totp-enable-btn" data-text="631"></button>
+              <button type="button" class="action" id="security-totp-regen-btn" data-text="637" hidden></button>
+              <button type="button" class="action danger" id="security-totp-disable-btn" data-text="632" hidden></button>
+            </div>
+            <div id="security-totp-setup" class="security-totp-box" hidden>
+              <p class="vault-empty" data-text="633"></p>
+              <img id="security-totp-qr" class="security-qr" alt="TOTP QR">
+              <code id="security-totp-secret" class="security-secret"></code>
+              <label><span data-text="634"></span><input id="security-totp-verify-code" inputmode="numeric" maxlength="16"></label>
+              <button type="button" class="action primary" id="security-totp-confirm-btn" data-text="635"></button>
+            </div>
+            <div id="security-totp-disable-box" class="security-totp-box" hidden>
+              <label><span data-text="623"></span><input id="security-totp-disable-code" maxlength="32"></label>
+              <button type="button" class="action danger" id="security-totp-disable-confirm" data-text="632"></button>
+            </div>
+            <div id="security-recovery-box" class="security-totp-box" hidden>
+              <p class="vault-empty" data-text="636"></p>
+              <pre id="security-recovery-list" class="security-recovery"></pre>
+            </div>
+            <p role="alert" hidden></p>
+          </dialog>
         </div>
         <div class="vault-section">
           <h3 data-text="639"></h3>
