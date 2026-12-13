@@ -24,4 +24,4 @@
 - `Dockerfile` builds the image and `compose.yaml` deploys the published GHCR image. `scripts/install-agent-tools.sh` verifies and installs agent tool binaries for both image architectures. `tests/` covers history, project state and the Docker integration.
 - `android/` contains the Kotlin Android client (`MainActivity`, `ServerStore` with `EncryptedSharedPreferences`, `UtaruApi`, `UtaruBackgroundService` for Direct WebSocket and built-in `ntfy` listening, and `UtaruFirebaseMessagingService` with dynamic `FirebaseOptions`).
 - `.github/workflows/trivy.yml` checks proposed changes and reports scheduled findings. `renovate.json` inherits shared dependency policy. `sync.yml` integrates changes from main into dev.
-- The development, release and recovery workflows call the shared Docker and Android distribution pipeline in `yrmuq/.github`.
+- `.github/project.yml` defines Docker checks and the Android build. The development, release and recovery workflows call the shared Docker and Android distribution pipeline in `yrmuq/.github`.

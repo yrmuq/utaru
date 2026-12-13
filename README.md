@@ -6,26 +6,25 @@
 ---
 
 > [!NOTE]
-> Utaru is in active development.
+> Utaru is in active development. Bugs and outdated settings can affect existing installations. Use **Settings → Reset permissions** to clear saved project approvals.
 
 > [!WARNING]
 > Utaru is an unofficial wrapper for Google Antigravity CLI and OpenAI Codex CLI.
-> The official CLI executables are distributed separately. Utaru downloads them from their providers into persistent storage at runtime.
+> The Docker image contains neither provider’s CLI executable. Utaru downloads them from their providers into persistent storage at runtime.
 
 ---
 
-Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docker container holds multiple accounts and shows their projects and chat histories in a single sidebar.
+Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js server and xterm.js let you resume work from another device while keeping account credentials isolated in one Docker deployment.
 
-<p align="center">
-  <img src="assets/screenshot.webp" alt="screenshot" width="59%">
-</p>
+<p align="center"><img src="assets/screenshot.webp" alt="screenshot" width="59%"></p>
 
 ---
 
 ## Features
 
-- In Utaru chat, open `+` to attach a file or select multiple shared skills by name. Remove a skill with `×` before sending. Only `SKILL.md` files under `/skills` appear here. Utaru sends native skill references to Codex and explicit skill names and paths to Antigravity.
-- Use the pencil beside Copy on the first request of a supported Codex turn to replace it and discard later conversation history. Project files stay unchanged. Native questions show choices and a custom answer field.
+- Attach files, select shared skills and schedule messages by timer or clock time.
+- Answer native questions and edit supported Codex turns while leaving project files intact.
+- Use the Android client for multiple servers, biometric access and chat notifications.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
@@ -96,18 +95,18 @@ Utaru applies account palettes immediately and improves the contrast of low-cont
 
 ### Architecture &amp; Format Support
 
-| Architecture | Status |
+| Architecture | Docker |
 | --- | --- |
 | x86_64 | Published |
 | arm64 | Published |
 
 ### Release Scheme
 
-Stable releases publish a versioned GHCR image and update `latest`. Development builds use the `dev` tag. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
+Feature releases use `X.Y.0`. Patch releases use `X.Y.Z` with `Z > 0` for eligible weekly dependency and security updates or manually approved fixes. Each stable release publishes a multi-platform GHCR image and a signed Android APK. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
 
 ### Docker / Self-Hosting
 
-Download [compose.yaml](compose.yaml) and [.env.example](.env.example) to the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file uses a published multi-platform image by tag and manifest digest. Start with:
+Download the [Compose configuration](compose.yaml) and [environment template](.env.example) into the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file pins a published multi-platform image by tag and manifest digest. For a new installation, run the following commands in that directory.
 
 ```sh
 cp .env.example .env
@@ -127,7 +126,7 @@ Agent shells also include `actionlint`, `yamllint`, Mike Farah's `yq`, PyYAML, P
 
 Additional agent tools include `ast-grep`, `hadolint`, `shfmt`, `dos2unix`, Ninja, `zip`, `zstd`, `xxd`, `xmlstarlet`, `rsvg-convert`, `optipng`, `jpegoptim`, WebP tools, GnuPG, Poppler, `qpdf`, `redis-cli`, `strace`, `websocat`, and `skopeo`.
 
-For Linux GUI development, the image includes Wayland and xkbcommon development files, the xkbcommon X11 library, Sway, `grim`, `wtype`, `gdbus`, Xvfb, `x11-utils`, and Noto core fonts. The amd64 image also includes `wlrctl`.
+For Linux GUI development, the image includes Wayland and xkbcommon development files, the xkbcommon X11 library, Sway, `grim`, `wtype`, `gdbus`, Xvfb, `x11-utils`, and Noto core fonts. Both architectures include `wlrctl`.
 
 Agents can inspect installed packages with `dpkg-query`. The sandbox grants read-only access to `/var/lib/dpkg`.
 
@@ -148,7 +147,7 @@ Utaru copies missing bundled fonts into a writable font directory at startup. Ad
 
 Put each custom theme in a folder containing a matching INI file under `/terminal/themes/<Name>/<Name>.ini` starting with `theme = Black` or `theme = White`. Omitted colors resolve from the chosen dark/light base, and optional `background_image` / `background_mode` (`stretch` or `tile`) lines apply a theme background image. Reopen **Settings** to refresh the Utaru theme list.
 
-For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
+For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Apply the update with the following commands.
 
 ```sh
 docker compose pull
@@ -219,6 +218,10 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | --- | --- | --- | --- |
 | Google Antigravity CLI | [Google Antigravity](https://antigravity.google/download) | [Google Antigravity terms](https://www.antigravity.google/terms) | Downloaded through Google's official installer. |
 | OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
+| Marked | [markedjs/marked](https://github.com/markedjs/marked) | `MIT` | Parses Markdown in chat messages. |
+| DOMPurify | [cure53/DOMPurify](https://github.com/cure53/DOMPurify) | `Apache-2.0 OR MPL-2.0` | Sanitizes rendered chat HTML. |
+| MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
+| OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
 | Playwright | [microsoft/playwright](https://github.com/microsoft/playwright) | `Apache-2.0` | Browser automation on the included Chromium. |
 | Chrome DevTools MCP | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `Apache-2.0` | Connects supported agents to Chromium. |
