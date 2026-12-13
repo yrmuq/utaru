@@ -346,7 +346,7 @@ try {
     'test ! -w /var/lib/dpkg/status',
     'pkg-config --exists wayland-client xkbcommon',
     'for tool in sway grim wtype gdbus Xvfb xwininfo; do command -v "$tool" || exit; done',
-    'if test "$(dpkg --print-architecture)" = amd64; then command -v wlrctl; fi',
+    'command -v wlrctl',
     "printf '\\nUTARU_GUI_TOOLS_%s\\n' OK",
   ]
   await terminal(operator.id, 'one', 'shell', null, guiChecks.join(' && '), 'UTARU_GUI_TOOLS_OK')

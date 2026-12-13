@@ -29,7 +29,8 @@ data class MobileStatusResult(
     val ntfy: NtfyConfig,
 )
 
-class ApiFault(val code: String, override val message: String, val status: Int) : Exception(message)
+class AddressError(val label: Int) : IOException()
+class ApiFault(val code: String, override val message: String, val status: Int, val fallback: Int = R.string.status_error) : Exception(message)
 
 object UtaruApi {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
@@ -42,7 +43,7 @@ object UtaruApi {
         .addNetworkInterceptor { chain ->
             val request = chain.request()
             if (!request.url.isHttps && !isLocalHost(request.url.host)) {
-                throw IOException("Cleartext HTTP is allowed only for local or VPN addresses")
+                throw AddressError(R.string.require_https)
             }
             chain.proceed(request)
         }
@@ -80,22 +81,22 @@ object UtaruApi {
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isEmpty()) throw IllegalArgumentException("Укажите адрес сервера")
+        if (trimmed.isEmpty()) throw AddressError(R.string.missing_host)
         val hasExplicitScheme = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*://""").containsMatchIn(trimmed)
         val withScheme = if (hasExplicitScheme) {
             val idx = trimmed.indexOf("://")
             val scheme = trimmed.substring(0, idx).lowercase()
-            if (scheme !in setOf("http", "https")) throw IllegalArgumentException("Поддерживаются только http:// и https://")
+            if (scheme !in setOf("http", "https")) throw AddressError(R.string.invalid_scheme)
             "$scheme${trimmed.substring(idx)}"
         } else {
             val probeHost = Uri.parse("https://$trimmed").host
             if (probeHost != null && isLocalHost(probeHost)) "http://$trimmed" else "https://$trimmed"
         }
         val uri = Uri.parse(withScheme)
-        val host = uri.host ?: throw IllegalArgumentException("Некорректный адрес сервера")
+        val host = uri.host ?: throw AddressError(R.string.invalid_host)
         val scheme = uri.scheme?.lowercase() ?: "https"
         if (scheme == "http" && !isLocalHost(host)) {
-            throw IllegalArgumentException("Для внешних адресов и доменов используйте https://")
+            throw AddressError(R.string.require_https)
         }
         return withScheme
     }
@@ -129,7 +130,7 @@ object UtaruApi {
         client.newCall(req).execute().use { res ->
             val json = JSONObject(res.body?.string() ?: "{}")
             if (!res.isSuccessful) {
-                throw ApiFault(json.optString("code", "UTR-009"), json.optString("message", "Ошибка входа"), res.code)
+                throw ApiFault(json.optString("code", "UTR-009"), json.optString("message"), res.code, R.string.login_failed)
             }
             val device = json.getJSONObject("device")
             return DeviceLoginResult(
@@ -149,11 +150,11 @@ object UtaruApi {
         client.newCall(req).execute().use { res ->
             if (!res.isSuccessful) {
                 val json = runCatching { JSONObject(res.body?.string() ?: "{}") }.getOrNull()
-                throw ApiFault(json?.optString("code") ?: "UTR-006", json?.optString("message") ?: "Ошибка сессии", res.code)
+                throw ApiFault(json?.optString("code") ?: "UTR-006", json?.optString("message").orEmpty(), res.code, R.string.session_error)
             }
             val cookies = res.headers("Set-Cookie")
             return cookies.firstOrNull { it.startsWith("utaru_session=") }
-                ?: throw ApiFault("UTR-006", "Сервер не выдал cookie сессии", 401)
+                ?: throw ApiFault("UTR-006", "", 401, R.string.missing_cookie)
         }
     }
 
@@ -166,7 +167,7 @@ object UtaruApi {
         client.newCall(req).execute().use { res ->
             val json = JSONObject(res.body?.string() ?: "{}")
             if (!res.isSuccessful) {
-                throw ApiFault(json.optString("code", "UTR-009"), json.optString("message", "Ошибка статуса"), res.code)
+                throw ApiFault(json.optString("code", "UTR-009"), json.optString("message"), res.code, R.string.status_error)
             }
             val tasks = json.optJSONArray("activeTasks")
             var working = 0

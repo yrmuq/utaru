@@ -280,7 +280,7 @@ function renderStatus() {
 
 function errorText(error) {
   if (!error.code) return t(13)
-  const message = t(100 + Number(error.code.slice(-3))) || error.message
+  const message = t(window.TerminalI18n.errorId(error.code)) || error.message
   return `${error.code} · ${message}${error.detail ? ` (${error.detail})` : ''}`
 }
 
@@ -1498,7 +1498,7 @@ function renderReleases() {
       actions.append(update)
     }
     if (release.error) {
-      const text = t(100 + Number(release.error.slice(-3)))
+      const text = t(window.TerminalI18n.errorId(release.error))
       actions.append(control('!', text, () => report({ code: release.error })))
     }
     return row

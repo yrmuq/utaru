@@ -236,7 +236,7 @@ class MainActivity : AppCompatActivity() {
             }
             val dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
             dm.enqueue(req)
-            Toast.makeText(this, "Загрузка началась", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.download_started), Toast.LENGTH_SHORT).show()
         }
 
         binding.offlineRetryBtn.setOnClickListener { binding.webView.reload() }
@@ -338,7 +338,7 @@ class MainActivity : AppCompatActivity() {
                     binding.offlineBar.visibility = View.GONE
                     binding.webView.loadUrl(url)
                 }
-                .onFailure { showLoginError(it.message ?: "Ошибка URL") }
+                .onFailure { showLoginError(failureText(it, R.string.invalid_url)) }
         }
     }
 
@@ -368,6 +368,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun failureText(error: Throwable, fallback: Int): String = when (error) {
+        is AddressError -> getString(error.label)
+        is ApiFault -> {
+            val text = when (error.code) {
+                "UTR-552" -> getString(R.string.verify_code)
+                "UTR-553" -> getString(R.string.invalid_credentials)
+                "UTR-554" -> getString(R.string.too_many_attempts)
+                else -> error.message.ifBlank { getString(error.fallback) }
+            }
+            if (error.code.isBlank()) text else "${error.code} · $text"
+        }
+        else -> getString(fallback)
+    }
+
     private fun submitLogin() {
         showLoginError(null)
         binding.openSetupBtn.visibility = View.GONE
@@ -375,7 +389,7 @@ class MainActivity : AppCompatActivity() {
         val serverUrl = try {
             UtaruApi.normalizeUrl(rawUrl)
         } catch (e: Exception) {
-            showLoginError(e.message)
+            showLoginError(failureText(e, R.string.invalid_url))
             return
         }
         val name = Uri.parse(serverUrl).host ?: "Utaru"
@@ -383,7 +397,7 @@ class MainActivity : AppCompatActivity() {
         val pass = binding.inputPassword.text?.toString().orEmpty()
         val totp = binding.inputTotp.text?.toString()?.trim()
         if (user.isBlank() || pass.isBlank()) {
-            showLoginError("Введите логин и пароль")
+            showLoginError(getString(R.string.credentials_required))
             return
         }
         binding.loginSubmitBtn.isEnabled = false
@@ -431,12 +445,12 @@ class MainActivity : AppCompatActivity() {
                         binding.totpLayout.visibility = View.VISIBLE
                         binding.inputTotp.requestFocus()
                     }
-                    showLoginError(e.message)
+                    showLoginError(failureText(e, R.string.login_failed))
                 }
             } catch (e: Exception) {
                 runOnUiThread {
                     binding.loginSubmitBtn.isEnabled = true
-                    showLoginError(e.message ?: "Не удалось подключиться к серверу")
+                    showLoginError(failureText(e, R.string.connection_failed))
                 }
             }
         }
@@ -495,18 +509,18 @@ class MainActivity : AppCompatActivity() {
             } catch (e: ApiFault) {
                 runOnUiThread {
                     if (e.status == 401) {
-                        Toast.makeText(this, "Устройство было отключено на сервере", Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, getString(R.string.revoked), Toast.LENGTH_LONG).show()
                         store.removeServer(server.id)
                         clearWebCookies()
                         UtaruBackgroundService.sync(this)
                         showLoginView()
                     } else {
-                        Toast.makeText(this, e.message, Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, failureText(e, R.string.session_error), Toast.LENGTH_LONG).show()
                     }
                 }
             } catch (e: Exception) {
                 runOnUiThread {
-                    Toast.makeText(this, e.message ?: "Ошибка сети", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, failureText(e, R.string.network_error), Toast.LENGTH_SHORT).show()
                     binding.webView.loadUrl(targetUrl)
                 }
             }
@@ -549,8 +563,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAppSettingsDialog() {
         val options = arrayOf(
-            "${getString(R.string.biometric_lock)}: ${if (store.biometricLock) "ВКЛ" else "ВЫКЛ"}",
-            "${getString(R.string.background_always)}: ${if (store.backgroundAlways) "ВКЛ" else "ВЫКЛ"}",
+            "${getString(R.string.biometric_lock)}: ${if (store.biometricLock) getString(R.string.enabled) else getString(R.string.disabled)}",
+            "${getString(R.string.background_always)}: ${if (store.backgroundAlways) getString(R.string.enabled) else getString(R.string.disabled)}",
             getString(R.string.sign_out_server),
         )
         AlertDialog.Builder(this)
@@ -559,7 +573,7 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> {
                         store.biometricLock = !store.biometricLock
-                        Toast.makeText(this, if (store.biometricLock) "Защита отпечатком включена" else "Защита отпечатком выключена", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, if (store.biometricLock) getString(R.string.lock_enabled) else getString(R.string.lock_disabled), Toast.LENGTH_SHORT).show()
                     }
                     1 -> {
                         store.backgroundAlways = !store.backgroundAlways

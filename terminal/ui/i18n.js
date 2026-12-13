@@ -35,7 +35,14 @@
     return text;
   }
 
-  const api = { parseCatalog: parseCatalog, translate: translate, placeholders: placeholders };
+  function errorId(code) {
+    const number = /^UTR-([0-9]{3})$/.exec(code)?.[1];
+    if (!number) return null;
+    const scheduled = { 255: 757, 256: 758, 257: 759, 258: 760 };
+    return scheduled[number] ?? 100 + Number(number);
+  }
+
+  const api = { parseCatalog, translate, placeholders, errorId };
   root.TerminalI18n = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

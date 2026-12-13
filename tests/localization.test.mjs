@@ -17,3 +17,13 @@ test('the Russian catalog keeps the canonical English fallback for every entry',
   }
   assert.equal(translate({ entries: { 44: { ...russian.entries[44], text: '' } } }, 44), english.entries[44].en)
 })
+
+test('scheduler failures do not use labels for elapsed time or tool actions', () => {
+  const { parseCatalog, translate, errorId } = globalThis.TerminalI18n
+  const en = parseCatalog(readFileSync(new URL('../languages/English.ini', import.meta.url), 'utf8'))
+  assert.match(translate(en, errorId('UTR-255')), /timer duration/)
+  for (const code of ['UTR-256', 'UTR-257', 'UTR-258']) assert.match(translate(en, errorId(code)), /scheduled message/)
+  assert.equal(errorId('UTR-001'), 101)
+  assert.equal(errorId('UTR-378'), 478)
+  assert.equal(errorId('ABC-255'), null)
+})

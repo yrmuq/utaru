@@ -34,28 +34,11 @@ android {
         versionName = appVersion
     }
 
-    val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
-    val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
-    val ksAlias = System.getenv("ANDROID_KEY_ALIAS")
-    val ksKeyPass = System.getenv("ANDROID_KEY_PASSWORD")
-
-    signingConfigs {
-        if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !ksAlias.isNullOrBlank() && !ksKeyPass.isNullOrBlank()) {
-            create("release") {
-                storeFile = file(ksPath)
-                storePassword = ksPass
-                keyAlias = ksAlias
-                keyPassword = ksKeyPass
-            }
-        }
-    }
-
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"

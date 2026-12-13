@@ -1,0 +1,40 @@
+profile: docker
+name: Utaru
+id: io.github.yrmuq.utaru
+ecosystem: npm
+architectures: [x86_64, aarch64]
+formats: [docker]
+versions: [VERSION]
+inputs:
+  - Dockerfile
+  - .dockerignore
+  - compose.yaml
+  - package.json
+  - package-lock.json
+  - scripts/install-agent-tools.sh
+  - scripts/install-node.sh
+  - android/build.gradle.kts
+  - android/app/build.gradle.kts
+  - android/settings.gradle.kts
+  - android/gradle.properties
+commands:
+  check: |
+    npm ci --ignore-scripts --no-audit --no-fund
+    npm test
+    for script in scripts/*.sh; do bash -n "$script"; done
+    node --check terminal/app.js
+    docker compose --env-file .env.example config --quiet
+  test: node tests/smoke-container.mjs "$IMAGE"
+  companion: |
+    gradle -p android --no-daemon assembleRelease
+    cp android/app/build/outputs/apk/release/app-release-unsigned.apk client.bin
+docker:
+  license: GPL-3.0
+  node: 24.24.0
+  variants:
+    default: Dockerfile
+  companion:
+    directory: android
+    name: utaru
+    format: apk
+    certificate: 226c56d32196939eb4c4de08e63a0d1fe833c3285abea4f147494b6bc0b0792b
