@@ -380,5 +380,38 @@ test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat au
   // Local MCP lookup on a chat socket instructs the client wrapper to enforce tools/call authorization.
   const localSpec = await callChatBroker(['local local-tool'])
   assert.equal(localSpec.requireAuth, true)
+
+  // Remote MCP tools/call authorization includes the real server name and allow-all signature.
+  auth.add({ name: 'n8n', kind: 'remote', url: 'https://mcp.example.com/mcp', bearer: 'mcp-secret' }, 'https://utaru.example')
+  decision = false
+  authRequests.length = 0
+  const remoteSock = createConnection(chatSocket.socketPath)
+  remoteSock.setEncoding('utf8')
+  await once(remoteSock, 'connect')
+  remoteSock.write('remote n8n\n')
+  remoteSock.write(JSON.stringify({
+    jsonrpc: '2.0',
+    id: 42,
+    method: 'tools/call',
+    params: { name: 'update_workflow', arguments: { id: 'wf-1' } },
+  }) + '\n')
+  let remoteReply = ''
+  await new Promise(resolve => {
+    remoteSock.on('data', chunk => {
+      remoteReply += chunk
+      if (remoteReply.includes('\n')) resolve()
+    })
+  })
+  remoteSock.destroy()
+  const remoteJson = JSON.parse(remoteReply.trim())
+  assert.equal(remoteJson.id, 42)
+  assert.match(remoteJson.error.message, /UTR-389/)
+  assert.equal(authRequests.length, 1)
+  assert.equal(authRequests[0].kind, 'vault:mcp')
+  assert.equal(authRequests[0].title, 'MCP · n8n')
+  assert.equal(authRequests[0].signature, 'n8n:update_workflow')
+  assert.equal(authRequests[0].allSignature, 'n8n:*')
+  assert.match(authRequests[0].text, /^update_workflow\n/)
+
   auth.closeChatSocket('chat-isolated-1')
 })

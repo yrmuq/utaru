@@ -52,7 +52,7 @@
                 android:layout_height="36dp"
                 android:minWidth="0dp"
                 android:paddingHorizontal="10dp"
-                android:text="Повторить"
+                android:text="@string/retry"
                 android:textColor="#E4E6ED"
                 android:textSize="12sp" />
 

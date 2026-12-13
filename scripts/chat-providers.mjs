@@ -30,11 +30,18 @@ function promptAttachmentFiles(project, files) {
 function textUploadImages(project, text) {
   if (typeof text !== 'string' || !project) return []
   const found = []
-  for (const line of text.split(/\r?\n/)) {
-    const match = /^"([^"]+)" → "(\/uploads\/[^"]+)"$/.exec(line.trim())
-    if (!match) continue
-    const url = uploadImageUrl(project, match[2])
-    if (url) found.push({ type: 'image', name: match[1], url })
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    const sep = line.lastIndexOf('" → "')
+    if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) continue
+    let name, filePath
+    try {
+      name = JSON.parse(line.slice(0, sep + 1))
+      filePath = JSON.parse(line.slice(sep + 4))
+    } catch { continue }
+    if (typeof name !== 'string' || typeof filePath !== 'string') continue
+    const url = uploadImageUrl(project, filePath)
+    if (url) found.push({ type: 'image', name, url })
   }
   return found
 }
@@ -81,16 +88,21 @@ export class CodexChat {
     await this.rpc.ready
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     let staleMode = false
+    const defaultNewMode = !chat && !savedSettings.mode
     if (savedSettings.mode) {
       if (Object.hasOwn(codexApprovalModes, savedSettings.mode)) this.approvalMode = savedSettings.mode
       else staleMode = true
+    } else if (defaultNewMode) {
+      this.approvalMode = 'auto-review'
     }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
     if (!result?.thread?.id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.thread = result.thread.id
+    this.paginated = result.thread.historyMode === 'paginated'
     this.context.identify(this.thread)
+    if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
     this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
     if (chat) {
       try { await this.history() }
@@ -173,6 +185,12 @@ export class CodexChat {
     this.updateOptions()
   }
 
+  async revert(beforeTurnId) {
+    const result = await this.rpc.request('thread/revert', { threadId: this.thread, beforeTurnId }, 45_000)
+    if (result?.thread?.id !== this.thread) throw new Fault('UTR-337', 'Could not confirm the history change.', 502)
+    return result.turnsBackwardsCursor
+  }
+
   async history(cursor) {
     const result = await this.rpc.request('thread/turns/list', {
       threadId: this.thread, cursor, sortDirection: 'desc', limit: 25, itemsView: 'full',
@@ -196,6 +214,7 @@ export class CodexChat {
         if (rendered.role === 'user') {
           rendered.sentAt = item.startedAtMs ?? item.completedAtMs ?? (firstUser && turn.startedAt != null
             ? turn.startedAt * 1000 : undefined)
+          if (this.paginated && firstUser && turn.id) rendered.editTurn = turn.id
           firstUser = false
         }
         if (item === final && (!turn.status || turn.status === 'completed')) {
@@ -210,19 +229,20 @@ export class CodexChat {
   item(item) {
     if (!item?.id) return null
     if (item.type === 'userMessage') {
-      const text = textContent(item.content)
+      const text = textContent(item.content?.filter(block => block.type !== 'skill'))
       const fromText = textUploadImages(this.context.info.project, text)
       let textIndex = 0
       const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
-        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
-          return { type: 'image', url: block.url }
-        }
         if (block.type === 'localImage') {
           const url = uploadImageUrl(this.context.info.project, block.path)
           if (url) return { type: 'image', name: block.path.split('/').pop(), url }
         }
         const matched = fromText[textIndex++]
-        return matched ?? { type: 'image' }
+        if (matched) return matched
+        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
+          return { type: 'image', url: block.url }
+        }
+        return { type: 'image' }
       })
       return { role: 'user', text, files: files.length ? files : fromText }
     }
@@ -261,18 +281,18 @@ export class CodexChat {
     this.idleGraceTimer = null
   }
 
-  #reportError(message) {
+  #reportError(message, details) {
     if (!message || message === this.reportedError) return
     this.reportedError = message
-    this.context.error(message)
+    this.context.error(message, details)
   }
 
-  #finishTurn(completed, errorMessage) {
+  #finishTurn(completed, errorMessage, details) {
     this.#clearIdleGrace()
     this.turn = null
     this.cancelRequested = false
     this.compacting = false
-    if (errorMessage) this.#reportError(errorMessage)
+    if (errorMessage || details) this.#reportError(errorMessage || String(details), details)
     this.context.finish(completed)
   }
 
@@ -283,15 +303,16 @@ export class CodexChat {
       this.#clearIdleGrace()
       this.reportedError = null
       this.turn = params.turn?.id
+      this.firstUserId = null
       this.context.working()
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
-      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message)
+      this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message, params.turn?.error?.codexErrorInfo)
     } else if (method === 'thread/compacted' && this.compacting) {
       this.#finishTurn(true)
     } else if (method === 'error') {
       if (params.willRetry === false) {
-        this.#finishTurn(false, params.error?.message || params.message)
+        this.#finishTurn(false, params.error?.message || params.message, params.error?.codexErrorInfo)
       }
     } else if (method === 'thread/status/changed') {
       const type = params.status?.type
@@ -311,6 +332,10 @@ export class CodexChat {
       }
     } else if (method === 'item/started' || method === 'item/completed') {
       const item = this.item(params.item)
+      if (this.paginated && item?.role === 'user' && this.turn) {
+        this.firstUserId ??= params.item.id
+        if (params.item.id === this.firstUserId) item.editTurn = this.turn
+      }
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
       this.context.append(params.itemId, 'agent', params.delta)
@@ -347,9 +372,9 @@ export class CodexChat {
     } else if (method === 'item/tool/requestUserInput' || method === 'tool/requestUserInput') {
       const questions = (params.questions ?? []).map(question => ({
         id: question.id, title: question.header, text: question.question, secret: question.isSecret,
-        options: (question.options ?? []).map(option => selector(option.label, option.label)),
+        options: (question.options ?? []).map(option => ({ label: option.label, description: option.description })),
       }))
-      this.context.approve(id, { questions }, answers => this.rpc.reply(id, {
+      this.context.approve(id, { questions, nonBlocking: params.isBlocking === false }, answers => this.rpc.reply(id, {
         answers: Object.fromEntries(questions.map(question => [question.id, { answers: [answers[question.id]] }])),
       }), () => this.rpc.reply(id, { answers: {} }))
     } else if (method === 'item/permissions/requestApproval') {
@@ -365,26 +390,27 @@ export class CodexChat {
     }
   }
 
-  #buildInput(text, files) {
+  #buildInput(text, files, skills = []) {
     const input = []
     const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const { name, path } of skills) input.push({ type: 'skill', name, path })
     return input
   }
 
-  async steer(text, files) {
+  async steer(text, files, skills) {
     if (!this.turn) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     await this.rpc.request('turn/steer', {
-      threadId: this.thread, expectedTurnId: this.turn, input: this.#buildInput(text, files),
+      threadId: this.thread, expectedTurnId: this.turn, input: this.#buildInput(text, files, skills),
     }, 45_000)
   }
 
-  async prompt(text, files) {
+  async prompt(text, files, skills) {
     this.reportedError = null
     this.#clearIdleGrace()
-    const input = this.#buildInput(text, files)
+    const input = this.#buildInput(text, files, skills)
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
@@ -392,7 +418,7 @@ export class CodexChat {
     }, 45_000)
     const status = result?.turn?.status
     if (status && status !== 'inProgress') {
-      this.#finishTurn(status === 'completed', result?.turn?.error?.message)
+      this.#finishTurn(status === 'completed', result?.turn?.error?.message, result?.turn?.error?.codexErrorInfo)
       return
     }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
@@ -430,7 +456,7 @@ export class CodexChat {
       const turns = state?.thread?.turns ?? []
       const current = this.turn ? turns.find(turn => turn.id === this.turn) : turns.at(-1)
       if (current?.status && current.status !== 'inProgress') {
-        this.#finishTurn(current.status === 'completed', current.error?.message)
+        this.#finishTurn(current.status === 'completed', current.error?.message, current.error?.codexErrorInfo)
         return
       }
       const threadStatus = state?.thread?.status?.type
@@ -493,6 +519,7 @@ export class AntigravityChat {
     this.context = context
     this.turbo = false
     this.toolCalls = new Map()
+    this.replayMessages = new Map()
     this.promptSeq = 0
     this.canLoadSession = false
     this.suppressReplay = false
@@ -555,15 +582,23 @@ export class AntigravityChat {
     const base = { cwd: this.context.cwd, mcpServers: [] }
     this.session = chat
     this.replaying = Boolean(chat)
+    this.replayMessages.clear()
     const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
       chat ? { ...base, sessionId: chat } : base, 45_000)
     this.session = opened?.sessionId || this.session
     if (!this.session) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     this.replaying = false
+    this.replayMessages.clear()
     this.lastMessage = null
     this.context.identify(this.session)
     if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
     this.configure(opened)
+    if (!chat && !savedSettings.mode && this.options?.mode?.values?.some(option => option.id === 'auto')) {
+      if (this.options.mode.current !== 'auto') {
+        try { await this.setting('mode', 'auto') } catch { /* Fall back to the CLI's default mode. */ }
+      }
+      if (this.options.mode.current === 'auto') this.context.saveSettings?.({ mode: 'auto' })
+    }
     await this.#applySavedSettings(savedSettings, true)
   }
 
@@ -682,6 +717,22 @@ export class AntigravityChat {
     return options
   }
 
+  #replayEntry(id) {
+    let entry = this.replayMessages.get(id)
+    if (!entry) {
+      entry = { text: '', textFiles: [], images: [] }
+      this.replayMessages.set(id, entry)
+    }
+    return entry
+  }
+
+  #mergeReplayFiles(entry) {
+    if (!entry.images.length) return entry.textFiles
+    const merged = entry.images.map((image, index) => entry.textFiles[index] ?? image)
+    if (entry.textFiles.length > entry.images.length) merged.push(...entry.textFiles.slice(entry.images.length))
+    return merged
+  }
+
   event(method, params) {
     if (method !== 'session/update' || !params?.update || (this.session && params.sessionId !== this.session)) return
     this.context.touch?.()
@@ -697,15 +748,26 @@ export class AntigravityChat {
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') {
         this.context.append(id, role, update.content.text)
-        if (role === 'user') {
-          const fromText = textUploadImages(this.context.info.project, update.content.text)
-          if (fromText.length) this.context.item(id, { role, files: fromText })
+        if (role === 'user' && typeof update.content.text === 'string') {
+          const entry = this.#replayEntry(id)
+          entry.text += update.content.text
+          entry.textFiles = textUploadImages(this.context.info.project, entry.text)
+          const merged = this.#mergeReplayFiles(entry)
+          if (merged.length) this.context.item(id, { role, files: merged })
         }
       } else if (update.content?.type === 'image') {
-        const image = typeof update.content.data === 'string' && imageMimes.has(update.content.mimeType)
-          ? { type: 'image', url: `data:${update.content.mimeType};base64,${update.content.data}` }
-          : { type: 'image' }
-        this.context.item(id, { role, files: [image] })
+        const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
+        const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
+          ? `data:${mime};base64,${update.content.data}`
+          : ''
+        const image = url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' }
+        if (role === 'user') {
+          const entry = this.#replayEntry(id)
+          entry.images.push(image)
+          this.context.item(id, { role, files: this.#mergeReplayFiles(entry) })
+        } else {
+          this.context.item(id, { role, files: [image] })
+        }
       }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (this.suppressReplay) return

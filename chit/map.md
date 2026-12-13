@@ -2,7 +2,8 @@
 
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
 - `scripts/auth.mjs` manages built-in single-owner authentication (`scrypt` passwords, first-run setup, TOTP 2FA with `scripts/qr.mjs` SVG generation, single-use recovery codes, rate limiting, `HttpOnly` session cookies, and revocable mobile device tokens).
-- `scripts/notifications.mjs` dispatches chat completion, failure, and approval alerts over Direct (SSE/WebSocket), Google FCM HTTP v1, and `ntfy` with configurable short or full detail levels.
+- `scripts/reset-2fa.mjs` connects to the private administrator socket in `scripts/server.mjs` to reset 2FA and revoke sessions through `scripts/auth.mjs`.
+- `scripts/notifications.mjs` persists per-account quota snapshots in SQLite and dispatches reset, chat completion, failure, and approval alerts over Direct (SSE/WebSocket), Google FCM HTTP v1, and `ntfy` with configurable short or full detail levels.
 - `scripts/chat-appearance.mjs` seeds the shared font directory, discovers fonts and Utaru INI themes, and writes custom theme edits.
 - `scripts/uploads.mjs` stores original chat attachments, resolves file name collisions and moves upload folders as part of project operations.
 - `scripts/state.mjs` stores account and project order, project bindings, chat preferences, and Antigravity task timing in SQLite. It assigns provider home names under `/core` and journals project moves and deletions of projects and accounts.
@@ -12,6 +13,8 @@
 - `scripts/sessions.mjs`, `scripts/pty-bridge.py` and `scripts/session.sh` launch and relay terminal sessions. `scripts/open-url.sh` displays links requested by interactive CLIs in their terminal. `scripts/install-cli.sh` fetches official releases into the state volume, and `scripts/download-cli.py` relays transfer progress to the sign-in dialog. `scripts/account-auth.mjs` checks sign-in for each profile.
 - `scripts/codex-login.mjs` validates the browser callback for the native Codex sign-in terminal and forwards it to the CLI's loopback listener.
 - `scripts/login-output.mjs` validates provider links and extracts sign-in challenges. `terminal/ui/account-login.js` renders account sign-in in the Utaru chat area and submits codes or callbacks.
+- `scripts/skill-index.mjs` watches the shared skills directory. `scripts/skill-index.py` reads YAML names for the composer with PyYAML.
+- `scripts/scheduler.mjs` dispatches scheduled messages and `scripts/schedule-time.mjs` normalizes timer and clock inputs for SQLite storage.
 - `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account and classifies provider errors. `terminal/ui/usage-policy.js` defines the network retry schedule used by the server and browser. `scripts/releases.mjs` checks and updates shared CLI installations.
 - `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
 - `scripts/web-chats.mjs` owns Utaru chat sessions, streamed messages and pending confirmations. `scripts/chat-providers.mjs` adapts Codex App Server and Antigravity ACP to a shared presentation format. `scripts/stdio-rpc.mjs` handles both stdio transports.
@@ -21,4 +24,4 @@
 - `Dockerfile` builds the image and `compose.yaml` deploys the published GHCR image. `scripts/install-agent-tools.sh` verifies and installs agent tool binaries for both image architectures. `tests/` covers history, project state and the Docker integration.
 - `android/` contains the Kotlin Android client (`MainActivity`, `ServerStore` with `EncryptedSharedPreferences`, `UtaruApi`, `UtaruBackgroundService` for Direct WebSocket and built-in `ntfy` listening, and `UtaruFirebaseMessagingService` with dynamic `FirebaseOptions`).
 - `.github/workflows/trivy.yml` checks proposed changes and reports scheduled findings. `renovate.json` inherits shared dependency policy. `sync.yml` integrates changes from main into dev.
-- The development, release and recovery workflows call the shared Docker and Android distribution pipeline in `yrmuq/.github`.
+- `.github/project.yml` defines Docker checks and the Android build. The development, release and recovery workflows call the shared Docker and Android distribution pipeline in `yrmuq/.github`.

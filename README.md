@@ -6,28 +6,30 @@
 ---
 
 > [!NOTE]
-> Utaru is in active development.
+> Utaru is in active development. Bugs and outdated settings can affect existing installations. Use **Settings → Reset permissions** to clear saved project approvals.
 
 > [!WARNING]
 > Utaru is an unofficial wrapper for Google Antigravity CLI and OpenAI Codex CLI.
-> The official CLI executables are distributed separately. Utaru downloads them from their providers into persistent storage at runtime.
+> The Docker image contains neither provider’s CLI executable. Utaru downloads them from their providers into persistent storage at runtime.
 
 ---
 
-Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. One Docker container holds multiple accounts and shows their projects and chat histories in a single sidebar.
+Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js server and xterm.js let you resume work from another device while keeping account credentials isolated in one Docker deployment.
 
-<p align="center">
-  <img src="assets/screenshot.webp" alt="screenshot" width="59%">
-</p>
+<p align="center"><img src="assets/screenshot.webp" alt="screenshot" width="59%"></p>
 
 ---
 
 ## Features
 
+- Attach files, select shared skills and schedule messages by timer or clock time.
+- Answer native questions and edit supported Codex turns while leaving project files intact.
+- Use the Android client for multiple servers, biometric access and chat notifications.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
-- Check account limits and reset times in the usage strip. Click an account to refresh its limits.
+- Check account limits and reset times in the usage strip. Click an account to refresh its limits. A stale badge marks the last successful reading during temporary failures.
+- Enable weekly and five-hour reset alerts separately in **Settings → Notifications**. Both default to on. The server checks in the background, combines simultaneous resets, and suppresses unused five-hour windows and five-hour alerts below the weekly balance threshold (default 5%).
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
@@ -93,18 +95,18 @@ Utaru applies account palettes immediately and improves the contrast of low-cont
 
 ### Architecture &amp; Format Support
 
-| Architecture | Status |
+| Architecture | Docker |
 | --- | --- |
 | x86_64 | Published |
 | arm64 | Published |
 
 ### Release Scheme
 
-Stable releases publish a versioned GHCR image and update `latest`. Development builds use the `dev` tag. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
+Feature releases use `X.Y.0`. Patch releases use `X.Y.Z` with `Z > 0` for eligible weekly dependency and security updates or manually approved fixes. Each stable release publishes a multi-platform GHCR image and a signed Android APK. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
 
 ### Docker / Self-Hosting
 
-Download [compose.yaml](compose.yaml) and [.env.example](.env.example) to the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file uses a published multi-platform image by tag and manifest digest. Start with:
+Download the [Compose configuration](compose.yaml) and [environment template](.env.example) into the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file pins a published multi-platform image by tag and manifest digest. For a new installation, run the following commands in that directory.
 
 ```sh
 cp .env.example .env
@@ -114,6 +116,8 @@ docker compose up -d
 
 Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is empty on first launch, Utaru prompts you to create the owner username and password in the browser; if set, it seeds the initial credentials in `/core/utaru.sqlite`. Set `SAFE_MODE=true` to require a one-time setup code logged on container startup before first-run account creation. Manage password updates, optional TOTP 2FA with recovery codes, active sessions, and mobile device tokens under **Settings → Security**.
 
+If you lose your authenticator, use a single-use recovery code with your password. If recovery codes are also unavailable, run `docker compose exec utaru utaru-reset-2fa` on the Docker host and type `RESET`. This disables 2FA and revokes all sessions, device tokens and recovery codes. Sign in with your existing password and set up 2FA again.
+
 To expose Utaru on a domain over HTTPS (for example via **Nginx Proxy Manager** with DuckDNS or **KeenDNS** in cloud mode), proxy traffic to `127.0.0.1:7681`, enable WebSocket upgrades, and forward `Host` and `X-Forwarded-Proto: https` headers so origin checks and `Secure` session cookies work properly.
 
 Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
@@ -121,6 +125,10 @@ Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service an
 Agent shells also include `actionlint`, `yamllint`, Mike Farah's `yq`, PyYAML, Pillow, ImageMagick, `rsync`, and `socat`.
 
 Additional agent tools include `ast-grep`, `hadolint`, `shfmt`, `dos2unix`, Ninja, `zip`, `zstd`, `xxd`, `xmlstarlet`, `rsvg-convert`, `optipng`, `jpegoptim`, WebP tools, GnuPG, Poppler, `qpdf`, `redis-cli`, `strace`, `websocat`, and `skopeo`.
+
+For Linux GUI development, the image includes Wayland and xkbcommon development files, the xkbcommon X11 library, Sway, `grim`, `wtype`, `gdbus`, Xvfb, `x11-utils`, and Noto core fonts. Both architectures include `wlrctl`.
+
+Agents can inspect installed packages with `dpkg-query`. The sandbox grants read-only access to `/var/lib/dpkg`.
 
 Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
@@ -139,7 +147,7 @@ Utaru copies missing bundled fonts into a writable font directory at startup. Ad
 
 Put each custom theme in a folder containing a matching INI file under `/terminal/themes/<Name>/<Name>.ini` starting with `theme = Black` or `theme = White`. Omitted colors resolve from the chosen dark/light base, and optional `background_image` / `background_mode` (`stretch` or `tile`) lines apply a theme background image. Reopen **Settings** to refresh the Utaru theme list.
 
-For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Then run:
+For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Apply the update with the following commands.
 
 ```sh
 docker compose pull
@@ -184,7 +192,9 @@ Submit a JSON body to `POST /api/webhook` and fetch the response later from the 
 | --- | --- |
 | `project`, `message` | Required project folder name and prompt. The project assignment selects the CLI and account. |
 | `chat` | Omit it or use `new` for a new conversation. An alias continues a conversation for its account and project. A saved chat UUID resumes in the original account with read-only project access if ownership changed. |
-| `mode` | Antigravity supports `plan`, `accept-edits` and `auto`. Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `mode` | Antigravity supports `plan`, `accept-edits`, `auto` and `turbo` (auto-approves all tools via `--dangerously-skip-permissions`). Codex additionally accepts `read-only`, `workspace-write` and `danger-full-access`. Utaru enforces project access for all modes. |
+| `allowMcp` | Optional per-request MCP allowlist for Antigravity (alias: `allow_mcp`), applied via one-shot `--settings` without changing saved preferences. Accepts `true` / `"*"`, a server name (`"utaru-n8n"`), or an array of server or `server/tool` rules (works in `plan` mode too). Shared skills (`/skills`, `/opt/utaru/scripts/agent-skills`) are always readable in headless runs. |
+| `allowCommands` | Optional per-request shell command prefix allowlist for Antigravity (alias: `allow_commands`), applied via one-shot `--settings`. Accepts `"read-only"` (`ls`, `pwd`, `stat`, `which`, `wc`, `git status`, `git diff`, `git log`), a command prefix (e.g. `"npm test"`), or a non-empty array of prefixes. No shell commands are pre-approved by default. |
 | `model` | A model ID, a family name such as `sol` or `neon`, or an array of either in priority order. Utaru chooses the first entry available to the job’s account at the requested reasoning level. A family name selects the highest available version in that family. |
 | `reasoning` | Optional reasoning level for the run. Both CLIs support `low`, `medium`, `high`, `xhigh` and `max` on compatible models. Codex also accepts `none`, `minimal` and `ultra` on compatible models. |
 | `jsonSchema` | Optional JSON schema for structured output. |
@@ -208,6 +218,10 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | --- | --- | --- | --- |
 | Google Antigravity CLI | [Google Antigravity](https://antigravity.google/download) | [Google Antigravity terms](https://www.antigravity.google/terms) | Downloaded through Google's official installer. |
 | OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
+| Marked | [markedjs/marked](https://github.com/markedjs/marked) | `MIT` | Parses Markdown in chat messages. |
+| DOMPurify | [cure53/DOMPurify](https://github.com/cure53/DOMPurify) | `Apache-2.0 OR MPL-2.0` | Sanitizes rendered chat HTML. |
+| MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
+| OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
 | Playwright | [microsoft/playwright](https://github.com/microsoft/playwright) | `Apache-2.0` | Browser automation on the included Chromium. |
 | Chrome DevTools MCP | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `Apache-2.0` | Connects supported agents to Chromium. |

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
+import { createServer as createSocketServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
@@ -20,6 +21,9 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { skillIndex } from './skill-index.mjs'
+import { MessageScheduler } from './scheduler.mjs'
+import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
   resolveThemeImagePath, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
@@ -72,6 +76,8 @@ shared.authCliSocket = integrations.socketPath
 shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
 shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
+const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess())
+shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const auth = new Auth(state.db, { safeMode })
@@ -106,7 +112,8 @@ state.onChatNotification = dispatchChatNotification
 sessions.onChatCompleted = chat => {
   state.completeChat(chat)
   dispatchChatNotification({
-    event: 'completed',
+    event: chat.exhausted ? 'failed' : 'completed',
+    exhausted: chat.exhausted,
     profile: chat.profile,
     project: chat.project,
     chat: chat.chat,
@@ -132,11 +139,50 @@ for (const [option, suffix] of Object.entries({
   delete process.env[key]
 }
 const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
-const usage = new Usage(sandbox)
+const usage = new Usage(sandbox, (profile, snapshot) => {
+  void notifications.observeQuota(profile, snapshot).catch(() => console.warn('UTR-185: Could not process quota snapshot.'))
+})
+let pollingUsage = false
+async function pollUsage() {
+  if (pollingUsage || !healthy) return
+  pollingUsage = true
+  try {
+    const settings = notifications.publicSettings()
+    if (!settings.enabled || !(settings.weeklyReset || settings.fiveHourReset)) return
+    for (const profile of state.profiles()) {
+      const login = logins.get(profile.id)
+      if (!healthy || profile.deleting || releases.updating.has(profile.provider) ||
+          (login && !login.closedAt && ['preparing', 'starting', 'ready'].includes(login.stage))) continue
+      await usage.read(profile, { checkingSignIn: true })
+    }
+  } catch {
+    console.warn('UTR-186: Background quota check failed.')
+  } finally { pollingUsage = false }
+}
 const usageGeneration = randomUUID()
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
+const scheduler = new MessageScheduler({
+  state,
+  webChats,
+  openChat: payload => startSession(payload),
+})
+
+function scheduleResponse(scope) {
+  const tz = serverTimezone()
+  const now = Date.now()
+  const items = state.listScheduled(scope).map(item => ({
+    ...item,
+    wall: formatWallTime(item.runAt, tz),
+  }))
+  return {
+    timezone: tz,
+    serverNow: now,
+    serverWall: formatWallTime(now, tz),
+    items,
+  }
+}
 const accountAuth = new AccountAuth(sandbox, usage)
 const logins = new Map()
 sessions.onClosed = session => {
@@ -148,6 +194,7 @@ sessions.onClosed = session => {
     }
     accountAuth.forget(session.profile)
     usage.forget(session.profile)
+    notifications.clearQuota(session.profile)
     try {
       const owner = state.profile(session.profile)
       void accountAuth.verify(owner, {
@@ -390,6 +437,7 @@ const types = {
 }
 const assets = new Map([
   ['/', 'terminal/index.html'],
+  ['/ui/mask.woff', 'terminal/ui/mask.woff'],
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
@@ -638,6 +686,7 @@ const server = createServer(async (request, response) => {
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
       return await integrationRequest(path, request, response)
     }
+    if (method === 'GET' && path === '/api/skills') return json(response, 200, await skills.list())
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
@@ -660,6 +709,18 @@ const server = createServer(async (request, response) => {
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
     if (method === 'GET' && path === '/api/projects/permissions') return json(response, 200, { projects: state.listPermissionProjects() })
     if (method === 'GET' && path === '/api/recovery') return json(response, 200, await state.scanRecovery())
+    if (method === 'GET' && path === '/api/schedule') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const profile = params.get('profile') || ''
+      const project = params.get('project') || ''
+      const chat = params.get('chat') || ''
+      if (!UUID.test(profile) || !validProject(project) || !UUID.test(chat)) {
+        throw new Fault('UTR-036', 'The chat ID is invalid.')
+      }
+      state.profile(profile)
+      state.project(project)
+      return json(response, 200, scheduleResponse({ profile, project, chat }))
+    }
     if (method === 'GET' && path === '/api/appearance') {
       if (new URL(request.url, 'http://localhost').searchParams.get('refresh') === '1') appearance = readAppearance()
       return json(response, 200, appearance)
@@ -692,7 +753,9 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      path === '/api/chat/prompt' ? promptLimit : path === '/api/appearance/themes' ? 8 * 1024 * 1024 : undefined,
+      (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
+        : path === '/api/appearance/themes' ? 8 * 1024 * 1024
+        : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
       path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
     )
     if (path === '/api/appearance/themes') {
@@ -719,10 +782,39 @@ const server = createServer(async (request, response) => {
       if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
     }
-    else if (/^\/api\/chat\/(prompt|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
+    else if (/^\/api\/chat\/(prompt|edit|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       await chat.act(path.split('/').at(-1), payload)
+    }
+    else if (path === '/api/schedule') {
+      const runAt = resolveScheduledRunAt(payload)
+      const created = state.addScheduled({
+        profile: payload.profile,
+        project: payload.project,
+        chat: payload.chat,
+        text: payload.text,
+        mode: payload.mode ?? null,
+        runAt,
+      })
+      scheduler.notifyChat(created.profile, created.project, created.chat)
+      result = scheduleResponse({ profile: created.profile, project: created.project, chat: created.chat })
+    }
+    else if (path === '/api/schedule/update') {
+      const runAt = resolveScheduledRunAt(payload)
+      const updated = state.updateScheduled({
+        id: payload.id,
+        text: payload.text,
+        mode: payload.mode ?? null,
+        runAt,
+      })
+      scheduler.notifyChat(updated.profile, updated.project, updated.chat)
+      result = scheduleResponse({ profile: updated.profile, project: updated.project, chat: updated.chat })
+    }
+    else if (path === '/api/schedule/delete') {
+      const removed = state.deleteScheduled(payload.id)
+      scheduler.notifyChat(removed.profile, removed.project, removed.chat)
+      result = scheduleResponse({ profile: removed.profile, project: removed.project, chat: removed.chat })
     }
     else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod, payload.view)
     else if (path === '/api/profiles/login/cancel') await cancelLogin(payload.profile, payload.attempt)
@@ -852,6 +944,29 @@ server.on('upgrade', (request, socket, head) => {
   })
 })
 
+// Only the container administrator can traverse this directory.
+const adminDir = join(runtime, 'admin')
+prepareDirectory(adminDir, { owner: 0, mode: 0o700 })
+const resetSocket = join(adminDir, 'reset-2fa.sock')
+rmSync(resetSocket, { force: true })
+const admin = createSocketServer(socket => {
+  socket.setTimeout(10_000, () => socket.destroy())
+  socket.on('error', () => socket.destroy())
+  socket.once('data', data => {
+    if (String(data) !== 'RESET') return socket.destroy()
+    try {
+      auth.resetTotp()
+      revokeConnections({ all: true })
+      socket.end('OK')
+    } catch {
+      console.error('UTR-566: Could not complete the local 2FA reset.')
+      socket.end('ERROR')
+    }
+  })
+})
+admin.on('error', () => console.error('UTR-566: Local 2FA reset unavailable.'))
+admin.listen(resetSocket)
+
 try {
   await auth.bootstrap(initialUser, initialPassword)
   const setupCode = auth.initSetupCode()
@@ -860,19 +975,28 @@ try {
   await sandbox.refreshSkillsAccess()
   await state.initializeAccounts()
   await state.scanRecovery().catch(() => {})
+  scheduler.start()
   await integrations?.listen()
   healthy = true
 } catch (error) {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
   process.exit(1)
 }
+void pollUsage()
+const usageTimer = setInterval(pollUsage, 60_000)
+usageTimer.unref()
 server.listen(7681, '0.0.0.0')
 for (const provider of PROVIDERS) void releases.check(provider)
 void appRelease.check()
 setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
+    healthy = false
+    clearInterval(usageTimer)
     clearInterval(wsHeartbeat)
+    skills.close()
+    admin.close()
+    scheduler.stop()
     sessions.close()
     remote.close()
     webhook.close()

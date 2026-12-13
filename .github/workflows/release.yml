@@ -15,7 +15,7 @@ on:
 permissions: {contents: read}
 jobs:
   release:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.ref == 'refs/heads/main'
     uses: yrmuq/.github/.github/workflows/docker-release.yml@main
     permissions: {contents: write, actions: write, packages: write, pull-requests: read}
     with:

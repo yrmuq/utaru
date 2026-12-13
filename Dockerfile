@@ -1,4 +1,8 @@
-FROM node:24-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS web
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl xz-utils
+COPY scripts/install-node.sh /tmp/
+RUN bash /tmp/install-node.sh "$TARGETARCH"
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
@@ -9,32 +13,39 @@ RUN set -eu; \
     mv /opt/npm-tar/node_modules/tar /opt/npm/node_modules/npm/node_modules/tar; \
     mv /opt/npm-tar/node_modules /opt/npm/node_modules/npm/node_modules/tar/node_modules
 
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS isolation
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS lint
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) sha=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
+      arm64) sha=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
+      *) exit 1 ;; \
+    esac; \
+    curl -fsSL --retry 3 "https://go.dev/dl/go1.27.4.linux-$TARGETARCH.tar.gz" -o /tmp/go.tgz; \
+    echo "$sha  /tmp/go.tgz" | sha256sum --check; \
+    tar -xzf /tmp/go.tgz -C /usr/local; \
+    CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out /usr/local/go/bin/go install -trimpath github.com/rhysd/actionlint/cmd/actionlint@v1.7.12; \
+    /usr/local/go/bin/go version -m /out/actionlint | grep -F 'go1.27.4'
+
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS isolation
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
 COPY scripts/landlock.c /tmp/landlock.c
 RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
-FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS go-tools
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out go install -trimpath github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 \
-    && CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out go install -trimpath github.com/mikefarah/yq/v4@v4.54.3
-FROM ghcr.io/hadolint/hadolint:v2.15.1@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d AS hadolint
-
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
-ARG UTARU_REVISION=unknown
-ARG UTARU_VERSION=0.4.0
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG TARGETARCH
-LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
-      org.opencontainers.image.revision="${UTARU_REVISION}" \
-      org.opencontainers.image.version="${UTARU_VERSION}" \
-      org.opencontainers.image.licenses="GPL-3.0"
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils dos2unix fd-find file fonts-liberation \
+RUN set -eu; \
+    case "$TARGETARCH" in amd64|arm64) ;; *) exit 1 ;; esac; \
+    apt-get update && apt-get install -y --no-install-recommends \
+      acl apache2-utils bash build-essential ca-certificates curl dbus bind9-dnsutils dos2unix fd-find file fonts-liberation \
       fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
       libsecret-tools locales lsof nano netcat-openbsd ninja-build openssh-client optipng pkg-config poppler-utils procps \
       python3 python3-pil python3-pip python3-venv python3-yaml qpdf redis-tools ripgrep rsync shellcheck shfmt skopeo \
       socat sqlite3 strace tmux tree tzdata unzip util-linux vim-tiny webp xmlstarlet xxd xz-utils yamllint zip zsh zstd \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \
       libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 \
+      fonts-noto-core grim libglib2.0-bin libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 sway wtype x11-utils xvfb wlrctl \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then \
         usermod -l coder -d /core -s /usr/bin/zsh ubuntu && groupmod -n coder ubuntu; \
@@ -44,18 +55,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && install -d -m 0755 /projects /utilities /skills /uploads /terminal/fonts /terminal/themes \
     && install -d -m 0755 /etc/codex && ln -s /skills /etc/codex/skills \
     && install -d -m 0711 /core /run/utaru
+COPY --from=lint /out/actionlint /usr/local/bin/actionlint
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
 COPY --from=isolation /tmp/utaru-landlock /usr/local/libexec/utaru-landlock
-COPY --from=go-tools /out/actionlint /out/yq /usr/local/bin/
-COPY --from=hadolint --chmod=0755 /bin/hadolint /usr/local/bin/hadolint
 COPY docs/licenses/mit-tools.txt docs/licenses/hadolint.txt /usr/local/share/doc/utaru/
 COPY LICENSE /usr/local/share/doc/utaru/GPL-3.0.txt
 WORKDIR /opt/utaru
 COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
-COPY scripts/ scripts/
+COPY scripts/install-agent-tools.sh scripts/
 RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
+COPY scripts/ scripts/
+COPY --chmod=0755 scripts/reset-2fa.mjs /usr/local/bin/utaru-reset-2fa
 COPY terminal/ terminal/
 COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/
 COPY languages/ languages/
@@ -65,7 +77,6 @@ COPY scripts/chrome-mcp.sh /usr/local/bin/utaru-chrome-mcp
 ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
     GH_NO_UPDATE_NOTIFIER=1
 RUN set -eu; \
-    case "$TARGETARCH" in amd64) arch=x86_64 ;; arm64) arch=aarch64 ;; *) exit 1 ;; esac; \
     locale-gen en_US.UTF-8 ru_RU.UTF-8; \
     ln -s /usr/bin/fdfind /usr/local/bin/fd; \
     ln -s /usr/bin/vim.tiny /usr/local/bin/vim; \
@@ -74,12 +85,6 @@ RUN set -eu; \
     ln -s /opt/utaru/node_modules/.bin/chrome-devtools-mcp /usr/local/bin/chrome-devtools-mcp; \
     ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright; \
     ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright-core; \
-    curl -fsSL --retry 3 https://mise.jdx.dev/install.sh -o /tmp/mise-install.sh; \
-    MISE_INSTALL_PATH=/usr/local/bin/mise sh /tmp/mise-install.sh; \
-    rm /tmp/mise-install.sh; \
-    curl -fsSL --retry 3 "https://github.com/astral-sh/uv/releases/latest/download/uv-${arch}-unknown-linux-gnu.tar.gz" -o /tmp/uv.tar.gz; \
-    tar -xzf /tmp/uv.tar.gz --strip-components=1 -C /usr/local/bin; \
-    rm /tmp/uv.tar.gz; \
     /usr/local/bin/playwright install --no-shell chromium; \
     chrome_bin=$(node -e "console.log(require('playwright-core').chromium.executablePath())"); \
     test -x "$chrome_bin"; \

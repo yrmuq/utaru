@@ -1,0 +1,11 @@
+name: Infrastructure
+on:
+  push:
+    branches: [dev, main]
+    paths: ['.github/**', renovate.json, .trivyignore.yaml]
+  pull_request:
+    branches: [main]
+permissions: {contents: read}
+jobs:
+  lint:
+    uses: yrmuq/.github/.github/workflows/validate.yml@main

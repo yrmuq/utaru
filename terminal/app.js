@@ -54,10 +54,17 @@ const settingsClose = byId('settings-dialog-close')
 const devSettingsButton = byId('open-dev-settings')
 const devSettingsPopover = byId('dev-settings-popover')
 const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
+const activeSessionTools = byId('active-session-tools')
+const activeSessionToolsToggle = byId('active-session-tools-toggle')
+const activeSessionToolsTray = byId('active-session-tools-tray')
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
 const webChatModeList = byId('web-chat-mode-list')
+const webChatAttach = byId('web-chat-attach')
+const webChatAddList = byId('web-chat-add-list')
+const webChatSkillsTrigger = byId('web-chat-skills-trigger')
+const webChatSkillsList = byId('web-chat-skills-list')
 const webChatModel = byId('web-chat-model')
 const webChatModelList = byId('web-chat-model-list')
 const webChatEffortTrigger = byId('web-chat-effort-trigger')
@@ -76,6 +83,9 @@ const archives = new Set()
 const quotas = new Map()
 const quotaRequests = new Map()
 let openUsageIssue, usageIssueTimer, usageReadyTimer
+let sessionToolsExpanded = false
+let sessionToolsSessionId = null
+let expandedChatActions = null
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
 let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
@@ -270,7 +280,7 @@ function renderStatus() {
 
 function errorText(error) {
   if (!error.code) return t(13)
-  const message = t(100 + Number(error.code.slice(-3))) || error.message
+  const message = t(window.TerminalI18n.errorId(error.code)) || error.message
   return `${error.code} · ${message}${error.detail ? ` (${error.detail})` : ''}`
 }
 
@@ -523,7 +533,7 @@ function refreshUsage(previous) {
     const quota = quotas.get(profile.id)
     if (quota?.unavailable) {
       const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
-      if (signedIn || (quota.issue === 'network' && !quota.manualOnly && now >= quota.retryAt)) void loadQuota(profile)
+      if (signedIn || (!quota.manualOnly && quota.issue !== 'setup' && quota.retryAt != null && now >= quota.retryAt)) void loadQuota(profile)
       continue
     }
     const finished = previous !== snapshot && (previous.sessions.some(session => session.profile === profile.id &&
@@ -536,7 +546,7 @@ function refreshUsage(previous) {
 
 function recoverQuota(account) {
   const quota = quotas.get(account.id)
-  if (quota?.issue === 'network' && quota.manualOnly && Date.now() >= quota.retryAt) void loadQuota(account, true)
+  if (quota?.manualOnly && quota.issue !== 'unknown' && Date.now() >= quota.retryAt) void loadQuota(account, true)
 }
 
 function recoverVisibleQuotas() {
@@ -551,6 +561,11 @@ function positionUsageIssue() {
   const quota = quotas.get(openUsageIssue.id)
   const text = t(usageIssueLabels[quota?.issue] ?? 267)
   byId('usage-issue-text').textContent = text
+  const detail = byId('usage-issue-detail')
+  if (detail) {
+    detail.textContent = quota?.detail || ''
+    detail.hidden = !quota?.detail
+  }
   byId('usage-issue-link').hidden = quota?.issue !== 'flags'
   usageIssuePopover.setAttribute('aria-label', text)
   usageIssueRetry.hidden = quota?.issue !== 'unknown'
@@ -561,7 +576,7 @@ function positionUsageIssue() {
   }
   const scale = interfaceScale()
   const bounds = anchor.getBoundingClientRect()
-  usageIssuePopover.style.maxWidth = `${Math.min(300, (innerWidth - 16) / scale)}px`
+  usageIssuePopover.style.maxWidth = `${Math.min(340, (innerWidth - 16) / scale)}px`
   if (narrow.matches) return centerPopover(usageIssuePopover)
   const width = usageIssuePopover.getBoundingClientRect().width
   const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
@@ -639,21 +654,22 @@ function renderUsage() {
     const identity = element('span', 'usage-identity')
     identity.append(avatar(account), element('span', 'usage-name', account.label))
     card.append(identity)
-    if (data?.issue === 'network' && data.manualOnly) {
+    if (data?.manualOnly && data.issue !== 'unknown') {
       const ready = now >= data.retryAt
       const label = ready ? t(54) : t(273, { time: resetTime(data.retryAt) })
       const reload = control('⟳', label, () => recoverQuota(account), 'icon-btn usage-action usage-reload')
       reload.setAttribute('aria-disabled', String(!ready))
       if (!ready) nextReady = Math.min(nextReady, data.retryAt)
       card.append(reload)
-      return card
     }
-    if (data?.issue && (data.retryAt === null || data.issue === 'unknown')) {
+    if (data?.issue && data.issue !== 'setup' && data.issue !== 'network') {
       if (data.issue === 'unknown' && now < data.retryAt) nextReady = Math.min(nextReady, data.retryAt)
       card.append(usageIssueButton(account, data.issue))
-      return card
     }
-    card.toggleAttribute('data-stale', Boolean(data?.unavailable && data.windows.length))
+    if (data?.unavailable && data.windows.length) {
+      card.dataset.stale = ''
+      identity.append(element('span', 'usage-stale', t(752)))
+    } else if (data?.issue && card.querySelector('.usage-action')) return card
     const meters = element('span', 'usage-meters')
     for (const window of data?.windows ?? []) {
       const meter = element('span', 'usage-meter')
@@ -1150,10 +1166,35 @@ function renderSession(session, project) {
   const indicators = element('span', 'chat-row-indicators')
   indicators.append(activityDot(unread ? 'unread' : session.status))
   const owner = profile(session.profile)
-  if (project && isChat && !ownChat && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  if (project && isChat && !ownChat && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   pick.append(indicators, element('span', 'chat-row-title', label))
   row.append(pick)
   return row
+}
+
+function collapseChatRowActions(exceptKey = null) {
+  if (expandedChatActions === exceptKey) return
+  expandedChatActions = exceptKey
+  for (const box of document.querySelectorAll('.chat-row-actions[data-expanded="true"]')) {
+    if (exceptKey && box.dataset.chatKey === exceptKey) continue
+    box.dataset.expanded = 'false'
+    const toggle = box.querySelector('.chat-row-actions-toggle')
+    const tray = box.querySelector('.chat-row-actions-tray')
+    toggle?.setAttribute('aria-expanded', 'false')
+    if (tray) tray.inert = true
+  }
+}
+
+function triangleIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('class', 'session-tools-triangle')
+  svg.setAttribute('viewBox', '0 0 12 12')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M8.5 2L3 6l5.5 4V2z')
+  path.setAttribute('fill', 'currentColor')
+  svg.append(path)
+  return svg
 }
 
 function renderChat(project, chat) {
@@ -1170,17 +1211,35 @@ function renderChat(project, chat) {
   const indicators = element('span', 'chat-row-indicators')
   if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
   else if (chat.unread && (!session || session.id !== active)) indicators.append(activityDot('unread'))
-  if (foreign && showAllChats && owner?.avatar) indicators.append(avatar(owner))
+  if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
     button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
   }
+  const chatKey = `${project.name}/${chat.profile}/${chat.id}`
+  const isOpen = expandedChatActions === chatKey
   const actions = element('div', 'chat-row-actions')
-  actions.append(
-    control('✎', t(47), () => editChat(project, chat, 'title')),
-    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => editChat(project, chat, 'archive')),
-    control('×', t(292), () => editChat(project, chat, 'delete'), 'icon-btn danger', t(21, { name: title })),
+  actions.dataset.chatKey = chatKey
+  actions.dataset.expanded = String(isOpen)
+  const tray = element('div', 'chat-row-actions-tray')
+  tray.inert = !isOpen
+  const inner = element('div', 'chat-row-actions-inner')
+  inner.append(
+    control('✎', t(47), () => { collapseChatRowActions(); editChat(project, chat, 'title') }),
+    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => { collapseChatRowActions(); editChat(project, chat, 'archive') }),
+    control('×', t(292), () => { collapseChatRowActions(); editChat(project, chat, 'delete') }, 'icon-btn danger', t(21, { name: title })),
   )
+  tray.append(inner)
+  const toggle = control('', t(729), () => {
+    const nextOpen = actions.dataset.expanded !== 'true'
+    collapseChatRowActions(nextOpen ? chatKey : null)
+    actions.dataset.expanded = String(nextOpen)
+    toggle.setAttribute('aria-expanded', String(nextOpen))
+    tray.inert = !nextOpen
+  }, 'icon-btn chat-row-actions-toggle', t(729))
+  toggle.setAttribute('aria-expanded', String(isOpen))
+  toggle.append(triangleIcon())
+  actions.append(tray, toggle)
   row.append(button, actions)
   if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id)) row.append(control('⌘ CLI', t(306), () => void start({
     profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'cli',
@@ -1249,9 +1308,9 @@ function renderProject(project) {
   children.hidden = !isOpen
   block.append(row, children)
   if (isOpen) {
-    const chats = project.chats.filter(chat => showAllChats || chat.profile === project.profile)
+    const chats = project.chats.filter(chat => showAllChats || !project.profile || chat.profile === project.profile)
     for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
-    const liveOnly = projectSessions.filter(session => (showAllChats || session.profile === project.profile || session.mode === 'shell') &&
+    const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
       (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
     if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
@@ -1377,6 +1436,31 @@ function renderAccount(account, projects) {
   return group
 }
 
+function clampHeaderPart(value, limit = 15) {
+  if (!value) return ''
+  const chars = Array.from(String(value))
+  if (chars.length <= limit) return String(value)
+  return chars.slice(0, limit).join('').trimEnd() + '…'
+}
+
+function setSessionToolsExpanded(open, collapsible = Boolean(byId('active-session-bar')?.hasAttribute('data-chat'))) {
+  sessionToolsExpanded = collapsible && Boolean(open)
+  if (!collapsible) {
+    delete activeSessionTools.dataset.expanded
+    activeSessionToolsToggle.hidden = true
+    activeSessionToolsToggle.setAttribute('aria-expanded', 'false')
+    activeSessionToolsTray.inert = false
+    return
+  }
+  activeSessionToolsToggle.hidden = false
+  activeSessionTools.dataset.expanded = String(sessionToolsExpanded)
+  activeSessionToolsToggle.setAttribute('aria-expanded', String(sessionToolsExpanded))
+  activeSessionToolsTray.inert = !sessionToolsExpanded
+  if (!sessionToolsExpanded && webChatCommandList.matches(':popover-open')) {
+    webChatCommandList.hidePopover()
+  }
+}
+
 function sessionLabel(session, withContext = true) {
   const owner = profile(session.profile)
   let action = session.mode === 'login' ? t(37) : session.mode === 'shell' ? t(33) : t(39)
@@ -1414,7 +1498,7 @@ function renderReleases() {
       actions.append(update)
     }
     if (release.error) {
-      const text = t(100 + Number(release.error.slice(-3)))
+      const text = t(window.TerminalI18n.errorId(release.error))
       actions.append(control('!', text, () => report({ code: release.error })))
     }
     return row
@@ -1487,14 +1571,29 @@ function render() {
   const chatSession = ['new', 'resume'].includes(session?.mode)
   header.hidden = !session
   header.toggleAttribute('data-chat', chatSession)
+  const sessionKey = session ? (appearanceDemo ? '__demo__' : session.id) : null
+  if (sessionKey !== sessionToolsSessionId) {
+    sessionToolsSessionId = sessionKey
+    sessionToolsExpanded = false
+  }
+  setSessionToolsExpanded(sessionToolsExpanded, chatSession)
   identity.replaceChildren()
   actions.replaceChildren()
   webChatCommands.hidden = session?.view !== 'utaru'
   if (session) {
     const owner = profile(session.profile)
-    const label = appearanceDemo ? t(432) : [owner?.label, session.project, sessionLabel(session, false),
-      session.project && !session.writable && t(31)].filter(Boolean).join(' · ')
-    identity.append(avatar(owner), element('span', 'active-session-label', label))
+    const chatTitle = sessionLabel(session, false)
+    const readOnly = session.project && !session.writable && t(31)
+    const fullLabel = appearanceDemo ? t(432) : [owner?.label, session.project, chatTitle, readOnly].filter(Boolean).join(' · ')
+    const displayLabel = appearanceDemo ? t(432) : [
+      clampHeaderPart(owner?.label, 15),
+      clampHeaderPart(session.project, 15),
+      clampHeaderPart(chatTitle, 15),
+      readOnly,
+    ].filter(Boolean).join(' · ')
+    const labelNode = element('span', 'active-session-label', displayLabel)
+    if (fullLabel && fullLabel !== displayLabel) labelNode.title = fullLabel
+    identity.append(avatar(owner), labelNode)
     if (session.view !== 'utaru') identity.append(activityDot(session.status))
     if (chatSession) {
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
@@ -2694,6 +2793,8 @@ function centerPopover(popover, maxHeight = Infinity) {
   const vh = visualViewport?.height ?? innerHeight
   const ox = visualViewport?.offsetLeft ?? 0
   const oy = visualViewport?.offsetTop ?? 0
+  popover.style.left = '0px'
+  popover.style.top = '0px'
   popover.style.maxHeight = `${Math.min(maxHeight, (vh - margin * 2) / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   popover.style.left = `${(ox + Math.max(margin, (vw - width) / 2)) / scale}px`
@@ -2706,6 +2807,8 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   const margin = 8
   const gap = 6
   const anchor = button.getBoundingClientRect()
+  popover.style.left = '0px'
+  popover.style.top = '0px'
   popover.style.maxHeight = `${Math.min(maxHeight, (innerHeight - margin * 2) / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
@@ -2734,6 +2837,8 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
     menu.hidePopover()
     return
   }
+  menu.style.left = '0px'
+  menu.style.top = '0px'
   let top
   if (alignBottom) {
     const bottom = Math.max(margin + 96 * scale, Math.min(parent.bottom, innerHeight - margin))
@@ -2876,6 +2981,10 @@ function positionSettingsPopovers() {
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
   }
+  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, webChatAttach)
+  if (webChatSkillsList.matches(':popover-open')) {
+    positionSubmenu(webChatSkillsList, webChatSkillsTrigger, webChatAddList, 320, { alignBottom: true })
+  }
   if (webChatModelList.matches(':popover-open')) {
     positionPopover(webChatModelList, webChatModel, { maxHeight: 360 })
   }
@@ -2903,10 +3012,61 @@ document.addEventListener('click', event => {
   localStorage.setItem('utaru.devSettings', String(enabled))
 })
 
-webChatCommandList.addEventListener('toggle', positionSettingsPopovers)
-webChatModeList.addEventListener('toggle', positionSettingsPopovers)
-webChatModelList.addEventListener('toggle', positionSettingsPopovers)
-webChatEffortList.addEventListener('toggle', positionSettingsPopovers)
+function bindPopoverTrigger(button, popover, place) {
+  let syncOpening = false
+  button.addEventListener('click', event => {
+    event.preventDefault()
+    if (popover.matches(':popover-open')) {
+      popover.hidePopover()
+      return
+    }
+    syncOpening = true
+    popover.style.visibility = 'hidden'
+    try {
+      popover.showPopover()
+      place()
+    } finally {
+      popover.style.visibility = ''
+      syncOpening = false
+    }
+  })
+  popover.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && !syncOpening) popover.style.visibility = 'hidden'
+    if (event.newState === 'closed') popover.style.visibility = ''
+  })
+  popover.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return
+    place()
+    popover.style.visibility = ''
+  })
+}
+
+activeSessionToolsToggle.onclick = () => {
+  setSessionToolsExpanded(!sessionToolsExpanded, true)
+}
+document.addEventListener('click', event => {
+  if (sessionToolsExpanded && !activeSessionTools.contains(event.target) && !webChatCommandList.contains(event.target)) {
+    setSessionToolsExpanded(false, true)
+  }
+  if (expandedChatActions && !event.target.closest?.('.chat-row-actions')) {
+    collapseChatRowActions()
+  }
+})
+bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
+bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
+bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
+webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
+webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
+bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
+webChatEffortList.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open') webChatEffortList.style.visibility = 'hidden'
+  if (event.newState === 'closed') webChatEffortList.style.visibility = ''
+})
+webChatEffortList.addEventListener('toggle', event => {
+  if (event.newState !== 'open') return
+  positionSettingsPopovers()
+  webChatEffortList.style.visibility = ''
+})
 webChatEffortList.addEventListener('submenu-position', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
@@ -2917,7 +3077,7 @@ webChatModelList.addEventListener('scroll', () => {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 }, { passive: true })
-devSettingsPopover.addEventListener('toggle', positionSettingsPopovers)
+bindPopoverTrigger(devSettingsButton, devSettingsPopover, positionSettingsPopovers)
 settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')

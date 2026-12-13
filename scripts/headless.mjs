@@ -3,15 +3,32 @@ import { createInterface } from 'node:readline'
 import { UUID } from './paths.mjs'
 
 const script = '/opt/utaru/scripts'
+const defaultAntigravityAllow = [
+  'read_file(/skills)',
+  'read_file(/opt/utaru/scripts/agent-skills)',
+]
 
-function commandFor(provider, { message, conversation, mode, model, effort }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, allowMcp, allowCommands }) {
   if (provider === 'antigravity') {
     const args = ['--output-format', 'stream-json']
     const slash = message.trimStart().startsWith('/')
     if (slash) args.push('--prompt=' + message)
     else args.push('--input-format', 'stream-json')
     if (conversation) args.push('--conversation', conversation)
-    if (mode) args.push('--mode', mode)
+    if (mode === 'turbo') {
+      args.push('--dangerously-skip-permissions')
+    } else {
+      if (mode) args.push('--mode', mode)
+      const allow = [
+        ...defaultAntigravityAllow,
+        ...(Array.isArray(allowMcp) ? allowMcp : []),
+        ...(Array.isArray(allowCommands) ? allowCommands : []),
+      ]
+      args.push('--settings', JSON.stringify({
+        enableTerminalSandbox: false,
+        permissions: { allow },
+      }))
+    }
     if (model) args.push('--model', model)
     if (effort) args.push('--effort', effort)
     // Plain prompts go through stdin. Antigravity's print mode also supports slash commands.

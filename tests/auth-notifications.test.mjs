@@ -330,3 +330,64 @@ test('exchangeDeviceForSession replaces prior WebView sessions for the same devi
   assert.ok(auth.authenticate(mockRequest({ headers: { cookie: third.cookie.split(';')[0] } })))
   db.close()
 })
+
+test('emergency 2FA reset preserves login and invalidates codes, sessions and devices', async t => {
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  const auth = new Auth(db)
+  const credentials = { username: 'owner', password: 'strong-password-2' }
+  await auth.setup(credentials, mockRequest())
+  const { secret } = await auth.beginTotp(credentials.password)
+  auth.enableTotp(generateTotpCode(secret, Math.floor(Date.now() / 30000)))
+  db.exec("INSERT INTO auth_devices VALUES ('1','phone','android','hash',NULL,0,0)")
+  auth.resetTotp()
+  for (const table of ['auth_sessions', 'auth_devices', 'auth_recovery_codes']) {
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0)
+  }
+  assert.equal(auth.account().totp_secret, null)
+  assert.equal((await auth.login(credentials, mockRequest())).ok, true)
+})
+
+test('quota alerts persist per profile, combine resets, apply the weekly floor and skip unused 5h windows', async t => {
+  const db = new DatabaseSync(':memory:')
+  db.exec("PRAGMA foreign_keys=ON; CREATE TABLE profiles(id TEXT PRIMARY KEY); INSERT INTO profiles VALUES ('p'), ('q')")
+  const emitted = []
+  const connect = () => {
+    const client = new Notifications(db, new Auth(db))
+    client.attachSse({ writeHead() {}, on() {}, end() {}, write(chunk) {
+      if (chunk.startsWith('event: notification')) emitted.push(JSON.parse(chunk.split('\n')[1].slice(6)))
+    } })
+    return client
+  }
+  let alerts = connect()
+  t.after(() => { alerts.close(); db.close() })
+  const profile = { id: 'p', label: 'Codex 1' }
+  const sample = (at, hour, week, resetAt, weeklyAt = 1000, owner = profile) => alerts.observeQuota(owner, { at, windows: [
+    { label: '5h', remaining: hour, resetAt }, { label: '1w', remaining: week, resetAt: weeklyAt },
+  ] })
+  assert.equal(alerts.publicSettings().weeklyMinimum, 5)
+  assert.throws(() => alerts.update({ weeklyMinimum: -1 }), { code: 'UTR-569' })
+  await sample(10, 0, 4, 20)
+  await sample(20, 100, 4, 30)
+  await sample(30, 100, 5, 40)
+  await sample(31, 0, 5, 40)
+  assert.equal(emitted.length, 0)
+  alerts.close()
+  alerts = connect()
+  await sample(40, 100, 5, 50)
+  await sample(40, 100, 5, 50)
+  await sample(40, 100, 5, 50, 1000, { id: 'q', label: 'Q' })
+  assert.equal(emitted.length, 1)
+  assert.match(emitted[0].body, /Codex 1.*5%/)
+  await sample(41, 10, 1, 1000)
+  await sample(1000, 100, 100, 1010, 2000)
+  assert.equal(emitted.length, 2)
+  assert.match(emitted[1].title, /недельный и пятичасовой/)
+  alerts.update({ weeklyReset: false, fiveHourReset: false })
+  await sample(2000, 50, 100, 2020, 3000)
+  assert.equal(emitted.length, 2)
+  await sample(2001, 0, 70, Date.now() + 60000, Date.now() + 86400000)
+  await alerts.notify({ event: 'failed', profile: 'p', accountLabel: 'Codex 1', exhausted: {} })
+  assert.match(emitted.at(-1).title, /исчерпан пятичасовой лимит/)
+  assert.match(emitted.at(-1).body, /Обновление/)
+})

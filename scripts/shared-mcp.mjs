@@ -23,6 +23,10 @@ export class RemoteMcp {
     this.fetchFn = fetchFn
   }
 
+  get name() {
+    return this.entry.name
+  }
+
   get status() {
     return this.#active()?.url ? 'authorization' : this.entry.connected ? 'connected' : 'idle'
   }

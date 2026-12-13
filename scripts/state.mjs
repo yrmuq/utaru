@@ -69,6 +69,19 @@ export class State {
         title TEXT NOT NULL, createdAt INTEGER NOT NULL,
         PRIMARY KEY (project, kind, signature)
       );
+      CREATE TABLE IF NOT EXISTS scheduled_messages(
+        id TEXT PRIMARY KEY,
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL,
+        conversation TEXT NOT NULL,
+        text TEXT NOT NULL,
+        mode TEXT,
+        run_at INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS scheduled_messages_due ON scheduled_messages(status, run_at);
+      CREATE INDEX IF NOT EXISTS scheduled_messages_chat ON scheduled_messages(profile, project, conversation);
       CREATE TABLE IF NOT EXISTS preferences(key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
@@ -437,6 +450,7 @@ export class State {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -654,7 +668,111 @@ export class State {
     this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
     return this.scanRecovery()
+  }
+
+  markOverdueScheduled(now = Date.now()) {
+    return this.db.prepare(`UPDATE scheduled_messages SET status = 'missed' WHERE status IN ('pending', 'dispatching') AND run_at <= ?`).run(now).changes
+  }
+
+  listScheduled({ profile, project, chat }) {
+    if (!profile || !project || !chat) return []
+    return this.db.prepare(`
+      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      FROM scheduled_messages
+      WHERE profile = ? AND project = ? AND conversation = ? AND status IN ('pending', 'missed')
+      ORDER BY CASE WHEN status = 'missed' THEN 0 ELSE 1 END, run_at ASC, created_at ASC
+    `).all(profile, project, chat)
+  }
+
+  scheduledSummary({ profile, project, chat }) {
+    if (!profile || !project || !chat) return { pending: 0, missed: 0 }
+    const row = this.db.prepare(`
+      SELECT
+        COALESCE(SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END), 0) AS pending,
+        COALESCE(SUM(CASE WHEN status = 'missed' THEN 1 ELSE 0 END), 0) AS missed
+      FROM scheduled_messages
+      WHERE profile = ? AND project = ? AND conversation = ?
+    `).get(profile, project, chat)
+    return { pending: Number(row?.pending || 0), missed: Number(row?.missed || 0) }
+  }
+
+  getScheduled(id) {
+    if (typeof id !== 'string' || !UUID.test(id)) return null
+    return this.db.prepare(`
+      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      FROM scheduled_messages WHERE id = ?
+    `).get(id) ?? null
+  }
+
+  addScheduled({ profile, project, chat, text, mode, runAt }) {
+    this.profile(profile)
+    this.project(project)
+    this.ensureAvailable(project)
+    if (typeof chat !== 'string' || !UUID.test(chat)) throw new Fault('UTR-036', 'The chat ID is invalid.')
+    const cleanText = typeof text === 'string' ? text.trim() : ''
+    if (!cleanText || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
+    if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
+      throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
+    }
+    const existingCount = this.db.prepare(
+      `SELECT COUNT(*) AS count FROM scheduled_messages WHERE profile = ? AND project = ? AND conversation = ?`
+    ).get(profile, project, chat)?.count ?? 0
+    if (existingCount >= 50) throw new Fault('UTR-256', 'Too many scheduled messages in this chat.', 409)
+    const id = randomUUID()
+    const createdAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO scheduled_messages(id, profile, project, conversation, text, mode, run_at, status, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+    `).run(id, profile, project, chat, cleanText, cleanMode, runAt, createdAt)
+    return this.getScheduled(id)
+  }
+
+  updateScheduled({ id, text, mode, runAt }) {
+    const existing = this.getScheduled(id)
+    if (!existing) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    const cleanText = typeof text === 'string' ? text.trim() : ''
+    if (!cleanText || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
+    if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
+      throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
+    }
+    this.db.prepare(`
+      UPDATE scheduled_messages SET text = ?, mode = ?, run_at = ?, status = 'pending' WHERE id = ?
+    `).run(cleanText, cleanMode, runAt, id)
+    return this.getScheduled(id)
+  }
+
+  deleteScheduled(id) {
+    const existing = this.getScheduled(id)
+    if (!existing) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    this.db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(id)
+    return existing
+  }
+
+  claimDueScheduled(now = Date.now()) {
+    const due = this.db.prepare(`
+      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      FROM scheduled_messages
+      WHERE status = 'pending' AND run_at <= ?
+      ORDER BY run_at ASC, created_at ASC
+    `).all(now)
+    const claimed = []
+    for (const item of due) {
+      const res = this.db.prepare(`UPDATE scheduled_messages SET status = 'dispatching' WHERE id = ? AND status = 'pending'`).run(item.id)
+      if (res.changes) claimed.push(item)
+    }
+    return claimed
+  }
+
+  completeScheduled(id) {
+    this.db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(id)
+  }
+
+  failScheduled(id) {
+    this.db.prepare(`UPDATE scheduled_messages SET status = 'missed' WHERE id = ?`).run(id)
   }
 
   async list() {
@@ -735,6 +853,7 @@ export class State {
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE scheduled_messages SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
@@ -742,6 +861,7 @@ export class State {
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM scheduled_messages WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

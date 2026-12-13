@@ -92,16 +92,40 @@
     }
   }
 
+  const imageExtMime = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+  const imageMimeExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' };
+  const imageMimeAlias = { 'image/x-png': 'image/png', 'image/jpg': 'image/jpeg', 'image/pjpeg': 'image/jpeg' };
+
+  function detectImageMime(file) {
+    const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+    const normalized = imageMimeAlias[raw] || raw;
+    if (Object.hasOwn(imageMimeExt, normalized)) return normalized;
+    if (!raw || raw === 'application/octet-stream') {
+      const ext = /\.([a-z0-9]+)$/i.exec(file.name || '')?.[1]?.toLowerCase();
+      if (ext && Object.hasOwn(imageExtMime, ext)) return imageExtMime[ext];
+    }
+    return '';
+  }
+
   function readFile(file, attachments) {
-    const image = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type) && attachments?.image && file.size <= 5_000_000;
-    const text = attachments?.text && file.size <= 200_000 && (file.type.startsWith('text/') ||
-      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name));
-    if (!image && !text) return Promise.reject();
+    const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
+    const text = !imageMime && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
+      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
+    if (!imageMime && !text) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
-      reader.onload = () => resolve({ name: file.name || 'image', ...(image ? { mime: file.type } : { kind: 'text' }),
-        data: reader.result.split(',')[1] });
+      reader.onload = () => {
+        const data = typeof reader.result === 'string' ? reader.result.split(',')[1] : '';
+        if (!data) return reject();
+        const rawName = (file.name || '').trim();
+        let name = rawName || 'file.txt';
+        if (imageMime) {
+          const ext = imageMimeExt[imageMime];
+          name = !rawName ? `image.${ext}` : /\.(?:png|jpe?g|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
+        }
+        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: 'text' }), data });
+      };
       reader.readAsDataURL(file);
     });
   }
@@ -114,6 +138,27 @@
     const messages = byId('items');
     const jump = byId('jump');
     const input = byId('input');
+    const edit = byId('edit');
+    edit.querySelector('button[type=button]').onclick = () => edit.close();
+    function editMessage(item) {
+      if (current?.info?.status !== 'idle') return;
+      const session = active.id;
+      const latest = [...records.keys()].at(-1);
+      const field = edit.querySelector('textarea');
+      field.value = item.text;
+      edit.querySelector('[data-text="751"]').hidden = !item.files?.length;
+      const submit = edit.querySelector('button[type=submit]');
+      submit.disabled = false;
+      edit.querySelector('form').onsubmit = async event => {
+        event.preventDefault();
+        if (submit.disabled || !field.value.trim() || active?.id !== session) return;
+        submit.disabled = true;
+        edit.close();
+        await action('edit', { itemId: item.id, text: field.value, latest }, session);
+      };
+      edit.showModal();
+      field.focus();
+    }
     const resizer = byId('resizer');
     const form = byId('input-panel');
     const history = byId('history');
@@ -131,6 +176,30 @@
     const effortTrigger = byId('effort-trigger');
     const effortList = byId('effort-list');
     const attach = byId('attach');
+    const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
+    const scheduleButton = byId('schedule');
+    const scheduleBadge = byId('schedule-badge');
+    const scheduleDialog = document.getElementById('schedule-dialog');
+    const scheduleClose = document.getElementById('schedule-dialog-close');
+    const scheduleClock = document.getElementById('schedule-server-clock');
+    const scheduleForm = document.getElementById('schedule-form');
+    const scheduleTabTime = document.getElementById('schedule-tab-time');
+    const scheduleTabTimer = document.getElementById('schedule-tab-timer');
+    const scheduleTimeFields = document.getElementById('schedule-time-fields');
+    const scheduleTimerFields = document.getElementById('schedule-timer-fields');
+    const scheduleHour = document.getElementById('schedule-hour');
+    const scheduleMinute = document.getElementById('schedule-minute');
+    const scheduleTimerHours = document.getElementById('schedule-timer-hours');
+    const scheduleTimerMinutes = document.getElementById('schedule-timer-minutes');
+    const scheduleText = document.getElementById('schedule-text');
+    const scheduleModeWrap = document.getElementById('schedule-mode-wrap');
+    const scheduleModeIcon = document.getElementById('schedule-mode-icon');
+    const scheduleModeSelect = document.getElementById('schedule-mode');
+    const scheduleCancelEdit = document.getElementById('schedule-cancel-edit');
+    const scheduleSubmit = document.getElementById('schedule-submit');
+    const scheduleError = document.getElementById('schedule-error');
+    const scheduleList = document.getElementById('schedule-list');
+    const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
     const cancel = byId('interrupt');
     const files = byId('files');
@@ -138,12 +207,15 @@
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
+    const userEnterStart = new Map();
     let density = initialDensity;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
+    let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
 
     function isEditor(element) {
+      if (element?.dataset?.utaruCopyHelper === 'true') return false;
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
     }
 
@@ -156,7 +228,7 @@
     }
 
     function focusComposer(force = false) {
-      if (!force && isMobileDevice()) return false;
+      if (force !== true && isMobileDevice()) return false;
       const focused = document.activeElement;
       if (!active || !viewing() || document.querySelector('dialog[open], :popover-open') ||
           (focused !== input && ((isEditor(focused) && focused.getClientRects().length) || confirmation.contains(focused)))) return false;
@@ -212,6 +284,23 @@
       action.setAttribute('aria-label', action.title);
       const icon = node('span', 'copy-icon');
       icon.setAttribute('aria-hidden', 'true');
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.5');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      const front = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      front.setAttribute('x', '2.5');
+      front.setAttribute('y', '5.5');
+      front.setAttribute('width', '8');
+      front.setAttribute('height', '8.5');
+      front.setAttribute('rx', '1.5');
+      const back = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      back.setAttribute('d', 'M5.5 5.5V3.5a1.5 1.5 0 0 1 1.5-1.5h5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H10.5');
+      svg.append(front, back);
+      icon.append(svg);
       const check = node('span', 'copy-check', '✓');
       check.setAttribute('aria-hidden', 'true');
       action.append(icon, check);
@@ -342,15 +431,55 @@
         }
         if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
       }
-      if ((item.role === 'user' || item.role === 'agent') && hasText) {
-        result.append(messageCopy(item.text));
-      }
+      const copyAction = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
       if (result.hidden) return result;
       const time = timestamp(item);
+      if (item.role === 'user') {
+        const bubble = copyAction ? node('div', 'web-message-unit') : result;
+        if (copyAction) {
+          bubble.dataset.role = 'user';
+          bubble.append(result, copyAction);
+          if (item.editTurn) {
+            const pencil = button('✎', () => editMessage(item), 'icon-btn web-message-edit');
+            pencil.title = t(749);
+            pencil.setAttribute('aria-label', pencil.title);
+            bubble.append(pencil);
+          }
+        }
+        let element = bubble;
+        if (time) {
+          element = node('div', 'web-message-row');
+          element.append(time, bubble);
+        }
+        const enterStartedAt = userEnterStart.get(item.id);
+        if (enterStartedAt !== undefined) {
+          const elapsedMs = Math.max(0, performance.now() - enterStartedAt);
+          if (elapsedMs < 350) {
+            bubble.classList.add('web-message-entering');
+            if (elapsedMs > 0) bubble.style.setProperty('--enter-delay', `-${elapsedMs.toFixed(1)}ms`);
+            bubble.addEventListener('animationend', () => {
+              bubble.classList.remove('web-message-entering');
+              bubble.style.removeProperty('--enter-delay');
+              userEnterStart.delete(item.id);
+            }, { once: true });
+          } else {
+            userEnterStart.delete(item.id);
+          }
+        }
+        return element;
+      }
+      if (item.role === 'agent') {
+        if (!copyAction && !time) return result;
+        const row = node('div', 'web-message-row');
+        const footer = node('div', 'web-message-footer');
+        if (copyAction) footer.append(copyAction);
+        if (time) footer.append(time);
+        row.append(result, footer);
+        return row;
+      }
       if (!time) return result;
       const row = node('div', 'web-message-row');
-      if (item.role === 'user') row.append(time, result);
-      else row.append(result, time);
+      row.append(result, time);
       return row;
     }
 
@@ -641,6 +770,7 @@
     function updateControls() {
       const settings = current?.settings;
       const idle = current?.info?.status === 'idle';
+      wrapper.toggleAttribute('data-allow-edit', idle && !current?.queued?.length && !current?.approvals?.length);
       const key = JSON.stringify([settings, document.documentElement.lang]);
       if (key !== settingsKey) {
         settingsKey = key;
@@ -654,6 +784,8 @@
       modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
+      const chatId = current?.info?.chat || active?.chat;
+      if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
       const native = slash(input.value);
       const needsCli = native && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
@@ -661,7 +793,7 @@
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length);
+      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length && !draft?.skills.length);
     }
 
     function renderQueue() {
@@ -709,27 +841,40 @@
           actions.append(choice);
         }
         if (approval.questions) {
+          const answers = new Map();
           for (const [index, question] of approval.questions.entries()) {
-            const label = node('label');
-            label.append(node('strong', '', question.title), node('span', '', question.text));
+            const group = node('fieldset');
+            group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
             const field = node('input');
             field.type = question.secret ? 'password' : 'text';
-            field.name = question.id;
             field.maxLength = 4096;
             field.required = true;
-            if (question.options?.length && !question.secret) {
-              const list = node('datalist');
-              list.id = 'web-answer-' + approval.id + '-' + index;
-              for (const option of question.options) {
-                const entry = node('option');
-                entry.value = option.label;
-                list.append(entry);
+            field.setAttribute('aria-label', question.text || t(747));
+            const options = question.secret ? [] : question.options || [];
+            if (options.length) {
+              field.disabled = field.hidden = true;
+              for (const option of [...options, null]) {
+                const label = node('label', 'web-answer');
+                const radio = node('input');
+                radio.type = 'radio';
+                radio.name = 'question-' + index;
+                radio.required = true;
+                radio.onchange = () => {
+                  field.disabled = field.hidden = Boolean(option);
+                  if (!option) field.focus();
+                };
+                const text = node('span', '', option?.label || t(747));
+                if (option?.description) text.append(node('small', '', option.description));
+                label.append(radio, text);
+                group.append(label);
               }
-              field.setAttribute('list', list.id);
-              label.append(list);
             }
-            label.append(field);
-            box.append(label);
+            group.append(field);
+            answers.set(question.id, () => {
+              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
+              return options[selected]?.label ?? field.value;
+            });
+            box.append(group);
           }
           const submit = node('button', 'action', t(312));
           submit.type = 'submit';
@@ -737,7 +882,7 @@
           box.onsubmit = event => {
             event.preventDefault();
             submit.disabled = true;
-            void action('answer', { request: approval.id, answer: Object.fromEntries(new FormData(box)) })
+            void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
               .finally(() => { submit.disabled = false; });
           };
         }
@@ -746,10 +891,210 @@
       }));
     }
 
+    function updateScheduleBadge(summary) {
+      if (!scheduleButton || !scheduleBadge) return;
+      const missed = Number(summary?.missed || 0);
+      const pending = Number(summary?.pending || 0);
+      if (missed > 0) {
+        scheduleButton.dataset.state = 'missed';
+        scheduleBadge.textContent = '!';
+        scheduleBadge.hidden = false;
+      } else if (pending > 0) {
+        scheduleButton.dataset.state = 'pending';
+        scheduleBadge.textContent = String(pending);
+        scheduleBadge.hidden = false;
+      } else {
+        delete scheduleButton.dataset.state;
+        scheduleBadge.textContent = '';
+        scheduleBadge.hidden = true;
+      }
+    }
+
+    function scheduleScope() {
+      const info = current?.info || active;
+      if (!info?.profile || !info?.project || !info?.chat) return null;
+      return { profile: info.profile, project: info.project, chat: info.chat };
+    }
+
+    function setScheduleKind(kind) {
+      scheduleKind = kind === 'timer' ? 'timer' : 'time';
+      scheduleTabTime?.classList.toggle('is-active', scheduleKind === 'time');
+      scheduleTabTime?.setAttribute('aria-selected', String(scheduleKind === 'time'));
+      scheduleTabTimer?.classList.toggle('is-active', scheduleKind === 'timer');
+      scheduleTabTimer?.setAttribute('aria-selected', String(scheduleKind === 'timer'));
+      if (scheduleTimeFields) scheduleTimeFields.hidden = scheduleKind !== 'time';
+      if (scheduleTimerFields) scheduleTimerFields.hidden = scheduleKind !== 'timer';
+      syncScheduleSubmit();
+    }
+
+    function syncScheduleModeOptions(preferred) {
+      if (!scheduleModeWrap || !scheduleModeSelect || !scheduleModeIcon) return;
+      const values = current?.settings?.mode?.values ?? [];
+      scheduleModeWrap.hidden = !values.length;
+      if (!values.length) {
+        scheduleModeSelect.replaceChildren();
+        scheduleModeIcon.replaceChildren();
+        return;
+      }
+      scheduleModeSelect.replaceChildren(...values.map(option => {
+        const entry = document.createElement('option');
+        entry.value = option.id;
+        entry.textContent = modeText(option);
+        return entry;
+      }));
+      const selected = preferred && values.some(option => option.id === preferred)
+        ? preferred
+        : (current?.settings?.mode?.current || values[0].id);
+      scheduleModeSelect.value = selected;
+      scheduleModeIcon.replaceChildren(shieldIcon(selected));
+    }
+
+    function syncScheduleSubmit() {
+      if (!scheduleSubmit || !scheduleText) return;
+      const hasText = Boolean(scheduleText.value.trim());
+      let validWhen = false;
+      if (scheduleKind === 'time') {
+        const rawH = scheduleHour?.value.trim() ?? '';
+        const rawM = scheduleMinute?.value.trim() ?? '';
+        const h = Number(rawH);
+        const m = Number(rawM);
+        validWhen = rawH !== '' && rawM !== '' && Number.isInteger(h) && h >= 0 && h <= 23 && Number.isInteger(m) && m >= 0 && m <= 59;
+      } else {
+        const h = Number(scheduleTimerHours?.value || 0);
+        const m = Number(scheduleTimerMinutes?.value || 0);
+        validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
+      }
+      scheduleSubmit.disabled = scheduleBusy || !hasText || !validWhen;
+      scheduleSubmit.textContent = t(scheduleEditingId ? 723 : 722);
+      if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
+    }
+
+    function resetScheduleForm(preserveKind = false) {
+      scheduleEditingId = null;
+      if (scheduleText) scheduleText.value = '';
+      if (scheduleHour) scheduleHour.value = '';
+      if (scheduleMinute) scheduleMinute.value = '';
+      if (scheduleTimerHours) scheduleTimerHours.value = '0';
+      if (scheduleTimerMinutes) scheduleTimerMinutes.value = '0';
+      if (!preserveKind) setScheduleKind('time');
+      syncScheduleModeOptions(current?.settings?.mode?.current);
+      syncScheduleSubmit();
+    }
+
+    function renderScheduleClock() {
+      if (!scheduleClock || !scheduleMeta) return;
+      const elapsedMs = Math.max(0, Date.now() - scheduleMeta.fetchedAt);
+      const now = new Date(scheduleMeta.serverNow + elapsedMs);
+      let timeText = scheduleMeta.serverWall?.time || '';
+      try {
+        timeText = new Intl.DateTimeFormat('en-GB', {
+          timeZone: scheduleMeta.timezone,
+          hour: '2-digit',
+          minute: '2-digit',
+          hourCycle: 'h23',
+        }).format(now);
+      } catch { /* Fall back to serverWall. */ }
+      scheduleClock.textContent = t(720, { tz: scheduleMeta.timezone, time: timeText });
+    }
+
+    function renderScheduleItems(data) {
+      if (data) {
+        scheduleMeta = {
+          timezone: data.timezone || 'UTC',
+          serverNow: data.serverNow || Date.now(),
+          serverWall: data.serverWall || null,
+          fetchedAt: Date.now(),
+        };
+        scheduleItems = Array.isArray(data.items) ? data.items : [];
+        const pending = scheduleItems.filter(item => item.status === 'pending').length;
+        const missed = scheduleItems.filter(item => item.status === 'missed').length;
+        updateScheduleBadge({ pending, missed });
+      }
+      renderScheduleClock();
+      if (!scheduleList || !scheduleEmpty) return;
+      scheduleEmpty.hidden = scheduleItems.length > 0;
+      const modeValues = current?.settings?.mode?.values ?? [];
+      const todayIso = scheduleMeta?.serverWall?.isoDate;
+      scheduleList.replaceChildren(...scheduleItems.map(item => {
+        const row = node('div', 'schedule-item');
+        row.dataset.status = item.status;
+        const main = node('div', 'schedule-item-main');
+        const meta = node('div', 'schedule-item-meta');
+        const timeStr = item.wall?.time || '';
+        const dateSuffix = item.wall?.isoDate && todayIso && item.wall.isoDate !== todayIso ? ` · ${item.wall.date}` : '';
+        meta.append(node('span', 'schedule-item-time', `${timeStr}${dateSuffix}`));
+        if (item.status === 'missed') {
+          meta.append(node('span', 'schedule-item-badge is-missed', t(724)));
+        }
+        if (item.mode) {
+          const modeObj = modeValues.find(opt => opt.id === item.mode) || { id: item.mode, label: item.mode };
+          const badge = node('span', 'schedule-item-badge');
+          badge.append(shieldIcon(modeObj.id), node('span', '', modeText(modeObj)));
+          meta.append(badge);
+        }
+        main.append(meta, node('div', 'schedule-item-text', item.text));
+        const actions = node('div', 'schedule-item-actions');
+        const editBtn = button('✎', () => {
+          scheduleEditingId = item.id;
+          setScheduleKind('time');
+          if (scheduleHour && Number.isInteger(item.wall?.hour)) scheduleHour.value = padTime(item.wall.hour);
+          if (scheduleMinute && Number.isInteger(item.wall?.minute)) scheduleMinute.value = padTime(item.wall.minute);
+          if (scheduleText) scheduleText.value = item.text;
+          syncScheduleModeOptions(item.mode || current?.settings?.mode?.current);
+          syncScheduleSubmit();
+          scheduleText?.focus();
+        }, 'icon-btn');
+        editBtn.title = t(726);
+        editBtn.setAttribute('aria-label', t(726));
+        const delBtn = button('×', async () => {
+          delBtn.disabled = true;
+          if (scheduleError) scheduleError.hidden = true;
+          try {
+            const next = await api('/schedule/delete', { id: item.id });
+            if (scheduleEditingId === item.id) resetScheduleForm(true);
+            renderScheduleItems(next);
+          } catch (error) {
+            delBtn.disabled = false;
+            if (scheduleError) {
+              scheduleError.textContent = error.message || String(error);
+              scheduleError.hidden = false;
+            }
+          }
+        }, 'icon-btn danger');
+        delBtn.title = t(29);
+        delBtn.setAttribute('aria-label', t(29));
+        actions.append(editBtn, delBtn);
+        row.append(main, actions);
+        return row;
+      }));
+    }
+
+    async function openScheduleDialog() {
+      const scope = scheduleScope();
+      if (!scope || !scheduleDialog) return;
+      if (scheduleError) scheduleError.hidden = true;
+      resetScheduleForm(false);
+      if (scheduleText) scheduleText.placeholder = t(727);
+      if (!scheduleDialog.open) scheduleDialog.showModal();
+      clearInterval(scheduleClockTimer);
+      scheduleClockTimer = setInterval(renderScheduleClock, 15_000);
+      try {
+        const query = new URLSearchParams(scope).toString();
+        const data = await api('/schedule?' + query);
+        renderScheduleItems(data);
+      } catch (error) {
+        if (scheduleError) {
+          scheduleError.textContent = error.message || String(error);
+          scheduleError.hidden = false;
+        }
+      }
+    }
+
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
-      if (packet.info || packet.settings || packet.approvals || packet.queued) current = { ...current, ...packet };
+      if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled) current = { ...current, ...packet };
+      if (packet.scheduled) updateScheduleBadge(packet.scheduled);
       if (packet.info) {
         onSoundEvent?.(packet.info);
         showElapsed(packet.info.status, packet.taskElapsedMs);
@@ -760,10 +1105,15 @@
       const reset = packet.full && !records.size;
       if (packet.full) {
         records.clear();
+        userEnterStart.clear();
         messages.replaceChildren();
       }
       for (const item of packet.items ?? []) {
+        const wasKnown = records.has(item.id);
         records.set(item.id, item);
+        if (!packet.full && !wasKnown && item.role === 'user') {
+          userEnterStart.set(item.id, performance.now());
+        }
         if (item.role !== 'boundary') elements.set(item.id, message(item));
       }
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
@@ -795,8 +1145,14 @@
     }
 
     function renderFiles() {
-      files.hidden = !draft?.files.length;
-      files.replaceChildren(...(draft?.files ?? []).map((file, index) => {
+      files.hidden = !draft?.files.length && !draft?.skills.length;
+      files.replaceChildren(...(draft?.skills ?? []).map((skill, index) => {
+        const chip = node('span', 'web-file');
+        const remove = button('×', () => { draft.skills.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
+        remove.setAttribute('aria-label', t(331, { name: skill.name }));
+        chip.append(node('span', '', skill.name), remove);
+        return chip;
+      }), ...(draft?.files ?? []).map((file, index) => {
         const chip = node('span', 'web-file');
         const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
         remove.setAttribute('aria-label', t(331, { name: file.name }));
@@ -842,20 +1198,22 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
-      if (name && draft.files.length) {
+      if (name && (draft.files.length || draft.skills.length)) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
       }
+      const skills = saved.skills.map(skill => skill.path);
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text, files: saved.files }, id));
+        action('prompt', { text, files: saved.files, skills }, id));
       sending = false;
       if (accepted && saved.text === text) {
         saved.text = '';
         saved.files = [];
+        saved.skills = [];
         if (saved === draft) {
           input.value = '';
           showCaret(false);
@@ -876,6 +1234,8 @@
       modeList.hidePopover();
       effortList.hidePopover();
       modelList.hidePopover();
+      addList.hidePopover();
+      edit.close();
       showCaret(false);
       active = session;
       localAction = action;
@@ -886,13 +1246,16 @@
       records.clear();
       elements.clear();
       groups.clear();
+      userEnterStart.clear();
       messages.replaceChildren();
       jump.hidden = true;
       showElapsed(session?.status);
+      updateScheduleBadge(null);
+      if (scheduleDialog?.open) scheduleDialog.close();
       if (!session) return;
       provider = owner?.provider;
       const key = session.profile + '/' + (session.chat || session.id);
-      if (!drafts.has(key)) drafts.set(key, { text: '', files: [] });
+      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [] });
       draft = drafts.get(key);
       input.value = draft.text;
       input.placeholder = t(307);
@@ -908,20 +1271,86 @@
 
     input.addEventListener('input', inputChanged);
     input.addEventListener('blur', () => showCaret(false));
+    if (scheduleButton) scheduleButton.onclick = () => void openScheduleDialog();
+    if (scheduleClose) scheduleClose.onclick = () => scheduleDialog?.close();
+    if (scheduleDialog) {
+      scheduleDialog.addEventListener('close', () => {
+        clearInterval(scheduleClockTimer);
+        scheduleClockTimer = null;
+      });
+      scheduleDialog.addEventListener('click', event => {
+        if (event.target !== scheduleDialog) return;
+        const { top, right, bottom, left } = scheduleDialog.getBoundingClientRect();
+        if (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom) {
+          scheduleDialog.close();
+        }
+      });
+    }
+    if (scheduleTabTime) scheduleTabTime.onclick = () => setScheduleKind('time');
+    if (scheduleTabTimer) scheduleTabTimer.onclick = () => setScheduleKind('timer');
+    if (scheduleCancelEdit) scheduleCancelEdit.onclick = () => resetScheduleForm(true);
+    if (scheduleModeSelect) {
+      scheduleModeSelect.onchange = () => {
+        scheduleModeIcon?.replaceChildren(shieldIcon(scheduleModeSelect.value));
+      };
+    }
+    scheduleText?.addEventListener('input', syncScheduleSubmit);
+    for (const field of [scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
+      field?.addEventListener('input', () => {
+        const digits = field.value.replace(/\D+/g, '');
+        const next = digits.length > 2 ? digits.slice(-2) : digits;
+        if (field.value !== next) field.value = next;
+        syncScheduleSubmit();
+      });
+    }
+    if (scheduleForm) {
+      scheduleForm.onsubmit = async event => {
+        event.preventDefault();
+        if (scheduleSubmit?.disabled) return;
+        const scope = scheduleScope();
+        if (!scope) return;
+        scheduleBusy = true;
+        if (scheduleError) scheduleError.hidden = true;
+        syncScheduleSubmit();
+        const payload = {
+          text: scheduleText.value.trim(),
+          mode: scheduleModeWrap?.hidden ? null : (scheduleModeSelect?.value || null),
+          kind: scheduleKind,
+          ...(scheduleKind === 'time'
+            ? { hour: Number(scheduleHour.value.trim()), minute: Number(scheduleMinute.value.trim()) }
+            : { hours: Number(scheduleTimerHours.value || 0), minutes: Number(scheduleTimerMinutes.value || 0) }),
+        };
+        try {
+          const data = scheduleEditingId
+            ? await api('/schedule/update', { id: scheduleEditingId, ...payload })
+            : await api('/schedule', { ...scope, ...payload });
+          resetScheduleForm(true);
+          renderScheduleItems(data);
+        } catch (error) {
+          if (scheduleError) {
+            scheduleError.textContent = error.message || String(error);
+            scheduleError.hidden = false;
+          }
+        } finally {
+          scheduleBusy = false;
+          syncScheduleSubmit();
+        }
+      };
+    }
     document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
-    window.addEventListener('focus', focusComposer);
+    window.addEventListener('focus', () => focusComposer());
     window.addEventListener('resize', () => {
       syncEnterHint();
       fitDraft();
     });
     document.addEventListener('close', event => {
-      if (event.target.matches('dialog')) requestAnimationFrame(focusComposer);
+      if (event.target.matches('dialog')) requestAnimationFrame(() => focusComposer());
     }, true);
     document.addEventListener('toggle', event => {
-      if (event.newState === 'closed' && event.target.matches('[popover]')) requestAnimationFrame(focusComposer);
+      if (event.newState === 'closed' && event.target.matches('[popover]')) requestAnimationFrame(() => focusComposer());
     }, true);
     document.addEventListener('focusout', event => {
-      if (event.target !== input && isEditor(event.target) && !event.relatedTarget) requestAnimationFrame(focusComposer);
+      if (event.target !== input && isEditor(event.target) && !event.relatedTarget) requestAnimationFrame(() => focusComposer());
     });
     document.addEventListener('click', event => {
       if (event.detail && !event.defaultPrevented && !document.getSelection()?.toString() &&
@@ -944,8 +1373,10 @@
       void submit();
     });
     input.addEventListener('paste', event => {
-      const pasted = event.clipboardData?.files;
-      if (pasted?.length) { event.preventDefault(); void addFiles(pasted); }
+      const pasted = event.clipboardData?.files?.length
+        ? [...event.clipboardData.files]
+        : [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
+      if (pasted.length) { event.preventDefault(); void addFiles(pasted); }
     });
     let dragDepth = 0;
     function setDropping(dropping) {
@@ -983,7 +1414,33 @@
       setDropping(false);
     });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
-    attach.onclick = () => picker.click();
+    byId('add-file').onclick = () => { addList.hidePopover(); picker.click(); };
+    async function loadSkills() {
+      try {
+        const skills = await api('/skills');
+        if (!addList.matches(':popover-open')) return;
+        skillsList.replaceChildren(...skills.map(skill => {
+          const entry = button(skill.name, () => {
+            if (!draft.skills.some(item => item.path === skill.path)) draft.skills.push(skill);
+            addList.hidePopover();
+            renderFiles();
+            updateControls();
+            focusComposer();
+          }, 'web-menu-option');
+          entry.title = skill.path;
+          entry.disabled = draft.skills.some(item => item.path === skill.path);
+          return entry;
+        }));
+        if (!skills.length) skillsList.append(node('span', 'web-menu-option', t(745)));
+        skillsList.dispatchEvent(new CustomEvent('submenu-position'));
+      } catch (error) { report(error); }
+    }
+    addList.addEventListener('toggle', event => {
+      if (event.newState === 'open') {
+        skillsList.replaceChildren(node('span', 'web-menu-option', '…'));
+        void loadSkills();
+      }
+    });
     picker.onchange = () => { void addFiles(picker.files); picker.value = ''; };
     history.onclick = () => {
       history.disabled = true;
@@ -1048,37 +1505,50 @@
       });
     }
 
-    let effortHoverTimer;
-    function showEffortSubmenu() {
-      clearTimeout(effortHoverTimer);
-      if (effortTrigger.hidden) return;
-      if (!effortList.matches(':popover-open')) effortList.showPopover();
-      effortList.dispatchEvent(new CustomEvent('submenu-position'));
-    }
-    function hideEffortSubmenuSoon() {
-      clearTimeout(effortHoverTimer);
-      effortHoverTimer = setTimeout(() => {
-        if (!effortTrigger.matches(':hover') && !effortList.matches(':hover')) effortList.hidePopover();
-      }, 200);
-    }
-    effortTrigger.onclick = () => {
-      if (isMobileDevice() && effortList.matches(':popover-open')) effortList.hidePopover();
-      else showEffortSubmenu();
-    };
-    for (const target of [effortTrigger, effortList]) {
-      target.addEventListener('pointerenter', event => {
-        if (event.pointerType !== 'touch') showEffortSubmenu();
-      });
-      target.addEventListener('pointerleave', event => {
-        if (event.pointerType !== 'touch') hideEffortSubmenuSoon();
-      });
-    }
-    modelList.addEventListener('toggle', event => {
-      if (event.newState === 'closed') {
-        clearTimeout(effortHoverTimer);
-        effortList.hidePopover();
+    function bindSubmenu(parent, trigger, submenu) {
+      let hoverTimer;
+      function showSubmenu() {
+        clearTimeout(hoverTimer);
+        if (trigger.hidden) return;
+        if (!submenu.matches(':popover-open')) {
+          submenu.style.visibility = 'hidden';
+          try {
+            submenu.showPopover();
+            submenu.dispatchEvent(new CustomEvent('submenu-position'));
+          } finally {
+            submenu.style.visibility = '';
+          }
+        } else {
+          submenu.dispatchEvent(new CustomEvent('submenu-position'));
+        }
       }
-    });
+      function hideSubmenuSoon() {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
+        }, 200);
+      }
+      trigger.onclick = () => {
+        if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
+        else showSubmenu();
+      };
+      for (const target of [trigger, submenu]) {
+        target.addEventListener('pointerenter', event => {
+          if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
+        });
+        target.addEventListener('pointerleave', event => {
+          if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
+        });
+      }
+      parent.addEventListener('toggle', event => {
+        if (event.newState === 'closed') {
+          clearTimeout(hoverTimer);
+          submenu.hidePopover();
+        }
+      });
+    }
+    bindSubmenu(modelList, effortTrigger, effortList);
+    bindSubmenu(addList, skillsTrigger, skillsList);
     return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
@@ -1097,6 +1567,12 @@
       updateControls();
       renderQueue();
       renderApprovals();
+      if (scheduleDialog?.open) {
+        if (scheduleText) scheduleText.placeholder = t(727);
+        syncScheduleModeOptions(scheduleModeSelect?.value);
+        syncScheduleSubmit();
+        renderScheduleItems();
+      }
     } };
   };
 })();

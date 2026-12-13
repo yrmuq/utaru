@@ -34,6 +34,7 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   if (installer) return [...args, '--write', home, '--write', runtime, '--cwd', home]
 
   args.push(
+    '--read', '/var/lib/dpkg',
     '--exec', shared.projects,
     '--exec', shared.skills,
     '--exec', shared.utilities,

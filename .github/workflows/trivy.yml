@@ -14,58 +14,36 @@ jobs:
     uses: yrmuq/.github/.github/workflows/trivy.yml@main
     with:
       premerge: ${{ inputs.premerge || false }}
-  # Retire this compatibility check with the first Ubuntu 26.04 release.
-  compatibility:
-    if: github.event_name == 'pull_request' || github.event_name == 'schedule'
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
-    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24.24.0'
-          package-manager-cache: false
-      - run: |
-          npm ci --ignore-scripts --no-audit --no-fund
-          npm test
-          docker compose --env-file .env.example config --quiet
-          docker build --tag utaru:check .
-          node tests/smoke-container.mjs utaru:check
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: utaru:check
-          scanners: vuln
-          cache: 'false'
-          trivyignores: ''
+  images:
+    uses: yrmuq/.github/.github/workflows/oci.yml@main
+    with:
+      revision: main
+      source: ${{ github.sha }}
+      mode: ${{ inputs.premerge && 'premerge' || 'report' }}
   android:
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-26.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
-        with:
-          gradle-version: '8.11.1'
-          cache-read-only: true
-      - run: gradle -p android --no-daemon assembleRelease
+    uses: yrmuq/.github/.github/workflows/companion.yml@main
+    with:
+      source: ${{ github.sha }}
   sarif:
     if: github.event_name == 'schedule' && always()
     needs: repository
     permissions: {contents: read, actions: read, security-events: write}
     uses: yrmuq/.github/.github/workflows/sarif.yml@main
+  image-reports:
+    needs: images
+    if: github.event_name == 'schedule' && always() && needs.images.outputs.matrix != ''
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.images.outputs.matrix) }}
+    permissions: {contents: read, actions: read, security-events: write}
+    uses: yrmuq/.github/.github/workflows/sarif.yml@main
+    with:
+      artifact: trivy-${{ matrix.variant }}-${{ matrix.arch }}
+      category: trivy-${{ matrix.variant }}-${{ matrix.arch }}
   check:
     if: always() && github.event_name == 'pull_request'
-    needs: [repository, compatibility, android]
+    needs: [repository, images, android]
     runs-on: ubuntu-26.04
     steps:
-      - run: test '${{ needs.repository.result }} ${{ needs.compatibility.result }} ${{ needs.android.result }}' = 'success success success'
+      - run: test '${{ needs.repository.result }} ${{ needs.images.result }} ${{ needs.android.result }}' = 'success success success'

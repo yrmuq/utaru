@@ -136,6 +136,7 @@ try {
   docker('exec', openContainer, 'sh', '-ec', `
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
+    printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
     install -o 1000 -g 1000 -m 0600 /dev/null /tmp/unshared
     ln -s /tmp/unshared /skills/imported/unshared
   `)
@@ -144,6 +145,14 @@ try {
   await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
+  const cookie = { headers: { Cookie: openCookie } }
+  assert.equal((await fetch(restartedOrigin + '/api/skills')).status, 401)
+  assert.deepEqual(await (await fetch(restartedOrigin + '/api/skills', cookie)).json(),
+    [{ name: 'Shared', path: '/skills/imported/SKILL.md' }])
+  assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u', '/run/utaru/admin'), '700:0')
+  assert.match(docker('exec', openContainer, 'sh', '-ec',
+    "printf 'RESET\\n' | script -qec utaru-reset-2fa /dev/null"), /2FA disabled/)
+  assert.equal((await fetch(restartedOrigin + '/api/state', cookie)).status, 401)
   docker('rm', '-f', openContainer)
   origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
@@ -331,6 +340,16 @@ try {
     "printf '\\nUTARU_EXTRA_TOOLS_%s\\n' OK",
   ]
   await terminal(operator.id, 'one', 'shell', null, extraToolChecks.join(' && '), 'UTARU_EXTRA_TOOLS_OK')
+
+  const guiChecks = [
+    'dpkg-query -W fonts-noto-core libxkbcommon-x11-0',
+    'test ! -w /var/lib/dpkg/status',
+    'pkg-config --exists wayland-client xkbcommon',
+    'for tool in sway grim wtype gdbus Xvfb xwininfo; do command -v "$tool" || exit; done',
+    'command -v wlrctl',
+    "printf '\\nUTARU_GUI_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, guiChecks.join(' && '), 'UTARU_GUI_TOOLS_OK')
 
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',

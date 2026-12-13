@@ -49,6 +49,7 @@
 | `UTR-050` | Idempotency-Key already has a different request. |
 | `UTR-051` | Invalid mode for the project’s CLI. |
 | `UTR-052` | Use the reasoning field for the reasoning level. |
+| `UTR-053` | Invalid or conflicting `allowMcp` or `allowCommands` value. |
 | `UTR-054` | Invalid chat ID. |
 | `UTR-055` | Enter a single-line chat title of up to 120 characters. |
 | `UTR-056` | Invalid archive setting. |
@@ -120,6 +121,10 @@
 | `UTR-250` | Open a saved chat before switching views. |
 | `UTR-251` | Choose a supported chat view. |
 | `UTR-252` | The chat connection closed. Open the chat to reconnect. |
+| `UTR-255` | Enter a valid 24-hour time or timer duration. |
+| `UTR-256` | Too many scheduled messages in this chat. |
+| `UTR-257` | This scheduled message was not found. |
+| `UTR-258` | Could not deliver the scheduled message. |
 | `UTR-370` | The name of a new Utaru theme is invalid. |
 | `UTR-371` | A Utaru theme has missing or invalid hexadecimal colors. |
 | `UTR-372` | A file or folder already uses the new theme's name. |
@@ -128,6 +133,17 @@
 | `UTR-375` | The custom theme to edit could not be found or read. |
 | `UTR-376` | Could not save an attachment to the project's downloads directory. |
 | `UTR-377` | Could not open the project's downloads directory. |
+| `UTR-378` | Choose whether the theme is Dark or Light. |
+| `UTR-379` | Choose how the background image should be displayed. |
+| `UTR-380` | Choose a PNG, JPG, WEBP, GIF, or AVIF image file for the theme background. |
+| `UTR-381` | Theme background images must be 5 MB or smaller. |
+| `UTR-382` | Enter a valid SSH entry name, host, port, username, and password or private key. |
+| `UTR-383` | An SSH entry with this name already exists. |
+| `UTR-384` | This SSH entry was not found. |
+| `UTR-385` | Enter a valid secret name and value. |
+| `UTR-386` | A secret with this name already exists. |
+| `UTR-387` | This secret was not found. |
+| `UTR-388` | Remove a vault entry before adding another. |
 | `UTR-389` | Vault integration access was denied by the user. |
 | `UTR-405` | The provider’s sign-in process ended before Utaru could confirm authentication. |
 | `UTR-406` | The authorization code or callback address did not contain a valid code. |
@@ -146,3 +162,14 @@
 | `UTR-562` | Enter a valid ntfy server URL and topic. |
 | `UTR-563` | Failed to send test notification. |
 | `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |
+| `UTR-565` | The emergency 2FA command requires an interactive root terminal inside the container. |
+| `UTR-566` | The local administrator socket or the 2FA reset transaction failed. |
+| `UTR-567` | The shared skills scanner failed or timed out. The last successful catalog is retained. |
+| `UTR-568` | Filesystem notifications for shared skills are unavailable. Periodic scans remain active. |
+| `UTR-337` | The provider did not confirm the requested thread revert. Reopen the chat to check history before retrying. |
+| `UTR-338` | The edit targets an unavailable turn or the chat changed while editing. |
+| `UTR-184` | Antigravity usage is temporarily unavailable. The log records the failure category and retry count. |
+| `UTR-185` | Processing a quota snapshot or dispatching a reset notification failed. |
+| `UTR-186` | The background quota poll could not complete. |
+| `UTR-569` | The minimum weekly balance must be an integer from 0 to 100. |
+| `UTR-339` | The requested shared skill selection is invalid or no longer in the catalog. |
