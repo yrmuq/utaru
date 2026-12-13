@@ -27,7 +27,13 @@ LABEL org.opencontainers.image.source="https://github.com/yrmuq/utaru" \
       org.opencontainers.image.revision="${UTARU_REVISION}" \
       org.opencontainers.image.version="${UTARU_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0"
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) set -- wlrctl ;; \
+      arm64) set -- ;; \
+      *) echo "Unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac; \
+    apt-get update && apt-get install -y --no-install-recommends \
       acl apache2-utils bash build-essential ca-certificates curl dbus dnsutils dos2unix fd-find file fonts-liberation \
       fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
       libsecret-tools locales lsof nano netcat-openbsd ninja-build openssh-client optipng pkg-config poppler-utils procps \
@@ -35,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       socat sqlite3 strace tmux tree tzdata unzip util-linux vim-tiny webp xmlstarlet xxd xz-utils yamllint zip zsh zstd \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \
       libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 \
+      fonts-noto-core grim libglib2.0-bin libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 sway wtype x11-utils xvfb "$@" \
     && rm -rf /var/lib/apt/lists/* \
     && if getent passwd ubuntu >/dev/null; then \
         usermod -l coder -d /core -s /usr/bin/zsh ubuntu && groupmod -n coder ubuntu; \

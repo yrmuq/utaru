@@ -226,6 +226,11 @@ test('only the assigned current project has a writable Landlock rule', () => {
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
+  for (const session of [readOnly, owned]) {
+    const rules = session.flatMap((path, i) => /^\/var(\/|$)/.test(path) ? [[session[i - 1], path]] : [])
+    assert.deepEqual(rules, [['--read', '/var/lib/dpkg']])
+  }
+  assert.ok(!filesystemArgs({ ...args, installer: true }).includes('/var/lib/dpkg'))
   assert.deepEqual(readOnly.slice(readOnly.indexOf('/source/projects') - 1, readOnly.indexOf('/source/projects') + 1), ['--exec', '/source/projects'])
   assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])

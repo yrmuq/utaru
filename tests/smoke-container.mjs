@@ -332,6 +332,16 @@ try {
   ]
   await terminal(operator.id, 'one', 'shell', null, extraToolChecks.join(' && '), 'UTARU_EXTRA_TOOLS_OK')
 
+  const guiChecks = [
+    'dpkg-query -W fonts-noto-core libxkbcommon-x11-0',
+    'test ! -w /var/lib/dpkg/status',
+    'pkg-config --exists wayland-client xkbcommon',
+    'for tool in sway grim wtype gdbus Xvfb xwininfo; do command -v "$tool" || exit; done',
+    'if test "$(dpkg --print-architecture)" = amd64; then command -v wlrctl; fi',
+    "printf '\\nUTARU_GUI_TOOLS_%s\\n' OK",
+  ]
+  await terminal(operator.id, 'one', 'shell', null, guiChecks.join(' && '), 'UTARU_GUI_TOOLS_OK')
+
   const links = await terminal(operator.id, 'one', 'shell', null,
     '"$BROWSER" "https://example.com/"browser && printf \'\\033]8;;https://example.com/%s\\007example\\033]8;;\\007\\nUTARU_LINKS_%s\\n\' label OK',
     'UTARU_LINKS_OK')

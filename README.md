@@ -122,6 +122,10 @@ Agent shells also include `actionlint`, `yamllint`, Mike Farah's `yq`, PyYAML, P
 
 Additional agent tools include `ast-grep`, `hadolint`, `shfmt`, `dos2unix`, Ninja, `zip`, `zstd`, `xxd`, `xmlstarlet`, `rsvg-convert`, `optipng`, `jpegoptim`, WebP tools, GnuPG, Poppler, `qpdf`, `redis-cli`, `strace`, `websocat`, and `skopeo`.
 
+For Linux GUI development, the image includes Wayland and xkbcommon development files, the xkbcommon X11 library, Sway, `grim`, `wtype`, `gdbus`, Xvfb, `x11-utils`, and Noto core fonts. The amd64 image also includes `wlrctl`.
+
+Agents can inspect installed packages with `dpkg-query`. The sandbox grants read-only access to `/var/lib/dpkg`.
+
 Utaru uses Docker's default security profiles. It checks Landlock at startup and applies filesystem restrictions before launching each account's processes. Codex uses this outer isolation and keeps its approval prompts. Keep Docker's `no-new-privileges` option enabled.
 
 | Container Path | Purpose |

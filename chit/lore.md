@@ -1,6 +1,7 @@
 ## Required Behavior
 
 - Run all account profiles within a single deployment container. Isolate their CLI homes and keyrings, and enforce workspace access outside the CLI process so a shell follows the same rules as an agent.
+- Give account sessions read-only access to `/var/lib/dpkg` so agents can inspect installed packages without granting access to the rest of `/var`.
 - Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.
 - Filter project chat history by the assigned account in the sidebar. The all-accounts toggle (`showAllChats`, persisted in server preferences) reveals chat histories from previous assignments without changing ownership or webhook routing. On container startup (and manually from Settings), scan each account for hidden or damaged on-disk chats (missing index rows, missing project folders, empty workspaces, or corrupt `terminal-ui.json`) and prompt after login to restore them to a chosen project.
 - Only a session for the assigned account and selected project receives a writable Landlock rule. Every other project is visible read-only. Reassignment and rename automatically close idle open chats and project shells (`new`/`resume`/`shell`) first, while active work, Remote Control, and project deletion still require closing or finishing live sessions so stale rules cannot be used.
@@ -34,6 +35,7 @@
 
 ## Compatibility Workarounds
 
+- Install `wlrctl` only on amd64 because Ubuntu 24.04 lacks an arm64 package. Recheck availability when changing the base image.
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
 - Send LF for Shift+Enter in Codex and Antigravity chat terminals. The CLIs use it for draft newlines, while the browser terminal can otherwise send the same bytes as the submit key.
