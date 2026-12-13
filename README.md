@@ -95,21 +95,22 @@ Utaru applies account palettes immediately and improves the contrast of low-cont
 
 ### Architecture &amp; Format Support
 
-| Architecture | Docker |
+| Architecture | Status |
 | --- | --- |
-| x86_64 | Published |
-| arm64 | Published |
+| x86_64 | ✅ |
+| arm64 | ✅ |
 
 ### Release Scheme
 
-Feature releases use `X.Y.0`. Patch releases use `X.Y.Z` with `Z > 0` for eligible weekly dependency and security updates or manually approved fixes. Each stable release publishes a multi-platform GHCR image and a signed Android APK. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and the [release history](https://github.com/yrmuq/utaru/releases).
+Manual releases follow the most significant program change since the previous stable release. Breaking changes increment the major version, backward-compatible features increment the minor version, and fixes alone increment the patch version. Eligible dependency and security updates can also ship as weekly patches.
+
+Each stable release publishes a multi-platform GHCR image and a signed Android APK. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and [all releases](https://github.com/yrmuq/utaru/releases).
 
 ### Docker / Self-Hosting
 
-Download the [Compose configuration](compose.yaml) and [environment template](.env.example) into the same directory on a Docker host with Landlock ABI 3 or newer. The Compose file pins a published multi-platform image by tag and manifest digest. For a new installation, run the following commands in that directory.
+Download [compose.yaml](compose.yaml) to a Docker host with Landlock ABI 3 or newer. For a new installation, run these commands in the same directory. To customize the defaults, first save a copy of the [environment template](.env.example) as `.env`.
 
 ```sh
-cp .env.example .env
 docker compose pull
 docker compose up -d
 ```
@@ -147,7 +148,21 @@ Utaru copies missing bundled fonts into a writable font directory at startup. Ad
 
 Put each custom theme in a folder containing a matching INI file under `/terminal/themes/<Name>/<Name>.ini` starting with `theme = Black` or `theme = White`. Omitted colors resolve from the chosen dark/light base, and optional `background_image` / `background_mode` (`stretch` or `tile`) lines apply a theme background image. Reopen **Settings** to refresh the Utaru theme list.
 
-For an existing deployment, reuse its Compose project name and volume mappings. To update Utaru, copy the new stable image tag and manifest digest from [Utaru on GHCR](https://github.com/yrmuq/utaru/pkgs/container/utaru) into `UTARU_IMAGE` in your `.env`. Apply the update with the following commands.
+#### Updating Utaru
+
+**One-time change for older installations.** `docker compose pull` leaves your Compose file unchanged. Replace the `image` line under `services.utaru` with the line below. Keep your project name, volume mappings and other settings.
+
+```yaml
+image: ghcr.io/yrmuq/utaru:${APP_TAG:-latest}
+```
+
+The new line ignores `UTARU_IMAGE`. Before switching, choose how to handle any existing override.
+
+- To follow stable releases, including major upgrades, leave `APP_TAG` unset. You can remove the old `UTARU_IMAGE` entry.
+- To stay on a [published version](https://github.com/yrmuq/utaru/pkgs/container/utaru), set only its tag in `.env`, for example `APP_TAG=v0.5.0`. Remove that line to resume tracking stable releases.
+- To keep an exact digest or a custom registry, keep `UTARU_IMAGE` in `.env` and set `image: ${UTARU_IMAGE:?Set UTARU_IMAGE}` under `services.utaru` in a local `compose.override.yaml`.
+
+Run these commands whenever you want to update to the selected image.
 
 ```sh
 docker compose pull

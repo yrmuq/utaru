@@ -23,7 +23,11 @@ commands:
     npm test
     for script in scripts/*.sh; do bash -n "$script"; done
     node --check terminal/app.js
-    docker compose --env-file .env.example config --quiet
+    utaru_image() { docker compose --env-file .env.example config --images utaru; }
+    unset APP_TAG
+    test "$(utaru_image)" = ghcr.io/yrmuq/utaru:latest
+    test "$(APP_TAG='' utaru_image)" = ghcr.io/yrmuq/utaru:latest
+    test "$(APP_TAG=v0.5.0 utaru_image)" = ghcr.io/yrmuq/utaru:v0.5.0
   test: node tests/smoke-container.mjs "$IMAGE"
   companion: |
     gradle -p android --no-daemon assembleRelease
