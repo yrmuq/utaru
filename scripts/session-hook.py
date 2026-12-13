@@ -171,6 +171,11 @@ def publish(event):
     update = {"state": state, "at": time.time_ns() // 1_000_000,
               "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None}
     if event == "Stop" and state == "idle":
+        # Pass only the failure category, never provider diagnostics or assistant prose.
+        error = payload.get("error")
+        reason = " ".join(str(value) for value in (error, payload.get("errorCode"), payload.get("error_code")) if value)
+        if re.search(r"usage[_ -]?limit[_ -]?exceeded|quota[_ -]?(?:exceeded|exhausted)|insufficient_quota|hit your usage limit", reason, re.I):
+            update["quota"] = "1w" if "week" in reason.lower() else "5h" if re.search(r"5[- ]?h", reason, re.I) else "unknown"
         write_json(path.with_suffix(".completed"), update)
     write_json(path, update)
     if "hookEventName" in payload:

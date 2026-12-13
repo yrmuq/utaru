@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
@@ -1130,4 +1131,20 @@ test('selected skills must be shared and reach Codex as native skill inputs', as
   assert.deepEqual(calls.find(c => c.method === 'turn/start').params.input, [
     { type: 'text', text: '$review\nRead this', text_elements: [] }, { type: 'skill', ...skill },
   ])
+})
+
+test('terminal completion forwards quota failures without exposing provider messages or matching ordinary replies', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'utaru-hooks-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  function stop(payload) {
+    execFileSync('python3', ['scripts/session-hook.py', 'event', 'Stop'], {
+      env: { ...process.env, XDG_RUNTIME_DIR: dir, UTARU_SESSION_ID: chatId },
+      input: JSON.stringify({ session_id: chatId, ...payload }),
+    })
+    return JSON.parse(readFileSync(join(dir, chatId + '.completed'), 'utf8'))
+  }
+  assert.equal(stop({ last_assistant_message: 'quota exceeded' }).quota, undefined)
+  const failure = stop({ error: { code: 'usage_limit_exceeded', message: 'weekly quota, private detail' } })
+  assert.equal(failure.quota, '1w')
+  assert.doesNotMatch(JSON.stringify(failure), /private detail/)
 })

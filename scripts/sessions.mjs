@@ -106,7 +106,9 @@ export class Sessions {
         completed.at <= session.completedAt || completed.at > now) return
     session.completedAt = completed.at
     const chat = typeof completed.chat === 'string' && UUID.test(completed.chat) ? completed.chat : session.info.chat
-    if (chat) this.onChatCompleted?.({ ...session.info, chat })
+    const exhausted = ['5h', '1w', 'unknown'].includes(completed.quota)
+      ? { label: completed.quota === 'unknown' ? null : completed.quota } : undefined
+    if (chat) this.onChatCompleted?.({ ...session.info, chat, exhausted })
   }
 
   reap(now = Date.now()) {

@@ -112,7 +112,8 @@ state.onChatNotification = dispatchChatNotification
 sessions.onChatCompleted = chat => {
   state.completeChat(chat)
   dispatchChatNotification({
-    event: 'completed',
+    event: chat.exhausted ? 'failed' : 'completed',
+    exhausted: chat.exhausted,
     profile: chat.profile,
     project: chat.project,
     chat: chat.chat,

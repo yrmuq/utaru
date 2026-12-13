@@ -423,7 +423,8 @@ export class Notifications {
     const weeklyRemaining = current['1w']?.remaining
     const fiveRemaining = current['5h']?.remaining
     const weekly = settings.weeklyReset && reset('1w')
-    const fiveHour = settings.fiveHourReset && reset('5h') && weeklyRemaining >= settings.weeklyMinimum &&
+    const balance = current['1w']?.fraction ?? (weeklyRemaining / 100)
+    const fiveHour = settings.fiveHourReset && reset('5h') && balance >= settings.weeklyMinimum / 100 &&
       !(previous['5h'].remaining === 100 && fiveRemaining === 100)
     if (weekly || fiveHour) {
       await this.notify({ event: 'reset', profile: profile.id, accountLabel: profile.label,
