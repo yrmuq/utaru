@@ -77,6 +77,7 @@ shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
 shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
 const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess())
+shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const auth = new Auth(state.db, { safeMode })

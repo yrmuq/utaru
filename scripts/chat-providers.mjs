@@ -229,7 +229,7 @@ export class CodexChat {
   item(item) {
     if (!item?.id) return null
     if (item.type === 'userMessage') {
-      const text = textContent(item.content)
+      const text = textContent(item.content?.filter(block => block.type !== 'skill'))
       const fromText = textUploadImages(this.context.info.project, text)
       let textIndex = 0
       const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
@@ -390,26 +390,27 @@ export class CodexChat {
     }
   }
 
-  #buildInput(text, files) {
+  #buildInput(text, files, skills = []) {
     const input = []
     const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const { name, path } of skills) input.push({ type: 'skill', name, path })
     return input
   }
 
-  async steer(text, files) {
+  async steer(text, files, skills) {
     if (!this.turn) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     await this.rpc.request('turn/steer', {
-      threadId: this.thread, expectedTurnId: this.turn, input: this.#buildInput(text, files),
+      threadId: this.thread, expectedTurnId: this.turn, input: this.#buildInput(text, files, skills),
     }, 45_000)
   }
 
-  async prompt(text, files) {
+  async prompt(text, files, skills) {
     this.reportedError = null
     this.#clearIdleGrace()
-    const input = this.#buildInput(text, files)
+    const input = this.#buildInput(text, files, skills)
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),

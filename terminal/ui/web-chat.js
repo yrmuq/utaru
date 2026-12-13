@@ -1202,14 +1202,13 @@
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
       }
-      const mentions = saved.skills.map(skill => '$' + skill.name + ' (' + JSON.stringify(skill.path) + ')');
-      const prompt = [...mentions, text].filter(Boolean).join('\n');
+      const skills = saved.skills.map(skill => skill.path);
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text: prompt, files: saved.files }, id));
+        action('prompt', { text, files: saved.files, skills }, id));
       sending = false;
       if (accepted && saved.text === text) {
         saved.text = '';

@@ -73,6 +73,7 @@ class WebChat {
     this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
     this.uploads = sandbox.shared.uploads
+    this.skillIndex = sandbox.shared.skillIndex
     this.lastActivity = Date.now()
     this.#cancelTimeoutMs = options.cancelTimeoutMs ?? 5_000
     this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? 45_000
@@ -620,6 +621,20 @@ class WebChat {
       this.#publish()
       return
     }
+    if (action === 'prompt' && payload.skills !== undefined) {
+      if (!Array.isArray(payload.skills) || typeof payload.text !== 'string') {
+        throw new Fault('UTR-339', 'Choose available shared skills.')
+      }
+      if (payload.skills.length) {
+        const catalog = new Map((await this.skillIndex.list()).map(skill => [skill.path, skill]))
+        const skills = [...new Set(payload.skills)].map(path => catalog.get(path))
+        if (skills.some(skill => !skill)) throw new Fault('UTR-339', 'Choose available shared skills.')
+        if (this.#closed || this.#editing || this.switching) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+        const mentions = skills.map(skill => this.provider === 'codex' ? '$' + skill.name :
+          'Use skill ' + JSON.stringify(skill.name) + ' from ' + JSON.stringify(skill.path))
+        payload = { ...payload, skills, text: [...mentions, payload.text].filter(Boolean).join('\n') }
+      }
+    }
     const files = action === 'prompt' ? promptInput(payload, this.#settings.attachments) : []
     if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
@@ -631,7 +646,7 @@ class WebChat {
       if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
           !this.agent.compacting && !this.setting && !this.#recovering) {
         try {
-          await this.agent.steer(payload.text ?? '', files)
+          await this.agent.steer(payload.text ?? '', files, payload.skills)
           this.touch()
           return
         } catch {
@@ -640,7 +655,7 @@ class WebChat {
       }
       if (this.info.status !== 'idle' || this.setting || this.#recovering) {
         if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-        this.#queue.push({ id: this.id(), action, name: payload.name, text: payload.text ?? '', files })
+        this.#queue.push({ id: this.id(), action, name: payload.name, text: payload.text ?? '', files, skills: payload.skills })
         this.#publish()
         return
       }
@@ -670,7 +685,7 @@ class WebChat {
     }
     this.working()
     // A turn outlives the HTTP request and the browser tab that started it.
-    const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files) : this.agent.command(payload.name, payload.text)
+    const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files, payload.skills) : this.agent.command(payload.name, payload.text)
     void Promise.resolve().then(start).catch(error => {
       if (this.#closed) return
       this.error(error.message, error.rpcData)

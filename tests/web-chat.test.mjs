@@ -1115,3 +1115,19 @@ test('only explicit quota failures identify exhausted usage in task alerts', asy
     assert.equal(events.at(-1).event, 'failed')
   }
 })
+
+test('selected skills must be shared and reach Codex as native skill inputs', async t => {
+  const { child, calls } = fixture('codex')
+  const skill = { name: 'review', path: '/skills/shared/SKILL.md' }
+  const shared = { projects: '/projects', skillIndex: { list: async () => [skill] } }
+  const chats = new WebChats({ shared, spawnCli: () => child }, { markChatRead() {} })
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  await assert.rejects(chat.act('prompt', { text: '', skills: ['/other/SKILL.md'] }), { code: 'UTR-339' })
+  await chat.act('prompt', { text: 'Read this', skills: [skill.path, skill.path] })
+  await until(() => chat.info.status === 'waiting')
+  assert.deepEqual(calls.find(c => c.method === 'turn/start').params.input, [
+    { type: 'text', text: '$review\nRead this', text_elements: [] }, { type: 'skill', ...skill },
+  ])
+})
