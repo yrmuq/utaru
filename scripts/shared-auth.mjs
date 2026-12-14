@@ -641,7 +641,8 @@ export class SharedAuth {
     let unexpectedCloses = []
     let inFlight = 0
     const pendingRequests = new Map()
-    const internalInits = new Map()
+    let pendingInit = null
+    const endClient = () => { if (!closing && !socket.destroyed) socket.end() }
 
     const detachTransport = target => {
       if (!target) return
@@ -652,11 +653,13 @@ export class SharedAuth {
 
     const bindTransport = target => {
       target.onmessage = message => {
-        if (message?.id !== undefined && internalInits.has(message.id)) {
-          const resolver = internalInits.get(message.id)
-          internalInits.delete(message.id)
+        if (pendingInit && message?.id === pendingInit.id) {
+          if (message.error) {
+            pendingInit.reject(new Error('MCP re-initialize failed.'))
+            return
+          }
           if (message.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-          resolver.resolve(message)
+          pendingInit.resolve()
           return
         }
         if (message?.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
@@ -666,11 +669,12 @@ export class SharedAuth {
       target.onerror = error => {
         if (closing || socket.destroyed) return
         if (initRequest && !reconnecting && isRecoverableMcpError(error)) {
-          void reconnect()
+          void reconnect().catch(endClient)
         }
       }
       target.onclose = () => {
         if (closing || target !== transport || socket.destroyed) return
+        pendingInit?.reject(new Error('MCP transport closed.'))
         const now = Date.now()
         unexpectedCloses = unexpectedCloses.filter(at => now - at < 15_000)
         unexpectedCloses.push(now)
@@ -678,7 +682,7 @@ export class SharedAuth {
           socket.end()
           return
         }
-        void reconnect().catch(() => { if (!closing) socket.end() })
+        void reconnect().catch(endClient)
       }
       return target
     }
@@ -694,20 +698,20 @@ export class SharedAuth {
         const fresh = bindTransport(remote.transport())
         transport = fresh
         await fresh.start()
+        if (closing || socket.destroyed) return null
         if (initRequest) {
           const internalId = `__utaru_reinit_${++reinitSeq}`
-          const ready = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              internalInits.delete(internalId)
-              reject(new Error('MCP re-initialize timed out.'))
-            }, 20_000)
-            internalInits.set(internalId, {
-              resolve: msg => { clearTimeout(timer); resolve(msg) },
-              reject: err => { clearTimeout(timer); reject(err) },
-            })
-          })
-          await fresh.send({ ...initRequest, id: internalId })
-          await ready
+          const { promise, resolve, reject } = Promise.withResolvers()
+          pendingInit = { id: internalId, resolve, reject }
+          const timer = setTimeout(() => reject(new Error('MCP re-initialize timed out.')), 20_000)
+          try {
+            // The client may close while the HTTP send is still pending.
+            await Promise.all([promise, fresh.send({ ...initRequest, id: internalId })])
+          } finally {
+            clearTimeout(timer)
+            pendingInit = null
+          }
+          if (closing || socket.destroyed) return null
           await fresh.send(initializedNotification ?? { jsonrpc: '2.0', method: 'notifications/initialized' })
         }
         return fresh
@@ -716,11 +720,12 @@ export class SharedAuth {
     }
 
     transport = bindTransport(remote.transport())
-    void transport.start().catch(() => { if (!closing) socket.end() })
+    void transport.start().catch(endClient)
 
     const deliver = async (message, attempts = 0) => {
       if (closing || socket.destroyed) return
       const active = reconnecting ? await reconnecting : transport
+      if (closing || socket.destroyed) return
       if (!active) throw new Fault('UTR-094', 'The shared MCP connection closed.')
       try {
         await active.send(message)
@@ -752,17 +757,7 @@ export class SharedAuth {
           return
         }
       }
-      await deliver(message).catch(error => {
-        if (isJSONRPCRequest(message)) {
-          pendingRequests.delete(message.id)
-          send({
-            jsonrpc: '2.0', id: message.id, error: {
-              code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
-                : 'UTR-094: The shared MCP server could not complete the request.',
-            },
-          })
-        }
-      })
+      await deliver(message)
     }
 
     return {
@@ -773,12 +768,21 @@ export class SharedAuth {
         else if (message.method === 'notifications/initialized') initializedNotification = message
         if (isJSONRPCRequest(message)) pendingRequests.set(message.id, message)
         if (++inFlight > 64) { socket.destroy(); return }
-        void forwardLine(message).finally(() => { inFlight -= 1 })
+        void forwardLine(message).catch(error => {
+          if (isJSONRPCRequest(message)) {
+            pendingRequests.delete(message.id)
+            send({
+              jsonrpc: '2.0', id: message.id, error: {
+                code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
+                  : 'UTR-094: The shared MCP server could not complete the request.',
+              },
+            })
+          }
+        }).finally(() => { inFlight -= 1 })
       },
       close() {
         closing = true
-        for (const { reject } of internalInits.values()) reject(new Error('Client closed.'))
-        internalInits.clear()
+        pendingInit?.reject(new Error('Client closed.'))
         const target = transport
         transport = null
         detachTransport(target)

@@ -180,6 +180,59 @@ test('SharedAuth transparently recovers expired remote MCP sessions without drop
   assert.equal(inits, 2)
 })
 
+test('MCP reconnect failures and client disconnects stay local to one socket', { timeout: 5000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-close-'))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { close() {} })
+  t.after(() => { auth.close(); rmSync(root, { force: true, recursive: true }) })
+  auth.add({ name: 'fixture', kind: 'remote', url: 'https://mcp.example', bearer: 'fixture' }, 'https://utaru.example')
+  await auth.listen()
+
+  for (const reason of ['disconnect', 'send failure', 'init error']) {
+    const pending = Promise.withResolvers()
+    const closed = Promise.withResolvers()
+    const unexpected = []
+    const mock = t.mock.method(RemoteMcp.prototype, 'transport', () => ({
+      async start() {},
+      async close() { if (this.replacement) closed.resolve() },
+      async send(message) {
+        if (message.id === 1) {
+          this.onmessage({ jsonrpc: '2.0', id: 1, result: {} })
+        } else if (message.method === 'tools/list') {
+          this.onerror(new Error('SSE stream disconnected'))
+        } else if (message.method === 'initialize') {
+          this.replacement = true
+          if (reason === 'send failure') throw new Error('fetch failed')
+          if (reason === 'init error') {
+            this.onmessage({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Unavailable' } })
+            return
+          }
+          pending.resolve()
+          await closed.promise
+        } else {
+          unexpected.push(message.method)
+        }
+      },
+    }))
+    const socket = createConnection(auth.socketPath)
+    t.after(() => socket.destroy())
+    await once(socket, 'connect')
+    socket.write('remote fixture\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+    assert.equal(JSON.parse((await once(socket, 'data'))[0]).id, 1)
+    const finished = once(socket, 'close')
+    socket.resume()
+    socket.write('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')
+    if (reason === 'disconnect') {
+      await pending.promise
+      socket.destroy()
+    }
+    await finished
+    await closed.promise
+    assert.equal(mock.mock.callCount(), 2)
+    assert.deepEqual(unexpected, [])
+    mock.mock.restore()
+  }
+})
+
 test('SharedAuth stores SSH and API secrets privately and scrubs echoes from secret HTTP responses', async context => {
   const echo = createServer(async (req, res) => {
     let body = ''

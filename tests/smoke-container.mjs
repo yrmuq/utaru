@@ -118,6 +118,17 @@ async function terminal(profile, project, mode, chat, input, marker, interact, l
 
 try {
   execFileSync('bash', ['tests/proxy-smoke.sh', image], { stdio: 'inherit' })
+  docker('run', '--rm', '--network', 'none', '-v', process.cwd() + '/scripts/agent-skills:/skills:ro',
+    '--entrypoint', 'node', image, '--input-type=module', '-e', `
+      import { execFileSync } from 'node:child_process'
+      import { Sandbox } from './scripts/sandbox.mjs'
+      console.warn = (...args) => { throw new Error(args.join(' ')) }
+      const sandbox = new Sandbox({ skills: '/skills' })
+      await sandbox.refreshSkillsAccess()
+      execFileSync('/bin/sh', ['-ec', 'test -r /skills/utaru-vault/SKILL.md && ! test -w /skills/utaru-vault/SKILL.md'],
+        { uid: 20001, gid: 1000 })
+    `)
+  console.log('Verified shared skill access on a read-only bind mount.')
   const openOrigin = startContainer(openContainer)
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)

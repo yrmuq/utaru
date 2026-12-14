@@ -172,6 +172,7 @@
 | `UTR-185` | Processing a quota snapshot or dispatching a reset notification failed. |
 | `UTR-186` | The background quota poll could not complete. |
 | `UTR-569` | The minimum weekly balance must be an integer from 0 to 100. |
+| `UTR-570` | Utaru could not determine the shared skills mount options or apply read permissions on a writable mount. |
 | `UTR-339` | The requested shared skill selection is invalid or no longer in the catalog. |
 | `UTR-600` | Bot or task not found. |
 | `UTR-601` | Check the bot name, webhook ID and settings. |

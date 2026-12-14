@@ -220,9 +220,12 @@ export class Sandbox {
   }
 
   refreshSkillsAccess() {
-    this.#skillsAccess ??= run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', this.shared.skills],
-      { timeout: 10_000 }).catch(error => {
-      console.warn('Could not refresh shared skills permissions:', error.stderr || error.message)
+    const skills = this.shared.skills
+    this.#skillsAccess ??= run('/usr/bin/findmnt', ['-n', '-o', 'VFS-OPTIONS', '-T', skills], { timeout: 5000 }).then(({ stdout }) => {
+      if (stdout.trim().split(',').includes('ro')) return
+      return run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', skills], { timeout: 10_000 })
+    }).catch(error => {
+      console.warn('UTR-570: Could not refresh shared skills permissions:', error.stderr || error.message)
     }).finally(() => { this.#skillsAccess = undefined })
     return this.#skillsAccess
   }
