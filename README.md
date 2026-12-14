@@ -33,6 +33,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
+- Create persistent project bots with separate permissions, backup accounts, webhook tokens and GitHub monitors.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - Manage built-in sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
@@ -196,6 +197,39 @@ Open **Settings → Vault** to configure credentials shared across all Utaru acc
 Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox. Each web chat uses an isolated broker socket so vault calls (`gh`, MCP, SSH, and Secrets) always prompt for confirmation in a blue Vault card (respecting project **Always allow** / **Allow all** rules and `Turbo` / `No confirmations` modes).
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
+
+### Project bots
+
+Open the project menu and choose **Create bot**. Choose a name, portrait and webhook ID, then set the instructions, models and shared skills. The bot uses the Utaru chat interface even if ordinary chats open in CLI mode. **Settings → General → Bot chat position** controls where bots appear in the sidebar.
+
+Moving a project keeps its bots, queues and history. Each job starts a fresh CLI session. The default memory window is one hour. Completed messages and check logs remain visible for six months by default. Change these periods independently in the bot settings. Project files and external services can retain the results of older work.
+
+The assigned account has priority. By default an eligible account needs at least 5% weekly balance and, when reported, 15% five-hour balance. If the assigned account is ineligible, the bot tries the selected backups in descending order of weekly balance, using the five-hour balance to break ties. Backups can use another provider and receive temporary project access for the job. A quota failure prompts the next attempt to check existing changes before continuing. Review external actions if their outcome is uncertain.
+
+By default bots wait for the project to become idle. Parallel mode can modify the same files as your session. Worktree mode keeps a separate branch named `utaru/<job-id>` and checkout under `.git/utaru-<job-id>` per job. Review and remove unused worktrees with Git. Unassigned projects and paused bots keep incoming jobs in the queue. An interrupted running job is marked failed on restart so that external actions are not blindly repeated.
+
+Bots can run commands and edit project files. Use **Permissions** to grant individual Vault integrations. Grant only the services you trust the bot to operate. The server uses the connected GitHub account for monitoring independently of the bot's GitHub grant. A request for additional access can be approved in the bot conversation. Duplicated bots start paused with a fresh token, disabled schedules and no integration grants.
+
+#### Scheduled tasks
+
+Open **Tasks → Create task** and choose an interval, weekdays and time, a date and time or a delay. The schedule uses the server time zone. Select **No service** for a plain scheduled message. For GitHub, select releases, issues or pull requests and add repositories in `owner/repo` format with optional comments. Insert variables such as `{{repository}}`, `{{comment}}`, `{{version}}` and `{{url}}` into the message.
+
+The initial check records the current state unless you enable immediate processing of the latest match. Later checks enqueue only matching changes. Multiple events can share a message. The log shows checks even when the agent did not run. Polling observes snapshots, so an item that changes state and returns to its previous state between checks can go unnoticed.
+
+#### Bot webhook
+
+Copy the URL, token and request example from the bot's **Webhook** tab. Pass its token in the `X-Webhook-Token` header for both `POST /api/webhook` and the returned status URL. This route works without a global webhook token. Reuse an `Idempotency-Key` for retries of the same request while the job remains in history.
+
+```json
+{
+  "project": "tenka",
+  "bot": "release-monitor",
+  "message": "Review this release for relevant changes.",
+  "event": { "repository": "example/library", "version": "v1.2.3" }
+}
+```
+
+Changing the display name or assigned account preserves the webhook ID. Update the caller when renaming the project or changing the ID. Rotating the token invalidates the old token immediately.
 
 ### Automation webhook
 

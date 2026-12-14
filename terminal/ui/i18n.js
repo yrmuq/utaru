@@ -38,6 +38,7 @@
   function errorId(code) {
     const number = /^UTR-([0-9]{3})$/.exec(code)?.[1];
     if (!number) return null;
+    if (+number >= 600 && +number < 700) return 1000 + Number(number);
     const scheduled = { 255: 757, 256: 758, 257: 759, 258: 760 };
     return scheduled[number] ?? 100 + Number(number);
   }

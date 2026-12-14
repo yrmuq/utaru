@@ -34,6 +34,7 @@ export class RemoteControl {
   }
 
   async toggle(project, enabled) {
+    if (enabled && this.state.bots?.running(project)) throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
     this.state.project(project)
     this.state.ensureAvailable(project)
     if (typeof enabled !== 'boolean') throw new Fault('UTR-062', 'Choose whether to enable project Remote Control.')

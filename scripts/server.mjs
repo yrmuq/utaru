@@ -23,6 +23,7 @@ import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
+import { Bots } from './bots.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
   resolveThemeImagePath, seedChatFonts, updateChatTheme, validSoundPath } from './chat-appearance.mjs'
@@ -84,6 +85,7 @@ const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
 integrations.setAuthorizer(async request => {
+  if (request.chat?.startsWith('bot-')) return request.token === undefined && bots.authorize(request)
   const session = webChats.get(request.chat)
   if (!session) return false
   if (request.token !== undefined && session.authToken !== request.token) return false
@@ -101,7 +103,10 @@ const activeTasks = () => sessions.list()
     project: session.project || '',
     chat: session.chat || '',
     status: session.status,
-  }))
+  })).concat([...bots.active.entries()].map(([project, job]) => ({
+    id: job.id, profile: job.profile, profileLabel: accountLabel(job.profile),
+    project, chat: job.bot, status: [...bots.approvals.values()].some(a => a.bot === job.bot) ? 'waiting' : 'working',
+  })))
 notifications.setStatusProvider(() => ({ activeTasks: activeTasks() }))
 const dispatchChatNotification = event => {
   void notifications.notify({ ...event, accountLabel: accountLabel(event.profile) }).catch(() => {})
@@ -160,6 +165,7 @@ async function pollUsage() {
   } finally { pollingUsage = false }
 }
 const usageGeneration = randomUUID()
+const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: integrations.github })
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
@@ -330,6 +336,7 @@ async function startSession(payload, prepared, checkAttempt) {
       state.ensureAvailable(project)
     }
     if ((mode === 'new' || mode === 'resume') && project === null) throw new Fault('UTR-037', 'Choose a project for this chat.')
+    if (bots.running(project)?.policy === 'wait') throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
     const writable = project !== null && state.binding(project) === profile.id
     if (mode === 'new' && !writable) throw new Fault('UTR-038', 'Assign the project to this account to start a new chat.', 409)
     return { profile, writable }
@@ -455,6 +462,9 @@ const assets = new Map([
 ])
 for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
+assets.set('/ui/bots.js', 'terminal/ui/bots.js')
+assets.set('/bots.css', 'terminal/bots.css')
+for (let i=0; i<10; i++) assets.set('/avatars/bots/'+i+'.webp', 'terminal/avatars/bots/'+i+'.webp')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 function staticFile(path, response) {
@@ -556,9 +566,18 @@ const server = createServer(async (request, response) => {
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
     if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
     if (webhookRequest) {
+      const botToken = (request.headers.authorization || '').match(/^Bearer\s+bot_/i) || request.headers['x-webhook-token']?.startsWith('bot_')
+      if (botToken && ((method === 'POST' && path === '/api/webhook') ||
+          (method === 'GET' && UUID.test(path.slice('/api/webhook/jobs/'.length))))) {
+        const reply = bots.webhook(request.headers, method === 'POST' ? await body(request,true) : null,
+          method === 'GET' ? path.slice('/api/webhook/jobs/'.length) : null)
+        return json(response,reply.status,reply.body)
+      }
       webhook.authorize(request.headers)
       if (method === 'POST' && path === '/api/webhook') {
-        const accepted = await webhook.accept(request.headers, await body(request, true))
+        const payload = await body(request,true)
+        if (payload.bot != null) throw new Fault('UTR-041', 'Invalid or missing webhook token.', 401)
+        const accepted = await webhook.accept(request.headers, payload)
         return json(response, accepted.status, accepted.body)
       }
       const id = path.slice('/api/webhook/jobs/'.length)
@@ -691,7 +710,7 @@ const server = createServer(async (request, response) => {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, avatars: AVATARS, usageGeneration, releases: releases.list(),
+      return json(response, 200, { ...snapshot, profiles, bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: true })
     }
     if (method === 'GET' && path.startsWith('/api/uploads/')) {
@@ -753,11 +772,12 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
+      path === '/api/bots' ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
       path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
     )
+    if (path === '/api/bots') return json(response,200,await bots.api(payload))
     if (path === '/api/appearance/themes') {
       const editing = payload.id !== undefined
       const theme = editing ? updateChatTheme(themesDirectory, payload) : createChatTheme(themesDirectory, payload)
@@ -977,6 +997,7 @@ try {
   await state.scanRecovery().catch(() => {})
   scheduler.start()
   await integrations?.listen()
+  bots.start()
   healthy = true
 } catch (error) {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
@@ -997,6 +1018,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     skills.close()
     admin.close()
     scheduler.stop()
+    bots.close()
     sessions.close()
     remote.close()
     webhook.close()

@@ -1,0 +1,324 @@
+#bot-view,
+.bot-dialog,
+.bot-row {
+  --bot-dim: var(--window-muted, var(--subtle));
+}
+#bot-view:not([hidden]) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+  color: var(--bar-fg);
+}
+.bot-avatar {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  object-fit: contain;
+}
+.bot-row .bot-avatar {
+  width: 21px;
+  height: 21px;
+}
+.bot-row .chat-row-btn {
+  gap: 5px;
+}
+.bot-row > .icon-btn {
+  margin-inline-start: auto;
+}
+.bot-row .chat-row-title {
+  flex: 1;
+}
+.bot-line,
+.bot-header,
+.bot-actions,
+.bot-author,
+.bot-composer,
+.bot-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.bot-line {
+  justify-content: space-between;
+}
+.bot-line :is(input, textarea) {
+  flex: 1;
+}
+.bot-dialog {
+  width: min(600px, calc((100vw - 24px) / var(--interface-scale)));
+  padding: 0;
+}
+.bot-compact {
+  width: min(300px, calc((100vw - 24px) / var(--interface-scale)));
+}
+.bot-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.bot-dialog .bot-heading {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+.bot-heading h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.bot-dialog > .bot-fields {
+  overflow: auto;
+  padding: 16px 18px;
+}
+.bot-dialog > footer {
+  border-top: 1px solid var(--border);
+  padding: 12px 18px;
+  flex-wrap: wrap;
+}
+.bot-dialog > footer:empty,
+.bot-error:empty {
+  display: none;
+}
+.bot-error {
+  color: var(--danger);
+  padding: 8px 18px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bot-fields,
+.bot-card,
+.bot-pair,
+.bot-repo,
+.bot-portraits {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.bot-fields {
+  grid-template-columns: minmax(0, 1fr);
+}
+.bot-fields p {
+  margin: 0;
+  line-height: 1.55;
+}
+.bot-fields label {
+  min-width: 0;
+}
+.bot-dialog :is(input:not([type='checkbox']), textarea, select) {
+  width: 100%;
+  min-width: 0;
+}
+.bot-dialog textarea {
+  min-height: 94px;
+  resize: vertical;
+}
+.bot-fields .bot-check {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.bot-check input {
+  flex: none;
+  accent-color: var(--link);
+}
+.bot-pair {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
+}
+.bot-repo {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+.bot-actions,
+.bot-tabs {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.bot-dialog .action {
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.bot-tabs .action,
+.bot-variable {
+  font-size: 12px;
+  background: transparent;
+  color: var(--bot-dim);
+}
+.bot-tabs [aria-pressed='true'],
+.bot-portraits [aria-pressed='true'] {
+  background: var(--tab-active-bg);
+  color: var(--bar-fg);
+  outline: 1px solid var(--link);
+  outline-offset: -1px;
+}
+.bot-portraits {
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+}
+.bot-portraits button.icon-btn {
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1;
+  border-radius: 12px;
+  padding: 3px;
+}
+.bot-portraits img {
+  width: 100%;
+  height: 100%;
+}
+.bot-card {
+  padding: 13px;
+  border-radius: 12px;
+  gap: 8px;
+  background: var(--tab-bg);
+  border: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.bot-card pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.bot-muted,
+.bot-author time,
+.bot-boundary,
+.bot-empty span {
+  font-size: 12px;
+  color: var(--bot-dim);
+  overflow-wrap: anywhere;
+}
+.bot-header {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bar-bg);
+}
+.bot-header .bot-avatar {
+  width: 36px;
+  height: 36px;
+}
+.bot-identity {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.bot-identity > * {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.bot-feed {
+  flex: 1;
+  padding: 20px max(16px, calc(50% - 420px));
+  min-height: 0;
+  overflow: auto;
+}
+.bot-feed > * {
+  margin-block: 0 15px;
+}
+.bot-bubble {
+  width: fit-content;
+  max-width: 100%;
+  background: var(--tab-bg);
+  padding: 12px 16px;
+  border-radius: 4px 16px 16px;
+  overflow-wrap: anywhere;
+}
+.bot-author {
+  margin-bottom: 6px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+.bot-user {
+  margin-inline-start: auto;
+  max-width: 86%;
+  background: var(--tab-active-bg);
+  border-radius: 16px 4px 16px 16px;
+}
+.bot-user .web-message-body {
+  white-space: pre-wrap;
+}
+.bot-bubble .web-message-body {
+  line-height: 1.55;
+  font-size: 14px;
+}
+.bot-boundary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  text-align: center;
+}
+.bot-boundary::before,
+.bot-boundary::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+.bot-empty {
+  min-height: 90%;
+  display: grid;
+  gap: 8px;
+  place-content: center;
+  justify-items: center;
+  text-align: center;
+}
+.bot-empty .bot-avatar {
+  width: 76px;
+  height: 76px;
+}
+.bot-composer {
+  margin: 10px max(12px, calc(50% - 420px)) 18px;
+  padding: 8px 12px;
+  background: var(--utaru-input);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.bot-composer textarea:not(#web-chat-input) {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
+  resize: vertical;
+  max-height: 30vh;
+  min-height: 44px;
+}
+.bot-composer button {
+  border-radius: 50%;
+  font-size: 20px;
+  width: 36px;
+  height: 36px;
+}
+.bot-dialog [hidden],
+#bot-view[hidden] {
+  display: none !important;
+}
+@media (max-width: 680px) {
+  .bot-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .bot-portraits {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  .bot-portraits button.icon-btn {
+    max-width: 52px;
+    justify-self: center;
+  }
+  .bot-dialog > .bot-fields {
+    padding: 12px;
+  }
+  .bot-repo {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .bot-repo input:nth-child(2) {
+    grid-row: 2;
+  }
+  .bot-repo button {
+    grid-column: 2;
+    grid-row: 1/3;
+  }
+}

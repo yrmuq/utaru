@@ -24,7 +24,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -35,7 +35,7 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
 
   args.push(
     '--read', '/var/lib/dpkg',
-    '--exec', shared.projects,
+    '--exec', bot ? join(shared.projects,project) : shared.projects,
     '--exec', shared.skills,
     '--exec', shared.utilities,
     '--read', shared.fonts,
@@ -47,8 +47,8 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
   if (project && uploads) args.push('--read', uploads)
-  if (project && writable) args.push('--write', join(shared.projects, project))
-  args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
+  if (project && writable) args.push('--write', worktree ? join(shared.projects,project,'.git') : join(shared.projects, project))
+  args.push('--cwd', worktree || (project ? join(shared.projects, project) : shared.projects))
   return args
 }
 
@@ -145,14 +145,14 @@ export class Sandbox {
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
     const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
-    const sharedAuth = !options.installer && this.shared.auth
+    const sharedAuth = !options.installer && options.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
       `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
       'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
       `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
       `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
-      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
+      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${options.bus || join(runtime,'bus')}`,
       'TERM=xterm-256color', 'skip_global_compinit=1',
       'AGY_CLI_DISABLE_AUTO_UPDATE=true',
       'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
@@ -165,6 +165,7 @@ export class Sandbox {
     const gitConfig = []
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
+      if (options.worktree) gitConfig.push(['safe.directory', options.worktree])
     }
     if (uploads) environment.push(`UTARU_UPLOADS_DIR=${uploads}`)
     if (sharedAuth) {

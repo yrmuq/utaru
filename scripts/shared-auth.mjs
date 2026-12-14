@@ -605,6 +605,18 @@ export class SharedAuth {
           const match = /^(local|remote) ([a-z0-9_-]+)$/.exec(route)
           const entry = this.#entries.get(match?.[2])
           if (!entry || entry.kind !== match[1]) { socket.destroy(); return }
+          if (boundCtx?.chat?.startsWith('bot-') && entry.kind === 'local') {
+            socket.setTimeout(0)
+            socket.pause()
+            void this.#authorize(boundCtx, {
+              kind: 'vault:mcp', title: 'MCP · ' + entry.name, signature: entry.name + ':*', text: entry.name,
+            }).then(allowed => {
+              if (!allowed) return socket.destroy()
+              const { command, args, env } = entry
+              socket.end(JSON.stringify({ command, args, env, requireAuth: true }) + '\n')
+            })
+            return
+          }
           if (entry.kind === 'local') {
             const { command, args, env } = entry
             socket.end(JSON.stringify({ command, args, env, ...(ctx ? { requireAuth: true } : {}) }) + '\n')

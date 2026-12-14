@@ -260,7 +260,8 @@ export class State {
     const remotes = this.remote?.list().filter(entry => entry.profile === id) ?? []
     const jobs = this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?
       AND (status IN ('queued', 'running') OR json_extract(result, '$.callbackStatus') = 'pending')`).get(id)
-    if (jobs || terminals.some(session => session.status !== 'idle') || remotes.some(entry => entry.activity !== 'idle')) {
+    const activeBot = this.bots && [...this.bots.active.values()].some(job => job.profile === id || job.owner === id)
+    if (jobs || activeBot || terminals.some(session => session.status !== 'idle') || remotes.some(entry => entry.activity !== 'idle')) {
       throw new Fault('UTR-074', 'Wait for this account’s tasks before deleting it.', 409)
     }
     const projects = this.db.prepare('SELECT name FROM projects WHERE profile = ?').all(id)
@@ -319,6 +320,7 @@ export class State {
     const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
+    if (['bottom','top','standard'].includes(patch.botPosition)) values.botPosition = patch.botPosition
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
@@ -467,6 +469,7 @@ export class State {
   }
 
   async #ensureFree(name, { closeIdleChats = false } = {}) {
+    if (this.bots?.running(name)) throw new Fault('UTR-602', 'Wait for the bot to finish its work.', 409)
     if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
       throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
     }
@@ -850,6 +853,7 @@ export class State {
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+          if (this.bots) this.db.prepare('UPDATE bots SET project=? WHERE project=?').run(newName,oldName)
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
@@ -858,6 +862,7 @@ export class State {
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+          if (this.bots) this.db.prepare('DELETE FROM bots WHERE project=?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)

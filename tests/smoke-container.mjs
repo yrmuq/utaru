@@ -398,6 +398,7 @@ try {
     const codexHome = '/core/${codex.folder}/.codex'
     mkdirSync(agyHome, { recursive: true })
     mkdirSync(codexHome, { recursive: true })
+    writeFileSync(codexHome + '/auth.json', '{}')
     const agyDb = new DatabaseSync(agyHome + '/conversation_summaries.db')
     agyDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
     agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('${chats.antigravity}', 'Old chat', '["file:///projects/one"]', '2026-01-01')
@@ -450,6 +451,17 @@ try {
       'fi',
     ])
     fixture('codex', 'codex', [
+      'case "$HOME" in /run/utaru/bot-*/home)',
+      '  set -e',
+      '  test -s "$CODEX_HOME/auth.json"',
+      '  test ! -f "$CODEX_HOME/state_5.sqlite"',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK"',
+      '  cat | grep -q "Current task: bot test"',
+      '  ! cat /core/${codex.folder}/.codex/state_5.sqlite >/dev/null 2>&1 || exit 1',
+      '  echo bot > ./bot-check',
+      emit({ type: 'item.completed', item: { type: 'agent_message', text: 'bot reply' } }),
+      emit({ type: 'turn.completed' }),
+      '  exit 0 ;; esac',
       'if test "$1" = exec; then',
       '  set -e',
       '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
@@ -535,7 +547,7 @@ try {
       '    continue',
       '  }',
       '  const result = method === "account/rateLimits/read" ? {',
-      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 } },',
+      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 }, secondary: { usedPercent: 12, windowDurationMins: 10080 } },',
       '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
       '  }',
       '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
@@ -663,6 +675,18 @@ try {
   assert.equal(oldChat.status, 'succeeded', oldChat.error)
   assert.equal(oldChat.profile, operator.id)
   assert.equal(oldChat.model, 'gemini-4-neon-high')
+  const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases'} })
+  const saved = await api('/api/bots', { action:'read', id:bot.id })
+  const botPayload = { project:'one moved', bot:'releases', message:'bot test', idempotencyKey:'bot-test' }
+  await webhook('', botPayload, 401)
+  const request = await webhook('', botPayload, 202, saved.bot.token)
+  const reply = await until(async () => {
+    const job = await webhook('/jobs/'+request.jobId,undefined,200,saved.bot.token)
+    return ['failed','succeeded'].includes(job.status) && job
+  }, 'isolated bot job')
+  assert.equal(reply.status,'succeeded',reply.error)
+  assert.equal(reply.response,'bot reply')
+  assert.equal(docker('exec',name,'cat','/projects/one moved/bot-check'),'bot')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')

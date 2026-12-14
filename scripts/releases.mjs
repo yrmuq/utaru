@@ -63,6 +63,8 @@ export class Releases {
   }
 
   busy(provider) {
+    if (this.state.bots && [...this.state.bots.active.values()].some(job =>
+      this.state.profile(job.profile, true).provider === provider)) return true
     if (this.remote.forProvider(provider) ||
         this.sessions.list().some(item => (item.status !== 'idle' || item.mode === 'login') &&
           this.state.profile(item.profile, true).provider === provider)) return true

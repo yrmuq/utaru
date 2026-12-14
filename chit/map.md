@@ -15,6 +15,7 @@
 - `scripts/login-output.mjs` validates provider links and extracts sign-in challenges. `terminal/ui/account-login.js` renders account sign-in in the Utaru chat area and submits codes or callbacks.
 - `scripts/skill-index.mjs` watches the shared skills directory. `scripts/skill-index.py` reads YAML names for the composer with PyYAML.
 - `scripts/scheduler.mjs` dispatches scheduled messages and `scripts/schedule-time.mjs` normalizes timer and clock inputs for SQLite storage.
+- `scripts/bots.mjs` owns project bots, retained history, per-bot webhooks, permission requests and account selection. `scripts/bot-tasks.mjs` schedules checks and compares GitHub snapshots. `scripts/bot-runner.mjs` starts isolated headless jobs. `terminal/ui/bots.js` renders bot chats, tasks and settings.
 - `scripts/session-hook.py` reports CLI lifecycle and shell activity and prepares account integrations. `scripts/usage.mjs` caches quota per account and classifies provider errors. `terminal/ui/usage-policy.js` defines the network retry schedule used by the server and browser. `scripts/releases.mjs` checks and updates shared CLI installations.
 - `scripts/remote-control.mjs` owns native project connections. `scripts/codex-rpc.mjs` connects to Codex app-server over stdio.
 - `scripts/web-chats.mjs` owns Utaru chat sessions, streamed messages and pending confirmations. `scripts/chat-providers.mjs` adapts Codex App Server and Antigravity ACP to a shared presentation format. `scripts/stdio-rpc.mjs` handles both stdio transports.

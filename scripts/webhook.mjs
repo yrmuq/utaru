@@ -29,7 +29,7 @@ function digest(value) {
   return createHash('sha256').update(value).digest()
 }
 
-function idempotency(headers, value) {
+export function idempotency(headers, value) {
   const header = headers['idempotency-key']
   if ((header != null && typeof header !== 'string') || (value != null && typeof value !== 'string')) {
     throw new Fault('UTR-042', 'Invalid Idempotency-Key.')
@@ -245,6 +245,7 @@ export class Webhook {
       const { project, chat, mode, effort, callback } = options
       this.state.project(project)
       this.state.ensureAvailable(project)
+      if (this.state.bots?.running(project)) throw new Fault('UTR-602', 'Wait for the bot to finish its work.', 409)
       const profile = await this.#profile(project, chat)
       if (mode !== null && !modes[profile.provider].has(mode)) throw new Fault('UTR-051', 'Invalid mode for the project’s CLI.')
       if (effort !== null && !supportsReasoning(profile.provider, effort)) {

@@ -173,3 +173,19 @@
 | `UTR-186` | The background quota poll could not complete. |
 | `UTR-569` | The minimum weekly balance must be an integer from 0 to 100. |
 | `UTR-339` | The requested shared skill selection is invalid or no longer in the catalog. |
+| `UTR-600` | Bot or task not found. |
+| `UTR-601` | Check the bot name, webhook ID and settings. |
+| `UTR-602` | Wait for the bot to finish its work. |
+| `UTR-603` | This webhook ID is already in use in this project. |
+| `UTR-604` | Enter a non-empty bot message under 200,000 characters. |
+| `UTR-606` | Check the task schedule, source and message. |
+| `UTR-607` | Connect GitHub in Integrations first. |
+| `UTR-608` | GitHub request limit reached. |
+| `UTR-609` | Cannot read this GitHub repository. |
+| `UTR-610` | GitHub did not respond. Retrying later. |
+| `UTR-611` | Interrupted. Check existing changes before retrying. |
+| `UTR-612` | Could not save the bot task result. |
+| `UTR-613` | Could not process the bot queue. |
+| `UTR-614` | Could not start isolated bot session. |
+| `UTR-615` | Sign in to the bot account again. |
+| `UTR-616` | A Git repository with a commit is required for worktree mode. |

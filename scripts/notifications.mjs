@@ -59,6 +59,10 @@ function formatMessage(payload, settings) {
   }
 
   const head = [payload.accountLabel, payload.project].filter(Boolean).join(' · ') || 'Utaru'
+  if (payload.botQuota) {
+    const body = lang === 'ru' ? 'Задача ожидает доступного аккаунта с лимитами' : 'Waiting for an account with available quota'
+    return { title: head, body, shortBody: body }
+  }
   if (payload.event === 'reset') {
     const { weekly, fiveHour, weeklyRemaining, fiveRemaining } = payload
     const title = lang === 'ru'

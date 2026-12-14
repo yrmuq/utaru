@@ -664,6 +664,9 @@ class WebChat {
   }
 
   async #startTurn(action, payload, files) {
+    if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
+      throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
+    }
     const pending = this.#applyingSettings = this.#nextSettings
     this.#nextSettings = {}
     this.setting = true

@@ -310,6 +310,7 @@ const authUi = window.UtaruAuthUi({
     void applyLanguage().catch(report)
   },
   onSignedOut: () => {
+    botUi.close(true)
     clearTimeout(statePollTimer)
     clearTimeout(reconnect)
     socket?.close()
@@ -346,6 +347,7 @@ function handleDeepLink() {
     return
   }
   if (target.chat) {
+    if (snapshot.bots?.some(b => b.id === target.chat)) return botUi.open(target.chat)
     const project = snapshot.projects.find(p => p.name === target.project)
     const saved = project?.chats?.find(c => c.id === target.chat && (!target.profile || c.profile === target.profile))
     const ownerId = saved?.profile || target.profile || project?.profile
@@ -360,6 +362,17 @@ const integrationsUi = window.UtaruIntegrations({
   openVaultTab: () => openSettingsDialog('vault'),
   confirmDelete: (title, message, action) => ask(title, [element('p', '', message)], action, { main: t(29), danger: true }),
 })
+const botUi = window.UtaruBots({
+  api, t, report, errorText, element, control, activityDot, refresh, render,
+  state: () => snapshot, quota: id => quotas.get(id),
+  activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
+})
+byId('bot-position').onchange = event => {
+  const botPosition = event.target.value
+  snapshot.preferences.botPosition = botPosition
+  updatePreferences({ botPosition })
+  render()
+}
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { applyTheme(); sendChatViewing() }, refresh })
@@ -459,6 +472,7 @@ function updatePreferences(patch) {
 }
 
 function applyPreferences(prefs = {}) {
+  byId('bot-position').value = prefs.botPosition || 'bottom'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
   if (Array.isArray(prefs.expanded)) {
     expanded.clear()
@@ -961,6 +975,7 @@ function projectAction(action) {
 }
 
 byId('edit-project').onclick = () => projectAction(projectOptions)
+byId('create-bot').onclick = () => projectAction(project => botUi.create(project.name))
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
@@ -1309,11 +1324,21 @@ function renderProject(project) {
   block.append(row, children)
   if (isOpen) {
     const chats = project.chats.filter(chat => showAllChats || !project.profile || chat.profile === project.profile)
-    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
+    const bots = (snapshot.bots || []).filter(bot => bot.project === project.name)
+    const position = snapshot.preferences?.botPosition || 'bottom'
+    const visible = chats.filter(chat => !chat.archived)
+    if (position === 'standard') {
+      const merged = [...visible, ...bots].sort((a,b) => b.updated - a.updated)
+      for (const item of merged) children.append(bots.includes(item) ? botUi.row(item) : renderChat(project,item))
+    } else {
+      if (position === 'top') children.append(...bots.map(botUi.row))
+      for (const chat of visible) children.append(renderChat(project,chat))
+    }
     const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
       (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
-    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
+    if (position === 'bottom') children.append(...bots.map(botUi.row))
+    if (!bots.length && chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
     const archived = chats.filter(chat => chat.archived)
     if (archived.length) {
       const archive = element('details', 'project-archive')
@@ -1524,6 +1549,7 @@ function renderReleases() {
 }
 
 function render() {
+  botUi.sync()
   integrationsUi.checkCallback()
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
@@ -1775,6 +1801,7 @@ function connect(id) {
 }
 
 function selectSession(id, skipRender = false) {
+  botUi.close()
   const session = snapshot.sessions.find(session => session.id === id)
   if (session?.mode === 'login' && session.view === 'utaru') return chooseLogin(profile(session.profile))
   if (!skipRender) accountLogin.close()
@@ -1935,6 +1962,7 @@ function themeAccount() {
 }
 
 function usesUtaruTheme(session = activeSession()) {
+  if (!byId('bot-view').hidden) return true
   return session ? session.view === 'utaru' : chatViewValue === 'utaru'
 }
 

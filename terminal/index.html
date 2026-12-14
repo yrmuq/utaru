@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="/vendor/xterm.css">
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/web-chat.css">
+  <link rel="stylesheet" href="/bots.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
   <script defer src="/vendor/marked.js"></script>
@@ -34,6 +35,7 @@
   <script defer src="/ui/chat-sounds.js"></script>
   <script defer src="/ui/model-label.js"></script>
   <script defer src="/ui/web-chat.js"></script>
+  <script defer src="/ui/bots.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -172,6 +174,7 @@
               target="_blank" rel="noopener noreferrer" data-text="528" hidden></a>
           </div>
         </section>
+        <section id="bot-view" hidden></section>
         <div id="terminal-view" hidden>
           <div id="terminal-pane"></div>
           <div id="terminal-auth" hidden>
@@ -290,6 +293,14 @@
             popovertarget="chat-view-menu" aria-haspopup="menu" data-label="303"></button>
           <div id="chat-view-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-view-preference"></div>
         </div>
+        <label class="settings-row">
+          <span data-text="800"></span>
+          <select id="bot-position">
+            <option value="bottom" data-text="801"></option>
+            <option value="top" data-text="802"></option>
+            <option value="standard" data-text="803"></option>
+          </select>
+        </label>
         <div class="settings-row">
           <span data-text="369"></span>
           <button id="chat-density-preference" class="action appearance-trigger" type="button"
@@ -756,6 +767,7 @@
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
   <div id="project-menu" class="sidebar-menu" popover="manual">
+    <button id="create-bot" type="button" data-text="804"></button>
     <button id="edit-project" type="button" data-text="293"></button>
     <button id="project-remote-toggle" type="button" hidden></button>
     <a id="project-remote-link" target="_blank" rel="noopener noreferrer" data-text="75" hidden></a>
