@@ -375,6 +375,11 @@ const botUi = window.UtaruBots({
   state: () => snapshot, quota: id => quotas.get(id),
   activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
 })
+byId('subagent-days').onchange = event => {
+  const subagentDays = Number(event.target.value)
+  snapshot.preferences.subagentDays = subagentDays
+  updatePreferences({ subagentDays })
+}
 byId('bot-position').onchange = event => {
   const botPosition = event.target.value
   snapshot.preferences.botPosition = botPosition
@@ -480,6 +485,7 @@ function updatePreferences(patch) {
 }
 
 function applyPreferences(prefs = {}) {
+  byId('subagent-days').value = prefs.subagentDays ?? 2
   byId('bot-position').value = prefs.botPosition || 'bottom'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
   if (Array.isArray(prefs.expanded)) {
@@ -1235,6 +1241,12 @@ function renderChat(project, chat) {
   const indicators = element('span', 'chat-row-indicators')
   if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
   else if (chat.unread && (!session || session.id !== active)) indicators.append(activityDot('unread'))
+  if (chat.subagent) {
+    const badge = element('span', 'chat-subagent', '↳')
+    badge.title = t(1090)
+    badge.setAttribute('aria-label', t(1090))
+    indicators.append(badge)
+  }
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
@@ -1332,7 +1344,7 @@ function renderProject(project) {
   children.hidden = !isOpen
   block.append(row, children)
   if (isOpen) {
-    const chats = project.chats.filter(chat => showAllChats || !project.profile || chat.profile === project.profile)
+    const chats = project.chats.filter(chat => showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile)))
     const bots = (snapshot.bots || []).filter(bot => bot.project === project.name)
     const position = snapshot.preferences?.botPosition || 'bottom'
     const visible = chats.filter(chat => !chat.archived)
@@ -3027,7 +3039,7 @@ function positionSettingsPopovers() {
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
   }
-  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, webChatAttach)
+  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, byId('schedule-dialog').open ? byId('schedule-attach') : webChatAttach)
   if (webChatSkillsList.matches(':popover-open')) {
     positionSubmenu(webChatSkillsList, webChatSkillsTrigger, webChatAddList, 320, { alignBottom: true })
   }
@@ -3101,6 +3113,7 @@ document.addEventListener('click', event => {
 bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
 bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
+bindPopoverTrigger(byId('schedule-attach'), webChatAddList, positionSettingsPopovers)
 webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
 webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)

@@ -22,7 +22,9 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 
 ## Features
 
-- Attach files, select shared skills and schedule messages by timer or clock time.
+- Attach files and shared skills to immediate or scheduled messages. Click a photo in a draft or chat to zoom, browse the other images and download the original.
+- Open project links directly from chat. HTML previews run local JavaScript in isolation. Keep scripts, styles and images inside the project. External dependencies and JavaScript network requests are blocked.
+- Use the sidebar filter to reveal subagent chats. Utaru permanently removes inactive subagent chats after two days by default, including existing chats. Change **Settings → Main → Keep subagent chats for** or select **Forever** to disable cleanup.
 - Apply shared Markdown rules to Codex and Antigravity automatically, with per-project and per-bot overrides.
 - Answer native questions and edit supported Codex turns while leaving project files intact.
 - Use the Android client for multiple servers, biometric access and chat notifications.

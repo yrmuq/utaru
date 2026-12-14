@@ -45,7 +45,7 @@ export class MessageScheduler {
           }
           if (!chat) throw new Error('Chat session could not be opened.')
           if (!chat.loaded && chat.ready) await chat.ready
-          await chat.enqueueScheduled({ text: item.text, mode: item.mode })
+          await chat.enqueueScheduled({ text: item.text, mode: item.mode, ...this.state.scheduledAssets(item.id) })
           this.state.completeScheduled(item.id)
           chat.notifyScheduledChanged()
           this.state.onStatusChanged?.()

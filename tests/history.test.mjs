@@ -283,3 +283,51 @@ test('recover-delete removes orphaned Antigravity and Codex chats and State.scan
   const afterCodexDelete = await state.deleteRecoveryChat({ profile: codexProfile.id, id: orphanCodex })
   assert.deepEqual(afterCodexDelete.issues, [])
 })
+
+test('subagent retention skips parent, running, open and scheduled chats and supports indefinite storage', async t => {
+  const home = tempHome(t)
+  const dir = join(home, '.codex/sessions')
+  mkdirSync(dir, { recursive: true })
+  const file = id => join(dir, 'rollout-2026-01-02T03-04-05-' + id + '.jsonl')
+  const db = new DatabaseSync(join(home, '.codex/state_5.sqlite'))
+  db.exec('CREATE TABLE threads(id TEXT PRIMARY KEY, cwd TEXT, source TEXT, updated_at INTEGER)')
+  for (const id of [neighbor, target]) {
+    const source = id === target ? { subagent: { thread_spawn: { parent_thread_id: neighbor } } } : 'cli'
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(id, '/projects/test', JSON.stringify(source), Math.floor(Date.now() / 1000))
+    writeFileSync(file(id), JSON.stringify({ type: 'session_meta', payload: { id, cwd: '/projects/test', source } }) +
+      '\n{"type":"event_msg","payload":{"type":"task_started"}}\n')
+  }
+  db.close()
+  const active = []
+  const sandbox = { shared: { projects: home }, async metadata(profile, action, payload) {
+    return history(profile.provider, action, payload, home)
+  } }
+  const state = new State(home, home, sandbox, { list: () => active })
+  t.after(() => state.db.close())
+  const profile = state.addProfile('codex', 'Codex').id
+  state.create('test', profile)
+  const chats = (await state.list()).projects.find(p => p.name === 'test').chats
+  assert.equal(chats.find(c => c.id === target).subagent, true)
+  assert.ok(!chats.find(c => c.id === neighbor).subagent)
+  const later = Date.now() + 3 * 86400_000
+  await state.pruneSubagents(later)
+  assert.ok(existsSync(file(target)))
+  for (const id of [target, neighbor]) writeFileSync(file(id), '{"type":"event_msg","payload":{"type":"task_complete"}}\n', { flag: 'a' })
+  await state.pruneSubagents()
+  assert.ok(existsSync(file(target)))
+  state.savePreferences({ subagentDays: 0 })
+  await state.pruneSubagents(later)
+  assert.ok(existsSync(file(target)))
+  state.savePreferences({ subagentDays: 2 })
+  active.push({ chat: target, project: 'test', profile, status: 'idle' })
+  await state.pruneSubagents(later)
+  assert.ok(existsSync(file(target)))
+  active.pop()
+  const scheduled = state.addScheduled({ profile, chat: target, project: 'test', text: 'later', runAt: later })
+  await state.pruneSubagents(later)
+  assert.ok(existsSync(file(target)))
+  state.deleteScheduled(scheduled.id)
+  await state.pruneSubagents(later)
+  assert.ok(!existsSync(file(target)))
+  assert.ok(existsSync(file(neighbor)))
+})

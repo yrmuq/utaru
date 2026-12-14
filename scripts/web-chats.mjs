@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { validUploadName } from './uploads.mjs'
 import { UUID } from './paths.mjs'
-import { AntigravityChat, CodexChat } from './chat-providers.mjs'
+import { AntigravityChat, CodexChat, userPresentation } from './chat-providers.mjs'
 
 const idleTimeout = 24 * 60 * 60_000
 const chatOptions = ['model', 'effort', 'mode']
@@ -11,7 +11,7 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'
 const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
 export const promptLimit = 12 * 1024 * 1024
 
-function promptInput(payload, attachments) {
+export function promptInput(payload, attachments) {
   const { text = '', files = [] } = payload
   if (typeof text !== 'string' || text.length > 200_000 || !Array.isArray(files) || files.length > 8 ||
       (!text.trim() && !files.length)) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
@@ -22,6 +22,8 @@ function promptInput(payload, attachments) {
     if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
     if (typeof data !== 'string' || data.length > 7_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
     const bytes = Buffer.from(data, 'base64')
+    if (kind === 'file' && attachments?.text && bytes.length && bytes.length <= 5_000_000 &&
+        /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(name)) return { name, bytes }
     if (kind === 'text' && attachments?.text && bytes.length <= 200_000) return { name, text: new TextDecoder().decode(bytes), bytes }
     if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 5_000_000) return { name, mime, data, bytes }
     throw invalid()
@@ -476,7 +478,11 @@ class WebChat {
     return JSON.stringify({ type: 'web-chat', full,
       items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
         info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
-        queued: this.#queue.map(item => ({ id: item.id, text: item.text || (item.name ? '/' + item.name : ''), files: (item.files ?? []).map(f => f.name) })),
+        queued: this.#queue.map(item => {
+          const preview = userPresentation(this.info.project, item.text || '', [], item.skills)
+          return { id: item.id, text: preview.text || (item.name ? '/' + item.name : ''),
+            files: [...(preview.skills ?? []).map(name => 'skill: ' + name), ...(item.files ?? []).map(f => f.name)] }
+        }),
         scheduled: this.state.scheduledSummary?.(this.info) ?? { pending: 0, missed: 0 },
         taskElapsedMs: this.#taskStartedAt === undefined ? null :
           Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
@@ -621,27 +627,14 @@ class WebChat {
       this.#publish()
       return
     }
-    if (action === 'prompt' && payload.skills !== undefined) {
-      if (!Array.isArray(payload.skills) || typeof payload.text !== 'string') {
-        throw new Fault('UTR-339', 'Choose available shared skills.')
-      }
-      if (payload.skills.length) {
-        const catalog = new Map((await this.skillIndex.list()).map(skill => [skill.path, skill]))
-        const skills = [...new Set(payload.skills)].map(path => catalog.get(path))
-        if (skills.some(skill => !skill)) throw new Fault('UTR-339', 'Choose available shared skills.')
-        if (this.#closed || this.#editing || this.switching) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-        const mentions = skills.map(skill => this.provider === 'codex' ? '$' + skill.name :
-          'Use skill ' + JSON.stringify(skill.name) + ' from ' + JSON.stringify(skill.path))
-        payload = { ...payload, skills, text: [...mentions, payload.text].filter(Boolean).join('\n') }
-      }
+    let files = []
+    if (action === 'prompt') {
+      const prepared = await this.#preparePrompt(payload)
+      payload = prepared.payload
+      files = prepared.files
     }
-    const files = action === 'prompt' ? promptInput(payload, this.#settings.attachments) : []
     if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
-    if (files.length && this.uploads) {
-      const paths = this.uploads.save(this.info.project, files)
-      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
-    }
     if (this.info.status !== 'idle' || this.setting || this.#recovering) {
       if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
           !this.agent.compacting && !this.setting && !this.#recovering) {
@@ -711,19 +704,42 @@ class WebChat {
     }
   }
 
-  async enqueueScheduled({ text, mode }) {
+  async #preparePrompt(payload) {
+    if (payload.skills !== undefined) {
+      if (!Array.isArray(payload.skills) || typeof payload.text !== 'string') {
+        throw new Fault('UTR-339', 'Choose available shared skills.')
+      }
+      if (payload.skills.length) {
+        const catalog = new Map((await this.skillIndex.list()).map(skill => [skill.path, skill]))
+        const skills = [...new Set(payload.skills)].map(path => catalog.get(path))
+        if (skills.some(skill => !skill)) throw new Fault('UTR-339', 'Choose available shared skills.')
+        if (this.#closed || this.#editing || this.switching) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+        const mentions = skills.map(skill => this.provider === 'codex' ? '$' + skill.name :
+          'Use skill ' + JSON.stringify(skill.name) + ' from ' + JSON.stringify(skill.path))
+        payload = { ...payload, skills, text: [...mentions, payload.text].filter(Boolean).join('\n') }
+      }
+    }
+    const files = promptInput(payload, this.#settings.attachments)
+    if (files.length && this.uploads) {
+      const paths = this.uploads.save(this.info.project, files)
+      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
+    }
+    return { payload, files }
+  }
+
+  async enqueueScheduled({ text, mode, files: attachments = [], skills = [] }) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     const cleanText = typeof text === 'string' ? text.trim() : ''
-    if (!cleanText) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    const { payload, files } = await this.#preparePrompt({ text: cleanText, files: attachments, skills })
     if (this.#editing || this.info.status !== 'idle' || this.setting || this.#recovering) {
       if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-      this.#queue.push({ id: this.id(), action: 'prompt', text: cleanText, files: [], mode: mode || null })
+      this.#queue.push({ id: this.id(), action: 'prompt', text: payload.text, files, skills: payload.skills, mode: mode || null })
       this.#publish()
       return
     }
     this.#applyScheduledMode(mode)
-    await this.#startTurn('prompt', { text: cleanText }, [])
+    await this.#startTurn('prompt', payload, files)
   }
 
   close() {

@@ -36,6 +36,7 @@
   <script defer src="/ui/chat-markup.js"></script>
   <script defer src="/ui/chat-sounds.js"></script>
   <script defer src="/ui/model-label.js"></script>
+  <script defer src="/ui/chat-files.js"></script>
   <script defer src="/ui/web-chat.js"></script>
   <script defer src="/ui/plugins.js"></script>
   <script defer src="/ui/proxy.js"></script>
@@ -299,6 +300,18 @@
             popovertarget="chat-view-menu" aria-haspopup="menu" data-label="303"></button>
           <div id="chat-view-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-view-preference"></div>
         </div>
+        <label class="settings-row">
+          <span data-text="1091"></span>
+          <select id="subagent-days">
+            <option value="1" data-text="1092"></option>
+            <option value="2" data-text="1093"></option>
+            <option value="3" data-text="1094"></option>
+            <option value="7" data-text="1095"></option>
+            <option value="14" data-text="1096"></option>
+            <option value="30" data-text="1097"></option>
+            <option value="0" data-text="1098"></option>
+          </select>
+        </label>
         <label class="settings-row">
           <span data-text="800"></span>
           <select id="bot-position">
@@ -850,8 +863,11 @@
           </div>
         </div>
         <div class="schedule-composer">
+          <div id="schedule-files" class="attachment-strip" hidden></div>
+          <input type="file" id="schedule-picker" multiple hidden>
           <textarea id="schedule-text" rows="3" maxlength="200000" data-label="727"></textarea>
           <div class="schedule-composer-bar">
+            <button type="button" class="action" id="schedule-attach" popovertarget="web-chat-add-list" data-label="746" data-title="746">+ <small aria-hidden="true">▾</small></button>
             <div class="schedule-mode-wrap" id="schedule-mode-wrap" hidden>
               <span id="schedule-mode-icon" class="schedule-mode-icon"></span>
               <select id="schedule-mode" class="schedule-mode-select"></select>

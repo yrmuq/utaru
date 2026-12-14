@@ -40,4 +40,22 @@ test('renders rich chat markup and sanitizes HTML before inserting it', { skip: 
   assert.equal(await page.locator('.web-code-block button').textContent(), '<details>Literal code</details>')
   assert.equal(await page.locator('details[open] kbd').textContent(), 'Enter')
   assert.equal(await page.locator('main :is(script, form, input[type=text], #open-settings, .action, p[style], img[src])').count(), 0)
+
+  await page.addScriptTag({ path: fileURLToPath(new URL('../terminal/ui/chat-files.js', import.meta.url)) })
+  await page.evaluate(() => {
+    const main = document.querySelector('main')
+    main.replaceChildren(window.UtaruChatMarkup(
+      '![one](sandbox:/projects/A%20B/first.png) ![two](./second.jpg) [demo](review/concept.html)', null, 'A B'))
+    window.UtaruChatFiles(String).bindImages(main)
+  })
+  assert.equal(await page.locator('main a').getAttribute('href'), 'http://utaru-markup.test/projects/A%20B/review/concept.html')
+  assert.deepEqual(await page.locator('main img').evaluateAll(imgs => imgs.map(img => new URL(img.src).pathname)),
+    ['/projects/A%20B/first.png', '/projects/A%20B/second.jpg'])
+  await page.locator('main img').first().press('Enter')
+  assert.match(await page.locator('.photo-caption').innerText(), /1 \/ 2 · one/)
+  await page.keyboard.press('ArrowRight')
+  assert.match(await page.locator('.photo-caption').innerText(), /2 \/ 2 · two/)
+  assert.match(await page.locator('dialog a').getAttribute('href'), /second\.jpg$/)
+  await page.keyboard.press('Escape')
+  await page.locator('dialog').waitFor({ state: 'hidden' })
 })

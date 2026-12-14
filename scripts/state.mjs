@@ -87,6 +87,9 @@ export class State {
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
     `)
+    if (!this.db.prepare('PRAGMA table_info(scheduled_messages)').all().some(col => col.name === 'assets')) {
+      this.db.exec("ALTER TABLE scheduled_messages ADD COLUMN assets TEXT NOT NULL DEFAULT '{}'")
+    }
     this.#migrateProfiles()
     if (!this.db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'position')) {
       this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
@@ -320,6 +323,7 @@ export class State {
     const values = {}
     const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if ([0, 1, 2, 3, 7, 14, 30].includes(patch.subagentDays)) values.subagentDays = patch.subagentDays
     if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
     if (['bottom','top','standard'].includes(patch.botPosition)) values.botPosition = patch.botPosition
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
@@ -429,7 +433,30 @@ export class State {
     this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(project)
   }
 
-  async editChat(action, { project, profile, id, title, archived, confirm }) {
+  async pruneSubagents(now = Date.now()) {
+    const days = this.preferences().subagentDays ?? 2
+    if (!days) return
+    const cutoff = now - days * 86_400_000
+    const { projects } = await this.list()
+    for (const { chats } of projects) {
+      for (const chat of chats) {
+        if (!chat.subagent || !(chat.updated > 0 && chat.updated <= cutoff)) continue
+        if ((this.preferences().subagentDays ?? 2) !== days) return
+        if (this.sessions.list().some(item => item.project === chat.project &&
+            (item.chat === chat.id || item.status !== 'idle' || item.mode === 'shell')) ||
+            this.bots?.running(chat.project) || this.remote?.forProject(chat.project)) continue
+        if (this.db.prepare('SELECT 1 FROM scheduled_messages WHERE profile = ? AND conversation = ?')
+          .get(chat.profile, chat.id)) continue
+        try {
+          await this.editChat('chat-delete', { ...chat, confirm: true }, cutoff)
+        } catch (error) {
+          if (!['UTR-058', 'UTR-039'].includes(error.code)) throw error
+        }
+      }
+    }
+  }
+
+  async editChat(action, { project, profile, id, title, archived, confirm }, expiredBefore) {
     this.project(project)
     this.ensureAvailable(project)
     if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
@@ -447,7 +474,7 @@ export class State {
     const sessions = this.sessions.list().filter(session => session.profile === owner.id && session.chat === id)
     if (sessions.some(session => session.status !== 'idle')) throw new Fault('UTR-058', 'Wait for the chat to finish its work.', 409)
     await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
-    const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived })
+    const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived, ...(expiredBefore && { expiredBefore }) })
     if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     if (action === 'chat-delete') {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
@@ -683,11 +710,18 @@ export class State {
   listScheduled({ profile, project, chat }) {
     if (!profile || !project || !chat) return []
     return this.db.prepare(`
-      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt,
+        json_extract(assets, '$.labels') AS labels
       FROM scheduled_messages
       WHERE profile = ? AND project = ? AND conversation = ? AND status IN ('pending', 'missed')
       ORDER BY CASE WHEN status = 'missed' THEN 0 ELSE 1 END, run_at ASC, created_at ASC
-    `).all(profile, project, chat)
+    `).all(profile, project, chat).map(({ labels, ...item }) => ({ ...item, labels: JSON.parse(labels || '[]') }))
+  }
+
+  scheduledAssets(id) {
+    const row = this.db.prepare('SELECT assets FROM scheduled_messages WHERE id = ?').get(id)
+    if (!row) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    return JSON.parse(row.assets)
   }
 
   scheduledSummary({ profile, project, chat }) {
@@ -710,13 +744,13 @@ export class State {
     `).get(id) ?? null
   }
 
-  addScheduled({ profile, project, chat, text, mode, runAt }) {
+  addScheduled({ profile, project, chat, text, mode, runAt, assets = {} }) {
     this.profile(profile)
     this.project(project)
     this.ensureAvailable(project)
     if (typeof chat !== 'string' || !UUID.test(chat)) throw new Fault('UTR-036', 'The chat ID is invalid.')
     const cleanText = typeof text === 'string' ? text.trim() : ''
-    if (!cleanText || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    if ((!cleanText && !assets.files?.length && !assets.skills?.length) || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
     const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
     if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
       throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
@@ -728,24 +762,25 @@ export class State {
     const id = randomUUID()
     const createdAt = Date.now()
     this.db.prepare(`
-      INSERT INTO scheduled_messages(id, profile, project, conversation, text, mode, run_at, status, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(id, profile, project, chat, cleanText, cleanMode, runAt, createdAt)
+      INSERT INTO scheduled_messages(id, profile, project, conversation, text, mode, run_at, status, created_at, assets)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).run(id, profile, project, chat, cleanText, cleanMode, runAt, createdAt, JSON.stringify(assets))
     return this.getScheduled(id)
   }
 
-  updateScheduled({ id, text, mode, runAt }) {
+  updateScheduled({ id, text, mode, runAt, assets }) {
     const existing = this.getScheduled(id)
-    if (!existing) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    if (!existing || existing.status === 'dispatching') throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    assets ??= this.scheduledAssets(id)
     const cleanText = typeof text === 'string' ? text.trim() : ''
-    if (!cleanText || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    if ((!cleanText && !assets.files?.length && !assets.skills?.length) || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
     const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
     if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
       throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
     }
     this.db.prepare(`
-      UPDATE scheduled_messages SET text = ?, mode = ?, run_at = ?, status = 'pending' WHERE id = ?
-    `).run(cleanText, cleanMode, runAt, id)
+      UPDATE scheduled_messages SET text = ?, mode = ?, run_at = ?, assets = ?, status = 'pending' WHERE id = ?
+    `).run(cleanText, cleanMode, runAt, JSON.stringify(assets), id)
     return this.getScheduled(id)
   }
 

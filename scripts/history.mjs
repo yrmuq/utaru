@@ -117,6 +117,13 @@ function array(value) {
   }
 }
 
+function agyChild(dir, id) {
+  const path = join(dir, 'conversations', id + '.db')
+  try {
+    return withDatabase(path, 'list', db => Boolean(db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()))
+  } catch { return false }
+}
+
 function agyHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.gemini', 'antigravity-cli')
   const uiPath = join(dir, 'terminal-ui.json')
@@ -154,13 +161,22 @@ function agyHistory(home, action, oldRoot, newRoot, chat) {
         if (!projects.size) {
           for (const fallback of lookupFtsWorkspace(row.conversation_id)) projects.add(fallback)
         }
+        const subagent = projects.size && agyChild(dir, row.conversation_id)
         return Array.from(projects, project => ({
+          ...(subagent && { subagent: true }),
           id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
           project, archived: archived.has(row.conversation_id),
         }))
       })
     }
 
+    if (chat?.expiredBefore) {
+      const row = rows.find(row => row.conversation_id === chat.id)
+      const updated = timestamp(row?.last_modified_time)
+      if (!updated || updated > chat.expiredBefore || !agyChild(dir, chat.id)) return 0
+      const path = join(dir, 'conversations', chat.id + '.db')
+      if ([path, path + '-wal'].some(file => regular(file) && lstatSync(file).size && lstatSync(file).mtimeMs > chat.expiredBefore)) return 0
+    }
     if (chat && !rows.some(row => row.conversation_id === chat.id &&
         array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))) return 0
     if (action === 'chat-title') {
@@ -264,6 +280,39 @@ function moveCodexRollout(dir, path, archived) {
   return target
 }
 
+function spawnEdges(db) {
+  const columns = db?.prepare('PRAGMA table_info(thread_spawn_edges)').all().map(row => row.name) || []
+  if (!columns.includes('child_thread_id') || !columns.includes('parent_thread_id')) return new Set()
+  return new Set(db.prepare('SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges').all()
+    .filter(edge => UUID.test(edge.parent_thread_id) && edge.parent_thread_id !== edge.child_thread_id)
+    .map(edge => edge.child_thread_id))
+}
+
+function codexChild(source) {
+  if (typeof source === 'string') {
+    if (source === 'subagent') return true
+    source = parseLine(source)
+  }
+  return source === 'subagent' || Boolean(source?.subagent || source?.subAgent || source?.sub_agent)
+}
+
+function completedRollout(path, cutoff) {
+  const fd = openSync(path, 'r')
+  try {
+    const { size, mtimeMs } = fstatSync(fd)
+    if (mtimeMs > cutoff) return false
+    const tail = Buffer.alloc(Math.min(size, 65536))
+    readSync(fd, tail, 0, tail.length, size - tail.length)
+    for (const line of tail.toString().trimEnd().split('\n').reverse()) {
+      const item = parseLine(line)
+      if (item?.type !== 'event_msg') continue
+      if (['task_complete', 'turn_aborted'].includes(item.payload?.type)) return true
+      if (['task_started', 'user_message'].includes(item.payload?.type)) return false
+    }
+    return false
+  } finally { closeSync(fd) }
+}
+
 function codexHistory(home, action, oldRoot, newRoot, chat) {
   const dir = join(home, '.codex')
   const indexPath = join(dir, 'session_index.jsonl')
@@ -275,10 +324,11 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
   const apply = db => {
     const fields = db ? new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name)) : new Set()
     if (db && (!fields.has('id') || !fields.has('cwd'))) throw new Error('Unsupported Codex thread schema')
-    const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived']
+    const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived', 'source']
       .filter(field => fields.has(field))
     const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
     const byId = new Map(rows.filter(row => UUID.test(row.id)).map(row => [row.id, row]))
+    const children = spawnEdges(db)
     const paths = new Map()
     for (const section of ['sessions', 'archived_sessions']) {
       for (const path of codexRolloutPaths(join(dir, section))) {
@@ -286,26 +336,37 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
         if (!paths.has(id)) paths.set(id, [])
         paths.get(id).push(path)
         const existing = byId.get(id)
-        if (existing?.cwd) continue
+        if (existing?.cwd && existing.source) continue
         const { line: firstLine, mtimeMs } = readFirstLine(path)
         const meta = parseLine(firstLine)
         if (meta?.type !== 'session_meta' || meta.payload?.id !== id) continue
         byId.set(id, {
           ...(existing ?? {}),
           id,
-          cwd: meta.payload.cwd,
+          cwd: existing?.cwd || meta.payload.cwd,
+          source: existing?.source || meta.payload.source,
           archived: existing?.archived ?? (section === 'archived_sessions'),
           updated_at: existing?.updated_at_ms || existing?.updated_at || meta.timestamp || mtimeMs,
         })
       }
     }
     if (action === 'list') return Array.from(byId.values()).filter(row => projectOf(row.cwd)).map(row => ({
+      ...((children.has(row.id) || codexChild(row.source)) && { subagent: true }),
       id: row.id, project: projectOf(row.cwd), title: names.get(row.id) || row.name || row.title || '',
       archived: Boolean(row.archived), updated: timestamp(row.updated_at_ms || row.updated_at),
     }))
 
     const matches = Array.from(byId.values()).filter(row => (!chat || row.id === chat.id) && projectPath(row.cwd, oldRoot))
     if (chat && !matches.length) return 0
+    if (chat?.expiredBefore) {
+      const row = matches[0]
+      const logs = paths.get(row.id) || []
+      const updated = timestamp(row.updated_at_ms || row.updated_at)
+      if ((!children.has(row.id) && !codexChild(row.source)) || !updated || updated > chat.expiredBefore || !logs.length ||
+          !logs.every(path => completedRollout(path, chat.expiredBefore))) return 0
+      const stored = rolloutPath(row.rollout_path, dir)
+      if (stored && !logs.includes(stored)) return 0
+    }
     if (action === 'chat-title') {
       const entry = JSON.stringify({ id: chat.id, thread_name: chat.title, updated_at: new Date().toISOString() })
       atomicWrite(indexPath, [...index.filter(line => parseLine(line)?.id !== chat.id), entry].join('\n') + '\n')
@@ -345,6 +406,7 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
         if (action === 'rename') changeCwd?.run(newRoot + row.cwd.slice(oldRoot.length), row.id)
         else {
           removed.add(row.id)
+          if (children.has(row.id)) db.prepare('DELETE FROM thread_spawn_edges WHERE child_thread_id = ?').run(row.id)
           remove?.run(row.id)
         }
       }
@@ -621,12 +683,14 @@ function codexDiagnose(home, projects) {
   const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
     .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
   const byId = new Map()
+  let children = new Set()
   if (dbPath) {
     try {
       withDatabase(join(dir, dbPath), 'list', db => {
         const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(r => r.name))
         if (!fields.has('id') || !fields.has('cwd')) return
-        const optional = ['title', 'name', 'updated_at_ms', 'updated_at', 'archived'].filter(f => fields.has(f))
+        children = spawnEdges(db)
+        const optional = ['title', 'name', 'updated_at_ms', 'updated_at', 'archived', 'source'].filter(f => fields.has(f))
         for (const row of db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all()) {
           if (UUID.test(row.id)) byId.set(row.id, row)
         }
@@ -643,6 +707,7 @@ function codexDiagnose(home, projects) {
       const row = byId.get(id)
       const { line: firstLine, mtimeMs } = readFirstLine(path)
       const meta = parseLine(firstLine)
+      if (children.has(id) || codexChild(row?.source) || codexChild(meta?.payload?.source)) continue
       const effectiveCwd = row?.cwd || (meta?.type === 'session_meta' ? meta.payload?.cwd : '')
       const proj = projectOf(effectiveCwd)
       if (proj && existing.has(proj)) continue

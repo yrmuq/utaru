@@ -208,3 +208,5 @@
 | `UTR-639` | Another proxy operation is in progress. |
 | `UTR-640` | Could not apply the proxy configuration. Check TUN and network permissions. |
 | `UTR-641` | The proxy operation timed out. Check the connection status. |
+| `UTR-642` | The background cleanup of expired subagent conversations could not finish. |
+| `UTR-643` | An HTML preview could not load its source or exceeded the local preview limit. |

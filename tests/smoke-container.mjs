@@ -197,7 +197,7 @@ try {
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
-  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
+  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
     '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
@@ -300,6 +300,19 @@ try {
     docker('exec', name, 'sh', '-ec', `echo ${folder} > /uploads/${folder}/seed`)
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
+  assert.equal((await fetch(origin + '/projects/one/seed')).status, 401)
+  const projectFile = await fetch(origin + '/projects/one%20/seed', { headers: { Cookie: sessionCookie } })
+  assert.equal(projectFile.status, 200)
+  assert.equal((await projectFile.text()).trim(), 'seed')
+  const schedule = { profile: operator.id, project: 'one', chat: chats.antigravity, kind: 'timer', minutes: 45,
+    files: [{ name: 'sample.txt', kind: 'text', data: 'YWJj' }], text: '' }
+  const { items: [pending] } = await api('/api/schedule', schedule)
+  assert.deepEqual(pending.labels, ['sample.txt'])
+  assert.equal(pending.files, undefined)
+  const assets = await api('/api/schedule?' + new URLSearchParams({ project: 'one', profile: operator.id,
+    chat: chats.antigravity, id: pending.id }))
+  assert.deepEqual(assets.files, schedule.files)
+  await api('/api/schedule/delete', { id: pending.id })
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
   await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
   const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)

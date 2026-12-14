@@ -64,9 +64,6 @@
     return result;
   }
 
-  const safeUploadUrl = /^\/api\/uploads\/[^/]+\/[^/]+$/;
-  const safeDataImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-  const isSafeImageUrl = url => typeof url === 'string' && (safeUploadUrl.test(url) || safeDataImage.test(url));
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
@@ -111,7 +108,8 @@
     const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
     const text = !imageMime && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
       /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    if (!imageMime && !text) return Promise.reject();
+    const binary = file.size <= 5_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(file.name);
+    if (!imageMime && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
@@ -124,7 +122,7 @@
           const ext = imageMimeExt[imageMime];
           name = !rawName ? `image.${ext}` : /\.(?:png|jpe?g|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
         }
-        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: 'text' }), data });
+        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: text ? 'text' : 'file' }), data });
       };
       reader.readAsDataURL(file);
     });
@@ -133,6 +131,11 @@
   window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
+    const cards = window.UtaruChatFiles(t);
+    const scheduledFiles = document.getElementById('schedule-files');
+    const schedulePicker = document.getElementById('schedule-picker');
+    let scheduleReads = 0;
+    let scheduleDraft = { files: [], skills: [] };
     const scroll = byId('scroll');
     const dock = byId('dock');
     const messages = byId('items');
@@ -384,7 +387,7 @@
       const acknowledgement = tool && /^Action completed[.!]?$/i.test(item.text?.trim() ?? '');
       const titleDetails = tool && !acknowledgement && originalTitle && (titleText !== originalTitle || originalTitle.length > 72);
       const hasText = !acknowledgement && Boolean(item.text?.trim());
-      const hasBody = hasText || titleDetails || item.files?.length;
+      const hasBody = hasText || titleDetails || item.files?.length || item.skills?.length;
       const collapsed = hasBody && ['tool', 'thought', 'plan', 'error'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
       result.hidden = !hasBody && (speaker || !originalTitle) && !tool && item.role !== 'native';
@@ -407,30 +410,15 @@
       if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
         if (titleDetails) body.append(node('pre', '', item.title));
-        if (hasText) body.append(tool || item.role === 'error' ? node('pre', '', item.text) : window.UtaruChatMarkup(item.text, copy));
+        if (hasText) body.append(tool || item.role === 'error' ? node('pre', '', item.text) : window.UtaruChatMarkup(item.text, copy, active?.project));
         result.append(body);
       }
-      if (item.files?.length) {
-        const previews = [];
-        const names = [];
-        for (const file of item.files) {
-          if (file?.type === 'image' && isSafeImageUrl(file.url)) {
-            const img = node('img', 'web-message-preview');
-            img.src = file.url;
-            img.alt = file.name || t(365);
-            img.title = file.name || t(365);
-            previews.push(img);
-          } else {
-            names.push(file?.type === 'image' ? (file.name || t(365)) : file);
-          }
-        }
-        if (previews.length) {
-          const box = node('div', 'web-message-previews');
-          box.append(...previews);
-          result.append(box);
-        }
-        if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
+      if (item.files?.length || item.skills?.length) {
+        const box = node('div', 'attachment-strip');
+        cards.render(box, item.files, item.skills);
+        result.append(box);
       }
+      cards.bindImages(result);
       const copyAction = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
       if (result.hidden) return result;
       const time = timestamp(item);
@@ -557,7 +545,7 @@
           flush(true, density === 'minimal' && !grouped && Boolean(anchor));
           finished = true;
         } else if (element && !element.hidden) {
-          if (item.role === 'user' || (item.role === 'agent' && (density === 'compact' || item.final))) {
+          if (item.role === 'user' || (item.role === 'agent' && (density === 'compact' || item.final || item.files?.length))) {
             flush(true, density === 'minimal' && item.final && !grouped);
             visible.push(element);
             anchor = item.id;
@@ -951,7 +939,7 @@
 
     function syncScheduleSubmit() {
       if (!scheduleSubmit || !scheduleText) return;
-      const hasText = Boolean(scheduleText.value.trim());
+      const hasText = Boolean(scheduleText.value.trim() || scheduleDraft.files.length || scheduleDraft.skills.length);
       let validWhen = false;
       if (scheduleKind === 'time') {
         const rawH = scheduleHour?.value.trim() ?? '';
@@ -964,13 +952,15 @@
         const m = Number(scheduleTimerMinutes?.value || 0);
         validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
       }
-      scheduleSubmit.disabled = scheduleBusy || !hasText || !validWhen;
+      scheduleSubmit.disabled = scheduleBusy || scheduleReads > 0 || !hasText || !validWhen;
       scheduleSubmit.textContent = t(scheduleEditingId ? 723 : 722);
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
     }
 
     function resetScheduleForm(preserveKind = false) {
       scheduleEditingId = null;
+      scheduleDraft = { files: [], skills: [] };
+      renderScheduledFiles();
       if (scheduleText) scheduleText.value = '';
       if (scheduleHour) scheduleHour.value = '';
       if (scheduleMinute) scheduleMinute.value = '';
@@ -1034,7 +1024,26 @@
         }
         main.append(meta, node('div', 'schedule-item-text', item.text));
         const actions = node('div', 'schedule-item-actions');
-        const editBtn = button('✎', () => {
+        if (item.labels?.length) main.append(node('div', 'schedule-item-meta', item.labels.join(' · ')));
+        const editBtn = button('✎', async () => {
+          if (scheduleBusy) return;
+          scheduleBusy = true;
+          syncScheduleSubmit();
+          try {
+            const scope = scheduleScope();
+            const assets = await api('/schedule?' + new URLSearchParams({ ...scope, id: item.id }));
+            if (!scheduleDialog.open || scope.chat !== scheduleScope()?.chat) return;
+            scheduleDraft = { files: assets.files || [], skills: (assets.skills || []).map((path, i) =>
+              ({ path, name: assets.labels[i].slice(7) })) };
+            renderScheduledFiles();
+          } catch (error) {
+            scheduleError.hidden = false;
+            scheduleError.textContent = error.message;
+            return;
+          } finally {
+            scheduleBusy = false;
+            syncScheduleSubmit();
+          }
           scheduleEditingId = item.id;
           setScheduleKind('time');
           if (scheduleHour && Number.isInteger(item.wall?.hour)) scheduleHour.value = padTime(item.wall.hour);
@@ -1075,6 +1084,8 @@
       if (scheduleError) scheduleError.hidden = true;
       resetScheduleForm(false);
       if (scheduleText) scheduleText.placeholder = t(727);
+      addList.hidePopover();
+      scheduleDialog.append(addList);
       if (!scheduleDialog.open) scheduleDialog.showModal();
       clearInterval(scheduleClockTimer);
       scheduleClockTimer = setInterval(renderScheduleClock, 15_000);
@@ -1145,40 +1156,31 @@
     }
 
     function renderFiles() {
-      files.hidden = !draft?.files.length && !draft?.skills.length;
-      files.replaceChildren(...(draft?.skills ?? []).map((skill, index) => {
-        const chip = node('span', 'web-file');
-        const remove = button('×', () => { draft.skills.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
-        remove.setAttribute('aria-label', t(331, { name: skill.name }));
-        chip.append(node('span', '', skill.name), remove);
-        return chip;
-      }), ...(draft?.files ?? []).map((file, index) => {
-        const chip = node('span', 'web-file');
-        const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
-        remove.setAttribute('aria-label', t(331, { name: file.name }));
-        if (file.mime && file.data) {
-          chip.classList.add('is-image');
-          const thumb = node('img', 'web-file-preview');
-          thumb.src = `data:${file.mime};base64,${file.data}`;
-          thumb.alt = file.name;
-          thumb.title = file.name;
-          chip.append(thumb, remove);
-        } else {
-          chip.append(node('span', '', file.name), remove);
-        }
-        return chip;
-      }));
+      cards.render(files, draft?.files, draft?.skills, (kind, index) => {
+        draft[kind].splice(index, 1);
+        renderFiles();
+        updateControls();
+      });
     }
 
-    async function addFiles(list) {
-      const destination = draft;
+    function renderScheduledFiles() {
+      cards.render(scheduledFiles, scheduleDraft.files, scheduleDraft.skills, (kind, index) => {
+        scheduleDraft[kind].splice(index, 1);
+        renderScheduledFiles();
+      });
+      syncScheduleSubmit();
+    }
+
+    async function addFiles(list, destination = draft) {
       if (!destination) return;
       const count = 8 - destination.files.length;
       const result = await Promise.allSettled([...list].slice(0, count).map(file => readFile(file, current?.settings?.attachments)));
       for (const outcome of result) {
+        if (destination.files.length >= 8) break;
         if (outcome.status === 'fulfilled') destination.files.push(outcome.value);
         else report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       }
+      if (destination === scheduleDraft) renderScheduledFiles();
       if (destination === draft) {
         renderFiles();
         updateControls();
@@ -1236,6 +1238,7 @@
       modelList.hidePopover();
       addList.hidePopover();
       edit.close();
+      if (scheduleDialog.open) scheduleDialog.close();
       showCaret(false);
       active = session;
       localAction = action;
@@ -1251,7 +1254,6 @@
       jump.hidden = true;
       showElapsed(session?.status);
       updateScheduleBadge(null);
-      if (scheduleDialog?.open) scheduleDialog.close();
       if (!session) return;
       provider = owner?.provider;
       const key = session.profile + '/' + (session.chat || session.id);
@@ -1277,6 +1279,10 @@
       scheduleDialog.addEventListener('close', () => {
         clearInterval(scheduleClockTimer);
         scheduleClockTimer = null;
+        addList.hidePopover();
+        document.body.append(addList);
+        scheduleDraft = { files: [], skills: [] };
+        scheduledFiles.replaceChildren();
       });
       scheduleDialog.addEventListener('click', event => {
         if (event.target !== scheduleDialog) return;
@@ -1314,6 +1320,8 @@
         syncScheduleSubmit();
         const payload = {
           text: scheduleText.value.trim(),
+          files: scheduleDraft.files,
+          skills: scheduleDraft.skills.map(skill => skill.path),
           mode: scheduleModeWrap?.hidden ? null : (scheduleModeSelect?.value || null),
           kind: scheduleKind,
           ...(scheduleKind === 'time'
@@ -1414,21 +1422,40 @@
       setDropping(false);
     });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
-    byId('add-file').onclick = () => { addList.hidePopover(); picker.click(); };
+    byId('add-file').onclick = () => {
+      addList.hidePopover();
+      (scheduleDialog.open ? schedulePicker : picker).click();
+    };
+    schedulePicker.onchange = () => {
+      scheduleReads++;
+      syncScheduleSubmit();
+      void addFiles(schedulePicker.files, scheduleDraft).finally(() => {
+        scheduleReads--;
+        syncScheduleSubmit();
+      });
+      schedulePicker.value = '';
+    };
     async function loadSkills() {
       try {
         const skills = await api('/skills');
         if (!addList.matches(':popover-open')) return;
+        const destination = scheduleDialog.open ? scheduleDraft : draft;
+        if (!destination) return;
         skillsList.replaceChildren(...skills.map(skill => {
           const entry = button(skill.name, () => {
-            if (!draft.skills.some(item => item.path === skill.path)) draft.skills.push(skill);
+            if (!destination.skills.some(item => item.path === skill.path)) destination.skills.push(skill);
             addList.hidePopover();
+            if (destination === scheduleDraft) {
+              renderScheduledFiles();
+              scheduleText.focus();
+              return;
+            }
             renderFiles();
             updateControls();
             focusComposer();
           }, 'web-menu-option');
           entry.title = skill.path;
-          entry.disabled = draft.skills.some(item => item.path === skill.path);
+          entry.disabled = destination.skills.some(item => item.path === skill.path);
           return entry;
         }));
         if (!skills.length) skillsList.append(node('span', 'web-menu-option', t(745)));

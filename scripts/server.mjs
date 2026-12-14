@@ -10,7 +10,7 @@ import { Fault } from './fault.mjs'
 import { Notifications } from './notifications.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
-import { WebChats, promptLimit } from './web-chats.mjs'
+import { WebChats, promptLimit, promptInput } from './web-chats.mjs'
 import { State } from './state.mjs'
 import { AVATARS, PROVIDERS, UUID, validProject } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
@@ -19,6 +19,7 @@ import { RemoteControl } from './remote-control.mjs'
 import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
+import { projectFile } from './project-files.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { proxyRequest, watchProxy } from './proxy-client.mjs'
@@ -178,6 +179,16 @@ const scheduler = new MessageScheduler({
   webChats,
   openChat: payload => startSession(payload),
 })
+
+async function scheduleAssets({ files = [], skills: paths = [] }) {
+  promptInput({ text: 'schedule', files }, { text: true, image: true })
+  if (!Array.isArray(paths)) throw new Fault('UTR-339', 'Choose available shared skills.')
+  const selected = [...new Set(paths)]
+  const catalog = new Map((selected.length ? await skills.list() : []).map(skill => [skill.path, skill.name]))
+  if (selected.some(path => !catalog.has(path))) throw new Fault('UTR-339', 'Choose available shared skills.')
+  const labels = [...selected.map(path => 'skill: ' + catalog.get(path)), ...files.map(file => file.name)]
+  return { files, skills: selected, labels }
+}
 
 function scheduleResponse(scope) {
   const tz = serverTimezone()
@@ -464,7 +475,7 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'chat-files', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
@@ -726,6 +737,9 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { ...snapshot, profiles, bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: true })
     }
+    if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/'))) {
+      return projectFile(request, response, path, state, shared.uploads)
+    }
     if (method === 'GET' && path.startsWith('/api/uploads/')) {
       const parts = path.slice('/api/uploads/'.length).split('/')
       if (parts.length !== 2 || !validProject(parts[0]) || !validUploadName(parts[1])) {
@@ -751,6 +765,13 @@ const server = createServer(async (request, response) => {
       }
       state.profile(profile)
       state.project(project)
+      if (params.has('id')) {
+        const item = state.getScheduled(params.get('id'))
+        if (!item || item.profile !== profile || item.project !== project || item.chat !== chat) {
+          throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+        }
+        return json(response, 200, state.scheduledAssets(item.id))
+      }
       return json(response, 200, scheduleResponse({ profile, project, chat }))
     }
     if (method === 'GET' && path === '/api/appearance') {
@@ -787,8 +808,8 @@ const server = createServer(async (request, response) => {
       false,
       ['/api/bots', '/api/plugins'].includes(path) ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
-        : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
-      path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
+        : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
+      ['/api/chat/prompt', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
     )
     if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
     if (path === '/api/bots') return json(response,200,await bots.api(payload))
@@ -824,6 +845,7 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/schedule') {
       const runAt = resolveScheduledRunAt(payload)
       const created = state.addScheduled({
+        assets: await scheduleAssets(payload),
         profile: payload.profile,
         project: payload.project,
         chat: payload.chat,
@@ -837,6 +859,7 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/schedule/update') {
       const runAt = resolveScheduledRunAt(payload)
       const updated = state.updateScheduled({
+        assets: payload.files || payload.skills ? await scheduleAssets(payload) : undefined,
         id: payload.id,
         text: payload.text,
         mode: payload.mode ?? null,
@@ -1017,6 +1040,13 @@ try {
   console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
   process.exit(1)
 }
+async function cleanupHistory() {
+  if (!healthy) return
+  try { await state.pruneSubagents() }
+  catch { console.warn('UTR-642: Could not finish subagent history cleanup.') }
+  if (healthy) setTimeout(cleanupHistory, 3600_000).unref()
+}
+setTimeout(cleanupHistory, 60_000).unref()
 void pollUsage()
 const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications) : null
 const usageTimer = setInterval(pollUsage, 60_000)

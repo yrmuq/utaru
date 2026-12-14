@@ -1037,6 +1037,10 @@ test('preserves upload image previews in Codex items and Antigravity history rep
         send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'text', text: full.slice(splitAt) } } } })
         send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'image', mimeType: 'image/png', data: '' } } } })
         send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', messageId: 'm1', content: { type: 'image', mimeType: 'image/jpeg' } } } })
+        for (const mimeType of ['image/png', 'image/jpeg']) {
+          send({ method: 'session/update', params: { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk',
+            messageId: 'm2', content: { type: 'image', mimeType, data: sampleData } } } })
+        }
         send({ id, result: { sessionId: chatId, models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' }, modes: { currentModeId: 'auto', availableModes: [{ id: 'auto', name: 'Auto' }] } } })
       }
     }
@@ -1057,6 +1061,7 @@ test('preserves upload image previews in Codex items and Antigravity history rep
   const packets = []
   chats.get(info.id).attach({ readyState: 1, send: msg => packets.push(JSON.parse(msg)), close() {}, on() {} })
   const userItem = packets[0].items.find(item => item.role === 'user')
+  assert.equal(packets[0].items.find(item => item.role === 'agent').files.length, 2)
   assert.deepEqual(userItem.files, [
     { type: 'image', name: 'изображение.png', url: expectedPngUrl },
     { type: 'image', name: 'photo "1".jpg', url: expectedJpgUrl },
@@ -1147,4 +1152,25 @@ test('terminal completion forwards quota failures without exposing provider mess
   const failure = stop({ error: { code: 'usage_limit_exceeded', message: 'weekly quota, private detail' } })
   assert.equal(failure.quota, '1w')
   assert.doesNotMatch(JSON.stringify(failure), /private detail/)
+})
+
+test('Codex keeps every answer image and renders attachment metadata separately from user prose', async () => {
+  const { CodexChat, userPresentation } = await import('../scripts/chat-providers.mjs')
+  const item = input => CodexChat.prototype.item.call({ context: { info: { project: 'alpha' } } }, { id: 'm', ...input })
+  const message = item({ type: 'agentMessage', content: [
+    { type: 'text', text: 'Result' }, { type: 'image', url: 'data:image/png;base64,AAAA' },
+    { type: 'localImage', path: '/projects/alpha/a b.png' },
+  ] })
+  assert.equal(message.text, 'Result')
+  assert.deepEqual(message.files.map(file => file.url), ['data:image/png;base64,AAAA', '/projects/alpha/a%20b.png'])
+  const manifest = '"debug.txt" → "/uploads/alpha/debug (1).txt"\n\n' + 'debug.txt:\n' + 'long contents\n'.repeat(7000)
+  const user = item({ type: 'userMessage', content: [
+    { type: 'text', text: '$review\nRead\n\n' + manifest }, { type: 'skill', name: 'review', path: '/skills/review/SKILL.md' },
+  ] })
+  assert.deepEqual(user, { role: 'user', text: 'Read', files: [
+    { type: 'file', name: 'debug.txt', url: '/uploads/alpha/debug%20(1).txt' },
+  ], skills: ['review'] })
+  assert.deepEqual(userPresentation('alpha', 'Use skill "review" from "/skills/review/SKILL.md"\nRead\n\n' + manifest), user)
+  assert.equal(userPresentation('beta', manifest).text, manifest)
+  assert.equal(userPresentation('alpha', 'debug.txt:\nDo not hide me').text, 'debug.txt:\nDo not hide me')
 })

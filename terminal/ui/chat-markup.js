@@ -28,24 +28,37 @@
     }
   }
 
-  window.UtaruChatMarkup = function (text, copy) {
-    const markup = window.marked.parse(text, { gfm: true, breaks: true, walkTokens: preserveCodePipes });
+  function projectUrl(value, project) {
+    if (!value) return value;
+    const path = value.replace(/^(?:sandbox:|file:\/\/)(?=\/(?:projects|uploads)\/)/, '');
+    if (path.startsWith('/') || !project || /^(?:[a-z]+:|#|\?)/i.test(path)) return path;
+    return '/projects/' + encodeURIComponent(project) + '/' + path.replace(/^\.\//, '');
+  }
+
+  window.UtaruChatMarkup = function (text, copy, project) {
+    const markup = window.marked.parse(text, { gfm: true, breaks: true, walkTokens(token) {
+      preserveCodePipes(token);
+      if (token.type === 'link' || token.type === 'image') token.href = projectUrl(token.href, project);
+    } });
     const fragment = window.DOMPurify.sanitize(markup, sanitization);
     for (const link of fragment.querySelectorAll('a[href]')) {
-      const url = webUrl(link.getAttribute('href'));
+      const url = webUrl(projectUrl(link.getAttribute('href'), project));
       if (!['http:', 'https:', 'mailto:'].includes(url?.protocol)) link.removeAttribute('href');
       else {
+        link.href = url.href;
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
       }
     }
     for (const image of fragment.querySelectorAll('img[src]')) {
-      const source = image.getAttribute('src');
+      const source = projectUrl(image.getAttribute('src'), project);
       const url = webUrl(source);
       const raster = /^data:image\/(?:avif|gif|jpe?g|png|webp);base64,[a-z0-9+/=\s]+$/i.test(source);
       const web = ['http:', 'https:'].includes(url?.protocol) &&
-        (url.origin !== location.origin || /^\/(?:assets|avatars)\//.test(url.pathname));
+        (url.origin !== location.origin || /^\/(?:assets|avatars)\//.test(url.pathname) ||
+          /^\/(?:projects|uploads|api\/uploads)\/.+\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname));
       if (!raster && !web) image.removeAttribute('src');
+      if (web) image.src = url.href;
       image.loading = 'lazy';
       image.referrerPolicy = 'no-referrer';
     }

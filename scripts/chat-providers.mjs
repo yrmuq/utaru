@@ -1,3 +1,4 @@
+import { validUploadName } from './uploads.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
 import { StdioRPC } from './stdio-rpc.mjs'
 import { Fault } from './fault.mjs'
@@ -19,32 +20,85 @@ function uploadImageUrl(project, filePath) {
   return `/api/uploads/${encodeURIComponent(project)}/${encodeURIComponent(name)}`
 }
 
-function promptAttachmentFiles(project, files) {
-  return files.map(file => {
-    if (!file.data) return file.name
-    const url = uploadImageUrl(project, file.path) ?? `data:${file.mime};base64,${file.data}`
-    return { type: 'image', name: file.name, url }
+function localImage(project, path) {
+  if (typeof path !== 'string' || !imageExt.test(path)) return null
+  const upload = uploadImageUrl(project, path)
+  if (upload) return upload
+  if (project && path.startsWith(`/projects/${project}/`)) return path.split('/').map(encodeURIComponent).join('/')
+  return null
+}
+
+function images(project, blocks = []) {
+  if (!Array.isArray(blocks)) return []
+  return blocks.flatMap(block => {
+    if (!['image', 'localImage', 'image_url', 'output_image', 'inputImage'].includes(block?.type)) return []
+    const raw = block.url || block.imageUrl || block.image_url?.url || block.image_url ||
+      (imageMimes.has(block.mimeType) && block.data ? `data:${block.mimeType};base64,${block.data}` : '')
+    const local = localImage(project, block.path || raw)
+    const url = local || (typeof raw === 'string' && dataImageUrl.test(raw) ? raw : null)
+    return [{ type: 'image', ...(url && { url }), ...(local && { name: (block.path || raw).split('/').pop() }) }]
   })
 }
 
-function textUploadImages(project, text) {
-  if (typeof text !== 'string' || !project) return []
-  const found = []
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const sep = line.lastIndexOf('" → "')
-    if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) continue
-    let name, filePath
-    try {
-      name = JSON.parse(line.slice(0, sep + 1))
-      filePath = JSON.parse(line.slice(sep + 4))
-    } catch { continue }
-    if (typeof name !== 'string' || typeof filePath !== 'string') continue
-    const url = uploadImageUrl(project, filePath)
-    if (url) found.push({ type: 'image', name, url })
-  }
-  return found
+function uploadedFile(project, line) {
+  const sep = line.lastIndexOf('" → "')
+  if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) return null
+  try {
+    const name = JSON.parse(line.slice(0, sep + 1))
+    const path = JSON.parse(line.slice(sep + 4))
+    const prefix = `/uploads/${project}/`
+    if (!validUploadName(name) || typeof path !== 'string' || !path.startsWith(prefix) ||
+        !validUploadName(path.slice(prefix.length))) return null
+    const url = uploadImageUrl(project, path)
+    return url ? { type: 'image', name, url } : { type: 'file', name, url: path.split('/').map(encodeURIComponent).join('/') }
+  } catch { return null }
 }
+
+// Only collapse Utaru's generated prefix and trailing upload manifest. Keep provider input intact.
+export function userPresentation(project, text, inline = [], native = []) {
+  const skills = new Set(native.map(block => block.name).filter(Boolean))
+  const lines = text.split(/\r?\n/)
+  let start = 0
+  for (const line of lines) {
+    if (line.startsWith('$') && skills.has(line.slice(1))) { start++; continue }
+    const match = /^Use skill ("(?:[^"\\]|\\.)*") from ("(?:[^"\\]|\\.)*")$/.exec(line)
+    if (!match) break
+    try {
+      if (!/^\/skills\/.+\/SKILL\.md$/.test(JSON.parse(match[2]))) break
+      skills.add(JSON.parse(match[1]))
+      start++
+    } catch { break }
+  }
+  let files = []
+  let end = lines.length
+  for (let i = start; i < lines.length; i++) {
+    const file = uploadedFile(project, lines[i])
+    if (!file) continue
+    const group = [file]
+    let j = i + 1
+    while (j < lines.length) {
+      const next = uploadedFile(project, lines[j])
+      if (!next) break
+      group.push(next)
+      j++
+    }
+    while (j < lines.length && !lines[j].trim()) j++
+    if (j < lines.length && !group.some(f => f.type === 'file' && lines[j] === f.name + ':') &&
+        !lines.slice(j).every(line => !line || group.some(f => f.name === line))) continue
+    files = group
+    end = i
+    break
+  }
+  const pending = new Set(files.filter(file => file.type === 'image').map(file => file.url))
+  for (const image of inline) {
+    if (pending.delete(image.url)) continue
+    if (pending.size && (!image.url || image.url.startsWith('data:'))) pending.delete(pending.values().next().value)
+    else files.push(image)
+  }
+  return { role: 'user', text: start || end < lines.length ? lines.slice(start, end).join('\n').trimEnd() : text,
+    files, ...(skills.size && { skills: [...skills] }) }
+}
+
 const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
 const valueOptions = options => (options ?? []).flatMap(option =>
   Array.isArray(option.options) ? valueOptions(option.options) :
@@ -230,23 +284,19 @@ export class CodexChat {
     if (!item?.id) return null
     if (item.type === 'userMessage') {
       const text = textContent(item.content?.filter(block => block.type !== 'skill'))
-      const fromText = textUploadImages(this.context.info.project, text)
-      let textIndex = 0
-      const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
-        if (block.type === 'localImage') {
-          const url = uploadImageUrl(this.context.info.project, block.path)
-          if (url) return { type: 'image', name: block.path.split('/').pop(), url }
-        }
-        const matched = fromText[textIndex++]
-        if (matched) return matched
-        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
-          return { type: 'image', url: block.url }
-        }
-        return { type: 'image' }
-      })
-      return { role: 'user', text, files: files.length ? files : fromText }
+      return userPresentation(this.context.info.project, text, images(this.context.info.project, item.content),
+        (item.content ?? []).filter(block => block.type === 'skill'))
     }
-    if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
+    if (item.type === 'agentMessage') {
+      const blocks = Array.isArray(item.content) ? item.content : []
+      const files = images(this.context.info.project, blocks)
+      return { role: 'agent', text: item.text || textContent(blocks.filter(b => b.type === 'text')),
+        phase: item.phase ?? undefined, ...(files.length && { files }) }
+    }
+    if (item.type === 'imageGeneration' && typeof item.result === 'string' && item.result) {
+      const url = item.result.startsWith('data:') ? item.result : 'data:image/png;base64,' + item.result
+      if (dataImageUrl.test(url)) return { role: 'agent', files: [{ type: 'image', url }] }
+    }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
       return { role: 'thought', text: summary || undefined }
@@ -263,9 +313,11 @@ export class CodexChat {
       text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status,
       ...(reportedWarning(item) ? { warning: true } : {}) }
     if (item.type === 'mcpToolCall') {
+      const files = images(this.context.info.project, item.result?.content?.filter(block =>
+        block.annotations?.audience?.includes('user') ?? true))
       const output = item.result?.content?.filter(block => block?.type === 'text' &&
         (block.annotations?.audience?.includes('user') ?? true))
-      return { role: 'tool', kind: 'mcp', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
+      return { role: 'tool', kind: 'mcp', ...(files.length && { files }), title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
         status: item.error || item.result?.isError ? 'failed' : item.status, text: item.error?.message || textContent(output),
         ...(reportedWarning(item) || reportedWarning(item.result) ? { warning: true } : {}) }
     }
@@ -720,17 +772,10 @@ export class AntigravityChat {
   #replayEntry(id) {
     let entry = this.replayMessages.get(id)
     if (!entry) {
-      entry = { text: '', textFiles: [], images: [] }
+      entry = { text: '', images: [] }
       this.replayMessages.set(id, entry)
     }
     return entry
-  }
-
-  #mergeReplayFiles(entry) {
-    if (!entry.images.length) return entry.textFiles
-    const merged = entry.images.map((image, index) => entry.textFiles[index] ?? image)
-    if (entry.textFiles.length > entry.images.length) merged.push(...entry.textFiles.slice(entry.images.length))
-    return merged
   }
 
   event(method, params) {
@@ -747,27 +792,21 @@ export class AntigravityChat {
       if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') {
-        this.context.append(id, role, update.content.text)
-        if (role === 'user' && typeof update.content.text === 'string') {
+        if (role === 'user') {
           const entry = this.#replayEntry(id)
-          entry.text += update.content.text
-          entry.textFiles = textUploadImages(this.context.info.project, entry.text)
-          const merged = this.#mergeReplayFiles(entry)
-          if (merged.length) this.context.item(id, { role, files: merged })
-        }
+          entry.text += update.content.text || ''
+          this.context.item(id, userPresentation(this.context.info.project, entry.text, entry.images))
+        } else this.context.append(id, role, update.content.text)
       } else if (update.content?.type === 'image') {
         const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
         const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
           ? `data:${mime};base64,${update.content.data}`
           : ''
         const image = url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' }
-        if (role === 'user') {
-          const entry = this.#replayEntry(id)
-          entry.images.push(image)
-          this.context.item(id, { role, files: this.#mergeReplayFiles(entry) })
-        } else {
-          this.context.item(id, { role, files: [image] })
-        }
+        const entry = this.#replayEntry(id)
+        entry.images.push(image)
+        this.context.item(id, role === 'user' ? userPresentation(this.context.info.project, entry.text, entry.images)
+          : { role, files: [...entry.images] })
       }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (this.suppressReplay) return
@@ -840,12 +879,17 @@ export class AntigravityChat {
   async prompt(text, files) {
     const seq = ++this.promptSeq
     this.lastMessage = null
+    this.replayMessages.clear()
     this.planId = undefined
     const message = [text, uploadedPaths(files)].filter(Boolean).join('\n\n')
-    this.context.item(this.context.id(), { role: 'user', text: message, files: promptAttachmentFiles(this.context.info.project, files) })
+    const user = userPresentation(this.context.info.project, message)
+    if (!user.files.length) user.files = files.map(file => file.data
+      ? { type: 'image', name: file.name, url: `data:${file.mime};base64,${file.data}` } : file.name)
+    this.context.item(this.context.id(), user)
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
       if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
+      else if (file.text === undefined) continue
       else if (this.embedded) prompt.push({ type: 'resource', resource: {
         uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), text: file.text, mimeType: 'text/plain',
       } })
