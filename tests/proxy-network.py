@@ -1,17 +1,15 @@
 """Run in a disposable, offline Docker namespace with the released Xray binary."""
 import ipaddress
-import json
-import os
+import re
 import socket
 import socketserver
 import subprocess as sp
 import sys
 import threading
 import time
-from pathlib import Path
 
 sys.path.insert(0, "/opt/utaru/scripts/proxy")
-from engine import Engine, ROOT, apply, run, stop
+from engine import Engine, apply, run, stop
 from profiles import parse_profile
 from service import DEFAULT
 
@@ -46,6 +44,11 @@ def request():
     return run(["curl", "-qsSf", "--max-time", "5", "http://198.51.100.5:8090/"])
 
 
+def rejected():
+    rules = run(["nft", "list", "chain", "inet", "utaru", "prevent_fallback"])
+    return int(re.search(rb"counter packets (\d+)", rules).group(1))
+
+
 def network():
     # A dummy route keeps the test fully offline and permits the first route lookup.
     run(["ip", "link", "add", "dummy0", "type", "dummy"])
@@ -64,12 +67,13 @@ def network():
         apply("tunnel", settings)
         assert request() == b"via-tun\n"
         assert ("198.51.100.5", 8090) in seen
+        assert rejected() == 0
         engine.child.kill()
         engine.child.wait()
         try:
             request()
         except sp.CalledProcessError:
-            pass
+            assert rejected() > 0, "direct packets did not reach the fallback guard"
         else:
             raise AssertionError("traffic unexpectedly survived tunnel loss")
         engine.offline(settings)
@@ -83,7 +87,8 @@ try:
 except Exception as error:
     if isinstance(error, sp.CalledProcessError):
         print(error.stderr.decode(), file=sys.stderr)
-    for cmd in (["ip", "rule"], ["ip", "route", "show", "table", "all"], ["nft", "list", "ruleset"]):
+    print("SOCKS requests", seen)
+    for cmd in (["ip", "-s", "link"], ["ip", "rule"], ["ip", "route", "show", "table", "all"], ["nft", "list", "ruleset"]):
         sp.run(cmd, check=False)
     raise
 finally:

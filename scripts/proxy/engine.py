@@ -99,7 +99,8 @@ def firewall(mode, settings):
             dns_guard = f"meta skuid != {UID} ct direction original meta l4proto {{ tcp, udp }} th dport 53 drop"
         else:
             guard = "meta l4proto { tcp, udp } th dport 53 drop"
-    route = "meta mark set 0x7574" if mode == "tunnel" else "drop"
+    # POSTROUTING sees the final interface after OUTPUT policy routing.
+    route = "counter meta mark set 0x7574" if mode == "tunnel" else "drop"
     return reset + f"""table inet utaru {{
 {dns} chain outbound {{
   type route hook output priority mangle; policy accept;
@@ -110,9 +111,9 @@ def firewall(mode, settings):
 {bypass}  {route}
  }}
  chain prevent_fallback {{
-  type filter hook output priority filter; policy accept;
+  type filter hook postrouting priority filter; policy accept;
   {dns_guard}
-  meta mark 0x7574 oifname != "utaru0" drop
+  meta mark 0x7574 oifname != "utaru0" counter drop
  }}
 }}
 """
