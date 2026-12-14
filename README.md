@@ -213,7 +213,7 @@ Use only plugins you trust. New folders are enabled automatically. Rules are sen
 
 In **Settings → Plugins**, review the text, switch plugins on or off, and drag them or use the arrows to change the order. The estimated token total is based on UTF-8 size. Above 10,000 tokens Utaru shows a warning. **Project settings → Plugins** overrides the global choice. **Bot settings → Plugins** overrides the project choice. Choose **Inherit** to follow the parent again.
 
-Utaru checks the folder when starting or resuming a session and while the settings list is open. Changes apply to the next session launch or bot job. Returning to a running tab keeps its current rules. Codex receives session context through `SessionStart`. Antigravity receives a system message through `PreInvocation`. This also covers CLI chats and webhooks. Existing `AGENTS.md` files are preserved. Earlier instructions can remain in provider history.
+Utaru checks the folder when starting or resuming a session and while the settings list is open. Changes apply to the next session launch or bot job. Returning to a running tab keeps its current rules. Codex receives session context through `SessionStart`. Antigravity receives a system message through `PreInvocation`. This also covers CLI chats and webhooks. Existing `AGENTS.md` files are preserved. Each account keeps a per-chat fingerprint to avoid re-sending unchanged rules on resume. Earlier instructions can remain in provider history.
 
 ### Project bots
 

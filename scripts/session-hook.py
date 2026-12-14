@@ -1,4 +1,5 @@
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -158,7 +159,7 @@ def plugin_context(event, payload, identifier, runtime):
     source = os.environ.get("UTARU_PLUGIN_RULES")
     marker = None
     if identifier and CONVERSATION.fullmatch(identifier):
-        marker = Path(runtime) / f"{identifier}.plugin-session"
+        marker = Path.home() / ".local" / "state" / "utaru" / "plugin-rules" / identifier
     elif agy and source:
         marker = Path(runtime) / f"{Path(source).name}.plugin-session"
     if not source:
@@ -167,11 +168,26 @@ def plugin_context(event, payload, identifier, runtime):
         marker.unlink(missing_ok=True)
         text = "Utaru plugin rules are now disabled. Disregard previous Utaru plugin rules."
     else:
-        if agy and marker and marker.is_file() and marker.read_text() == json.dumps(source):
+        # Both CLIs retain injected context in the conversation across resumes.
+        retained = agy or payload.get("source") == "resume"
+        previous = {}
+        if retained and marker and marker.is_file():
+            try:
+                with marker.open() as file:
+                    value = json.loads(file.read(1024))
+                if isinstance(value, dict):
+                    previous = value
+            except (OSError, ValueError):
+                pass
+        if previous.get("source") == source:
             return {}
-        text = "Active Utaru plugin rules. Replace any previous Utaru plugin rules.\n\n" + Path(source).read_text()
+        rules = Path(source).read_bytes()
+        digest = hashlib.sha256(rules).hexdigest()
         if marker:
-            write_json(marker, source)
+            write_json(marker, {"source": source, "digest": digest})
+        if previous.get("digest") == digest:
+            return {}
+        text = "Active Utaru plugin rules. Replace any previous Utaru plugin rules.\n\n" + rules.decode("utf-8")
     if agy:
         return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
