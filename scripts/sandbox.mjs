@@ -4,6 +4,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { withPluginRules } from './plugins.mjs'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
 import { assignAccess } from './project-access.mjs'
@@ -24,7 +25,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree, pluginRules }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -43,6 +44,8 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
     '--write', home,
     '--write', runtime,
   )
+  if (shared.plugins) args.push('--read', shared.plugins)
+  if (pluginRules) args.push('--read', pluginRules)
   if (shared.auth) args.push('--read', shared.auth)
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
@@ -162,6 +165,7 @@ export class Sandbox {
       'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
       'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
+    if (options.pluginRules) environment.push(`UTARU_PLUGIN_RULES=${options.pluginRules}`)
     const gitConfig = []
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
@@ -279,9 +283,12 @@ export class Sandbox {
     const command = prepareChat
       ? ['/usr/bin/bash', rootPath + '/scripts/session.sh', profile.provider, 'protocol', '', '', ...args]
       : [this.sessionBinary(profile.provider), ...args]
-    const launch = this.terminalArguments(profile, launchOptions, command)
-    return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
-      { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+    const start = settings => {
+      const launch = this.terminalArguments(profile, settings, command)
+      return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
+        { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+    }
+    return prepareChat ? withPluginRules(this, launchOptions, start) : start(launchOptions)
   }
 
   async metadata(profile, action, payload = {}) {

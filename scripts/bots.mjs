@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Fault } from './fault.mjs'
+import { pluginOverrides } from './plugins.mjs'
 import { idempotency } from './webhook.mjs'
 import { modelPattern } from './webhook-models.mjs'
 import { GitHubMonitor, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
@@ -55,6 +56,7 @@ export function botConfig(input) {
     five: percent(input.five ?? 15),
     accounts: list(input.accounts),
     skills: list(input.skills),
+    plugins: pluginOverrides(input.plugins),
     grants: list(input.grants),
     webhook: input.webhook !== false,
     writable: input.writable !== false,

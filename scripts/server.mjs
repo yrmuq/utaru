@@ -21,6 +21,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
 import { Bots } from './bots.mjs'
@@ -45,7 +46,7 @@ delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 delete process.env.SAFE_MODE
 
-const shared = { projects: '/projects', skills: '/skills', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+const shared = { projects: '/projects', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
 const packagedThemes = join(root, 'terminal/built-in-themes')
 const packagedFonts = join(root, 'terminal/fonts')
@@ -53,7 +54,7 @@ const packagedSounds = join(root, 'terminal/sounds')
 process.umask(0o077)
 prepareDirectory(data, { owner: 0, mode: 0o711 })
 prepareDirectory(runtime, { owner: 0, mode: 0o711 })
-for (const path of [shared.projects, shared.skills, shared.utilities]) mkdirSync(path, { recursive: true, mode: 0o755 })
+for (const path of [shared.projects, shared.skills, shared.plugins, shared.utilities]) mkdirSync(path, { recursive: true, mode: 0o755 })
 shared.uploads = new ProjectUploads('/uploads')
 for (const path of [shared.fonts, themesDirectory]) {
   if (mkdirSync(path, { recursive: true, mode: 0o755 })) chmodSync(path, 0o755)
@@ -81,6 +82,8 @@ const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess())
 shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const plugins = new Plugins(state, shared.plugins, runtime)
+shared.pluginIndex = plugins
 const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
@@ -462,6 +465,8 @@ const assets = new Map([
 ])
 for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
+assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
+assets.set('/plugins.css', 'terminal/plugins.css')
 assets.set('/ui/bots.js', 'terminal/ui/bots.js')
 assets.set('/bots.css', 'terminal/bots.css')
 for (let i=0; i<10; i++) assets.set('/avatars/bots/'+i+'.webp', 'terminal/avatars/bots/'+i+'.webp')
@@ -772,11 +777,12 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      path === '/api/bots' ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
+      ['/api/bots', '/api/plugins'].includes(path) ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? 256 * 1024 : undefined,
       path === '/api/chat/prompt' || path === '/api/appearance/themes' ? 60_000 : 15_000,
     )
+    if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
     if (path === '/api/bots') return json(response,200,await bots.api(payload))
     if (path === '/api/appearance/themes') {
       const editing = payload.id !== undefined

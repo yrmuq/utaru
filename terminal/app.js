@@ -362,7 +362,12 @@ const integrationsUi = window.UtaruIntegrations({
   openVaultTab: () => openSettingsDialog('vault'),
   confirmDelete: (title, message, action) => ask(title, [element('p', '', message)], action, { main: t(29), danger: true }),
 })
+const pluginUi = window.UtaruPlugins({ api, t, errorText, element, control })
+const pluginPanel = byId('settings-panel-plugins')
+const pluginTab = byId('settings-tab-plugins')
+const globalPlugins = pluginUi.panel(pluginPanel)
 const botUi = window.UtaruBots({
+  pluginUi,
   api, t, report, errorText, element, control, activityDot, refresh, render,
   state: () => snapshot, quota: id => quotas.get(id),
   activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
@@ -975,6 +980,7 @@ function projectAction(action) {
 }
 
 byId('edit-project').onclick = () => projectAction(projectOptions)
+byId('project-settings').onclick = () => projectAction(project => pluginUi.projectSettings(project.name))
 byId('create-bot').onclick = () => projectAction(project => botUi.create(project.name))
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
@@ -2245,6 +2251,7 @@ async function applyLanguage() {
   if (request !== languageRequest) return
   catalog = russian ? russianCatalog : english
   document.documentElement.lang = catalog.code
+  if (settingsDialog.open && !pluginPanel.hidden) void globalPlugins.load()
   document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
   document.querySelectorAll('[data-title]').forEach(node => {
     node.title = t(node.dataset.title)
@@ -2926,6 +2933,7 @@ function selectSettingsTab(tab) {
   if (tab !== 'main') hideAppearanceMenus()
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
+    ['plugins', pluginTab, pluginPanel],
     ['vault', settingsTabVault, settingsPanelVault],
     ['security', settingsTabSecurity, settingsPanelSecurity],
     ['notifications', settingsTabNotifications, settingsPanelNotifications],
@@ -2935,6 +2943,7 @@ function selectSettingsTab(tab) {
     btn.setAttribute('aria-selected', String(selected))
     panel.hidden = !selected
   }
+  if (tab === 'plugins') void globalPlugins.load()
   integrationsUi.setActive(settingsDialog.open && tab === 'vault')
   if (settingsDialog.open) authUi.onTabChanged(tab)
 }
@@ -2966,6 +2975,7 @@ function closeSettingsDialog() {
 settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : openSettingsDialog('main'))
 settingsClose.onclick = closeSettingsDialog
 settingsTabMain.onclick = () => selectSettingsTab('main')
+pluginTab.onclick = () => selectSettingsTab('plugins')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
 settingsTabSecurity.onclick = () => selectSettingsTab('security')
 settingsTabNotifications.onclick = () => selectSettingsTab('notifications')

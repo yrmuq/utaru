@@ -37,6 +37,7 @@ export class State {
         id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER);
+      CREATE TABLE IF NOT EXISTS plugin_settings(project TEXT PRIMARY KEY, config TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS operations(
         id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
       );
@@ -853,6 +854,7 @@ export class State {
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE plugin_settings SET project=? WHERE project=?').run(newName,oldName)
           if (this.bots) this.db.prepare('UPDATE bots SET project=? WHERE project=?').run(newName,oldName)
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
@@ -862,6 +864,7 @@ export class State {
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM plugin_settings WHERE project=?').run(oldName)
           if (this.bots) this.db.prepare('DELETE FROM bots WHERE project=?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)

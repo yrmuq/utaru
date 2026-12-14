@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/web-chat.css">
   <link rel="stylesheet" href="/bots.css">
+  <link rel="stylesheet" href="/plugins.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
   <script defer src="/vendor/marked.js"></script>
@@ -35,6 +36,7 @@
   <script defer src="/ui/chat-sounds.js"></script>
   <script defer src="/ui/model-label.js"></script>
   <script defer src="/ui/web-chat.js"></script>
+  <script defer src="/ui/plugins.js"></script>
   <script defer src="/ui/bots.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -279,6 +281,7 @@
       <h2 id="settings-dialog-title" data-text="295"></h2>
       <div class="settings-tabs" role="tablist">
         <button type="button" id="settings-tab-main" class="action settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel-main" data-tab="main" data-text="573"></button>
+        <button type="button" id="settings-tab-plugins" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-plugins" data-tab="plugins" data-text="960"></button>
         <button type="button" id="settings-tab-vault" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-vault" data-tab="vault" data-text="574"></button>
         <button type="button" id="settings-tab-security" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-security" data-tab="security" data-text="615"></button>
         <button type="button" id="settings-tab-notifications" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-notifications" data-tab="notifications" data-text="616"></button>
@@ -399,6 +402,7 @@
           <button type="button" class="action" id="android-app-settings" data-text="699"></button>
         </div>
       </section>
+      <section id="settings-panel-plugins" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-plugins" hidden></section>
       <section id="settings-panel-vault" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
         <div class="vault-section">
           <h3 data-text="575"></h3>
@@ -768,6 +772,7 @@
   </div>
   <div id="project-menu" class="sidebar-menu" popover="manual">
     <button id="create-bot" type="button" data-text="804"></button>
+    <button id="project-settings" type="button" data-text="961"></button>
     <button id="edit-project" type="button" data-text="293"></button>
     <button id="project-remote-toggle" type="button" hidden></button>
     <a id="project-remote-link" target="_blank" rel="noopener noreferrer" data-text="75" hidden></a>

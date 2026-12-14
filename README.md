@@ -23,6 +23,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 ## Features
 
 - Attach files, select shared skills and schedule messages by timer or clock time.
+- Apply shared Markdown rules to Codex and Antigravity automatically, with per-project and per-bot overrides.
 - Answer native questions and edit supported Codex turns while leaving project files intact.
 - Use the Android client for multiple servers, biometric access and chat notifications.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
@@ -139,6 +140,7 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/core` | Account registry, CLI binaries, and separate account folders such as `agy-1`, `agy-2` and `codex-1`. |
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. For a read-only mount, set the permissions in the source directory. |
+| `/plugins` | Read-only shared rules. Use the `plugins` volume or set `UTARU_PLUGINS_PATH` to an existing absolute host directory readable by UID 1000. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
@@ -197,6 +199,21 @@ Open **Settings → Vault** to configure credentials shared across all Utaru acc
 Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox. Each web chat uses an isolated broker socket so vault calls (`gh`, MCP, SSH, and Secrets) always prompt for confirmation in a blue Vault card (respecting project **Always allow** / **Allow all** rules and `Turbo` / `No confirmations` modes).
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
+
+### Shared rule plugins
+
+Use the current Compose file to mount `/plugins`. For an existing installation, add `- "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"` beside the skills mount and declare `plugins:` under the top-level `volumes:`. Run `docker compose up -d` to apply the new mount.
+
+Create a directory such as `/plugins/communication/` and add two files.
+
+- `plugin.json` contains `{"name":"Communication","version":"1.0","author":"Team","description":"Response style"}`. Only `name` is required.
+- `rules/AGENTS.md` contains the instructions, for example `Use short paragraphs and explain unfamiliar terms.` Utaru includes all UTF-8 `.md` files under `rules/` recursively in path order.
+
+Use only plugins you trust. New folders are enabled automatically. Rules are sent to the model and can affect automated work. Keep secrets out of the directory. Utaru reads regular files, skips symbolic links and ignores executable components. A manifest can contain up to 64 KiB and each plugin can contain up to 1 MiB of Markdown. The folder name identifies the plugin across edits.
+
+In **Settings → Plugins**, review the text, switch plugins on or off, and drag them or use the arrows to change the order. The estimated token total is based on UTF-8 size. Above 10,000 tokens Utaru shows a warning. **Project settings → Plugins** overrides the global choice. **Bot settings → Plugins** overrides the project choice. Choose **Inherit** to follow the parent again.
+
+Utaru checks the folder when starting or resuming a session and while the settings list is open. Changes apply to the next session launch or bot job. Returning to a running tab keeps its current rules. Codex receives session context through `SessionStart`. Antigravity receives a system message through `PreInvocation`. This also covers CLI chats and webhooks. Existing `AGENTS.md` files are preserved. Earlier instructions can remain in provider history.
 
 ### Project bots
 

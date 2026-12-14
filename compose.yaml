@@ -21,6 +21,7 @@ services:
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
       - skills:/skills
+      - "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
       - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
     restart: unless-stopped
@@ -30,4 +31,5 @@ volumes:
   projects:
   utilities:
   skills:
+  plugins:
   uploads:

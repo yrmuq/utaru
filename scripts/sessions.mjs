@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
 import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
@@ -130,6 +131,7 @@ export class Sessions {
         await this.sandbox.install(profile.provider)
       }
     }
+    if (!['shell', 'login'].includes(mode)) await this.sandbox.shared?.pluginIndex?.refresh()
     await this.sandbox.prepareSkills(profile)
     await this.sandbox.bus(profile)
   }
@@ -157,11 +159,15 @@ export class Sessions {
     if (mode === 'login') info.loginMethod = loginMethod
     if (loginCard) info.view = 'utaru'
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
-    const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const env = { PATH: '/usr/bin:/bin' }
     if (loginCard) env.UTARU_LOGIN_PTY = '1'
-    const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
-      { stdio: ['pipe', 'pipe', 'inherit'], env })
+    const start = options => {
+      const sandbox = this.sandbox.terminalArguments(profile, options, command)
+      return spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
+        { stdio: ['pipe', 'pipe', 'inherit'], env })
+    }
+    const process = ['new', 'resume', 'remote'].includes(mode)
+      ? withPluginRules(this.sandbox, { project, writable }, start) : start({ project, writable })
     const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
       startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,
       activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
@@ -375,6 +381,7 @@ export class Sessions {
     }
     current.switching = true
     try {
+      await this.sandbox.shared?.pluginIndex?.refresh()
       const options = { project: info.project, writable: info.writable, mode: 'resume', chat: info.chat }
       const next = await (view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options))
       await this.stopAndWait(id)

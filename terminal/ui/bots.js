@@ -8,6 +8,7 @@ window.UtaruBots = function ({
   element: el,
   control,
   activityDot,
+  pluginUi,
   state,
   quota,
   refresh,
@@ -453,6 +454,7 @@ window.UtaruBots = function ({
       return area
     }
     function show(current) {
+      if (current === plugins) void pluginSettings.load()
       for (const { area, button } of tabs) {
         area.hidden = current !== area
         button.setAttribute('aria-pressed', String(!area.hidden))
@@ -461,7 +463,9 @@ window.UtaruBots = function ({
     const general = tab(816),
       models = tab(817),
       accounts = tab(818),
-      pinned = tab(819)
+      pinned = tab(819),
+      plugins = tab(960)
+    const pluginSettings = pluginUi.panel(plugins, project, bot)
     const permissions = tab(820),
       alerts = tab(821),
       hook = tab(822)
@@ -665,6 +669,7 @@ window.UtaruBots = function ({
             five: +five.value,
             accounts: backups(),
             skills: paths(),
+            plugins: pluginSettings.choices,
             grants: grants.flatMap((g) => g()),
             alerts: notices(),
             webhook,

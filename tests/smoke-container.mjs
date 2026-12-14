@@ -185,7 +185,7 @@ try {
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/plugins.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
@@ -394,6 +394,9 @@ try {
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
     import { DatabaseSync } from 'node:sqlite'
+    mkdirSync('/plugins/shared/rules', { recursive: true })
+    writeFileSync('/plugins/shared/plugin.json', '{"name":"Shared rules"}')
+    writeFileSync('/plugins/shared/rules/AGENTS.md', 'SHARED_POLICY')
     const agyHome = '/core/${operator.folder}/.gemini/antigravity-cli'
     const codexHome = '/core/${codex.folder}/.codex'
     mkdirSync(agyHome, { recursive: true })
@@ -447,6 +450,7 @@ try {
       '  "$BROWSER" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
       '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
+      '  echo \'{"hookEventName":"PreInvocation","conversationId":"${chats.antigravity}"}\' | python3 /opt/utaru/scripts/session-hook.py event PreInvocation | grep -q SHARED_POLICY || exit 1',
       '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
     ])
@@ -454,6 +458,9 @@ try {
       'case "$HOME" in /run/utaru/bot-*/home)',
       '  set -e',
       '  test -s "$CODEX_HOME/auth.json"',
+      '  test -r /plugins/shared/rules/AGENTS.md',
+      '  echo "{}" | python3 /opt/utaru/scripts/session-hook.py event SessionStart | grep -q SHARED_POLICY',
+      '  ! touch /plugins/shared/rules/extra.md 2>/dev/null || exit 1',
       '  test ! -f "$CODEX_HOME/state_5.sqlite"',
       '  test -S "$UTARU_SHARED_AUTH_SOCK"',
       '  cat | grep -q "Current task: bot test"',
@@ -559,6 +566,9 @@ try {
     ].join('\n'))
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
+  const [plugin] = await api('/api/plugins', { action: 'list' })
+  assert.equal(plugin.name, 'Shared rules')
+  assert.equal(plugin.active, true)
   for (const profile of [operator, codex]) {
     docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
   }
@@ -675,7 +685,8 @@ try {
   assert.equal(oldChat.status, 'succeeded', oldChat.error)
   assert.equal(oldChat.profile, operator.id)
   assert.equal(oldChat.model, 'gemini-4-neon-high')
-  const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases'} })
+  await api('/api/plugins', { action: 'set', project: 'one moved', id: 'shared', value: false })
+  const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases', plugins:{shared:true}} })
   const saved = await api('/api/bots', { action:'settings', id:bot.id })
   const botPayload = { project:'one moved', bot:'releases', message:'bot test', idempotencyKey:'bot-test' }
   await webhook('', botPayload, 401)

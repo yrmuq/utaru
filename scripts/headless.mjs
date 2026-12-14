@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
 
 const script = '/opt/utaru/scripts'
@@ -53,10 +54,12 @@ export function readOnlyMode(mode) {
 export async function runHeadless(sandbox, profile, options, { onConversation, signal, timeout }) {
   const { args, input } = commandFor(profile.provider, options)
   const command = ['/usr/bin/bash', script + '/session.sh', profile.provider, 'headless', '', '', ...args]
-  const launch = sandbox.terminalArguments(profile, options, command)
   const start = Date.now()
-  const child = spawn('/usr/bin/python3', [script + '/headless.py', '/usr/bin/setpriv', ...launch],
-    { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
+  const child = withPluginRules(sandbox, options, settings => {
+    const launch = sandbox.terminalArguments(profile, settings, command)
+    return spawn('/usr/bin/python3', [script + '/headless.py', '/usr/bin/setpriv', ...launch],
+      { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
+  })
   let stderr = ''
   let error = null
   let response = null

@@ -151,17 +151,46 @@ def prepare(provider):
                 os.replace(pending.name, config)
 
 
+def plugin_context(event, payload, identifier, runtime):
+    agy = event == "PreInvocation" or "hookEventName" in payload
+    if not runtime or event != ("PreInvocation" if agy else "SessionStart"):
+        return {}
+    source = os.environ.get("UTARU_PLUGIN_RULES")
+    marker = None
+    if identifier and CONVERSATION.fullmatch(identifier):
+        marker = Path(runtime) / f"{identifier}.plugin-session"
+    elif agy and source:
+        marker = Path(runtime) / f"{Path(source).name}.plugin-session"
+    if not source:
+        if not marker or not marker.is_file():
+            return {}
+        marker.unlink(missing_ok=True)
+        text = "Utaru plugin rules are now disabled. Disregard previous Utaru plugin rules."
+    else:
+        if agy and marker and marker.is_file() and marker.read_text() == json.dumps(source):
+            return {}
+        text = "Active Utaru plugin rules. Replace any previous Utaru plugin rules.\n\n" + Path(source).read_text()
+        if marker:
+            write_json(marker, source)
+    if agy:
+        return {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+    return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
+
+
 def publish(event):
     session = os.environ.get("UTARU_SESSION_ID", "")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
-    if not runtime or not SESSION.fullmatch(session):
-        return
-    path = Path(runtime) / f"{session}.status"
     if event in ("shell-idle", "shell-working"):
         payload = {}
     else:
         payload = json.load(sys.stdin)
     identifier = payload.get("conversationId") or payload.get("session_id")
+    output = plugin_context(event, payload, identifier, runtime)
+    if output or "hookEventName" in payload:
+        print(json.dumps(output, ensure_ascii=False))
+    if not runtime or not SESSION.fullmatch(session):
+        return
+    path = Path(runtime) / f"{session}.status"
     state = {
         "SessionStart": "ready", "UserPromptSubmit": "working", "PreInvocation": "working",
         "PermissionRequest": "waiting", "PreToolUse": "working", "PostToolUse": "working",
@@ -178,8 +207,6 @@ def publish(event):
             update["quota"] = "1w" if "week" in reason.lower() else "5h" if re.search(r"5[- ]?h", reason, re.I) else "unknown"
         write_json(path.with_suffix(".completed"), update)
     write_json(path, update)
-    if "hookEventName" in payload:
-        print("{}")
 
 
 try:

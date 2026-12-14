@@ -75,7 +75,7 @@ export class RemoteControl {
       }
       const suffix = createHash('sha256').update(project).digest('hex').slice(0, 12)
       const server = new CodexRPC(this.sandbox, profile, {
-        name: `utaru-${profile.folder}-${suffix}`, title: `Utaru · ${project}`, project, writable: true, experimental: true,
+        name: `utaru-${profile.folder}-${suffix}`, title: `Utaru · ${project}`, project, writable: true, experimental: true, prepareChat: true,
       }, (method, params) => {
         if (method === 'remoteControl/status/changed') {
           record.status = connectionState[params?.status] ?? record.status

@@ -112,6 +112,7 @@ export async function runBot(service, bot, job, profile, signal) {
     const options = {
       project,
       bot: true,
+      pluginOverrides: bot.plugins,
       home,
       runtime: home,
       bus: join(sandbox.runtimePath, profile.id, 'bus'),

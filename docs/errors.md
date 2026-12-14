@@ -189,3 +189,9 @@
 | `UTR-614` | Could not start isolated bot session. |
 | `UTR-615` | Sign in to the bot account again. |
 | `UTR-616` | A Git repository with a commit is required for worktree mode. |
+| `UTR-620` | Missing or invalid plugin.json. Check the name and metadata. |
+| `UTR-621` | Add readable UTF-8 Markdown files under rules. Links are unsupported. |
+| `UTR-622` | Plugin rules exceed 1 MiB. |
+| `UTR-623` | Check the plugin selection and order. |
+| `UTR-624` | Could not scan the shared plugins directory. |
+| `UTR-625` | Could not prepare plugin rules for this session. |
