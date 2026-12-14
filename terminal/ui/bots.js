@@ -140,6 +140,75 @@ window.UtaruBots = function ({
     )
   }
 
+  let dragged, taskId, tabsBar, taskProject
+  const drafts = new Map()
+  const remembered = new Map()
+  const cards = window.UtaruChatFiles(t)
+  async function move(id,before) {
+    if (!id || id === before) return
+    await call('order',id,{before})
+    await refresh()
+  }
+  function sidebar() {
+    const vertical = state().preferences?.botLayout === 'vertical'
+    const root = box('bot-sidebar')
+    const list = box(vertical ? 'bot-column' : 'bot-grid')
+    const add = icon(804,'+',() => settings())
+    add.classList.add('bot-add')
+    if (vertical) {
+      list.hidden = localStorage.getItem('utaru.collapseBots') === 'true'
+      const toggle = control('',t(1107),() => {
+        list.hidden = !list.hidden
+        localStorage.setItem('utaru.collapseBots', String(list.hidden))
+        label()
+      },'bot-toggle')
+      const label = () => {
+        toggle.textContent = (list.hidden ? '▸ ' : '▾ ') + t(1107)
+        toggle.setAttribute('aria-expanded',String(!list.hidden))
+      }
+      label()
+      root.append(box('bot-line',toggle,add))
+    }
+    const bots = state().bots || []
+    for (const [i,bot] of bots.entries()) {
+      const entry = row(bot)
+      const target = entry.querySelector('.chat-row-btn')
+      entry.draggable = true
+      entry.ondragstart = e => {
+        dragged = bot.id
+        e.dataTransfer.effectAllowed = 'move'
+        e.dataTransfer.setData('text/plain',bot.title)
+      }
+      entry.ondragend = () => { dragged = null }
+      entry.ondragover = e => {
+        if (!dragged) return
+        e.preventDefault()
+        entry.classList.add('bot-drop')
+      }
+      entry.ondragleave = () => entry.classList.remove('bot-drop')
+      entry.ondrop = e => {
+        if (!dragged) return
+        e.preventDefault()
+        const from = bots.findIndex(item => item.id === dragged)
+        void move(dragged,from < i ? bots[i+1]?.id : bot.id).catch(report)
+        dragged = null
+        entry.classList.remove('bot-drop')
+      }
+      target.onkeydown = e => {
+        if (!e.altKey || !['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key)) return
+        e.preventDefault()
+        const back = ['ArrowUp','ArrowLeft'].includes(e.key)
+        if (back && !i) return
+        void move(bot.id,bots[back ? i-1 : i+2]?.id).catch(report)
+      }
+      entry.querySelector('img').draggable = false
+      list.append(entry)
+    }
+    if (!vertical) list.append(add)
+    root.append(list)
+    return root
+  }
+
   let active,
     timer,
     loading,
@@ -152,7 +221,8 @@ window.UtaruBots = function ({
   function close(all = false) {
     if (all) document.querySelectorAll('.bot-dialog').forEach((d) => d.close())
     if (!active) return
-    active = last = loading = null
+    if (taskId) drafts.set(taskId,draft.value)
+    active = last = loading = taskId = null
     clearInterval(timer)
     view.replaceChildren()
     view.hidden = true
@@ -167,7 +237,7 @@ window.UtaruBots = function ({
     line.classList.toggle('active', active === bot.id)
     const btn = control('', bot.title, () => open(bot.id), 'chat-row-btn')
     const dots = el('span', 'chat-row-indicators')
-    if (bot.approval || bot.status || (bot.unread && active !== bot.id)) {
+    if (bot.approval || bot.status || bot.unread) {
       dots.append(
         activityDot(
           bot.approval ? 'waiting' : bot.status === 'running' ? 'working' : bot.status ? 'waiting' : 'unread',
@@ -227,25 +297,33 @@ window.UtaruBots = function ({
       ),
     )
     dlg.classList.add('bot-compact')
+    const order = state().bots || []
+    const at = order.findIndex(entry => entry.id === id)
+    if (at > 0) body.append(item(1154,() => move(id,order[at-1].id)))
+    if (at >= 0 && at < order.length-1) body.append(item(1155,() => move(id,order[at+2]?.id)))
     dlg.showModal()
   }
 
-  function open(id) {
+  function open(id, selected = remembered.get(id)) {
     activate()
     active = id
+    taskId = selected
     last = null
     older = []
     more = true
     feed = box('bot-feed')
-    draft = input('', 'textarea', t(912))
+    draft = input(drafts.get(taskId) || '', 'textarea', t(1146))
     draft.setAttribute('aria-label', t(912))
     const send = action(
       913,
       async () => {
         const message = draft.value
         if (!message.trim()) return
-        await call('send', id, { message })
-        if (active !== id) return
+        const target = taskId
+        if (!target) return
+        await call('send', id, { message,taskId:target })
+        drafts.delete(target)
+        if (active !== id || target !== taskId) return
         if (draft.value === message) draft.value = ''
         await load()
         feed.scrollTop = feed.scrollHeight
@@ -260,7 +338,10 @@ window.UtaruBots = function ({
         send.click()
       }
     }
-    view.replaceChildren(box('bot-header'), feed, box('bot-composer', draft, send))
+    tabsBar = box('bot-task-tabs')
+    tabsBar.setAttribute('aria-label',t(1157))
+    view.replaceChildren(box('bot-header'), tabsBar, feed, box('bot-composer', draft, send))
+    view.lastElementChild.hidden = true
     view.hidden = false
     document.getElementById('empty').hidden = true
     render()
@@ -275,7 +356,10 @@ window.UtaruBots = function ({
     if (picture != null) head.prepend(avatar(picture))
     const body = el('div', 'web-message-body')
     if (user) body.textContent = text
-    else body.append(window.UtaruChatMarkup(text, copy))
+    else {
+      body.append(window.UtaruChatMarkup(text, copy, taskProject))
+      cards.bindImages(body)
+    }
     return box('bot-bubble' + (user ? ' bot-user' : ''), head, body)
   }
   async function load() {
@@ -283,12 +367,21 @@ window.UtaruBots = function ({
     if (!id || loading) return
     const key = (loading = {})
     try {
-      const data = await call('read', id)
+      const data = await call('read', id, { taskId })
       if (active !== id || loading !== key) return
-      const { bot, jobs, requests } = data
+      const { bot, jobs, requests, tabs, selected } = data
+      taskProject = bot.project
+      if (taskId !== selected?.id) {
+        if (taskId) drafts.set(taskId,draft.value)
+        older = []
+        more = true
+        taskId = selected?.id
+        draft.value = drafts.get(taskId) || ''
+      }
+      if (taskId) remembered.set(id,taskId)
       const boundary = bot.memory < 0 ? 0 : Date.now() - 60000 * bot.memory
       const signature = JSON.stringify([
-        bot.updated,
+        tabs, taskId, bot.updated,
         bot.paused,
         bot.name,
         bot.avatar,
@@ -300,26 +393,50 @@ window.UtaruBots = function ({
         document.documentElement.lang,
       ])
       if (last === signature) return
+      const switching = !last
       const nearEnd = !last || feed.scrollHeight - feed.clientHeight - feed.scrollTop < 80
       const y = feed.scrollTop
       last = signature
+      const x = tabsBar.scrollLeft
+      tabsBar.replaceChildren(...tabs.map(tab => {
+        const label = (tab.archived ? t(1139) + ' · ' : '') +
+          (tab.archived && tab.name === 'History' ? t(1141) : tab.name)
+        const button = action(label,() => open(id,tab.id))
+        button.title = [tab.project || t(1142),label].join(' · ')
+        button.setAttribute('aria-pressed',String(tab.id === taskId))
+        if (tab.unread) button.prepend(activityDot('unread'))
+        if (tab.suspended) button.prepend('Ⅱ ')
+        return button
+      }),icon(860,'+',() => taskEditor(id,{},null,load)))
+      tabsBar.scrollLeft = x
+      const current = tabsBar.querySelector('[aria-pressed=true]')
+      if (current && switching) current.scrollIntoView({block:'nearest',inline:'nearest'})
+      view.lastElementChild.hidden = !selected || !!selected.archived || !!selected.suspended || !selected.project
       view.firstElementChild.replaceChildren(
         avatar(bot.avatar),
         box(
           'bot-identity',
           el('strong', '', bot.name),
-          el('span', 'bot-muted', bot.project + (bot.paused ? ' · ' + t(906) : '')),
+          el('span', 'bot-muted', (bot.project || (selected ? t(1142) : t(1157))) + (bot.paused ? ' · ' + t(906) : '')),
         ),
         action(806, () => tasks(id)),
         icon(920, '⋯', () => menu({ ...bot, title: bot.name })),
       )
       history = [...older, ...jobs]
       const nodes = []
+      const currentTask = taskId
+      if (selected?.suspended) {
+        nodes.push(el('p','bot-muted',selected.project ? t(1143) : t(1142)))
+        if (selected.project) nodes.push(action(812,async () => {
+          await call('resumeTask',id,{taskId:currentTask})
+          await load()
+        }))
+      }
       if (more && jobs.length === 100)
         nodes.push(
           action(914, async () => {
-            const { jobs: previous } = await call('read', id, { before: history[0].cursor })
-            if (id !== active) return
+            const { jobs: previous } = await call('read', id, { before: history[0].cursor, taskId:currentTask })
+            if (id !== active || currentTask !== taskId) return
             const height = feed.scrollHeight
             older.unshift(...previous)
             more = previous.length === 100
@@ -330,7 +447,7 @@ window.UtaruBots = function ({
         )
       if (bot.paused) nodes.push(el('p', 'bot-muted', t(947)))
       if (!history.length)
-        nodes.push(box('bot-empty', avatar(bot.avatar), el('strong', '', bot.name), el('span', '', t(939))))
+        nodes.push(box('bot-empty', avatar(bot.avatar), el('strong', '', bot.name), el('span', '', selected ? t(936) : t(1144))))
       let past = false
       for (const job of history) {
         if (past && job.created >= boundary) {
@@ -386,19 +503,14 @@ window.UtaruBots = function ({
 
   async function duplicate(bot) {
     const { dlg, body, footer } = dialog(808)
-    const project = select(
-      state().projects.map((p) => [p.name, p.name]),
-      bot.project,
-    )
     const title = input(bot.title),
       alias = input('')
-    body.append(el('p', '', t(857)), field(856, project), field(823, title), field(824, alias))
+    body.append(el('p', '', t(857)), field(823, title), field(824, alias))
     footer.append(
       action(
         808,
         async () => {
           await call('duplicate', bot.id, {
-            project: project.value,
             config: { name: title.value, alias: alias.value },
           })
           dlg.close()
@@ -440,7 +552,7 @@ window.UtaruBots = function ({
       api('/integrations'),
     ])
     const bot = existing?.bot || {}
-    project ||= bot.project
+    project = undefined
     const { dlg, body, footer, alert } = dialog(id ? 805 : 804)
     const nav = box('bot-tabs')
     body.append(nav)
@@ -467,8 +579,7 @@ window.UtaruBots = function ({
       plugins = tab(960)
     const pluginSettings = pluginUi.panel(plugins, project, bot)
     const permissions = tab(820),
-      alerts = tab(821),
-      hook = tab(822)
+      alerts = tab(821)
     if (id) nav.append(action(806, () => tasks(id)))
     const ids = Array.from({ length: 10 }, (_, i) => i)
     const portraits = box('bot-portraits')
@@ -554,7 +665,8 @@ window.UtaruBots = function ({
     )
     const codex = input(bot.codex, 'text', t(839)),
       agy = input(bot.antigravity, 'text', t(839))
-    models.append(el('p', '', t(840)), field('Codex', codex), field('Antigravity', agy))
+    const effort = reasoning(bot.effort,1163)
+    models.append(el('p', '', t(840)), field('Codex', codex), field('Antigravity', agy),field(1132,effort))
     const weekly = input(bot.weekly ?? 5, 'number'),
       five = input(bot.five ?? 15, 'number')
     for (const n of [weekly, five]) {
@@ -610,46 +722,13 @@ window.UtaruBots = function ({
       ['approval', 850],
       ['quota', 851],
     ])
-    let webhook = bot.webhook !== false
-    const webhookFields = () => {
-      hook.replaceChildren(
-        check(852, webhook, (yes) => {
-          webhook = yes
-        }),
-      )
-      if (!id) {
-        hook.append(el('p', '', t(928)))
-        return
-      }
-      const url = location.origin + '/api/webhook'
-      hook.append(el('p', '', t(948)))
-      for (const [label, text] of [
-        [924, url],
-        [925, bot.token],
-        [926, JSON.stringify({ project, bot: alias.value, message: t(929) }, null, 2)],
-      ]) {
-        const value = input(text, label === 926 ? 'textarea' : label === 925 ? 'password' : 'text')
-        value.readOnly = true
-        hook.append(field(label, box('bot-line', value, copy(text))))
-      }
-      hook.append(
-        action(855, async () => {
-          if (confirm(t(923))) {
-            bot.token = (await call('rotate', id)).token
-            webhookFields()
-          }
-        }),
-      )
-    }
-    alias.addEventListener('change', webhookFields)
-    webhookFields()
     show(general)
     footer.append(
       action(814, () => dlg.close()),
       action(
         id ? 815 : 804,
         async () => {
-          if (!title.value.trim() || !/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(alias.value)) {
+          if (!title.value.trim() || (alias.value && !/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(alias.value))) {
             show(general)
             alert.textContent = t(932) + ' ' + t(945)
             return
@@ -672,7 +751,7 @@ window.UtaruBots = function ({
             plugins: pluginSettings.choices,
             grants: grants.flatMap((g) => g()),
             alerts: notices(),
-            webhook,
+            effort:effort.value,
             writable,
           }
           const saved = await call(id ? 'save' : 'create', id, { project, config })
@@ -687,7 +766,37 @@ window.UtaruBots = function ({
     dlg.showModal()
   }
 
-  function taskEditor(id, task, zone, updated) {
+  function reasoning(value,base) {
+    return select([['',base],['low',1158],['medium',1159],['high',1160],['xhigh',1161],['max',1162]],value)
+  }
+
+  async function taskEditor(id, task, zone, updated) {
+    const [info,all] = await Promise.all([call('settings',id),api('/policy')])
+    zone ||= info.timezone
+    const bot = info.bot
+    const project = select([['',1138],...state().projects.map(p => [p.name,p.name])],task.project || '')
+    const overrides = task.overrides || {}
+    const advanced = el('details','bot-card')
+    const custom = box('bot-fields')
+    advanced.append(el('summary','',t(1130)),custom)
+    const codex = input(overrides.codex,'text',bot.codex || t(1131))
+    const agy = input(overrides.antigravity,'text',bot.antigravity || t(1131))
+    const effort = reasoning(overrides.effort,1131)
+    const instructions = input(overrides.instructions,'textarea')
+    custom.append(field('Codex',codex),field('Antigravity',agy),field(1132,effort),field(1133,instructions),el('p','bot-muted',t(1150)))
+    const sections = {}
+    for (const [key,label] of [['skills',1134],['grants',1135],['plugins',1136]]) {
+      const section = box('bot-fields')
+      const original = overrides[key] ?? bot[key]
+      const items = key === 'grants' ? all.catalog.tools.filter(t => bot.grants.includes(t.key)) : all.catalog[key]
+      const options = items.map(t => [t.key,key === 'grants' ? t.key : t.name])
+      const get = choices(section,key === 'plugins' ? items.filter(p => original?.[p.key] !== false).map(p => p.key) : original,options)
+      section.hidden = overrides[key] === undefined
+      custom.append(check(label,!section.hidden,yes => { section.hidden = !yes }),section)
+      if (key === 'grants') section.prepend(el('span','bot-muted',t(1166)))
+      sections[key] = () => section.hidden ? undefined : key === 'plugins'
+        ? Object.fromEntries(items.map(p => [p.key,get().includes(p.key)])) : get()
+    }
     const { dlg, body, footer, alert } = dialog(task.id ? 861 : 860)
     const title = input(task.name)
     const trigger = select(
@@ -696,6 +805,7 @@ window.UtaruBots = function ({
         ['schedule', 864],
         ['once', 865],
         ['delay', 866],
+        ['webhook',1145],
       ],
       task.trigger,
     )
@@ -739,7 +849,7 @@ window.UtaruBots = function ({
     const source = box('bot-fields', field(874, kind))
     let enabled = task.enabled !== false
     body.append(
-      field(823, title),
+      field(823, title),field(856,project),
       check(907, enabled, (v) => {
         enabled = v
       }),
@@ -775,7 +885,29 @@ window.UtaruBots = function ({
     )
     const message = input(task.message, 'textarea', t(892))
     const variables = box('bot-actions')
-    body.append(field(892, message), variables)
+    const hook = box('bot-fields')
+    let webhook = !!task.webhook
+    const enableHook = check(852,webhook,yes => { webhook = yes; layout() })
+    function showHook() {
+      hook.replaceChildren()
+      if (!task.id) { hook.append(el('p','bot-muted',t(1137))); return }
+      hook.append(el('p','bot-muted',t(948)))
+      for (const [label,text] of [[924,location.origin + '/api/webhook'],[925,task.token],
+          [926,JSON.stringify({task:task.id,message:t(929)},null,2)]]) {
+        const value = input(text,label === 926 ? 'textarea' : label === 925 ? 'password' : 'text')
+        value.readOnly = true
+        hook.append(field(label,box('bot-line',value,copy(text))))
+      }
+      hook.append(action(855,async () => {
+        if (confirm(t(923))) {
+          task.token = (await call('rotate',id,{taskId:task.id})).token
+          showHook()
+          await updated()
+        }
+      }))
+    }
+    showHook()
+    body.append(field(892, message), variables,enableHook,hook,advanced)
     let events
     function sourceOptions() {
       options.replaceChildren()
@@ -852,15 +984,22 @@ window.UtaruBots = function ({
       }
     }
     function layout() {
-      source.hidden = service.value !== 'github'
+      const only = trigger.value === 'webhook'
+      service.parentElement.hidden = enableHook.hidden = only
+      hook.hidden = !only && !webhook
+      message.parentElement.hidden = variables.hidden = only
+      source.hidden = only || service.value !== 'github'
       once.hidden = trigger.value !== 'once'
       weekly.hidden = trigger.value !== 'schedule'
       both.hidden = once.hidden && weekly.hidden
-      repeat.hidden = !both.hidden
+      repeat.hidden = only || !both.hidden
       test.hidden = source.hidden
     }
     const config = () => ({
       ...values,
+      project:project.value, webhook,
+      overrides:{ codex:codex.value.trim(), antigravity:agy.value.trim(), effort:effort.value,
+        instructions:instructions.value.trim(), skills:sections.skills(), plugins:sections.plugins(), grants:sections.grants() },
       name: title.value,
       enabled,
       trigger: trigger.value,
@@ -887,7 +1026,10 @@ window.UtaruBots = function ({
       action(
         815,
         async () => {
-          await call('task', id, { task: config(), taskId: task.id })
+          if (!project.value) { alert.textContent = t(1138); return }
+          if (task.id && task.project !== project.value && !confirm(t(1140))) return
+          const saved = await call('task', id, { task: config(), taskId: task.id })
+          if (active === id && (!task.id || taskId === task.id)) open(id,saved.taskId)
           dlg.close()
           await updated()
         },
@@ -920,15 +1062,16 @@ window.UtaruBots = function ({
           await refresh()
           if (manual) dlg.close()
         })
+        run.hidden = !!task.archived || !!task.suspended || task.trigger === 'webhook'
         const card = box(
           'bot-card',
-          el('strong', '', task.name),
+          el('strong', '', task.name + ' · ' + (task.project || t(1142))),
           el(
             'span',
             'bot-muted',
             [
-              task.enabled ? t(907) : t(930),
-              name({ interval: 863, delay: 866, once: 865, schedule: 864 }[task.trigger]),
+              task.archived ? t(1139) : task.suspended ? t(1143) : task.enabled ? t(907) : t(930),
+              name({ interval: 863, delay: 866, once: 865, schedule: 864, webhook:1145 }[task.trigger]),
               task.every ? t(835, { count: task.every }) : task.time,
               task.kind,
               task.repos?.map((r) => r.name).join(', '),
@@ -959,15 +1102,21 @@ window.UtaruBots = function ({
           el('small', '', t(897) + ' · ' + when(task.next)),
           box('bot-actions', run),
         )
+        if (!manual && !task.archived) {
+          if (task.suspended && task.project) card.lastChild.append(action(812,async () => {
+            await call('resumeTask',id,{taskId:task.id})
+            await list()
+          }))
+          else if (task.project) card.lastChild.append(toggle)
+          card.lastChild.append(action(921, () => taskEditor(id, task, timezone, list)))
+        }
         if (!manual)
           card.lastChild.append(
-            toggle,
-            action(921, () => taskEditor(id, task, timezone, list)),
             log,
             action(
               908,
               async () => {
-                if (!confirm(t(909))) return
+                if (!confirm(t(task.archived ? 1149 : 1148))) return
                 await call('removeTask', id, { taskId: task.id })
                 await list()
               },
@@ -981,5 +1130,5 @@ window.UtaruBots = function ({
     if (!manual) footer.append(action(860, () => taskEditor(id, {}, timezone, list), 'action primary', '＋ ' + t(860)))
     dlg.showModal()
   }
-  return { row, open, close, sync, create: (project) => settings(project).catch(report) }
+  return { sidebar, open, close, sync, dragging:() => !!dragged }
 }

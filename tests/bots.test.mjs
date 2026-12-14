@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { initializeBots } from '../scripts/bot-schema.mjs'
+import { statSync, readdirSync, existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -14,6 +16,7 @@ const balance = (week, five) => ({
 })
 const config = { name: 'Alice', alias: 'monitor' }
 const github = {
+  project: 'one',
   name: 'Watch',
   message: '{{repository}} {{comment}} {{version}}',
   trigger: 'interval',
@@ -35,7 +38,7 @@ function fixture(t, runner = async () => ({ response: 'done' })) {
   state.create('one', a.id)
   const usage = { read: async (p) => (p.id === a.id ? balance(70, 50) : balance(90)) }
   const bots = new Bots({ state, sessions, sandbox, usage, runner })
-  const id = bots.save('one', { ...config, accounts: [b.id] })
+  const id = bots.save({ ...config, accounts: [b.id] })
   t.after(() => {
     bots.close()
     state.db.close()
@@ -69,7 +72,8 @@ test('paused webhook jobs survive reassignment and rename, token and retries are
   const { bots, state, id, b } = fixture(t)
   const api = (action, opts = {}) => bots.api({ action, id, ...opts })
   await api('pause')
-  const headers = { 'x-webhook-token': bots.get(id).token, 'idempotency-key': 'hi' }
+  const taskId = bots.addTask(id, taskConfig({ name: 'Webhook', project: 'one', trigger: 'webhook' }))
+  const headers = { 'x-webhook-token': bots.task(id, taskId).token, 'idempotency-key': 'hi' }
   const payload = { project: 'one', bot: 'monitor', message: 'hello' }
   const job = bots.webhook(headers, payload).body
   assert.ok(bots.webhook(headers, payload).body.duplicate)
@@ -85,16 +89,17 @@ test('paused webhook jobs survive reassignment and rename, token and retries are
   const result = await api('read')
   assert.equal(result.bot.project, 'new')
   assert.equal('token' in result.bot, false)
-  assert.equal((await api('settings')).bot.token, headers['x-webhook-token'])
+  assert.equal((await api('settings')).tasks[0].token, headers['x-webhook-token'])
   assert.equal(result.jobs[0].profile, b.id)
   const copy = await api('duplicate', { project: 'new', config: { alias: 'copy' } })
-  assert.notEqual(bots.get(copy.id).token, headers['x-webhook-token'])
+  assert.notEqual(bots.tasks(copy.id)[0].token, headers['x-webhook-token'])
   assert.deepEqual(bots.get(copy.id).grants, [])
   assert.equal(bots.get(copy.id).paused, 1)
-  await api('rotate')
+  await api('rotate',{taskId})
   assert.throws(() => bots.webhook(headers, null, job.jobId), { status: 401 })
   await state.mutate('delete', 'new', 'new')
-  assert.deepEqual(bots.summaries(), [])
+  assert.equal(bots.task(id,taskId).suspended,1)
+  assert.equal((await api('read')).jobs.length,1)
 })
 
 test('primary first, quota failover once, memory window independent of retained transcript', async (t) => {
@@ -103,7 +108,7 @@ test('primary first, quota failover once, memory window independent of retained 
     profiles.push(p.id)
     return profiles.length === 1 ? { error: 'usage_limit_exceeded' } : { response: 'ok' }
   })
-  const bot = bots.get(id)
+  const bot = bots.effective(id,bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' })))
   const { jobId } = bots.enqueue(bot, 'hello', 'user')
   await until(() => profiles.length === 2 && !bots.active.size)
   assert.deepEqual(profiles, [a.id, b.id])
@@ -178,10 +183,10 @@ test('bot sandbox restricts workspace reads and write access in worktree mode', 
 
 test('unassigned or busy projects wait, expire old jobs and prune history and logs together', async (t) => {
   const { bots, state, id } = fixture(t)
-  const bot = bots.get(id)
-  bots.save('one', { ...bot, ttl: 1, retention: '1d' }, id, bot)
+  const bot = bots.effective(id,bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' })))
+  bots.save({ ...bot, ttl: 1, retention: '1d' }, id, bot)
   await state.bind('one', null)
-  bots.enqueue(bots.get(id), 'queued', 'webhook')
+  bots.enqueue(bots.effective(id,bot.task), 'queued', 'webhook')
   await until(() => bots.summaries()[0].status === 'waiting')
   const task = bots.addTask(id, taskConfig({ ...github, service: 'none' }))
   state.db.prepare('INSERT INTO bot_log VALUES(?,?,?)').run(task, Date.now(), 'baseline')
@@ -195,8 +200,8 @@ test('unassigned or busy projects wait, expire old jobs and prune history and lo
 
 test('approval belongs to one active bot, one-shot decisions do not become grants', async (t) => {
   const { bots, id } = fixture(t)
-  const other = bots.save('one', { ...config, alias: 'another' })
-  bots.active.set('one', { id: 'job', bot: id })
+  const other = bots.save({ ...config, alias: 'another' })
+  bots.active.set('one', { id: 'job', bot: id, task: bots.addTask(id,taskConfig({...github,trigger:'webhook'})) })
   const request = { chat: 'bot-job', kind: 'vault:ssh', title: 'SSH · test-server', text: 'pwd' }
   const pending = bots.authorize(request)
   const requestId = [...bots.approvals.keys()][0]
@@ -208,7 +213,12 @@ test('approval belongs to one active bot, one-shot decisions do not become grant
   await bots.api({ action: 'permission', id, requestId: [...bots.approvals.keys()][0], decision: 'always' })
   assert.equal(await second, true)
   assert.equal(bots.authorize(request), true)
-  assert.deepEqual(bots.get(id).grants, ['ssh:test-server'])
+  assert.deepEqual(bots.get(id).grants, [])
+  bots.active.get('one').task = bots.addTask(id,taskConfig({...github,trigger:'webhook'}))
+  const next = bots.authorize(request)
+  assert.equal(bots.approvals.size,1)
+  bots.approvals.values().next().value.respond('deny')
+  assert.equal(await next,false)
   assert.deepEqual(bots.get(other).grants, [])
 })
 
@@ -243,7 +253,7 @@ test('only the selected GitHub events run and a failed poll cannot advance check
 test('restart cleans temporary bot credentials without replaying interrupted actions', async (t) => {
   const { bots, state, id, a } = fixture(t)
   bots.close()
-  const { jobId } = bots.enqueue(bots.get(id), 'publish', 'user')
+  const { jobId } = bots.enqueue(bots.effective(id, bots.addTask(id,taskConfig({...github, trigger:'webhook'}))), 'publish', 'user')
   state.db.prepare("UPDATE bot_jobs SET status='running',profile=? WHERE id=?").run(a.id, jobId)
   const temp = join(state.data, 'bot-' + jobId)
   mkdirSync(join(temp, 'home', '.codex'), { recursive: true })
@@ -262,7 +272,7 @@ test('restart cleans temporary bot credentials without replaying interrupted act
 test('a clock task queues once, pauses without losing work and persists across restart', async (t) => {
   const { bots, state, id } = fixture(t)
   const task = bots.addTask(id, taskConfig({ ...github, service: 'none', trigger: 'delay' }))
-  const config = bots.get(id)
+  const config = bots.task(id,task)
   bots.sessions.list = () => [{ project: 'one', mode: 'shell' }]
   await bots.check(task, id)
   assert.equal(bots.tasks(id)[0].next, null)
@@ -272,7 +282,7 @@ test('a clock task queues once, pauses without losing work and persists across r
   restarted.start()
   t.after(() => restarted.close())
   assert.equal((await restarted.api({ action: 'jobs', id })).length, 1)
-  assert.equal(restarted.get(id).token, config.token)
+  assert.equal(restarted.task(id,task).token, config.token)
   await restarted.api({ action: 'pause', id })
   restarted.tick()
   await sleep(12)
@@ -280,4 +290,90 @@ test('a clock task queues once, pauses without losing work and persists across r
   restarted.sessions.list = () => []
   restarted.tick()
   await until(() => !restarted.summaries()[0].status)
+})
+
+test('bot tasks in separate projects run independently and security stops only one task', async t => {
+  const {bots,state,id,a,b} = fixture(t, async (_,bot,job,p,signal) => {
+    await new Promise(resolve => signal.addEventListener('abort',resolve,{once:true}))
+    return {error:'quota exceeded'}
+  })
+  state.create('two',b.id)
+  const create = async project => (await bots.api({action:'task',id,task:{...github,trigger:'webhook',project}})).taskId
+  const first = await create('one'), second = await create('two')
+  const send = taskId => bots.api({action:'send',id,taskId,message:'work'})
+  await send(first)
+  await send(second)
+  await until(() => bots.active.size === 2)
+  assert.equal(bots.running('one').profile,a.id)
+  assert.equal(bots.running('two').profile,b.id)
+  bots.suspend(first)
+  bots.running('one').controller.abort()
+  await until(() => !bots.running('one'))
+  assert.match((await bots.api({action:'read',id,taskId:first})).jobs[0].error,/UTR-645/)
+  assert.equal(bots.running('two').controller.signal.aborted,false)
+  await assert.rejects(send(first),{code:'UTR-644'})
+  await bots.api({action:'resumeTask',id,taskId:first})
+  assert.equal(bots.task(id,first).suspended,0)
+  bots.running('two').controller.abort()
+  await until(() => !bots.active.size)
+})
+
+test('moving a task preserves its archive and isolates context, credentials and history', async t => {
+  const {bots,state,id,b} = fixture(t)
+  state.create('two',b.id)
+  const task = {...github,trigger:'webhook',overrides:{instructions:'task',grants:['github']}}
+  bots.save({...config,instructions:'base',grants:['github','ssh:prod']},id)
+  const {taskId} = await bots.api({action:'task',id,task})
+  const bot = bots.effective(id,taskId)
+  assert.deepEqual(bot.grants,['github'])
+  assert.equal(bot.instructions,'base\n\ntask')
+  const headers = {authorization:'Bearer ' + bots.task(id,taskId).token}
+  bots.webhook(headers,{task:taskId,message:'one only'})
+  await until(() => bots.context(bot,{id:'next'}).length === 2)
+  const {taskId:other} = await bots.api({action:'task',id,taskId,task:{...task,project:'two'}})
+  assert.notEqual(taskId,other)
+  assert.throws(() => bots.webhook(headers,{task:other,message:'cross'}),{status:401})
+  assert.deepEqual(bots.context(bots.effective(id,other),{id:'next'}),[])
+  const archived = await bots.api({action:'read',id,taskId})
+  assert.equal(archived.selected.archived,1)
+  assert.equal(archived.jobs[0].message,'one only')
+  assert.deepEqual((await bots.api({action:'read',id,taskId:other})).jobs,[])
+  await bots.api({action:'task',id,taskId:other,task:{...task,project:'two',enabled:false}})
+  assert.throws(() => bots.webhook({authorization:'Bearer '+bots.task(id,other).token},{task:other,message:'blocked'}),{status:401})
+})
+
+test('bot migration rolls back invalid records, preserves a private backup, then runs once', t => {
+  const data = mkdtempSync(join(tmpdir(),'utaru-legacy-'))
+  const db = new DatabaseSync(join(data,'utaru.sqlite'))
+  t.after(() => { db.close(); rmSync(data,{recursive:true,force:true}) })
+  db.exec(`PRAGMA foreign_keys=ON;
+    CREATE TABLE preferences(key TEXT PRIMARY KEY, value TEXT);
+    CREATE TABLE bots(id TEXT PRIMARY KEY, project, token, paused, updated, unread, config);
+    CREATE TABLE bot_tasks(id TEXT PRIMARY KEY, bot REFERENCES bots(id), config, next, checked, checkpoint, result);
+    CREATE TABLE bot_jobs(id TEXT PRIMARY KEY, bot REFERENCES bots(id), created, source, message, event, status,
+      started, finished, response, error, profile, attempt, expires, retry_key);
+    CREATE TABLE bot_log(task REFERENCES bot_tasks(id), at, result);
+    INSERT INTO bots VALUES('b','one','old',0,1,1,'bad');
+    INSERT INTO bot_tasks VALUES('t','b','{"name":"Watch"}',10,1,'baseline','ok');
+    INSERT INTO bot_log VALUES('t',1,'ok');
+    INSERT INTO bot_jobs(id,bot,source,created,finished) VALUES('u','b','user',1,2),('w','b','Watch',3,4),('h','b','webhook',5,null);`)
+  assert.throws(() => initializeBots({db,data}), SyntaxError)
+  assert.equal(db.prepare('SELECT project FROM bots').get().project,'one')
+  const backups = () => readdirSync(data).filter(name => name.startsWith('before-task-chats-'))
+  const backup = join(data,backups()[0])
+  assert.equal(statSync(backup).mode & 0o777,0o600)
+  const saved = new DatabaseSync(backup,{readOnly:true})
+  assert.equal(saved.prepare('SELECT count(*) n FROM bot_jobs').get().n,3)
+  saved.close()
+  db.exec(`UPDATE bots SET config='{"name":"Alice","alias":"monitor","webhook":true}'`)
+  initializeBots({db,data})
+  initializeBots({db,data})
+  assert.equal(backups().length,2)
+  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[])
+  const task = job => db.prepare('SELECT t.* FROM bot_tasks t JOIN bot_jobs j ON j.task=t.id WHERE j.id=?').get(job)
+  assert.equal(task('h').token,'old')
+  assert.equal(task('h').unread,1)
+  assert.equal(task('u').archived,1)
+  assert.equal(task('w').checkpoint,'baseline')
+  assert.equal(db.prepare('SELECT task FROM bot_log').get().task,'t')
 })

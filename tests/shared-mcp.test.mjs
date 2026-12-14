@@ -434,6 +434,11 @@ test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat au
   const localSpec = await callChatBroker(['local local-tool'])
   assert.equal(localSpec.requireAuth, true)
 
+  auth.mayDiscover = (_ctx,key) => key !== 'mcp:local-tool' && key !== 'github'
+  assert.deepEqual(await callChatBroker(['local local-tool']), {blocked:true})
+  assert.match((await callChatBroker(['github'])).error,/UTR-647/)
+  auth.mayDiscover = null
+
   // Remote MCP tools/call authorization includes the real server name and allow-all signature.
   auth.add({ name: 'n8n', kind: 'remote', url: 'https://mcp.example.com/mcp', bearer: 'mcp-secret' }, 'https://utaru.example')
   decision = false

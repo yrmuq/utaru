@@ -74,22 +74,30 @@ export class RemoteControl {
         return { status: 'starting' }
       }
       const suffix = createHash('sha256').update(project).digest('hex').slice(0, 12)
+      const info = { id:project, profile:profile.id, project, mode:'remote' }
+      record.scope = this.state.policy?.scope(info, () => { void this.#retire(project,record) })
       const server = new CodexRPC(this.sandbox, profile, {
+        ...record.scope,
         name: `utaru-${profile.folder}-${suffix}`, title: `Utaru · ${project}`, project, writable: true, experimental: true, prepareChat: true,
       }, (method, params) => {
         if (method === 'remoteControl/status/changed') {
           record.status = connectionState[params?.status] ?? record.status
           record.displayName = params?.serverName ?? record.displayName
         }
-        if (method === 'turn/started' && params?.turn?.id) record.turns.add(params.turn.id)
+        if (method === 'turn/started' && params?.turn?.id) {
+          info.chat = params.threadId
+          record.turns.add(params.turn.id)
+        }
         if (method === 'turn/completed' && params?.turn?.id) {
           record.turns.delete(params.turn.id)
           if (params.turn.status === 'completed') this.state.completeChat({ profile: profile.id, project, chat: params.threadId })
           if (!record.turns.size && record.status === 'disabled') void this.#retire(project, record)
+          else if (!record.turns.size && record.refresh) void this.#restart(project,record)
         }
       })
       record.server = server
       server.closed.then(() => {
+        record.scope?.release()
         if (this.#projects.get(project) === record) record.status = 'failed'
       })
       await server.ready
@@ -99,6 +107,7 @@ export class RemoteControl {
       if (record.status === 'failed' || record.status === 'disabled') throw new Error('Codex rejected the project connection.')
       return { status: record.status }
     } catch (error) {
+      record.scope?.release()
       await record.server?.close()
       if (record.id) await this.sessions.stopAndWait(record.id)
       this.#projects.delete(project)
@@ -108,7 +117,22 @@ export class RemoteControl {
     }
   }
 
+  policyChanged(project) {
+    const record = this.#projects.get(project)
+    if (!record?.server || record.status === 'disabled') return
+    record.refresh = true
+    if (!record.turns.size) void this.#restart(project,record)
+  }
+
+  async #restart(project,record) {
+    if (record.restarting) return
+    record.restarting = true
+    await this.#retire(project,record)
+    if (record.refresh) await this.toggle(project,true).catch(() => this.state.onStatusChanged?.())
+  }
+
   async #disable(project, record) {
+    record.refresh = false
     if (record.id && this.sessions.remoteStatus(record.id).activity !== 'idle' &&
         this.sessions.remoteStatus(record.id).status !== 'failed') {
       record.timer ??= setInterval(() => {
@@ -142,6 +166,7 @@ export class RemoteControl {
 
   close() {
     for (const record of this.#projects.values()) {
+      record.refresh = false
       clearInterval(record.timer)
       void record.server?.close()
     }

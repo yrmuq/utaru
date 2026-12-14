@@ -1437,7 +1437,7 @@
     };
     async function loadSkills() {
       try {
-        const skills = await api('/skills');
+        const skills = await api('/skills?project=' + encodeURIComponent(active.project));
         if (!addList.matches(':popover-open')) return;
         const destination = scheduleDialog.open ? scheduleDraft : draft;
         if (!destination) return;

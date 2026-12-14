@@ -97,7 +97,10 @@ export class Plugins {
   }
 
   snapshot(project, overrides) {
-    const content = this.resolve(project, overrides).filter(p => p.active).map(p => p.rules).join('\n\n')
+    const policy = this.state.policy
+    const allowed = policy?.read(project).plugins
+    const rules = this.resolve(project, overrides).filter(p => p.active && (!allowed || allowed.includes(p.id)))
+    const content = [...rules.map(p => p.rules), policy?.instructions(project)].filter(Boolean).join('\n\n')
     if (!content) return
     const path = join(this.runtime, randomUUID())
     try {

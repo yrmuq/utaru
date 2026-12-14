@@ -325,7 +325,7 @@ export class State {
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if ([0, 1, 2, 3, 7, 14, 30].includes(patch.subagentDays)) values.subagentDays = patch.subagentDays
     if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
-    if (['bottom','top','standard'].includes(patch.botPosition)) values.botPosition = patch.botPosition
+    if (['horizontal','vertical'].includes(patch.botLayout)) values.botLayout = patch.botLayout
     if (Number.isFinite(patch.sidebarWidth)) values.sidebarWidth = Math.max(200, Math.min(560, Math.round(patch.sidebarWidth)))
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
@@ -890,7 +890,8 @@ export class State {
             .run(newName, previous?.profile ?? null, previous?.position ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE plugin_settings SET project=? WHERE project=?').run(newName,oldName)
-          if (this.bots) this.db.prepare('UPDATE bots SET project=? WHERE project=?').run(newName,oldName)
+          if (this.policy) this.db.prepare('UPDATE project_policy SET project=? WHERE project=?').run(newName,oldName)
+          if (this.bots) this.db.prepare('UPDATE bot_tasks SET project=? WHERE project=? AND archived=0').run(newName,oldName)
           this.db.prepare('UPDATE web_chat_timings SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
@@ -900,7 +901,8 @@ export class State {
         } else {
           this.db.prepare('DELETE FROM webhook_chats WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM plugin_settings WHERE project=?').run(oldName)
-          if (this.bots) this.db.prepare('DELETE FROM bots WHERE project=?').run(oldName)
+          if (this.policy) this.db.prepare('DELETE FROM project_policy WHERE project=?').run(oldName)
+          this.bots?.detach(oldName)
           this.db.prepare('DELETE FROM web_chat_timings WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)

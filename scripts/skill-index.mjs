@@ -47,6 +47,7 @@ export function skillIndex(directory, refreshAccess) {
   interval.unref()
   void refresh()
   return {
+    current() { return skills },
     async list() { if (dirty || pending) await refresh(); return skills },
     close() { closed = true; watcher?.close(); clearInterval(interval); clearTimeout(timer) },
   }

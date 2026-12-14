@@ -41,6 +41,11 @@ function sanitizeSnippet(text, maxLength = 700) {
 
 function formatMessage(payload, settings) {
   const lang = settings.language === 'en' ? 'en' : 'ru'
+  if (payload.event === 'security') {
+    const label = payload.stopped ? (lang === 'en' ? 'Task stopped' : 'Задача остановлена')
+      : (lang === 'en' ? 'Tool request blocked' : 'Запрос инструмента заблокирован')
+    return { title:'Utaru · ' + label, body:[payload.accountLabel,payload.project,payload.tool].join(' · '),shortBody:label }
+  }
   if (payload.event === 'proxy') {
     const label = proxyAlerts[payload.kind][lang === 'en' ? 0 : 1]
     return { title: 'Utaru · ' + label, body: payload.name || label, shortBody: label }

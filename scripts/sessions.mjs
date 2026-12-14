@@ -96,6 +96,7 @@ export class Sessions {
         session.info.chat = event.chat
         if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
       }
+      if (session.refreshPolicy && nextState === 'idle') session.process.kill()
       if (session.info.status !== previousStatus) {
         this.onStatusChanged?.()
         if (session.info.status === 'waiting') this.onChatAttention?.({ ...session.info })
@@ -158,67 +159,97 @@ export class Sessions {
     const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
     if (loginCard) info.view = 'utaru'
-    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
     const env = { PATH: '/usr/bin:/bin' }
     if (loginCard) env.UTARU_LOGIN_PTY = '1'
     const start = options => {
-      const sandbox = this.sandbox.terminalArguments(profile, options, command)
+      const scope = options.scope
+      const current = info.chat && mode === 'new' ? 'resume' : mode
+      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat ?? '', id, loginMethod]
+      const sandbox = this.sandbox.terminalArguments(profile, { ...options, ...scope }, command)
       return spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
         { stdio: ['pipe', 'pipe', 'inherit'], env })
     }
-    const process = ['new', 'resume', 'remote'].includes(mode)
-      ? withPluginRules(this.sandbox, { project, writable }, start) : start({ project, writable })
-    const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
+    const session = { info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
       startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,
       activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
       statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
     if (mode === 'login') session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
-    this.#running.set(id, session)
-    process.stdin.on('error', () => {})
-    process.stdout.on('data', data => {
-      session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
-      session.activity = Date.now()
-      this.#refresh(session)
-      // Antigravity has no approval hook. Look for its prompt in new output.
-      if (session.provider === 'antigravity' && session.info.status === 'working' &&
-          waiting.test(data.toString('utf8').replace(ansi, ''))) {
-        session.info.status = 'waiting'
+    const {promise,resolve} = Promise.withResolvers()
+    session.closed = promise
+    const launch = () => {
+      const scope = project && this.sandbox.shared?.policy?.scope(info, () => this.stop(id))
+      let process
+      try {
+        process = ['new', 'resume', 'remote'].includes(mode)
+          ? withPluginRules(this.sandbox, { project, writable, scope }, start) : start({ project, writable, scope })
+      } catch (error) {
+        scope?.release()
+        throw error
+      }
+      session.process = process
+      if (session.size) process.stdin.write(session.size)
+      process.stdin.on('error', () => {})
+      process.stdout.on('data', data => {
+        session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
+        session.activity = Date.now()
+        this.#refresh(session)
+        // Antigravity has no approval hook. Look for its prompt in new output.
+        if (session.provider === 'antigravity' && session.info.status === 'working' &&
+            waiting.test(data.toString('utf8').replace(ansi, ''))) {
+          session.info.status = 'waiting'
+          this.onStatusChanged?.()
+          this.onChatAttention?.({ ...session.info })
+        }
+        if (mode === 'remote' && !session.remote) {
+          const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
+          const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
+          if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
+          else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
+        }
+        for (const client of session.clients) {
+          if (client.bufferedAmount > bufferLimit * 2) client.close(1013)
+          else if (client.readyState === 1) client.send(data)
+        }
+      })
+      process.once('error', error => console.error('UTR-033', id, error.message))
+      process.once('close', code => {
+        scope?.release()
+        session.exitCode = code
+        this.#refresh(session)
+        if (session.refreshPolicy && !session.stopping && !session.switching && !info.stopped) {
+          session.refreshPolicy = false
+          session.remote = null
+          session.buffer = Buffer.from('\x1bc')
+          for (const client of session.clients) if (client.readyState === 1) client.send(session.buffer)
+          try {
+            launch()
+            this.onStatusChanged?.()
+            return
+          } catch (error) {
+            console.error('UTR-033', id, error.message)
+          }
+        }
+        this.#running.delete(id)
+        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
         this.onStatusChanged?.()
-        this.onChatAttention?.({ ...session.info })
-      }
-      if (mode === 'remote' && !session.remote) {
-        const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
-        const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
-        if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
-        else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
-      }
-      for (const client of session.clients) {
-        if (client.bufferedAmount > bufferLimit * 2) client.close(1013)
-        else if (client.readyState === 1) client.send(data)
-      }
-    })
-    process.once('error', error => console.error('UTR-033', id, error.message))
-    session.closed = new Promise(resolve => process.once('close', code => {
-      session.exitCode = code
-      this.#refresh(session)
-      this.#running.delete(id)
-      this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
-      this.onStatusChanged?.()
-      try { rmSync(session.statusPath, { force: true }) } catch {}
-      if (session.completionPath) {
-        try { rmSync(session.completionPath, { force: true }) } catch {}
-      }
-      if (session.oauthPath) {
-        try { rmSync(session.oauthPath, { force: true }) } catch {}
-      }
-      for (const client of session.clients) {
-        if (client.readyState !== 1) continue
-        client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
-        client.close(1000)
-      }
-      resolve()
-    }))
+        try { rmSync(session.statusPath, { force: true }) } catch {}
+        if (session.completionPath) {
+          try { rmSync(session.completionPath, { force: true }) } catch {}
+        }
+        if (session.oauthPath) {
+          try { rmSync(session.oauthPath, { force: true }) } catch {}
+        }
+        for (const client of session.clients) {
+          if (client.readyState !== 1) continue
+          client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
+          client.close(1000)
+        }
+        resolve()
+      })
+    }
+    launch()
+    this.#running.set(id, session)
     return info
   }
 
@@ -321,9 +352,23 @@ export class Sessions {
       }
       const { cols, rows } = data ?? {}
       if (Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && cols <= 1000 && rows >= 2 && rows <= 500) {
-        session.process.stdin.write(JSON.stringify({ cols, rows }) + '\n')
+        session.size = JSON.stringify({ cols, rows }) + '\n'
+        session.process.stdin.write(session.size)
       }
     })
+  }
+
+  policyChanged(project,removed,changed) {
+    for (const info of this.web?.list() || []) {
+      if (info.project === project) this.web.get(info.id)?.policyChanged(removed,changed)
+    }
+    if (!changed) return
+    for (const session of this.#running.values()) {
+      if (session.info.project !== project || session.info.mode === 'login') continue
+      this.#refresh(session)
+      session.refreshPolicy = true
+      if (session.info.status === 'idle') session.process.kill()
+    }
   }
 
   stop(id) {
@@ -353,6 +398,7 @@ export class Sessions {
     clearInterval(this.reaper)
     this.web?.close()
     for (const session of this.#running.values()) {
+      session.stopping = true
       this.#refresh(session)
       session.process.kill()
     }

@@ -347,7 +347,8 @@ function handleDeepLink() {
     return
   }
   if (target.chat) {
-    if (snapshot.bots?.some(b => b.id === target.chat)) return botUi.open(target.chat)
+    const bot = snapshot.bots?.find(b => b.id === target.chat || b.tabs?.includes(target.chat))
+    if (bot) return botUi.open(bot.id, bot.id === target.chat ? undefined : target.chat)
     const project = snapshot.projects.find(p => p.name === target.project)
     const saved = project?.chats?.find(c => c.id === target.chat && (!target.profile || c.profile === target.profile))
     const ownerId = saved?.profile || target.profile || project?.profile
@@ -380,10 +381,18 @@ byId('subagent-days').onchange = event => {
   snapshot.preferences.subagentDays = subagentDays
   updatePreferences({ subagentDays })
 }
-byId('bot-position').onchange = event => {
-  const botPosition = event.target.value
-  snapshot.preferences.botPosition = botPosition
-  updatePreferences({ botPosition })
+const policyUi = window.UtaruPolicy({ api,t,report,element,control,state:() => snapshot,refresh,plugins:pluginUi,
+  go(event,live) {
+    if (event.bot) return botUi.open(event.bot,event.task)
+    if (live) return selectSession(live.id)
+    pendingDeepLink = event
+    handleDeepLink()
+  },
+})
+byId('bot-layout').onchange = event => {
+  const botLayout = event.target.value
+  snapshot.preferences.botLayout = botLayout
+  updatePreferences({ botLayout })
   render()
 }
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
@@ -486,7 +495,7 @@ function updatePreferences(patch) {
 
 function applyPreferences(prefs = {}) {
   byId('subagent-days').value = prefs.subagentDays ?? 2
-  byId('bot-position').value = prefs.botPosition || 'bottom'
+  byId('bot-layout').value = prefs.botLayout || 'horizontal'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
   if (Array.isArray(prefs.expanded)) {
     expanded.clear()
@@ -989,8 +998,14 @@ function projectAction(action) {
 }
 
 byId('edit-project').onclick = () => projectAction(projectOptions)
-byId('project-settings').onclick = () => projectAction(project => pluginUi.projectSettings(project.name))
-byId('create-bot').onclick = () => projectAction(project => botUi.create(project.name))
+byId('project-settings').onclick = () => projectAction(project => {
+  policyUi.editor(project.name).then(editor => {
+    ask(t(961) + ' · ' + project.name,[editor.root],async () => {
+      await api('/policy',{ project:project.name,policy:editor.value() })
+      await refresh()
+    })
+  }).catch(report)
+})
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
@@ -1105,10 +1120,12 @@ function connectTerminal() {
   choices.firstElementChild.focus()
 }
 
-function newProject(account) {
-  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true })],
+async function newProject(account) {
+  let editor
+  try { editor = await policyUi.editor() } catch (error) { report(error); return }
+  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true }), editor.root],
     async form => {
-      await api('/projects', { name: form.get('name'), profile: account?.id ?? null })
+      await api('/projects', { name: form.get('name'), profile: account?.id ?? null, policy:editor.value() })
       expanded.add(form.get('name'))
       saveExpanded()
       await refresh()
@@ -1345,21 +1362,11 @@ function renderProject(project) {
   block.append(row, children)
   if (isOpen) {
     const chats = project.chats.filter(chat => showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile)))
-    const bots = (snapshot.bots || []).filter(bot => bot.project === project.name)
-    const position = snapshot.preferences?.botPosition || 'bottom'
-    const visible = chats.filter(chat => !chat.archived)
-    if (position === 'standard') {
-      const merged = [...visible, ...bots].sort((a,b) => b.updated - a.updated)
-      for (const item of merged) children.append(bots.includes(item) ? botUi.row(item) : renderChat(project,item))
-    } else {
-      if (position === 'top') children.append(...bots.map(botUi.row))
-      for (const chat of visible) children.append(renderChat(project,chat))
-    }
+    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project,chat))
     const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
       (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
-    if (position === 'bottom') children.append(...bots.map(botUi.row))
-    if (!bots.length && chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
+    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
     const archived = chats.filter(chat => chat.archived)
     if (archived.length) {
       const archive = element('details', 'project-archive')
@@ -1575,10 +1582,10 @@ function render() {
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
-  if (!drag && !accountDrag) {
+  if (!drag && !accountDrag && !botUi.dragging()) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
-    const actions = []
+    const actions = [botUi.sidebar()]
     const reorderable = snapshot.profiles.length > 1
     for (const account of snapshot.profiles) {
       if (reorderable) actions.push(accountDrop(account.id))
@@ -1617,6 +1624,7 @@ function render() {
   const actions = byId('active-session-actions')
   const chatSession = ['new', 'resume'].includes(session?.mode)
   header.hidden = !session
+  policyUi.sync()
   header.toggleAttribute('data-chat', chatSession)
   const sessionKey = session ? (appearanceDemo ? '__demo__' : session.id) : null
   if (sessionKey !== sessionToolsSessionId) {

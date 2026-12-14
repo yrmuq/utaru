@@ -198,7 +198,7 @@ try {
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)
@@ -287,7 +287,7 @@ try {
     mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
     install -d -o 1000 -g 1000 -m 2700 /skills/shared
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
-    printf 'shared' > /skills/shared/SKILL.md
+    printf '%s\\n' '---' 'name: Shared' '---' 'shared' > /skills/shared/SKILL.md
     printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
     printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
     ln -s /skills /core/${codex.folder}/.codex/skills
@@ -304,6 +304,10 @@ try {
   const projectFile = await fetch(origin + '/projects/one%20/seed', { headers: { Cookie: sessionCookie } })
   assert.equal(projectFile.status, 200)
   assert.equal((await projectFile.text()).trim(), 'seed')
+  assert.deepEqual((await api('/api/policy?project=one')).policy,{ tools:[],skills:[],plugins:[] })
+  await until(async () => (await api('/api/skills')).some(s => s.path === '/skills/shared/SKILL.md'),'shared skill scan')
+  await api('/api/policy',{ project:'one',policy:{skills:['/skills/shared/SKILL.md']} })
+  assert.deepEqual(await api('/api/skills?project=two'),[])
   const schedule = { profile: operator.id, project: 'one', chat: chats.antigravity, kind: 'timer', minutes: 45,
     files: [{ name: 'sample.txt', kind: 'text', data: 'YWJj' }], text: '' }
   const { items: [pending] } = await api('/api/schedule', schedule)
@@ -321,7 +325,7 @@ try {
   await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; test $(cat /skills/shared/SKILL.md) = shared && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
@@ -595,6 +599,11 @@ try {
   const [plugin] = await api('/api/plugins', { action: 'list' })
   assert.equal(plugin.name, 'Shared rules')
   assert.equal(plugin.active, true)
+  for (const project of ['one','two']) {
+    const { policy } = await api('/api/policy?' + new URLSearchParams({project}))
+    assert.deepEqual(policy.plugins,[])
+    await api('/api/policy',{project,policy:{...policy,plugins:['shared']}})
+  }
   for (const profile of [operator, codex]) {
     docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
   }
@@ -713,12 +722,15 @@ try {
   assert.equal(oldChat.model, 'gemini-4-neon-high')
   await api('/api/plugins', { action: 'set', project: 'one moved', id: 'shared', value: false })
   const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases', plugins:{shared:true}} })
+  const { taskId } = await api('/api/bots',{ action:'task', id:bot.id,
+    task:{ name:'Bot check', project:'one moved',trigger:'webhook' } })
   const saved = await api('/api/bots', { action:'settings', id:bot.id })
-  const botPayload = { project:'one moved', bot:'releases', message:'bot test', idempotencyKey:'bot-test' }
+  const botPayload = { task:taskId, message:'bot test', idempotencyKey:'bot-test' }
   await webhook('', botPayload, 401)
-  const request = await webhook('', botPayload, 202, saved.bot.token)
+  await webhook('', botPayload, 401, saved.tasks[0].token + 'wrong')
+  const request = await webhook('', botPayload, 202, saved.tasks[0].token)
   const reply = await until(async () => {
-    const job = await webhook('/jobs/'+request.jobId,undefined,200,saved.bot.token)
+    const job = await webhook('/jobs/'+request.jobId,undefined,200,saved.tasks[0].token)
     return ['failed','succeeded'].includes(job.status) && job
   }, 'isolated bot job')
   assert.equal(reply.status,'succeeded',reply.error)
@@ -858,6 +870,12 @@ try {
     } finally { await client.close() }
   `)
   const afterSetup = await api('/api/profiles', { label: 'Codex added after setup', provider: 'codex' })
+  await terminal(operator.id,'two','shell',null,
+    "! cat /skills/shared/SKILL.md && ! gh auth token && printf '\\nUTARU_POLICY_%s\\n' OK", 'UTARU_POLICY_OK')
+  const log = await api('/api/security/log',{})
+  assert.equal(log.events[0].tool,'github')
+  assert.equal(log.events[0].project,'two')
+  await api('/api/policy',{project:'two',policy:{tools:['github','mcp:local-fixture','mcp:remote-fixture']}})
   for (const profile of [operator, afterSetup]) {
     await terminal(profile.id, 'two', 'shell', null,
       'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && node /opt/utaru/probe-shared-mcp.mjs',

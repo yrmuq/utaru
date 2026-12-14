@@ -322,3 +322,70 @@
     grid-row: 1/3;
   }
 }
+
+.bot-sidebar {
+  border-bottom: 1px solid var(--border);
+  padding: 6px 8px 9px;
+  margin-bottom: 5px;
+}
+.bot-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill,minmax(43px,1fr));
+  justify-items: center;
+  align-items: center;
+  gap: 5px 3px;
+}
+.bot-grid .bot-row, .bot-grid .bot-add, .bot-grid .chat-row-btn {
+  box-sizing: border-box;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  position: relative;
+  padding: 0;
+  justify-content: center;
+}
+.bot-grid .chat-row-btn { display: flex; align-items: center; }
+.bot-grid .bot-row .bot-avatar { width: 36px; height: 36px; }
+.bot-grid .bot-row > .icon-btn, .bot-grid .chat-row-title { display: none; }
+.bot-grid .chat-row-indicators { position: absolute; right: 0; top: 1px; }
+.bot-grid .bot-muted { position: absolute; right: 0; bottom: 0; background: var(--bar-bg); border-radius: 50%; }
+.bot-grid .bot-row:is(.active,:hover), .bot-drop { outline: 2px solid var(--link); }
+.bot-grid .bot-add { font-size: 22px; border: 1px dashed var(--border); }
+.bot-toggle { color: inherit; background: transparent; border: 0; font-weight: 600; cursor: pointer; }
+.bot-task-tabs {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  padding: 6px 12px;
+  align-items: center;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+}
+.bot-task-tabs > button { flex: none; max-width: 24em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bot-task-tabs [aria-pressed=true] { border-color: var(--link); background: var(--tab-active-bg); }
+.bot-composer[hidden], .bot-column[hidden], #security-log span[hidden] { display: none; }
+details.bot-card { display: block; }
+details.bot-card > summary { cursor: pointer; }
+details.bot-card[open] > summary { margin-bottom: 12px; }
+#security-log { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; }
+#topbar > #security-log { margin-inline-start: auto; margin-inline-end: 10px; }
+#security-log > span {
+  position: absolute; inset: -2px -3px auto auto; font-size: 10px; font-weight: 700;
+  padding: 1px 4px; background: #bf2532; color: white; border-radius: 10px;
+}
+.policy-settings input[type=number] { width: 6em; flex: none; }
+#dialog:has(.policy-editor) { width: min(535px,calc((100vw - 20px) / var(--interface-scale))); }
+#dialog-fields:has(.policy-editor), .policy-editor { min-width: 0; grid-template-columns: minmax(0,1fr); }
+.policy-editor { --bot-dim: var(--window-muted,var(--subtle)); display: grid; gap: 8px; }
+.policy-list { overflow: auto; max-height: 41dvh; display: grid; gap: 10px; padding: 2px; }
+.policy-list .bot-actions button { white-space: normal; height: auto; padding: 5px 8px; }
+.policy-group { border: 1px solid var(--border); border-radius: 10px; padding: 9px; display: grid; gap: 6px; }
+.policy-group label.bot-check { display: flex; gap: 8px; flex-direction: row; overflow-wrap: anywhere; }
+.policy-group input[type=checkbox] { width: 16px; height: 16px; flex: none; }
+.policy-group:has(strong) label + label { padding-left: 18px; }
+.journal-filters { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 14px; }
+.journal-filters select { flex: 1 1 10em; min-width: 0; max-width: 100%; }
+.security-event { overflow-wrap: anywhere; }
+.security-event .bot-line, .security-journal footer { flex-wrap: wrap; }
+.security-event.is-new { border-inline-start: 3px solid var(--danger); }
+.security-event > button { align-self: flex-start; }

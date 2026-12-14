@@ -1,3 +1,5 @@
+import { modelPattern, supportsReasoning } from './webhook-models.mjs'
+import { pluginOverrides } from './plugins.mjs'
 import { Fault } from './fault.mjs'
 import { serverTimezone, zonedWallTimeToUtcMs } from './schedule-time.mjs'
 
@@ -16,13 +18,35 @@ export function taskConfig(input, now = Date.now()) {
   const { trigger, service, kind, days, every, time, date, events, repos } = input
   const task = {
     name: short(input.name),
-    message: short(input.message, 32000),
+    message: trigger === 'webhook' && !input.message ? '' : short(input.message, 32000),
+    project: input.project,
+    webhook: trigger === 'webhook' || input.webhook === true,
+    overrides: {},
     trigger,
     service,
     enabled: input.enabled !== false,
     combine: Boolean(input.combine),
     latest: Boolean(input.latest),
   }
+  const opts = input.overrides || {}
+  for (const key of ['codex', 'antigravity']) {
+    if (opts[key]) {
+      if (typeof opts[key] !== 'string' || !modelPattern.test(opts[key])) invalid()
+      task.overrides[key] = opts[key]
+    }
+  }
+  if (opts.instructions) task.overrides.instructions = short(opts.instructions,32000)
+  if (opts.effort) {
+    if (!supportsReasoning('antigravity',opts.effort)) invalid()
+    task.overrides.effort = opts.effort
+  }
+  for (const key of ['skills','grants']) {
+    if (opts[key] === undefined) continue
+    if (!Array.isArray(opts[key])) invalid()
+    task.overrides[key] = [...new Set(opts[key].map(item => short(item,1024)))]
+  }
+  if (opts.plugins) task.overrides.plugins = pluginOverrides(opts.plugins)
+  if (trigger === 'webhook') return { ...task, service: 'none' }
   if (['interval', 'delay'].includes(trigger)) {
     if (!Number.isInteger(every) || every < 1 || every > 525600) invalid()
     task.every = every

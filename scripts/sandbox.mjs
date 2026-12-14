@@ -37,14 +37,14 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   args.push(
     '--read', '/var/lib/dpkg',
     '--exec', bot ? join(shared.projects,project) : shared.projects,
-    '--exec', shared.skills,
+    ...(shared.policy ? shared.policy.paths(project) : ['--exec', shared.skills]),
     '--exec', shared.utilities,
     '--read', shared.fonts,
     '--exec', shared.cli,
     '--write', home,
     '--write', runtime,
   )
-  if (shared.plugins) args.push('--read', shared.plugins)
+  if (shared.plugins && !shared.policy) args.push('--read', shared.plugins)
   if (pluginRules) args.push('--read', pluginRules)
   if (shared.auth) args.push('--read', shared.auth)
   const socketDir = authSocketDir || shared.authCliDir

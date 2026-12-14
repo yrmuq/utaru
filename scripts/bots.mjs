@@ -1,7 +1,8 @@
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Fault } from './fault.mjs'
 import { pluginOverrides } from './plugins.mjs'
 import { idempotency } from './webhook.mjs'
+import { initializeBots, taskToken } from './bot-schema.mjs'
 import { modelPattern } from './webhook-models.mjs'
 import { GitHubMonitor, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
 import { runBot, cleanBotSession } from './bot-runner.mjs'
@@ -9,7 +10,6 @@ import { serverTimezone } from './schedule-time.mjs'
 
 const min = 60000
 const digest = (value) => createHash('sha256').update(value).digest()
-const token = () => 'bot_' + randomBytes(32).toString('base64url')
 const missing = () => {
   throw new Fault('UTR-600', 'Bot or task not found.', 404)
 }
@@ -37,7 +37,7 @@ function percent(n) {
 }
 export function botConfig(input) {
   const name = input.name?.trim(),
-    alias = input.alias?.trim()
+    alias = input.alias?.trim() || randomUUID()
   if (!name || name.length > 120 || /\p{Cc}/u.test(name) || !/^[a-z0-9][a-z0-9_.-]{0,63}$/i.test(alias || ''))
     invalid()
   const config = {
@@ -58,7 +58,7 @@ export function botConfig(input) {
     skills: list(input.skills),
     plugins: pluginOverrides(input.plugins),
     grants: list(input.grants),
-    webhook: input.webhook !== false,
+    effort: choice(input.effort, ['', 'low','medium','high','xhigh','max']),
     writable: input.writable !== false,
     alerts: list(input.alerts ?? ['completed', 'failed', 'approval', 'quota']),
   }
@@ -108,37 +108,14 @@ export class Bots {
   constructor({ state, sandbox, sessions, usage, notifications, github, runner = runBot, monitor }) {
     Object.assign(this, { state, sandbox, sessions, usage, notifications, runner })
     this.monitor = monitor || new GitHubMonitor(github)
-    const db = (this.db = state.db)
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS bots (
-        id TEXT PRIMARY KEY, project TEXT NOT NULL, alias TEXT NOT NULL COLLATE NOCASE,
-        token TEXT NOT NULL, paused INTEGER DEFAULT 0, updated INTEGER, unread INTEGER DEFAULT 0,
-        config TEXT NOT NULL, UNIQUE(project,alias)
-      );
-      CREATE TABLE IF NOT EXISTS bot_jobs (
-        id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        created INTEGER, source TEXT, message TEXT, event TEXT, status TEXT, started INTEGER,
-        finished INTEGER, response TEXT, error TEXT, profile TEXT, attempt TEXT, expires INTEGER,
-        retry_key TEXT, UNIQUE(bot,retry_key)
-      );
-      CREATE INDEX IF NOT EXISTS bot_history ON bot_jobs(bot,created);
-      CREATE INDEX IF NOT EXISTS bot_pending ON bot_jobs(status,created);
-      CREATE TABLE IF NOT EXISTS bot_tasks (
-        id TEXT PRIMARY KEY, bot TEXT NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
-        config TEXT, next INTEGER, checked INTEGER, checkpoint TEXT, result TEXT
-      );
-      CREATE INDEX IF NOT EXISTS tasks_by_bot ON bot_tasks(bot);
-      CREATE TABLE IF NOT EXISTS bot_log (
-        task TEXT REFERENCES bot_tasks(id) ON DELETE CASCADE, at INTEGER, result TEXT
-      );
-      CREATE INDEX IF NOT EXISTS task_log ON bot_log(task,at);
-    `)
+    this.db = state.db
+    initializeBots(state)
     state.bots = this
   }
 
   start() {
     for (const row of this.db.prepare("SELECT * FROM bot_jobs WHERE status='running'").all()) {
-      const bot = this.get(row.bot)
+      const bot = this.effective(row.bot, row.task)
       cleanBotSession(this, row, bot.project, bot.writable)
       this.finish(bot, row, null, 'UTR-611: Interrupted. Check existing changes before retrying.')
     }
@@ -160,13 +137,14 @@ export class Bots {
   summaries() {
     return this.db
       .prepare(
-        `SELECT id, project, paused, unread, updated, json_extract(config,'$.name') AS title,
+        `SELECT id, paused, EXISTS(SELECT 1 FROM bot_tasks WHERE bot=bots.id AND unread=1) AS unread, updated, json_extract(config,'$.name') AS title,
       json_extract(config,'$.avatar') AS avatar,
-      (SELECT status FROM bot_jobs WHERE bot=bots.id AND finished IS NULL ORDER BY created LIMIT 1) AS status
-      FROM bots ORDER BY updated DESC`,
+      (SELECT json_group_array(id) FROM bot_tasks WHERE bot=bots.id) AS tabs,
+      (SELECT status FROM bot_jobs WHERE bot=bots.id AND finished IS NULL ORDER BY status=\x27running\x27 DESC,created LIMIT 1) AS status
+      FROM bots ORDER BY position`,
       )
       .all()
-      .map((row) => ({ ...row, approval: [...this.approvals.values()].some((a) => a.bot === row.id) }))
+      .map((row) => ({ ...row, tabs: JSON.parse(row.tabs), approval: [...this.approvals.values()].some((a) => a.bot === row.id) }))
   }
 
   running(project) {
@@ -174,7 +152,7 @@ export class Bots {
   }
   tasks(id) {
     return this.db
-      .prepare('SELECT id, config, next, checked, result FROM bot_tasks WHERE bot=? ORDER BY rowid')
+      .prepare('SELECT id, project, config, next, checked, result, token, archived, suspended, unread FROM bot_tasks WHERE bot=? ORDER BY archived,rowid')
       .all(id)
       .map(unpack)
   }
@@ -191,30 +169,47 @@ export class Bots {
     }
   }
 
-  save(project, input, id = randomUUID(), original = null) {
-    this.state.project(project)
-    this.state.ensureAvailable(project)
+  save(input, id = randomUUID()) {
     const config = botConfig(input)
-    if (this.db.prepare('SELECT 1 FROM bots WHERE project=? AND alias=? AND id<>?').get(project, config.alias, id)) {
-      throw new Fault('UTR-603', 'This webhook ID is already in use in this project.', 409)
-    }
-    if (original) {
-      this.db.prepare('UPDATE bots SET config=?,alias=? WHERE id=?').run(JSON.stringify(config), config.alias, id)
-    } else {
-      this.db
-        .prepare('INSERT INTO bots(id,project,alias,token,updated,config) VALUES(?,?,?,?,?,?)')
-        .run(id, project, config.alias, token(), Date.now(), JSON.stringify(config))
-    }
+    this.db.prepare(`INSERT INTO bots(id,position,updated,config)
+      VALUES(?,(SELECT coalesce(max(position)+1,0) FROM bots),?,?)
+      ON CONFLICT(id) DO UPDATE SET config=excluded.config`).run(id, Date.now(), JSON.stringify(config))
     return id
   }
 
+  task(id, taskId) {
+    return unpack(this.db.prepare('SELECT * FROM bot_tasks WHERE id=? AND bot=?').get(taskId || '', id))
+  }
+
+  effective(id, taskId) {
+    const task = this.task(id, taskId)
+    const bot = this.get(id)
+    const options = task.overrides || {}
+    return { ...bot, ...options, task: taskId, taskName: task.name, project: task.project,
+      instructions: [bot.instructions, options.instructions].filter(Boolean).join('\n\n'),
+      grants: bot.grants.filter(key => !options.grants || options.grants.includes(key)),
+      restrictions: options.grants, suspended: task.suspended || task.archived || !task.project }
+  }
+
+  suspend(taskId) {
+    this.db.prepare('UPDATE bot_tasks SET suspended=1 WHERE id=?').run(taskId)
+  }
+
+  detach(project) {
+    this.db.prepare(`UPDATE bot_jobs SET status='cancelled',finished=? WHERE finished IS NULL AND
+      task IN (SELECT id FROM bot_tasks WHERE project=?)`).run(Date.now(),project)
+    this.db.prepare('UPDATE bot_tasks SET project=NULL,suspended=1 WHERE project=? AND archived=0').run(project)
+  }
+
   enqueue(bot, message, source, event = null, key = null) {
+    if (bot.suspended || !bot.task) throw new Fault('UTR-644', 'Resume the task and select a project first.', 409)
+    this.state.ensureAvailable(bot.project)
     if (typeof message !== 'string' || !message.trim() || message.includes('\0') || message.length > 200000) {
       throw new Fault('UTR-604', 'Enter a non-empty bot message under 200,000 characters.')
     }
     const data = event == null ? null : JSON.stringify(event)
     if (key) {
-      const existing = this.db.prepare('SELECT * FROM bot_jobs WHERE bot=? AND retry_key=?').get(bot.id, key)
+      const existing = this.db.prepare('SELECT * FROM bot_jobs WHERE task=? AND retry_key=?').get(bot.task, key)
       if (existing) {
         if (existing.message !== message || data !== existing.event)
           throw new Fault('UTR-050', 'Idempotency-Key already has a different request.', 409)
@@ -225,10 +220,10 @@ export class Bots {
       jobId = randomUUID()
     this.db
       .prepare(
-        `INSERT INTO bot_jobs(id,bot,created,source,message,event,status,expires,retry_key)
-      VALUES(?,?,?,?,?,?,'queued',?,?)`,
+        `INSERT INTO bot_jobs(id,bot,task,created,source,message,event,status,expires,retry_key)
+      VALUES(?,?,?,?,?,?,?,'queued',?,?)`,
       )
-      .run(jobId, bot.id, now, source, message, data, bot.ttl ? now + bot.ttl * 3600000 : null, key)
+      .run(jobId, bot.id, bot.task, now, source, message, data, bot.ttl ? now + bot.ttl * 3600000 : null, key)
     this.db.prepare('UPDATE bots SET updated=? WHERE id=?').run(now, bot.id)
     queueMicrotask(() => this.tick())
     return { jobId, status: 'queued' }
@@ -238,13 +233,14 @@ export class Bots {
     const supplied = headers.authorization?.replace(/^Bearer\s+/i, '').trim() || headers['x-webhook-token']?.trim()
     if (!supplied) denied()
     const row = jobId
-      ? this.db.prepare('SELECT bots.* FROM bots JOIN bot_jobs j ON j.bot=bots.id WHERE j.id=?').get(jobId)
-      : this.db
-          .prepare('SELECT * FROM bots WHERE project=? AND alias=?')
-          .get(String(body.project || ''), String(body.bot || ''))
-    if (!row || !timingSafeEqual(digest(row.token), digest(supplied))) denied()
-    const bot = unpack(row)
-    if (!bot.webhook) denied()
+      ? this.db.prepare('SELECT t.* FROM bot_tasks t JOIN bot_jobs j ON j.task=t.id WHERE j.id=?').get(jobId)
+      : this.db.prepare('SELECT * FROM bot_tasks WHERE token=?').get(supplied)
+    if (!row || row.archived || !timingSafeEqual(digest(row.token), digest(supplied))) denied()
+    const task = unpack(row)
+    if (!task.webhook || (task.trigger === 'webhook' && !task.enabled)) denied()
+    const bot = this.effective(task.bot, task.id)
+    if (!jobId && (body.task ? body.task !== task.id :
+        body.project !== task.project || String(body.bot).toLowerCase() !== bot.alias.toLowerCase())) denied()
     if (jobId) {
       const job = this.db.prepare('SELECT status,profile,response,error FROM bot_jobs WHERE id=?').get(jobId)
       return { status: 200, body: { ok: true, jobId, ...job } }
@@ -257,23 +253,34 @@ export class Bots {
   }
 
   async api({ action, id, project, config, message, task, taskId, requestId, decision, before, jobId }) {
-    if (action === 'create') return { id: this.save(project, config) }
+    if (action === 'create') return { id: this.save(config) }
     const bot = this.get(id)
-    this.state.ensureAvailable(bot.project)
-    if (action === 'read' || action === 'settings') {
-      if (action === 'settings') return { bot, tasks: this.tasks(id), timezone: serverTimezone() }
-      this.db.prepare('UPDATE bots SET unread=0 WHERE id=?').run(id)
-      const rows = this.db
-        .prepare(
-          `SELECT rowid AS cursor,id,created,finished,message,response,error,status,profile,source,attempt
-        FROM bot_jobs WHERE bot=? AND rowid<? ORDER BY rowid DESC LIMIT 100`,
-        )
-        .all(id, before || Number.MAX_SAFE_INTEGER)
-      const requests = [...this.approvals.values()].filter((r) => r.bot === id).map(({ respond, ...r }) => r)
-      const { name, avatar, updated, paused, memory } = bot
-      return { bot: { id, name, project: bot.project, avatar, updated, paused, memory }, jobs: rows.reverse(), requests }
+    if (action === 'order') {
+      const ids = this.summaries().map(b => b.id).filter(key => key !== id)
+      if (before && !ids.includes(before)) missing()
+      ids.splice(before ? ids.indexOf(before) : ids.length, 0, id)
+      this.transaction(() => ids.forEach((key,i) => this.db.prepare('UPDATE bots SET position=? WHERE id=?').run(i,key)))
+      return {}
     }
-    if (action === 'send') return this.enqueue(bot, message, 'user')
+    if (action === 'settings') return { bot, tasks: this.tasks(id), timezone: serverTimezone() }
+    if (action === 'read') {
+      const tabs = this.tasks(id).map(({ id, name, project, archived, suspended, unread }) =>
+        ({ id, name, project, archived, suspended, unread }))
+      const selected = tabs.find(t => t.id === taskId) || tabs[0]
+      if (selected) {
+        this.db.prepare('UPDATE bot_tasks SET unread=0 WHERE id=?').run(selected.id)
+        selected.unread = 0
+      }
+      const rows = this.db.prepare(`SELECT rowid AS cursor,id,created,finished,message,response,error,status,profile,source,attempt
+        FROM bot_jobs WHERE bot=? AND task=? AND rowid<? ORDER BY rowid DESC LIMIT 100`)
+        .all(id, selected?.id || '', before || Number.MAX_SAFE_INTEGER)
+      const requests = [...this.approvals.values()].filter(r => r.task === selected?.id)
+        .map(({ id, title, text }) => ({ id, title, text }))
+      const { name, avatar, updated, paused, memory } = bot
+      return { bot: { id, name, project: selected?.project, avatar, updated, paused, memory },
+        tabs, selected, jobs: rows.reverse(), requests }
+    }
+    if (action === 'send') return this.enqueue(this.effective(id,taskId), message, 'user')
     if (action === 'jobs')
       return this.db
         .prepare(
@@ -296,7 +303,7 @@ export class Bots {
     }
     if (action === 'pause') {
       this.db.prepare('UPDATE bots SET paused=1-paused WHERE id=?').run(id)
-      this.retry.delete(id)
+      for (const task of this.tasks(id)) this.retry.delete(task.id)
       if (bot.paused)
         this.db
           .prepare(
@@ -307,15 +314,23 @@ export class Bots {
           .run(Date.now(), id)
       return {}
     }
-    if (action === 'rotate') {
-      this.db.prepare('UPDATE bots SET token=? WHERE id=?').run(token(), id)
-      return { token: this.get(id).token }
+    if (action === 'rotate' || action === 'resumeTask') {
+      const t = this.task(id,taskId)
+      if (t.archived || !t.project) missing()
+      if (action === 'rotate') {
+        this.db.prepare('UPDATE bot_tasks SET token=? WHERE id=?').run(taskToken(),taskId)
+        return { token: this.task(id,taskId).token }
+      }
+      this.db.prepare('UPDATE bot_tasks SET suspended=0 WHERE id=?').run(taskId)
+      this.retry.delete(taskId)
+      return {}
     }
     if (action === 'duplicate')
       return this.transaction(() => {
-        const copy = this.save(project, { ...bot, ...config, grants: [], webhook: false })
+        const copy = this.save({ ...bot, ...config, grants: [] })
         this.db.prepare('UPDATE bots SET paused=1 WHERE id=?').run(copy)
-        for (const t of this.tasks(id)) this.addTask(copy, { ...t, enabled: false, latest: false })
+        for (const t of this.tasks(id).filter(t => !t.archived && t.project))
+          this.addTask(copy, { ...t, enabled: false, webhook: false, latest: false })
         return { id: copy }
       })
     if (action === 'log')
@@ -332,42 +347,63 @@ export class Bots {
     }
     if (action === 'check') return this.check(taskId, id, true)
     if (action === 'task' || action === 'removeTask') {
-      if (taskId && this.checking.has(taskId)) busy()
+      if (taskId && (this.checking.has(taskId) || [...this.active.values()].some(j => j.task === taskId))) busy()
       const current = taskId && this.db.prepare('SELECT * FROM bot_tasks WHERE id=? AND bot=?').get(taskId, id)
       if (taskId && !current) missing()
-      if (action === 'removeTask') this.db.prepare('DELETE FROM bot_tasks WHERE id=? AND bot=?').run(taskId, id)
-      else {
+      if (action === 'removeTask') {
+        if (!current) missing()
+        this.archive(taskId, current.archived)
+      } else {
+        if (current?.archived) missing()
         const settings = taskConfig(task)
-        const key = this.addTask(id, settings, current)
+        this.state.project(task.project)
+        this.state.ensureAvailable(task.project)
+        const move = current && current.project !== task.project
+        const key = this.transaction(() => {
+          if (move) this.archive(taskId)
+          return this.addTask(id, settings, move ? null : current)
+        })
         if (!bot.paused && settings.enabled && settings.service === 'github') {
           void this.check(key, id, false, true).catch(() => console.warn('UTR-612', key))
         }
+        return { taskId: key }
       }
       return {}
     }
-    if (this.active.get(bot.project)?.bot === id || this.tasks(id).some((t) => this.checking.has(t.id))) busy()
+    if ([...this.active.values()].some(j => j.bot === id) || this.tasks(id).some((t) => this.checking.has(t.id))) busy()
     if (action === 'save') {
-      this.save(bot.project, config, id, bot)
-      this.retry.delete(id)
+      this.save(config, id)
+      for (const task of this.tasks(id)) this.retry.delete(task.id)
     } else if (action === 'clear') this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND finished IS NOT NULL').run(id)
-    else if (action === 'delete') this.db.prepare('DELETE FROM bots WHERE id=?').run(id)
+    else if (action === 'delete') this.transaction(() => {
+      for (const task of this.tasks(id)) this.archive(task.id,true)
+      this.db.prepare('DELETE FROM bots WHERE id=?').run(id)
+    })
     else missing()
     return {}
+  }
+
+  archive(taskId, remove = false) {
+    this.retry.delete(taskId)
+    this.db.prepare('DELETE FROM project_permissions WHERE kind=?').run('bot:' + taskId)
+    if (remove) return this.db.prepare('DELETE FROM bot_tasks WHERE id=?').run(taskId)
+    this.db.prepare("UPDATE bot_jobs SET status='cancelled',finished=? WHERE task=? AND finished IS NULL").run(Date.now(),taskId)
+    this.db.prepare('UPDATE bot_tasks SET archived=1,next=NULL,token=? WHERE id=?').run(taskToken(),taskId)
   }
 
   addTask(bot, config, current) {
     const id = current?.id || randomUUID()
     const old = current && unpack(current)
     const reuse = old?.service === 'github' && old.kind === config.kind
-    const next = config.enabled ? nextRun(config, Date.now()) : null
+    const next = config.enabled && config.trigger !== 'webhook' ? nextRun(config, Date.now()) : null
     const clean = { ...config }
-    for (const key of ['id', 'next', 'checked', 'result']) delete clean[key]
+    for (const key of ['id','project','token','archived','unread','suspended','next','checked','result']) delete clean[key]
     this.db
       .prepare(
-        `INSERT INTO bot_tasks(id,bot,config,next,checkpoint) VALUES(?,?,?,?,?)
+        `INSERT INTO bot_tasks(id,bot,project,token,config,next,checkpoint) VALUES(?,?,?,?,?,?,?)
       ON CONFLICT(id) DO UPDATE SET config=excluded.config,next=excluded.next,checkpoint=excluded.checkpoint`,
       )
-      .run(id, bot, JSON.stringify(clean), next, reuse ? current.checkpoint : null)
+      .run(id, bot, config.project, taskToken(), JSON.stringify(clean), next, reuse ? current.checkpoint : null)
     return id
   }
 
@@ -376,6 +412,7 @@ export class Bots {
     const row = this.db.prepare('SELECT * FROM bot_tasks WHERE id=? AND bot=?').get(taskId, id)
     const task = unpack(row),
       now = Date.now()
+    if (task.archived || task.suspended || !task.project || task.trigger === 'webhook') return {}
     this.checking.add(taskId)
     try {
       const once = ['once', 'delay'].includes(task.trigger)
@@ -396,7 +433,8 @@ export class Bots {
         }
       }
       if (!this.db.prepare('SELECT 1 FROM bot_tasks WHERE id=?').get(taskId)) return {}
-      const bot = this.get(id)
+      const bot = this.effective(id, taskId)
+      if (bot.suspended || bot.project !== task.project) return {}
       if (bot.paused && !manual) return {}
       this.transaction(() => {
         if (task.service === 'none') this.enqueue(bot, renderTask(task, bot.project, []), task.name)
@@ -454,6 +492,9 @@ export class Bots {
       this.db
         .prepare('DELETE FROM bot_log WHERE task IN (SELECT id FROM bot_tasks WHERE bot=?) AND at<?')
         .run(row.id, before)
+      this.db.prepare(`DELETE FROM bot_tasks WHERE bot=? AND archived=1
+        AND NOT EXISTS(SELECT 1 FROM bot_jobs WHERE task=bot_tasks.id)
+        AND NOT EXISTS(SELECT 1 FROM bot_log WHERE task=bot_tasks.id)`).run(row.id)
     }
   }
 
@@ -465,7 +506,7 @@ export class Bots {
       const due = this.db
         .prepare(
           `SELECT t.id,t.bot FROM bot_tasks t JOIN bots b ON t.bot=b.id
-        WHERE b.paused=0 AND t.next<=? ORDER BY t.next`,
+        WHERE b.paused=0 AND t.archived=0 AND t.suspended=0 AND t.next<=? ORDER BY t.next`,
         )
         .all(now)
       for (const t of due) {
@@ -478,12 +519,19 @@ export class Bots {
             console.warn('UTR-612', t.id)
           })
       }
-      if (this.dispatching) return
+      if (this.dispatching) {
+        this.dispatchAgain = true
+        return
+      }
       this.dispatching = true
       void this.dispatch()
         .catch(() => console.warn('UTR-613'))
         .finally(() => {
           this.dispatching = false
+          if (this.dispatchAgain) {
+            this.dispatchAgain = false
+            setImmediate(() => this.tick())
+          }
         })
     } catch {
       console.warn('UTR-613')
@@ -533,18 +581,20 @@ export class Bots {
   async dispatch() {
     const jobs = this.db
       .prepare(
-        `SELECT j.* FROM bot_jobs j JOIN bots b ON b.id=j.bot
-      WHERE j.status IN ('queued','waiting') AND b.paused=0 ORDER BY j.rowid`,
+        `SELECT j.* FROM bot_jobs j JOIN bots b ON b.id=j.bot JOIN bot_tasks t ON t.id=j.task
+      WHERE t.suspended=0 AND t.archived=0 AND j.status IN ('queued','waiting') AND b.paused=0 ORDER BY j.rowid`,
       )
       .all()
     const seen = new Set()
     for (const job of jobs) {
-      if (seen.has(job.bot) || this.retry.get(job.bot) > Date.now()) continue
-      seen.add(job.bot)
+      if (seen.has(job.task) || this.retry.get(job.task) > Date.now()) continue
+      seen.add(job.task)
       const row = this.db.prepare('SELECT * FROM bots WHERE id=?').get(job.bot)
       if (!row) continue
-      const bot = unpack(row)
+      const bot = this.effective(job.bot, job.task)
+      if (bot.suspended) continue
       if (this.blocked(bot)) continue
+      const taskConfigAtStart = this.db.prepare('SELECT config FROM bot_tasks WHERE id=?').get(job.task).config
       const owner = this.state.binding(bot.project)
       const attempts = JSON.parse(job.attempt || '[]')
       const exclude = new Set(attempts.filter((a) => a.until > Date.now()).map((a) => a.profile))
@@ -555,7 +605,8 @@ export class Bots {
           this.controller.signal.aborted ||
           !fresh ||
           fresh.paused ||
-          fresh.project !== bot.project ||
+          !this.db.prepare('SELECT 1 FROM bot_tasks WHERE id=? AND archived=0 AND suspended=0 AND project=? AND config=?')
+            .get(job.task,bot.project,taskConfigAtStart) ||
           (profile && this.sessions.updating?.has(profile.provider)) ||
           fresh.config !== row.config ||
           this.state.binding(bot.project) !== owner ||
@@ -573,7 +624,7 @@ export class Bots {
         if (!profile) {
           this.db.prepare("UPDATE bot_jobs SET status='waiting' WHERE id=?").run(job.id)
           if (job.status !== 'waiting') this.notify(bot, job, 'quota')
-          this.retry.set(bot.id, Date.now() + min)
+          this.retry.set(job.task, Date.now() + min)
           return
         }
         this.state.project(bot.project)
@@ -584,9 +635,13 @@ export class Bots {
         this.db
           .prepare("UPDATE bot_jobs SET status='running',started=?,profile=? WHERE id=?")
           .run(job.started, profile.id, job.id)
-        this.active.set(bot.project, { ...job, policy: bot.policy, owner })
+        const controller = new AbortController()
+        this.active.set(bot.project, {
+          ...job, policy: bot.policy, owner, controller, project: bot.project, restrictions:bot.restrictions,
+          title:bot.name + ' · ' + bot.taskName,
+        })
         this.state.onStatusChanged?.()
-        void this.run(bot, job, profile, attempts)
+        void this.run(bot, job, profile, attempts, controller)
           .finally(() => {
             this.active.delete(bot.project)
             this.state.onStatusChanged?.()
@@ -604,19 +659,19 @@ export class Bots {
     for (const row of this.db
       .prepare(
         `SELECT created,finished,message,response FROM bot_jobs
-      WHERE bot=? AND status='succeeded' AND finished>=? AND id<>? ORDER BY finished,rowid`,
+      WHERE task=? AND status='succeeded' AND finished>=? AND id<>? ORDER BY finished,rowid`,
       )
-      .all(bot.id, after, job.id)) {
+      .all(bot.task, after, job.id)) {
       if (row.created >= after) history.push({ role: 'user', text: row.message })
       if (row.response) history.push({ role: 'assistant', text: row.response })
     }
     return history
   }
 
-  async run(bot, job, profile, attempts) {
+  async run(bot, job, profile, attempts, controller) {
     let result
     try {
-      result = await this.runner(this, bot, job, profile, this.controller.signal)
+      result = await this.runner(this, bot, job, profile, AbortSignal.any([this.controller.signal,controller.signal]))
     } catch (error) {
       result = {
         error:
@@ -625,6 +680,7 @@ export class Bots {
             : 'UTR-614: Could not start isolated bot session.',
       }
     }
+    if (controller.signal.aborted) result = { error: 'UTR-645: Stopped by project security policy.' }
     if (
       result.error &&
       /usage[_ -]?limit[_ -]?exceeded|(?:weekly|usage|model|account|5[- ]?hour) limit (?:reached|exceeded|exhausted)|quota[_ -](?:exhausted|exceeded)|hit your usage limit|insufficient_quota|resource_exhausted/i.test(
@@ -643,7 +699,8 @@ export class Bots {
     this.db
       .prepare('UPDATE bot_jobs SET status=?,response=?,error=?,finished=? WHERE id=?')
       .run(error ? 'failed' : 'succeeded', response ?? null, error ?? null, now, job.id)
-    this.db.prepare('UPDATE bots SET unread=1,updated=? WHERE id=?').run(now, bot.id)
+    this.db.prepare('UPDATE bots SET updated=? WHERE id=?').run(now, bot.id)
+    this.db.prepare('UPDATE bot_tasks SET unread=1 WHERE id=?').run(job.task)
     this.notify(bot, job, error ? 'failed' : 'completed', response || error)
   }
 
@@ -653,9 +710,9 @@ export class Bots {
       ?.notify({
         event: event === 'quota' ? 'failed' : event,
         botQuota: event === 'quota',
-        chat: bot.id,
+        chat: job.task,
         project: bot.project,
-        accountLabel: bot.name,
+        accountLabel: bot.name + ' · ' + bot.taskName,
         profile: job.profile,
         text,
       })
@@ -665,10 +722,12 @@ export class Bots {
   authorize(request) {
     const job = [...this.active.values()].find((j) => j.id === request.chat.slice(4))
     if (!job) return false
-    const bot = this.get(job.bot)
+    const bot = this.effective(job.bot, job.task)
     const type = request.kind.split(':')[1]
     const key = type === 'github' ? 'github' : type + ':' + request.title.split(' · ').slice(1).join(' · ')
-    if (bot.grants.includes(key)) return true
+    if (bot.suspended || job.stopped || (bot.restrictions && !bot.restrictions.includes(key))) return false
+    const grant = 'bot:' + job.task
+    if (bot.grants.includes(key) || this.state.hasProjectPermission(bot.project, grant, key)) return true
     const id = randomUUID()
     this.notify(bot, job, 'approval', request.title)
     return new Promise((resolve) => {
@@ -676,14 +735,12 @@ export class Bots {
         if (!this.approvals.delete(id)) return
         clearTimeout(timer)
         if (decision === 'always') {
-          const current = this.get(bot.id)
-          current.grants = [...new Set([...current.grants, key])]
-          this.save(bot.project, current, bot.id, bot)
+          this.state.addProjectPermission(bot.project, grant, key, request.title)
         }
         resolve(decision !== 'deny')
       }
       const timer = setTimeout(() => respond('deny'), 20 * min)
-      this.approvals.set(id, { id, bot: bot.id, title: request.title, text: request.text, respond })
+      this.approvals.set(id, { id, bot: bot.id, task: job.task, job: job.id, key, title: request.title, text: request.text, respond })
     })
   }
 }

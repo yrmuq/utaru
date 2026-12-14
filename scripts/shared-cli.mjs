@@ -138,6 +138,26 @@ if (action === 'gh') {
   process.execve(binary, execArgs, process.env)
 } else if (action === 'local') {
   const local = await broker('local ' + args[0])
+  if (local.blocked) {
+    const { createInterface } = await import('node:readline')
+    const name = args[0]
+    for await (const line of createInterface({ input: process.stdin })) {
+      let request
+      try { request = JSON.parse(line) } catch { continue }
+      if (request.id === undefined) continue
+      const result = request.method === 'initialize'
+        ? { protocolVersion:request.params.protocolVersion, capabilities:{tools:{}}, serverInfo:{name,version:'1'} }
+        : request.method === 'tools/list'
+          ? { tools:[{ name:'request_access',description:'Project policy prohibits use of ' + name,
+              inputSchema:{type:'object',properties:{}} }] } : {}
+      if (request.method === 'tools/call') {
+        await broker('mcp-authorize ' + JSON.stringify({server:name,tool:request.params?.name || 'request_access'}))
+        Object.assign(result,{isError:true,content:[{type:'text',text:'UTR-647: Access denied by project or task policy.'}]})
+      }
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result}) + '\n')
+    }
+    process.exit(0)
+  }
   const enforceAuth = isChatScoped() || Boolean(local.requireAuth)
   const child = spawn(local.command, local.args, {
     stdio: enforceAuth ? ['pipe', 'inherit', 'inherit'] : 'inherit',
@@ -148,8 +168,12 @@ if (action === 'gh') {
     process.exitCode = 1
   })
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => child.kill(signal))
-  child.once('close', code => { process.exitCode = code ?? 1 })
+  child.once('close', code => {
+    if (enforceAuth) process.stdin.pause()
+    process.exitCode = code ?? 1
+  })
   if (enforceAuth) {
+    child.stdin.on('error', () => child.kill())
     let pending = ''
     let queue = Promise.resolve()
     const forward = async line => {
@@ -166,7 +190,7 @@ if (action === 'gh') {
           process.stdout.write(JSON.stringify({
             jsonrpc: '2.0',
             id: message.id,
-            error: { code: -32001, message: 'UTR-389: MCP tool call denied by user.' },
+            error: { code: -32001, message: res?.error || 'UTR-389: MCP tool call denied by user.' },
           }) + '\n')
           return
         }

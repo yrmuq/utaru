@@ -36,7 +36,8 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
-- Create persistent project bots with separate permissions, backup accounts, webhook tokens and GitHub monitors.
+- Choose Vault access, shared skills and plugins for each project and review denied requests in the security journal.
+- Create bots with separate chats, projects, webhook tokens and GitHub monitors for each task.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - Manage built-in sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
@@ -219,9 +220,20 @@ Open **Settings → Vault** to configure credentials shared across all Utaru acc
 - **SSH:** Save host connections using either a password or a private key (with optional passphrase). Agents run commands via `utaru-ssh list` and `utaru-ssh <name> "<command>"` without ever seeing the password or key.
 - **Secrets & tokens:** Save API keys or bearer tokens and execute HTTP(S) calls via `utaru-secret list` and `utaru-secret request <name> ...` with host-side substitution and response redaction.
 
-Credentials are stored in `/core/shared-auth` (`0600` root-only). Local MCP commands run inside the calling account’s sandbox. Each web chat uses an isolated broker socket so vault calls (`gh`, MCP, SSH, and Secrets) always prompt for confirmation in a blue Vault card (respecting project **Always allow** / **Allow all** rules and `Turbo` / `No confirmations` modes).
+Credentials are stored in `/core/shared-auth` with root-only file permissions. Each session uses a dedicated broker socket. Local MCP commands run inside the calling account’s sandbox.
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
+
+### Project access and security journal
+
+Choose access when creating a project or edit it later from the project menu. New projects start with all entries unchecked. On upgrade, existing projects keep access to the current catalog. Newly added integrations, shared skills and plugins require explicit selection. Personal and built-in skills are unaffected.
+
+- Choose GitHub, individual MCP servers, SSH connections and secrets. Agents can see restricted integrations and are instructed to avoid them. A blocked local MCP server advertises a placeholder tool so its command and credentials stay private. Discovery alone creates no alert.
+- The broker denies requests before saved approvals or Turbo mode can take effect. For permitted integrations the usual confirmation rules apply. Removing access also clears related saved project approvals.
+- Only selected shared skills and plugins are available to new sessions. Open chats refresh their environment when idle. A running operation can finish with the files and instructions it already received. Earlier messages remain in provider history.
+- These controls cover Utaru Vault. They do not restrict unrelated network connections, credentials supplied independently or built-in provider tools.
+
+Open the shield in the header to filter denied attempts by account, project or integration, inspect repeat times and return to the chat. The journal stores the tool and operation without arguments or credential values. **Settings → Security** controls retention (90 days by default) and optional automatic stopping (three denied requests in ten minutes per chat by default). A stop cancels the current operation. On a bot it also suspends that task until you resume it. **Settings → Notifications** can send phone alerts with five-minute suppression of identical repeats. Both alerts and automatic stopping start off.
 
 ### Shared rule plugins
 
@@ -232,23 +244,27 @@ Create a directory such as `/plugins/communication/` and add two files.
 - `plugin.json` contains `{"name":"Communication","version":"1.0","author":"Team","description":"Response style"}`. Only `name` is required.
 - `rules/AGENTS.md` contains the instructions, for example `Use short paragraphs and explain unfamiliar terms.` Utaru includes all UTF-8 `.md` files under `rules/` recursively in path order.
 
-Use only plugins you trust. New folders are enabled automatically. Rules are sent to the model and can affect automated work. Keep secrets out of the directory. Utaru reads regular files, skips symbolic links and ignores executable components. A manifest can contain up to 64 KiB and each plugin can contain up to 1 MiB of Markdown. The folder name identifies the plugin across edits.
+Use only plugins you trust. New folders enter the global catalog automatically. Each project must allow them before use. Rules are sent to the model and can affect automated work. Keep secrets out of the directory. Utaru reads regular files, skips symbolic links and ignores executable components. A manifest can contain up to 64 KiB and each plugin can contain up to 1 MiB of Markdown. The folder name identifies the plugin across edits.
 
-In **Settings → Plugins**, review the text, switch plugins on or off, and drag them or use the arrows to change the order. The estimated token total is based on UTF-8 size. Above 10,000 tokens Utaru shows a warning. **Project settings → Plugins** overrides the global choice. **Bot settings → Plugins** overrides the project choice. Choose **Inherit** to follow the parent again.
+In **Settings → Plugins**, review the text, switch plugins on or off, and drag them or use the arrows to change the order. The estimated token total is based on UTF-8 size. Above 10,000 tokens Utaru shows a warning. **Project settings → Plugins** overrides the global choice. Within the project access list, the bot can override that choice and a task can supply its own plugin settings. Choose **Inherit** to follow the parent again.
 
 Utaru checks the folder when starting or resuming a session and while the settings list is open. Changes apply to the next session launch or bot job. Returning to a running tab keeps its current rules. Codex receives session context through `SessionStart`. Antigravity receives a system message through `PreInvocation`. This also covers CLI chats and webhooks. Existing `AGENTS.md` files are preserved. Each account keeps a per-chat fingerprint to avoid re-sending unchanged rules on resume. Earlier instructions can remain in provider history.
 
-### Project bots
+### Bots and task chats
 
-Open the project menu and choose **Create bot**. Choose a name, portrait and webhook ID, then set the instructions, models and shared skills. The bot uses the Utaru chat interface even if ordinary chats open in CLI mode. **Settings → General → Bot chat position** controls where bots appear in the sidebar.
+Create bots above the account list and drag portraits to reorder them. **Settings → General** switches between the default wrapping portrait grid and a collapsible vertical list. Hover over a portrait to see the name. Bots always open in the Utaru chat interface.
 
-Moving a project keeps its bots, queues and history. Each job starts a fresh CLI session. The default memory window is one hour. Completed messages and check logs remain visible for six months by default. Change these periods independently in the bot settings. Project files and external services can retain the results of older work.
+Create a task in the bot settings and select its project. Each tab has its own conversation, incoming messages, schedule and check log. You can write directly in a task chat. Tasks can use different projects concurrently. A task inherits the bot defaults and can customize instructions, models, effort, skills, plugins and Vault access. Project access always takes precedence.
+
+Reassigning the project to another account preserves the task and history. Changing a task’s project archives its old chat, cancels pending work and creates a fresh chat and token. Deleting a project suspends its tasks. Each job starts a fresh CLI session. The default memory window is one hour. Completed messages and check logs remain visible for six months by default. Change these periods independently in the bot settings. Project files and external services can retain the results of older work.
+
+On upgrade Utaru saves a private `before-task-chats-*.sqlite` copy in `/core` before migrating project bots. Keep it as sensitive data. Unique scheduled task names identify old messages. Unmatched completed messages go into a read-only archive. Existing webhook bots receive a webhook task with the original token.
 
 The assigned account has priority. By default an eligible account needs at least 5% weekly balance and, when reported, 15% five-hour balance. If the assigned account is ineligible, the bot tries the selected backups in descending order of weekly balance, using the five-hour balance to break ties. Backups can use another provider and receive temporary project access for the job. A quota failure prompts the next attempt to check existing changes before continuing. Review external actions if their outcome is uncertain.
 
 By default bots wait for the project to become idle. Parallel mode can modify the same files as your session. Worktree mode keeps a separate branch named `utaru/<job-id>` and checkout under `.git/utaru-<job-id>` per job. Review and remove unused worktrees with Git. Unassigned projects and paused bots keep incoming jobs in the queue. An interrupted running job is marked failed on restart so that external actions are not blindly repeated.
 
-Bots can run commands and edit project files. Use **Permissions** to grant individual Vault integrations. Grant only the services you trust the bot to operate. The server uses the connected GitHub account for monitoring independently of the bot's GitHub grant. A request for additional access can be approved in the bot conversation. Duplicated bots start paused with a fresh token, disabled schedules and no integration grants.
+Bots can run commands and edit project files. Use **Permissions** to grant individual Vault integrations. Grant only the services you trust the bot to operate. The server uses the connected GitHub account for monitoring independently of the bot's GitHub grant. Confirm permitted requests in the task chat. **Always allow** applies to that task alone. Duplicated bots start paused with fresh tokens, disabled schedules and no integration grants.
 
 #### Scheduled tasks
 
@@ -258,18 +274,17 @@ The initial check records the current state unless you enable immediate processi
 
 #### Bot webhook
 
-Copy the URL, token and request example from the bot's **Webhook** tab. Pass its token in the `X-Webhook-Token` header for both `POST /api/webhook` and the returned status URL. This route works without a global webhook token. Reuse an `Idempotency-Key` for retries of the same request while the job remains in history.
+Select the webhook trigger or enable an additional webhook on a scheduled task. Save the task, then copy its URL, token and request example. Pass its token in the `X-Webhook-Token` header for both `POST /api/webhook` and the returned status URL. This route works without a global webhook token. Reuse an `Idempotency-Key` for retries of the same request while the job remains in history.
 
 ```json
 {
-  "project": "tenka",
-  "bot": "release-monitor",
+  "task": "b4a9b846-dac2-40c1-bc46-d6c6d81ad203",
   "message": "Review this release for relevant changes.",
   "event": { "repository": "example/library", "version": "v1.2.3" }
 }
 ```
 
-Changing the display name or assigned account preserves the webhook ID. Update the caller when renaming the project or changing the ID. Rotating the token invalidates the old token immediately.
+Use the ID shown in your task settings. Changing the display name, project name or assigned account preserves the task ID. Older callers using `project` and `bot` must update those names after a rename. Rotating the token invalidates the old token immediately.
 
 ### Automation webhook
 

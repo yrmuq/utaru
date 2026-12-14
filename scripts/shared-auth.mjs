@@ -154,6 +154,11 @@ export class SharedAuth {
     this.#authorizer = typeof fn === 'function' ? fn : null
   }
 
+  #denial(ctx,key,fallback) {
+    return this.mayDiscover && !this.mayDiscover(ctx,key)
+      ? 'UTR-647: Access denied by project or task policy.' : fallback
+  }
+
   async #authorize(ctx, request) {
     if (!ctx) return true
     if (!this.#authorizer) return true
@@ -248,6 +253,11 @@ export class SharedAuth {
         if (this.#entries.get(entry.name) === entry) this.#save()
       }))
     }
+  }
+
+  keys() {
+    return ['github', ...[...this.#entries.keys()].map(n => 'mcp:' + n),
+      ...[...this.#ssh.keys()].map(n => 'ssh:' + n), ...[...this.#secrets.keys()].map(n => 'secret:' + n)]
   }
 
   async status() {
@@ -463,7 +473,9 @@ export class SharedAuth {
     this.listener.on('error', () => console.error('UTR-093: The shared integrations socket failed.'))
   }
 
-  async openChatSocket(chatId) {
+  async openChatSocket(chatId) { return this.openBoundSocket(chatId) }
+
+  openBoundSocket(chatId) {
     if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(chatId)) {
       throw new Fault('UTR-036', 'The chat ID is invalid.')
     }
@@ -474,10 +486,7 @@ export class SharedAuth {
     rmSync(socketPath, { force: true })
     const sockets = new Set()
     const server = createServer(socket => this.#attach(socket, { chat: chatId }, sockets))
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(socketPath, resolve)
-    })
+    server.listen(socketPath)
     chownSync(socketPath, rootUid, sharedGroup)
     chmodSync(socketPath, 0o660)
     server.on('error', () => console.error('UTR-093: The shared chat integrations socket failed.'))
@@ -561,7 +570,7 @@ export class SharedAuth {
                 text: detail ? `gh ${detail}` : 'GitHub token',
               })
               if (!allowed) {
-                if (!socket.destroyed) socket.end(JSON.stringify({ error: 'UTR-389: GitHub access denied by user.' }) + '\n')
+                if (!socket.destroyed) socket.end(JSON.stringify({ error: this.#denial(ctx,'github','UTR-389: GitHub access denied by user.') }) + '\n')
                 return
               }
               const token = await this.github.token()
@@ -584,7 +593,9 @@ export class SharedAuth {
                 title: `MCP · ${server}`,
                 text: `${tool}${req?.args && typeof req.args === 'object' ? '\n' + JSON.stringify(req.args).slice(0, 240) : ''}`,
               })
-              if (!socket.destroyed) socket.end(JSON.stringify({ allowed }) + '\n')
+              if (!socket.destroyed) socket.end(JSON.stringify(allowed || !this.mayDiscover ? { allowed } : {
+                allowed, error:this.#denial(ctx,'mcp:' + server,'UTR-389: MCP tool call denied by user.'),
+              }) + '\n')
             })().catch(() => { if (!socket.destroyed) socket.destroy() })
             return
           }
@@ -605,6 +616,10 @@ export class SharedAuth {
           const match = /^(local|remote) ([a-z0-9_-]+)$/.exec(route)
           const entry = this.#entries.get(match?.[2])
           if (!entry || entry.kind !== match[1]) { socket.destroy(); return }
+          if (entry.kind === 'local' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + entry.name)) {
+            socket.end(JSON.stringify({ blocked:true }) + '\n')
+            return
+          }
           if (boundCtx?.chat?.startsWith('bot-') && entry.kind === 'local') {
             socket.setTimeout(0)
             socket.pause()
@@ -740,6 +755,19 @@ export class SharedAuth {
 
     const forwardLine = async message => {
       if (closing || socket.destroyed) return
+      const name = remote.name || remote.entry?.name || ''
+      const discovery = ['initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
+      if (!discovery && message.method !== 'tools/call' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + name)) {
+        if (isJSONRPCRequest(message)) {
+          pendingRequests.delete(message.id)
+          if (!String(message.method).endsWith('/list')) await this.#authorize(ctx, {
+            kind:'vault:mcp', title:'MCP · ' + name, signature:name + ':' + message.method,
+          })
+          send({ jsonrpc:'2.0',id:message.id,error:{code:-32001,message:'UTR-647: Access denied by project or task policy.'} })
+        }
+        return
+      }
+      if (message.method === 'tools/call' && !isJSONRPCRequest(message)) return
       if (message.method === 'tools/call' && isJSONRPCRequest(message)) {
         const serverName = remote.name || remote.entry?.name || ''
         const tool = String(message.params?.name || '')
@@ -753,7 +781,7 @@ export class SharedAuth {
         })
         if (!allowed) {
           pendingRequests.delete(message.id)
-          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'UTR-389: MCP tool call denied by user.' } })
+          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: this.#denial(ctx,'mcp:' + serverName,'UTR-389: MCP tool call denied by user.') } })
           return
         }
       }
@@ -866,7 +894,7 @@ export class SharedAuth {
       })
       if (closed || socket.destroyed) return
       if (!allowed) {
-        send({ t: 'e', d: Buffer.from('UTR-389: SSH access denied by user.\n').toString('base64') })
+        send({ t: 'e', d: Buffer.from(this.#denial(ctx,'ssh:' + entry.name,'UTR-389: SSH access denied by user.') + '\n').toString('base64') })
         send({ t: 'x', code: 1 })
         socket.end()
         return
@@ -945,7 +973,7 @@ export class SharedAuth {
       title: `Secret · ${entry.name}`,
       text: `${method} ${scrubText(url, [entry.value])}`,
     })
-    if (!allowed) return { ok: false, status: 403, error: 'UTR-389: Secret request denied by user.' }
+    if (!allowed) return { ok: false, status: 403, error: this.#denial(ctx,'secret:' + entry.name,'UTR-389: Secret request denied by user.') }
     const headers = new Headers()
     if (Array.isArray(payload.headers)) {
       for (const pair of payload.headers) {

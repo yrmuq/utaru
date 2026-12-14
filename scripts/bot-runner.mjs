@@ -76,15 +76,16 @@ export async function runBot(service, bot, job, profile, signal) {
   const scope = 'bot-' + job.id
   await sessions.prepare(profile, 'headless')
   const catalog = await sandbox.shared.skillIndex.list()
-  const skills = bot.skills.map((path) => {
+  const allowed = state.policy?.read(project).skills
+  const skills = bot.skills.filter(path => !allowed || allowed.includes(path)).map((path) => {
     const skill = catalog.find((s) => s.path === path)
     if (!skill) throw new Fault('UTR-339', 'Choose available shared skills.')
     return skill
   })
-  const { model } = await resolveWebhookModel(sandbox, profile, {
+  const { model, effort } = await resolveWebhookModel(sandbox, profile, {
     project,
     model: bot[profile.provider] || null,
-    effort: null,
+    effort: bot.effort || null,
   })
   const temp = botDirectory(sandbox, job.id)
   mkdirSync(temp, { mode: 0o700 })
@@ -100,7 +101,7 @@ export async function runBot(service, bot, job, profile, signal) {
     const servers = JSON.parse(readFileSync(join(sandbox.shared.auth, 'mcp.json'), 'utf8'))
     writeFileSync(
       join(directory, 'mcp.json'),
-      JSON.stringify(servers.filter((server) => server.kind !== 'local' || bot.grants.includes('mcp:' + server.name))),
+      JSON.stringify(servers),
     )
     writeFileSync(join(directory, 'vault.json'), readFileSync(join(sandbox.shared.auth, 'vault.json')))
     for (const file of ['mcp.json', 'vault.json']) {
@@ -122,7 +123,7 @@ export async function runBot(service, bot, job, profile, signal) {
       mode: 'turbo',
       writable: bot.writable,
       model,
-      effort: null,
+      effort,
       conversation: null,
     }
     signal.throwIfAborted()
@@ -173,7 +174,7 @@ export async function runBot(service, bot, job, profile, signal) {
     return await runHeadless(sandbox, profile, options, { signal, timeout: 3600000, onConversation() {} })
   } finally {
     sandbox.shared.closeChatSocket(scope)
-    for (const item of service.approvals.values()) if (item.bot === bot.id) item.respond('deny')
+    for (const item of service.approvals.values()) if (item.job === job.id) item.respond('deny')
     cleanBotSession(service, job, project, delegated)
   }
 }

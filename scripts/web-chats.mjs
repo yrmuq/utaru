@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { validUploadName } from './uploads.mjs'
+import { vaultKey } from './project-policy.mjs'
 import { UUID } from './paths.mjs'
 import { AntigravityChat, CodexChat, userPresentation } from './chat-providers.mjs'
 
@@ -72,6 +73,8 @@ class WebChat {
     this.authToken = randomUUID()
     this.chatSocket = options.chatSocket || null
     this.state = state
+    this.sandbox = sandbox
+    this.profile = profile
     this.provider = profile.provider
     this.cwd = join(sandbox.shared.projects, options.project)
     this.uploads = sandbox.shared.uploads
@@ -153,11 +156,50 @@ class WebChat {
         { id: 'deny', label: 'deny', kind: 'reject_once' },
       ]
       this.approve(requestId, {
-        tone: 'vault',
+        tone: 'vault', key: vaultKey({ kind, title }),
         title,
         ...(text ? { text } : {}),
         options,
       }, finish, () => finish('deny'), () => finish('deny'))
+    })
+  }
+
+  securityStop() {
+    this.error('UTR-645: Stopped by project security policy.')
+    void this.act('cancel', {}).catch(() => this.close())
+  }
+
+  policyChanged(removed, changed) {
+    for (const [id, approval] of this.#approvals) {
+      if (approval.public.tone === 'vault' && removed.includes(approval.public.key)) {
+        approval.cancel()
+        this.resolved(id)
+      }
+    }
+    if (changed) this.refreshPolicy = true
+    this.refreshIfIdle()
+  }
+
+  refreshIfIdle() {
+    if (!this.refreshPolicy || this.#editing || this.#closed || !this.loaded || this.#recovering || this.info.status !== 'idle' || this.setting) return
+    this.refreshPolicy = false
+    this.#recovering = (async () => {
+      this.agent.restarting = true
+      await this.agent.close()
+      if (this.#closed) return
+      const Agent = this.provider === 'codex' ? CodexChat : AntigravityChat
+      this.agent = new Agent(this.sandbox,this.profile,this)
+      this.watchRpc(this.agent.rpc)
+      this.#items.clear()
+      this.#changes.clear()
+      this.#userCount = 0
+      this.#history = true
+      await this.load()
+      this.#publish()
+    })().catch(() => this.close()).finally(() => {
+      this.#recovering = null
+      this.refreshIfIdle()
+      this.#drainQueue()
     })
   }
 
@@ -354,6 +396,7 @@ class WebChat {
     } else if (active) {
       this.state.onStatusChanged?.()
     }
+    this.refreshIfIdle()
     const queued = !wasCancelled && !this.#closed && !this.#recovering ? this.#queue.shift() : null
     if (queued) this.#applyScheduledMode(queued.mode)
     this.#publish()
@@ -532,6 +575,7 @@ class WebChat {
       : null
     await this.agent.open(this.info.chat, saved)
     this.loaded = true
+    this.refreshIfIdle()
   }
 
   async #edit({ itemId, text, latest }) {
@@ -565,6 +609,7 @@ class WebChat {
       await this.#startTurn('prompt', { text }, [])
     } finally {
       this.#editing = false
+      this.refreshIfIdle()
       this.#drainQueue()
     }
   }
@@ -637,7 +682,7 @@ class WebChat {
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
     if (this.info.status !== 'idle' || this.setting || this.#recovering) {
       if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
-          !this.agent.compacting && !this.setting && !this.#recovering) {
+          !this.refreshPolicy && !this.agent.compacting && !this.setting && !this.#recovering) {
         try {
           await this.agent.steer(payload.text ?? '', files, payload.skills)
           this.touch()
@@ -660,6 +705,10 @@ class WebChat {
     if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
       throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
     }
+    this.info.stopped = false
+    if (payload.skills?.length && this.state.policy &&
+        payload.skills.some(s => !this.state.policy.read(this.info.project).skills.includes(s.path)))
+      throw new Fault('UTR-339', 'Choose available shared skills.')
     const pending = this.#applyingSettings = this.#nextSettings
     this.#nextSettings = {}
     this.setting = true
@@ -712,7 +761,8 @@ class WebChat {
       if (payload.skills.length) {
         const catalog = new Map((await this.skillIndex.list()).map(skill => [skill.path, skill]))
         const skills = [...new Set(payload.skills)].map(path => catalog.get(path))
-        if (skills.some(skill => !skill)) throw new Fault('UTR-339', 'Choose available shared skills.')
+        const allowed = this.state.policy?.read(this.info.project).skills
+        if (skills.some(skill => !skill || (allowed && !allowed.includes(skill.path)))) throw new Fault('UTR-339', 'Choose available shared skills.')
         if (this.#closed || this.#editing || this.switching) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
         const mentions = skills.map(skill => this.provider === 'codex' ? '$' + skill.name :
           'Use skill ' + JSON.stringify(skill.name) + ' from ' + JSON.stringify(skill.path))

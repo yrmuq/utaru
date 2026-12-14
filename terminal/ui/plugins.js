@@ -65,7 +65,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       const name = entry.name || entry.id
       head.append(el('strong', '', name))
       if (entry.version) head.append(el('span', 'plugin-dim', entry.version))
-      if (!project) {
+      if (!project && !bot) {
         const handle = el('span', 'plugin-grip', '⠿')
         handle.title = t(973)
         handle.draggable = true
@@ -114,7 +114,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       const actions = el('div', 'plugin-actions')
       const show = control(t(966), t(966), () => preview(entry), 'action')
       actions.append(show)
-      if (project) {
+      if (project || bot) {
         const select = el('select')
         select.setAttribute('aria-label', name)
         const inherited = bot ? entry.active : entry.inherited
@@ -151,7 +151,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       const current = pending = { action }
       if (action !== 'list') list.inert = true
       try {
-        const items = await request(action, { project, ...data })
+        const items = await request(action, { project:project || undefined, ...data })
         if (pending !== current) return
         const key = JSON.stringify([document.documentElement.lang, items])
         error.textContent = ''

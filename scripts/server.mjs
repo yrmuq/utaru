@@ -26,6 +26,7 @@ import { proxyRequest, watchProxy } from './proxy-client.mjs'
 import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
+import { ProjectPolicy } from './project-policy.mjs'
 import { Bots } from './bots.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
@@ -75,8 +76,6 @@ let appearance = readAppearance()
 prepareDirectory(shared.cli, { mode: 0o755 })
 const integrations = new SharedAuth(join(data, 'shared-auth'), join(runtime, 'shared-auth'))
 shared.auth = integrations.catalogDir
-shared.authCliDir = integrations.cliSocketDir
-shared.authCliSocket = integrations.socketPath
 shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
 shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
@@ -89,13 +88,32 @@ shared.pluginIndex = plugins
 const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
-integrations.setAuthorizer(async request => {
-  if (request.chat?.startsWith('bot-')) return request.token === undefined && bots.authorize(request)
-  const session = webChats.get(request.chat)
-  if (!session) return false
-  if (request.token !== undefined && session.authToken !== request.token) return false
-  return session.authorizeVault(request)
-})
+const policy = shared.policy = new ProjectPolicy(state, integrations, skills, plugins, notifications)
+function scopeOf(request) {
+  if (!request) return null
+  const { chat, token } = request
+  if (chat.startsWith('bot-')) {
+    const job = [...bots.active.values()].find(j => j.id === chat.slice(4))
+    if (!job || token !== undefined) return null
+    return { info:job, ask:r => bots.authorize(r), stop:() => {
+      bots.suspend(job.task)
+      job.controller.abort()
+    } }
+  }
+  const session = webChats.get(chat)
+  if (session && (token === undefined || session.authToken === token))
+    return { info:session.info, ask:r => session.authorizeVault(r), stop:() => session.securityStop() }
+  return token === undefined ? policy.scopes.get(chat) : null
+}
+integrations.mayDiscover = (ctx,key) => policy.allowed(scopeOf(ctx)?.info,key)
+integrations.setAuthorizer(request => policy.authorize(scopeOf(request),request))
+policy.onChange = (project,removed,changed) => {
+  for (const approval of bots.approvals.values()) {
+    if (approval.job === bots.running(project)?.id && removed.includes(approval.key)) approval.respond('deny')
+  }
+  sessions.policyChanged(project,removed,changed)
+  if (changed) remote.policyChanged(project)
+}
 const accountLabel = profileId => {
   try { return state.profile(profileId).label } catch { return '' }
 }
@@ -110,7 +128,7 @@ const activeTasks = () => sessions.list()
     status: session.status,
   })).concat([...bots.active.entries()].map(([project, job]) => ({
     id: job.id, profile: job.profile, profileLabel: accountLabel(job.profile),
-    project, chat: job.bot, status: [...bots.approvals.values()].some(a => a.bot === job.bot) ? 'waiting' : 'working',
+    project, chat: job.task, status: [...bots.approvals.values()].some(a => a.job === job.id) ? 'waiting' : 'working',
   })))
 notifications.setStatusProvider(() => ({ activeTasks: activeTasks() }))
 const dispatchChatNotification = event => {
@@ -180,10 +198,11 @@ const scheduler = new MessageScheduler({
   openChat: payload => startSession(payload),
 })
 
-async function scheduleAssets({ files = [], skills: paths = [] }) {
+async function scheduleAssets({ project, files = [], skills: paths = [] }) {
   promptInput({ text: 'schedule', files }, { text: true, image: true })
   if (!Array.isArray(paths)) throw new Fault('UTR-339', 'Choose available shared skills.')
   const selected = [...new Set(paths)]
+  if (selected.some(path => !policy.read(project).skills.includes(path))) throw new Fault('UTR-339', 'Choose available shared skills.')
   const catalog = new Map((selected.length ? await skills.list() : []).map(skill => [skill.path, skill.name]))
   if (selected.some(path => !catalog.has(path))) throw new Fault('UTR-339', 'Choose available shared skills.')
   const labels = [...selected.map(path => 'skill: ' + catalog.get(path)), ...files.map(file => file.name)]
@@ -480,6 +499,7 @@ assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
+assets.set('/ui/project-policy.js', 'terminal/ui/project-policy.js')
 assets.set('/plugins.css', 'terminal/plugins.css')
 assets.set('/ui/bots.js', 'terminal/ui/bots.js')
 assets.set('/bots.css', 'terminal/bots.css')
@@ -541,7 +561,7 @@ async function integrationRequest(path, request, response) {
   switch (path) {
     case '/api/integrations/github/login': integrations.github.login(); break
     case '/api/integrations/github/cancel': integrations.github.cancel(); break
-    case '/api/integrations/github/logout': await integrations.github.logout(); break
+    case '/api/integrations/github/logout': await integrations.github.logout(); policy.revoke('github'); break
     case '/api/integrations/mcp/add': {
       const origin = request.headers.origin
       if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
@@ -552,18 +572,27 @@ async function integrationRequest(path, request, response) {
       const origin = request.headers.origin
       if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
       const entry = integrations.update(payload.originalName ?? payload.name, payload, new URL(origin).origin)
+      if (payload.originalName && payload.originalName !== entry.name) policy.revoke('mcp:' + payload.originalName)
       return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
     }
     case '/api/integrations/mcp/connect': return json(response, 200, await integrations.connect(payload.name))
     case '/api/integrations/mcp/test': return json(response, 200, await integrations.testMcp(payload.name))
-    case '/api/integrations/mcp/remove': integrations.remove(payload.name); break
+    case '/api/integrations/mcp/remove': integrations.remove(payload.name); policy.revoke('mcp:' + payload.name); break
     case '/api/integrations/ssh/add': return json(response, 201, integrations.addSsh(payload))
-    case '/api/integrations/ssh/update': return json(response, 200, integrations.updateSsh(payload.originalName ?? payload.name, payload))
+    case '/api/integrations/ssh/update': {
+      const result = integrations.updateSsh(payload.originalName ?? payload.name,payload)
+      if (payload.originalName && payload.originalName !== payload.name) policy.revoke('ssh:' + payload.originalName)
+      return json(response,200,result)
+    }
     case '/api/integrations/ssh/test': return json(response, 200, await integrations.testSsh(payload.name))
-    case '/api/integrations/ssh/remove': integrations.removeSsh(payload.name); break
+    case '/api/integrations/ssh/remove': integrations.removeSsh(payload.name); policy.revoke('ssh:' + payload.name); break
     case '/api/integrations/secrets/add': return json(response, 201, integrations.addSecret(payload))
-    case '/api/integrations/secrets/update': return json(response, 200, integrations.updateSecret(payload.originalName ?? payload.name, payload))
-    case '/api/integrations/secrets/remove': integrations.removeSecret(payload.name); break
+    case '/api/integrations/secrets/update': {
+      const result = integrations.updateSecret(payload.originalName ?? payload.name,payload)
+      if (payload.originalName && payload.originalName !== payload.name) policy.revoke('secret:' + payload.originalName)
+      return json(response,200,result)
+    }
+    case '/api/integrations/secrets/remove': integrations.removeSecret(payload.name); policy.revoke('secret:' + payload.name); break
     default: throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
   }
   return json(response, 200, { ok: true })
@@ -595,7 +624,7 @@ const server = createServer(async (request, response) => {
       webhook.authorize(request.headers)
       if (method === 'POST' && path === '/api/webhook') {
         const payload = await body(request,true)
-        if (payload.bot != null) throw new Fault('UTR-041', 'Invalid or missing webhook token.', 401)
+        if (payload.bot != null || payload.task != null) throw new Fault('UTR-041', 'Invalid or missing webhook token.', 401)
         const accepted = await webhook.accept(request.headers, payload)
         return json(response, accepted.status, accepted.body)
       }
@@ -729,12 +758,21 @@ const server = createServer(async (request, response) => {
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
       return await integrationRequest(path, request, response)
     }
-    if (method === 'GET' && path === '/api/skills') return json(response, 200, await skills.list())
+    if (method === 'GET' && path === '/api/skills') {
+      const project = new URL(request.url, 'http://localhost').searchParams.get('project')
+      const all = await skills.list()
+      const allowed = policy.read(project).skills
+      return json(response, 200, project ? all.filter(s => allowed.includes(s.path)) : all)
+    }
+    if (method === 'GET' && path === '/api/policy') {
+      const project = new URL(request.url, 'http://localhost').searchParams.get('project')
+      return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
+    }
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
+      return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: true })
     }
     if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/'))) {
@@ -806,11 +844,18 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      ['/api/bots', '/api/plugins'].includes(path) ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
+      ['/api/bots', '/api/plugins','/api/policy','/api/projects'].includes(path) ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
       ['/api/chat/prompt', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
     )
+    if (path === '/api/security/settings') return json(response,200,policy.configure(payload))
+    if (path === '/api/security/log') return json(response,200,policy.journal(payload))
+    if (path === '/api/policy') {
+      const value = await policy.validate(payload.policy)
+      await state.serial(() => policy.change(payload.project,value))
+      return json(response,200,{ ok:true })
+    }
     if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
     if (path === '/api/bots') return json(response,200,await bots.api(payload))
     if (path === '/api/appearance/themes') {
@@ -859,7 +904,7 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/schedule/update') {
       const runAt = resolveScheduledRunAt(payload)
       const updated = state.updateScheduled({
-        assets: payload.files || payload.skills ? await scheduleAssets(payload) : undefined,
+        assets: payload.files || payload.skills ? await scheduleAssets({ ...payload,project:state.getScheduled(payload.id)?.project }) : undefined,
         id: payload.id,
         text: payload.text,
         mode: payload.mode ?? null,
@@ -890,7 +935,12 @@ const server = createServer(async (request, response) => {
           usage.forget(payload.profile)
           logins.delete(payload.profile)
           break
-        case '/api/projects': state.create(payload.name, payload.profile ?? null); break
+        case '/api/projects': {
+          const value = await policy.validate(payload.policy)
+          state.create(payload.name, payload.profile ?? null)
+          policy.write(payload.name,value)
+          break
+        }
         case '/api/projects/bind': await state.bind(payload.name, payload.profile ?? null); break
         case '/api/projects/reorder': state.reorderProject(payload.name, payload.profile ?? null, payload.before ?? null); break
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
@@ -1030,10 +1080,11 @@ try {
   if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
   await sandbox.refreshSkillsAccess()
+  await policy.initialize()
   await state.initializeAccounts()
   await state.scanRecovery().catch(() => {})
   scheduler.start()
-  await integrations?.listen()
+  setInterval(() => policy.prune(), 3600000).unref()
   bots.start()
   healthy = true
 } catch (error) {

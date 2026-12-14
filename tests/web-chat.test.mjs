@@ -706,6 +706,10 @@ test('WebChat vault authorization shows blue vault prompt, honors always-allow, 
   await chat.act('answer', { request: otherMcpCard.id, answer: 'deny' })
   assert.equal(await otherMcpPromise, false)
 
+  const revoked = chat.authorizeVault({kind:'vault:secret',signature:'api GET site',title:'Secret · api'})
+  chat.policyChanged(['secret:api'],false)
+  assert.equal(await revoked,false)
+
   // Turbo mode skips vault prompts even for unsaved vault requests.
   await chat.act('settings', { kind: 'mode', value: 'turbo' })
   assert.equal(await chat.authorizeVault({ kind: 'vault:secret', signature: 'api GET api.example.com', title: 'Secret · api', text: 'GET https://api.example.com' }), true)

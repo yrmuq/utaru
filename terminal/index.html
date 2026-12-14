@@ -39,6 +39,7 @@
   <script defer src="/ui/chat-files.js"></script>
   <script defer src="/ui/web-chat.js"></script>
   <script defer src="/ui/plugins.js"></script>
+  <script defer src="/ui/project-policy.js"></script>
   <script defer src="/ui/proxy.js"></script>
   <script defer src="/ui/bots.js"></script>
   <script defer src="/app.js"></script>
@@ -96,6 +97,11 @@
         </span>
       </div>
       <section id="usage-strip" data-label="53" hidden></section>
+      <button id="security-log" class="icon-btn" type="button" data-title="1113" data-label="1113">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+          <path d="M12 2 3.5 5.5V11c0 5 4 9 8.5 11 4.5-2 8.5-6 8.5-11V5.5Z"/><path d="M12 7v6m0 2v2"/>
+        </svg><span hidden></span>
+      </button>
     </header>
     <div id="usage-issue-popover" popover="manual" role="region">
       <p id="usage-issue-text"></p>
@@ -313,11 +319,10 @@
           </select>
         </label>
         <label class="settings-row">
-          <span data-text="800"></span>
-          <select id="bot-position">
-            <option value="bottom" data-text="801"></option>
-            <option value="top" data-text="802"></option>
-            <option value="standard" data-text="803"></option>
+          <span data-text="1104"></span>
+          <select id="bot-layout">
+            <option value="horizontal" data-text="1105"></option>
+            <option value="vertical" data-text="1106"></option>
           </select>
         </label>
         <div class="settings-row">
@@ -475,6 +480,16 @@
             <button type="button" class="action" id="security-login-edit" data-text="730"></button>
             <button type="button" class="action" id="security-password-edit" data-text="731"></button>
           </div>
+        </div>
+        <div class="vault-section policy-settings">
+          <h3 data-text="1123"></h3>
+          <label class="settings-row"><span data-text="1124"></span><input type="number" min="1" max="3650" data-policy-setting="retention"></label>
+          <label class="settings-row"><span data-text="1125"></span><input type="checkbox" data-policy-setting="stop"></label>
+          <label class="settings-row"><span data-text="1126"></span><input type="number" min="1" max="100" data-policy-setting="attempts"></label>
+          <label class="settings-row"><span data-text="1127"></span><input type="number" min="1" max="1440" data-policy-setting="minutes"></label>
+          <p class="vault-empty" data-text="1153"></p>
+        </div>
+        <div class="vault-section">
           <dialog id="security-edit" aria-labelledby="security-edit-title">
             <h2 id="security-edit-title"></h2>
             <form id="security-credentials-form">
@@ -533,6 +548,8 @@
         <p id="security-error-msg" role="alert" hidden></p>
       </section>
       <section id="settings-panel-notifications" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-notifications" hidden>
+        <label class="settings-row"><span data-text="1128"></span><input type="checkbox" data-policy-setting="notify"></label>
+        <p class="vault-empty" data-text="1156"></p>
         <form id="notifications-settings-form" class="vault-form" autocomplete="off">
           <label class="settings-row">
             <span data-text="644"></span>
@@ -795,7 +812,6 @@
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
   <div id="project-menu" class="sidebar-menu" popover="manual">
-    <button id="create-bot" type="button" data-text="804"></button>
     <button id="project-settings" type="button" data-text="961"></button>
     <button id="edit-project" type="button" data-text="293"></button>
     <button id="project-remote-toggle" type="button" hidden></button>

@@ -210,3 +210,7 @@
 | `UTR-641` | The proxy operation timed out. Check the connection status. |
 | `UTR-642` | The background cleanup of expired subagent conversations could not finish. |
 | `UTR-643` | An HTML preview could not load its source or exceeded the local preview limit. |
+| `UTR-644` | Select a project and resume the suspended bot task before sending a message. |
+| `UTR-645` | Project security stopped the current operation after repeated denied calls. Check the security journal before resuming the task. |
+| `UTR-646` | Invalid project access list or security settings. Reload the catalog and check the limits. |
+| `UTR-647` | Project or task policy denied a Vault integration request. |
