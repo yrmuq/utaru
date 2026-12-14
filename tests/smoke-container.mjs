@@ -485,6 +485,10 @@ try {
       'fi',
     ])
     fixture('codex', 'codex', [
+      'if test "$1" = -c; then',
+      '  test "$UTARU_SHARED_AUTH_CHAT" = 1 && test -S "$UTARU_SHARED_AUTH_SOCK" || exit 1',
+      '  case "$2" in shell_environment_policy.set=*UTARU_SHARED_AUTH_SOCK=*"$UTARU_SHARED_AUTH_SOCK"*) shift 2 ;; *) exit 1 ;; esac',
+      'fi',
       'case "$HOME" in /run/utaru/bot-*/home)',
       '  set -e',
       '  test -s "$CODEX_HOME/auth.json"',
@@ -501,6 +505,7 @@ try {
       '  exit 0 ;; esac',
       'if test "$1" = exec; then',
       '  set -e',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK" && test "$UTARU_SHARED_AUTH_CHAT" = 1',
       '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
       '  test "$(cat)" = "callback sample"',
       '  test -z "$UTARU_WEBHOOK_TOKEN"',
@@ -525,6 +530,7 @@ try {
       '  esac',
       'else',
       '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK" && test "$UTARU_SHARED_AUTH_CHAT" = 1 || exit 1',
       '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
       '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
       '  while IFS= read -r line; do',
