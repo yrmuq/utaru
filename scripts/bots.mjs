@@ -3,7 +3,7 @@ import { Fault } from './fault.mjs'
 import { idempotency } from './webhook.mjs'
 import { modelPattern } from './webhook-models.mjs'
 import { GitHubMonitor, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
-import { runBot, restoreBotAccess } from './bot-runner.mjs'
+import { runBot, cleanBotSession } from './bot-runner.mjs'
 import { serverTimezone } from './schedule-time.mjs'
 
 const min = 60000
@@ -137,7 +137,7 @@ export class Bots {
   start() {
     for (const row of this.db.prepare("SELECT * FROM bot_jobs WHERE status='running'").all()) {
       const bot = this.get(row.bot)
-      if (bot.writable) restoreBotAccess(this, bot.project, row.profile)
+      cleanBotSession(this, row, bot.project, bot.writable)
       this.finish(bot, row, null, 'UTR-611: Interrupted. Check existing changes before retrying.')
     }
     this.timer = setInterval(() => this.tick(), 5000)
@@ -268,7 +268,8 @@ export class Bots {
         )
         .all(id, before || Number.MAX_SAFE_INTEGER)
       const requests = [...this.approvals.values()].filter((r) => r.bot === id).map(({ respond, ...r }) => r)
-      return { bot, tasks: this.tasks(id), jobs: rows.reverse(), requests, timezone: serverTimezone() }
+      const { name, avatar, updated, paused, memory } = bot
+      return { bot: { id, name, project: bot.project, avatar, updated, paused, memory }, jobs: rows.reverse(), requests }
     }
     if (action === 'send') return this.enqueue(bot, message, 'user')
     if (action === 'jobs')

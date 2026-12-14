@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -84,6 +84,8 @@ test('paused webhook jobs survive reassignment and rename, token and retries are
   await until(() => bots.webhook(headers, null, job.jobId).body.status === 'succeeded')
   const result = await api('read')
   assert.equal(result.bot.project, 'new')
+  assert.equal('token' in result.bot, false)
+  assert.equal((await api('settings')).bot.token, headers['x-webhook-token'])
   assert.equal(result.jobs[0].profile, b.id)
   const copy = await api('duplicate', { project: 'new', config: { alias: 'copy' } })
   assert.notEqual(bots.get(copy.id).token, headers['x-webhook-token'])
@@ -236,6 +238,25 @@ test('only the selected GitHub events run and a failed poll cannot advance check
     (await bots.api({ action: 'jobs', id })).map((j) => j.message.split(' ').pop()),
     ['v1', 'v2', 'v3'],
   )
+})
+
+test('restart cleans temporary bot credentials without replaying interrupted actions', async (t) => {
+  const { bots, state, id, a } = fixture(t)
+  bots.close()
+  const { jobId } = bots.enqueue(bots.get(id), 'publish', 'user')
+  state.db.prepare("UPDATE bot_jobs SET status='running',profile=? WHERE id=?").run(a.id, jobId)
+  const temp = join(state.data, 'bot-' + jobId)
+  mkdirSync(join(temp, 'home', '.codex'), { recursive: true })
+  const sandbox = { runtimePath: state.data }
+  const restarted = new Bots({ state, sandbox, sessions: bots.sessions, usage: bots.usage, runner: bots.runner })
+  t.after(() => restarted.close())
+  restarted.start()
+  assert.equal(existsSync(temp), false)
+  const { jobs } = await restarted.api({ action: 'read', id })
+  assert.equal(jobs.length, 1)
+  assert.equal(jobs[0].status, 'failed')
+  assert.match(jobs[0].error, /^UTR-611/)
+  assert.deepEqual(await restarted.api({ action: 'jobs', id }), [])
 })
 
 test('a clock task queues once, pauses without losing work and persists across restart', async (t) => {

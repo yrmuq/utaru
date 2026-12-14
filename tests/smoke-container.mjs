@@ -676,7 +676,7 @@ try {
   assert.equal(oldChat.profile, operator.id)
   assert.equal(oldChat.model, 'gemini-4-neon-high')
   const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases'} })
-  const saved = await api('/api/bots', { action:'read', id:bot.id })
+  const saved = await api('/api/bots', { action:'settings', id:bot.id })
   const botPayload = { project:'one moved', bot:'releases', message:'bot test', idempotencyKey:'bot-test' }
   await webhook('', botPayload, 401)
   const request = await webhook('', botPayload, 202, saved.bot.token)
@@ -686,6 +686,7 @@ try {
   }, 'isolated bot job')
   assert.equal(reply.status,'succeeded',reply.error)
   assert.equal(reply.response,'bot reply')
+  docker('exec',name,'test','!','-e','/run/utaru/bot-'+request.jobId)
   assert.equal(docker('exec',name,'cat','/projects/one moved/bot-check'),'bot')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })

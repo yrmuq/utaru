@@ -1,15 +1,28 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { chownSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chownSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { Fault } from './fault.mjs'
 import { runHeadless } from './headless.mjs'
 import { resolveWebhookModel } from './webhook-models.mjs'
-import { realDirectory } from './paths.mjs'
+import { realDirectory, UUID } from './paths.mjs'
 
 const exec = promisify(execFile)
 
-export function restoreBotAccess({ sandbox, state }, project, profile) {
+function botDirectory(sandbox, id) {
+  if (!UUID.test(id)) throw new Fault('UTR-614', 'Could not start isolated bot session.')
+  return join(sandbox.runtimePath, 'bot-' + id)
+}
+
+export function cleanBotSession(service, job, project, delegated) {
+  try {
+    rmSync(botDirectory(service.sandbox, job.id), { recursive: true, force: true })
+  } finally {
+    if (delegated) restoreBotAccess(service, project, job.profile)
+  }
+}
+
+function restoreBotAccess({ sandbox, state }, project, profile) {
   const owner = state.binding(project)
   if (owner && profile && owner !== profile) {
     sandbox.assignAccess(join(state.projects, state.project(project)), state.profile(profile), state.profile(owner))
@@ -73,7 +86,8 @@ export async function runBot(service, bot, job, profile, signal) {
     model: bot[profile.provider] || null,
     effort: null,
   })
-  const temp = mkdtempSync(join(sandbox.runtimePath, 'bot-'))
+  const temp = botDirectory(sandbox, job.id)
+  mkdirSync(temp, { mode: 0o700 })
   const home = join(temp, 'home')
   let delegated = false
   try {
@@ -159,7 +173,6 @@ export async function runBot(service, bot, job, profile, signal) {
   } finally {
     sandbox.shared.closeChatSocket(scope)
     for (const item of service.approvals.values()) if (item.bot === bot.id) item.respond('deny')
-    rmSync(temp, { recursive: true, force: true })
-    if (delegated) restoreBotAccess(service, project, profile.id)
+    cleanBotSession(service, job, project, delegated)
   }
 }
