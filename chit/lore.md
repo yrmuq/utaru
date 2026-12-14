@@ -1,5 +1,6 @@
 ## Required Behavior
 
+- Keep outbound proxy routing optional and confined to the shared Utaru network namespace. Only the helper may administer routes or read the stored connection secrets. Preserve inbound web replies and block fallback to direct internet on tunnel loss by default so an outage does not silently change the exit address.
 - Run all account profiles within a single deployment container. Isolate their CLI homes and keyrings, and enforce workspace access outside the CLI process so a shell follows the same rules as an agent.
 - Give account sessions read-only access to `/var/lib/dpkg` so agents can inspect installed packages without granting access to the rest of `/var`.
 - Assign projects independently of their chat account. Reassignment changes where new chats start and retains the original account of existing chats. The unassigned group has no writable account.

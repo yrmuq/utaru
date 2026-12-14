@@ -21,6 +21,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
+import { proxyRequest, watchProxy } from './proxy-client.mjs'
 import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
@@ -465,6 +466,8 @@ const assets = new Map([
 ])
 for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/web-chat.css', 'terminal/web-chat.css')
+assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
+assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
 assets.set('/plugins.css', 'terminal/plugins.css')
 assets.set('/ui/bots.js', 'terminal/ui/bots.js')
@@ -683,6 +686,11 @@ const server = createServer(async (request, response) => {
       return json(response, 200, res)
     }
 
+    if (path === '/api/proxy' && method === 'POST') {
+      const payload = await body(request, false, 512 * 1024)
+      if (process.env.UTARU_PROXY !== 'true') return json(response, 200, { unavailable: true })
+      return json(response, 200, await proxyRequest(payload))
+    }
     if (path === '/api/notifications' && method === 'GET') {
       return json(response, 200, notifications.publicSettings(false))
     }
@@ -1010,6 +1018,7 @@ try {
   process.exit(1)
 }
 void pollUsage()
+const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications) : null
 const usageTimer = setInterval(pollUsage, 60_000)
 usageTimer.unref()
 server.listen(7681, '0.0.0.0')
@@ -1020,6 +1029,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     healthy = false
     clearInterval(usageTimer)
+    clearInterval(proxyTimer)
     clearInterval(wsHeartbeat)
     skills.close()
     admin.close()

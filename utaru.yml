@@ -1,0 +1,70 @@
+services:
+  utaru:
+    image: ghcr.io/yrmuq/utaru:${APP_TAG:-latest}
+    init: true
+    network_mode: service:utaru-proxy
+    depends_on:
+      utaru-proxy:
+        condition: service_healthy
+        restart: true
+    environment:
+      UTARU_PROXY: "true"
+      TZ: "${UTARU_TZ:-UTC}"
+      SAFE_MODE: "${SAFE_MODE:-false}"
+      UTARU_WEB_USER: "${UTARU_WEB_USER:-admin}"
+      UTARU_WEB_PASSWORD: "${UTARU_WEB_PASSWORD:-}"
+      UTARU_WEBHOOK_TOKEN: "${UTARU_WEBHOOK_TOKEN:-}"
+      UTARU_WEBHOOK_CALLBACK_URL: "${UTARU_WEBHOOK_CALLBACK_URL:-}"
+      UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
+      UTARU_WEBHOOK_REASONING: "${UTARU_WEBHOOK_REASONING:-}"
+      UTARU_WEBHOOK_TIMEOUT_MS: "${UTARU_WEBHOOK_TIMEOUT_MS:-1800000}"
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - core:/core
+      - utaru-proxy-control:/run/utaru-proxy:ro
+      - "${UTARU_PROJECTS_PATH:-projects}:/projects"
+      - utilities:/utilities
+      - skills:/skills
+      - "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"
+      - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
+      - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
+    restart: unless-stopped
+
+  utaru-proxy:
+    image: ghcr.io/yrmuq/utaru:${APP_TAG:-latest}
+    init: true
+    entrypoint: ["/usr/bin/python3", "-B", "/opt/utaru/scripts/proxy/service.py"]
+    ports:
+      - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
+    networks:
+      default:
+        aliases: [utaru]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add: [NET_ADMIN]
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      net.ipv4.conf.all.rp_filter: "0"
+      net.ipv4.conf.default.rp_filter: "0"
+    volumes:
+      - utaru-proxy-data:/var/lib/utaru-proxy
+      - utaru-proxy-control:/run/utaru-proxy
+    healthcheck:
+      test: ["CMD", "python3", "-B", "/opt/utaru/scripts/proxy/service.py", "health"]
+      interval: 10s
+      timeout: 4s
+      retries: 5
+      start_period: 5s
+    restart: unless-stopped
+
+volumes:
+  utaru-proxy-data:
+  utaru-proxy-control:
+  core:
+  projects:
+  utilities:
+  skills:
+  plugins:
+  uploads:

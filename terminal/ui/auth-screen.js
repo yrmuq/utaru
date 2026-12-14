@@ -482,6 +482,9 @@
       showAlert(notifStatus, '');
       clearSavedSa = false;
       const data = await api('/notifications');
+      for (const input of notifForm.querySelectorAll('[data-proxy-alert]')) {
+        input.checked = data.proxy?.[input.dataset.proxyAlert] !== false;
+      }
       notifEnabled.checked = Boolean(data.enabled);
       id('notif-weekly').checked = data.weeklyReset !== false;
       id('notif-five-hour').checked = data.fiveHourReset !== false;
@@ -518,6 +521,7 @@
       showAlert(notifStatus, '');
       const payload = {
         enabled: notifEnabled.checked,
+        proxy: Object.fromEntries([...notifForm.querySelectorAll('[data-proxy-alert]')].map(e => [e.dataset.proxyAlert, e.checked])),
         weeklyReset: id('notif-weekly').checked,
         fiveHourReset: id('notif-five-hour').checked,
         weeklyMinimum: id('notif-minimum').valueAsNumber,

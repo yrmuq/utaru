@@ -362,6 +362,9 @@ const integrationsUi = window.UtaruIntegrations({
   openVaultTab: () => openSettingsDialog('vault'),
   confirmDelete: (title, message, action) => ask(title, [element('p', '', message)], action, { main: t(29), danger: true }),
 })
+const proxyPanel = byId('settings-panel-proxy')
+const proxyTab = byId('settings-tab-proxy')
+const proxyUi = window.UtaruProxy({ api, t, errorText, element, control, root: proxyPanel })
 const pluginUi = window.UtaruPlugins({ api, t, errorText, element, control })
 const pluginPanel = byId('settings-panel-plugins')
 const pluginTab = byId('settings-tab-plugins')
@@ -2933,6 +2936,7 @@ function selectSettingsTab(tab) {
   if (tab !== 'main') hideAppearanceMenus()
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
+    ['proxy', proxyTab, proxyPanel],
     ['plugins', pluginTab, pluginPanel],
     ['vault', settingsTabVault, settingsPanelVault],
     ['security', settingsTabSecurity, settingsPanelSecurity],
@@ -2943,6 +2947,7 @@ function selectSettingsTab(tab) {
     btn.setAttribute('aria-selected', String(selected))
     panel.hidden = !selected
   }
+  if (tab === 'proxy') void proxyUi.open()
   if (tab === 'plugins') void globalPlugins.load()
   integrationsUi.setActive(settingsDialog.open && tab === 'vault')
   if (settingsDialog.open) authUi.onTabChanged(tab)
@@ -2959,6 +2964,7 @@ function openSettingsDialog(tab = 'main') {
   selectSettingsTab(tab)
   settingsBody.scrollTop = 0
   if (tab === 'main') fontButton.focus({ preventScroll: true })
+  else if (tab === 'proxy') proxyTab.focus({ preventScroll: true })
   else if (tab === 'vault') settingsTabVault.focus({ preventScroll: true })
   else if (tab === 'security') settingsTabSecurity.focus({ preventScroll: true })
   else settingsTabNotifications.focus({ preventScroll: true })
@@ -2975,12 +2981,14 @@ function closeSettingsDialog() {
 settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : openSettingsDialog('main'))
 settingsClose.onclick = closeSettingsDialog
 settingsTabMain.onclick = () => selectSettingsTab('main')
+proxyTab.onclick = () => selectSettingsTab('proxy')
 pluginTab.onclick = () => selectSettingsTab('plugins')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
 settingsTabSecurity.onclick = () => selectSettingsTab('security')
 settingsTabNotifications.onclick = () => selectSettingsTab('notifications')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
+  proxyUi.clear()
   hideAppearanceMenus()
   integrationsUi.setActive(false)
 })

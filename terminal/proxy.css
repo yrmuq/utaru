@@ -1,0 +1,56 @@
+#settings-panel-proxy,
+.proxy-head,
+.proxy-status,
+.proxy-body,
+.proxy-editor,
+.proxy-form,
+.proxy-card {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+#settings-panel-proxy[hidden],
+#settings-panel-proxy [hidden],
+.proxy-head:empty,
+.proxy-status:empty,
+.proxy-box:empty,
+.proxy-body:empty { display: none; }
+#settings-panel-proxy p { margin: 0; line-height: 1.5; }
+.proxy-card, .proxy-status, .proxy-box {
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  padding: 12px;
+}
+.proxy-box { border-color: var(--link); }
+.proxy-row,
+.proxy-secret {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.proxy-row { flex-wrap: wrap; }
+.proxy-row strong { margin-inline-end: auto; }
+.proxy-field {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 9px;
+}
+.proxy-field:has(input[type="checkbox"]) { grid-template-columns: minmax(0, 1fr) auto; cursor: pointer; }
+.proxy-field:has(textarea) { grid-template-columns: minmax(0, 1fr); }
+.proxy-field :is(input:not([type="checkbox"]), select, textarea) { width: 100%; min-width: 0; }
+.proxy-field input[type="checkbox"] { accent-color: var(--link); }
+.proxy-secret .icon-btn { flex: 0 0 28px; font-size: 15px; }
+.proxy-field textarea { min-height: 96px; resize: vertical; font-family: monospace; }
+.proxy-caption { font-size: 12px; color: var(--window-muted, var(--subtle)); }
+.proxy-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--subtle); }
+.proxy-online { background: var(--ok); }
+.proxy-connecting { background: var(--warn); }
+.proxy-failed { background: var(--danger); }
+.proxy-body summary { cursor: pointer; padding: 8px 0; }
+.proxy-body details p { padding: 5px 0; border-top: 1px solid var(--border); }
+#settings-panel-proxy .action { white-space: normal; height: auto; min-height: 32px; }

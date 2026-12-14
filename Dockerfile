@@ -40,7 +40,7 @@ RUN set -eu; \
     apt-get update && apt-get install -y --no-install-recommends \
       acl apache2-utils bash build-essential ca-certificates curl dbus bind9-dnsutils dos2unix fd-find file fonts-liberation \
       fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
-      libsecret-tools locales lsof nano netcat-openbsd ninja-build openssh-client optipng pkg-config poppler-utils procps \
+      libsecret-tools locales lsof nano netcat-openbsd nftables ninja-build openssh-client optipng pkg-config poppler-utils procps \
       python3 python3-pil python3-pip python3-venv python3-yaml qpdf redis-tools ripgrep rsync shellcheck shfmt skopeo \
       socat sqlite3 strace tmux tree tzdata unzip util-linux vim-tiny webp xmlstarlet xxd xz-utils yamllint zip zsh zstd \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcairo2 libcups2t64 libdrm2 libgbm1 \

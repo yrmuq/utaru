@@ -117,6 +117,7 @@ async function terminal(profile, project, mode, chat, input, marker, interact, l
 }
 
 try {
+  execFileSync('bash', ['tests/proxy-smoke.sh', image], { stdio: 'inherit' })
   const openOrigin = startContainer(openContainer)
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
   assert.equal((await fetch(openOrigin + '/')).status, 200)
@@ -167,6 +168,7 @@ try {
   assert.equal(loginRes.status, 200)
   sessionCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0]
   assert.ok(sessionCookie.startsWith('utaru_session='))
+  assert.deepEqual(await api('/api/proxy', { action: 'status' }), { unavailable: true })
   const devLoginRes = await fetch(origin + '/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -185,7 +187,7 @@ try {
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/plugins.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
     assert.ok(markup.includes(`src="${script}"`))
     const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
     assert.equal(asset.status, 200)

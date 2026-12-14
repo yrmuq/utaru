@@ -1,0 +1,360 @@
+'use strict'
+
+window.UtaruProxy = function ({ api, t, errorText, element: el, control, root }) {
+  const box = (cls, ...nodes) => {
+    const node = el('div', cls)
+    node.append(...nodes)
+    return node
+  }
+  const action = (label, fn, primary = false) => control(t(label), t(label), fn, 'action' + (primary ? ' primary' : ''))
+  const status = el('div', 'proxy-status')
+  status.setAttribute('role', 'status')
+  const alert = el('p', 'plugin-error')
+  alert.setAttribute('role', 'alert')
+  const body = el('div', 'proxy-body')
+  const editor = el('div', 'proxy-editor')
+  const editorError = el('p', 'plugin-error')
+  const editorWrap = box('proxy-box', editor, editorError)
+  editorWrap.hidden = true
+  const heading = el('div', 'proxy-head')
+  root.replaceChildren(heading, status, alert, editorWrap, body)
+  let state, timer, saving, signature, drag
+  const names = { off: 1006, connecting: 1007, online: 1008, failed: 1009 }
+  const events = { connected: 1008, disconnected: 1006, lost: 1080, restored: 1081, switched: 1082,
+    subscription: 1083, update: 1084, failed: 1009, install: 1063, rollback: 1064, refreshed: 1065 }
+  const when = seconds => new Date(seconds * 1000).toLocaleString(document.documentElement.lang)
+  const dot = value => el('span', 'proxy-dot proxy-' + value)
+  const row = (...nodes) => box('proxy-row', ...nodes)
+  const title = text => el('strong', '', text)
+  const caption = text => el('span', 'proxy-caption', text)
+  const request = (action, data) => api('/proxy', { action, ...data })
+
+  function field(parent, label, value = '', options, type = 'text') {
+    const node = el(options ? 'select' : type === 'area' ? 'textarea' : 'input')
+    if (options) {
+      for (const [k, text] of options) node.add(new Option(typeof text === 'number' ? t(text) : text, k))
+    } else if (type !== 'area') node.type = type
+    const wrap = el('label', 'proxy-field')
+    if (type === 'checkbox') node.checked = value
+    else node.value = value
+    node.autocomplete = type === 'password' ? 'new-password' : 'off'
+    node.spellcheck = false
+    const name = typeof label === 'number' ? t(label) : label
+    node.setAttribute('aria-label', name)
+    wrap.append(el('span', '', name), node)
+    parent.append(wrap)
+    return node
+  }
+
+  function showEditor(name, save, connect) {
+    editor.replaceChildren(title(name))
+    editorError.textContent = ''
+    editorWrap.hidden = false
+    const form = el('div', 'proxy-form')
+    const footer = row(action(814, closeEditor), action(815, () => save(false), !connect))
+    if (connect) footer.append(action(1004, () => save(true), true))
+    editor.append(form, footer)
+    editorWrap.scrollIntoView({ block: 'nearest' })
+    return form
+  }
+  function closeEditor() {
+    editorWrap.hidden = true
+    editor.replaceChildren()
+    editorError.textContent = ''
+  }
+
+  function profileEditor(id) {
+    let inputs = {}
+    const form = showEditor(t(id ? 1066 : 1002), async connect => {
+      const profile = { name: name.value.trim() }
+      for (const [key, node] of Object.entries(inputs)) profile[key] = node.value
+      if (type.value !== 'xray') profile.protocol = type.value
+      const result = await perform('save', { id, profile }, true)
+      if (connect && result) await perform('connect', { id: id || result.profiles.at(-1).id })
+    }, true)
+    const type = field(form, 1011, initialType, [['socks', 'SOCKS5'], ['http', 'HTTP'], ['xray', 'Xray']])
+    const name = field(form, 823)
+    const mode = field(form, 1012, 'link', [['link', 1013], ['manual', 1014], ['json', 1015]])
+    const fields = el('div', 'proxy-form')
+    form.append(fields)
+    function add(key, label, defaultValue = '', options, kind) {
+      const node = field(fields, label, defaultValue, options, kind)
+      inputs[key] = node
+      if (kind === 'password') {
+        const eye = control('◉', t(1016), () => {
+          node.type = node.type === 'password' ? 'text' : 'password'
+          eye.setAttribute('aria-pressed', String(node.type === 'text'))
+        })
+        const holder = node.parentElement
+        holder.append(box('proxy-secret', node, eye))
+      }
+      return node
+    }
+    function render() {
+      const xray = type.value === 'xray'
+      mode.parentElement.hidden = !xray
+      inputs = {}
+      fields.replaceChildren()
+      if (xray && mode.value === 'link') {
+        add('link', 1017, '', null, 'password').placeholder = 'vless://…'
+        return
+      }
+      if (xray && mode.value === 'json') {
+        add('json', 1018, '', null, 'area').placeholder = '{"protocol":"vless","settings":{…}}'
+        fields.append(caption(t(1067)))
+        return
+      }
+      const protocol = xray && add('protocol', 1019, 'vless',
+        [['vless', 'VLESS'], ['vmess', 'VMess'], ['trojan', 'Trojan'], ['shadowsocks', 'Shadowsocks']])
+      add('address', 1020)
+      add('port', 1021, xray ? 443 : type.value === 'http' ? 8080 : 1080, null, 'number')
+      if (!xray) {
+        add('username', 1022)
+        add('password', 1023, '', null, 'password')
+        if (type.value === 'http') add('security', 1024, 'none', [['none', 'HTTP'], ['tls', 'HTTPS']])
+        return
+      }
+      const fixed = { ...inputs }
+      function setup() {
+        const previous = inputs
+        const keep = (k, ...args) => {
+          const n = add(k, ...args)
+          if (previous[k] && (!n.options || [...n.options].some(o => o.value === previous[k].value))) {
+            n.value = previous[k].value
+          }
+          return n
+        }
+        inputs = { ...fixed }
+        while (fields.childElementCount > 3) fields.lastChild.remove()
+        const p = protocol.value
+        if (['vless', 'vmess'].includes(p)) keep('uuid', 'UUID', '', null, 'password')
+        else keep('password', 1023, '', null, 'password')
+        if (p === 'vless') {
+          keep('flow', 'Flow', '', [['', 1025], ['xtls-rprx-vision', 'Vision'], ['xtls-rprx-vision-udp443', 'Vision UDP 443']])
+          keep('encryption', 1026, 'none')
+        } else if (p !== 'trojan') keep('cipher', 1026, p === 'vmess' ? 'auto' : 'aes-256-gcm')
+        const network = keep('network', 1027, 'raw', [['raw', 'TCP / RAW'], ['xhttp', 'XHTTP'], ['ws', 'WebSocket'],
+          ['grpc', 'gRPC'], ['httpupgrade', 'HTTPUpgrade'], ['kcp', 'mKCP']])
+        const security = keep('security', 1024, p === 'shadowsocks' ? 'none' : 'tls',
+          [['none', 1025], ['tls', 'TLS'], ['reality', 'REALITY']])
+        if (security.value !== 'none') {
+          keep('sni', 'SNI')
+          keep('fp', 'Fingerprint', 'chrome')
+          if (security.value === 'reality') {
+            keep('pbk', 1028)
+            keep('sid', 'Short ID')
+            keep('spx', 'SpiderX')
+            keep('pqv', 'ML-DSA-65')
+          } else keep('alpn', 'ALPN')
+        }
+        if (['xhttp', 'ws', 'httpupgrade'].includes(network.value)) {
+          keep('host', 'Host')
+          keep('path', 'Path', '/')
+          if (network.value === 'xhttp') keep('mode', 1029, 'auto',
+            ['auto', 'packet-up', 'stream-up', 'stream-one'].map(k => [k, k]))
+        }
+        if (network.value === 'grpc') {
+          keep('serviceName', 'Service name')
+          keep('authority', 'Authority')
+          keep('mode', 1029, 'gun', [['gun','Gun'], ['multi','Multi']])
+        }
+        if (network.value === 'kcp') keep('seed', 'Seed')
+        protocol.onchange = network.onchange = security.onchange = setup
+      }
+      setup()
+    }
+    type.onchange = mode.onchange = render
+    render()
+  }
+
+  function subscriptionEditor() {
+    const form = showEditor(t(1030), () => perform('subscribe', {
+      name: name.value, url: url.value.trim(), hours: hours.valueAsNumber,
+    }, true))
+    const name = field(form, 823)
+    const url = field(form, 1031, '', null, 'password')
+    const hours = field(form, 1032, 24, null, 'number')
+    form.append(caption(t(1073)))
+  }
+
+  function policyEditor() {
+    const s = state.settings
+    const form = showEditor(t(1033), () => {
+      const settings = { interval: interval.valueAsNumber, strategy: strategy.value,
+        exclude: exclude.value.split(/[\s,]+/).filter(Boolean) }
+      for (const [key, node] of checks) settings[key] = node.checked
+      return perform('settings', { settings }, true)
+    })
+    const checks = ['automatic','fallback','restore','block','local','dns'].map((key, index) =>
+      [key, field(form, 1034 + index, s[key], null, 'checkbox')])
+    const strategy = field(form, 1040, s.strategy, [['order', 1041], ['latency', 1042]])
+    const interval = field(form, 1043, s.interval, null, 'number')
+    const exclude = field(form, 1044, s.exclude.join('\n'), null, 'area')
+    exclude.placeholder = 'example.com\n192.168.10.0/24'
+    form.append(caption(t(1072)))
+  }
+
+  function move(from, to) {
+    if (from == null || from === to) return
+    const order = state.profiles.map(p => p.id)
+    order.splice(to, 0, order.splice(from, 1)[0])
+    void perform('order', { order })
+  }
+
+  function info(p) {
+    if (!p?.checked) return ''
+    return [p.failed ? t(1009) : [p.ip, p.country, t(1045, { ms: p.latency })].filter(Boolean).join(' · '),
+      when(p.checked)].join(' · ')
+  }
+
+  function profileCard(p, index) {
+    const active = p.id === state.active
+    const target = p.id === state.desired
+    const handle = el('span', 'plugin-grip', '⠿')
+    handle.title = t(973)
+    handle.draggable = true
+    handle.ondragstart = e => { drag = index; e.dataTransfer.setData('text/plain', p.id) }
+    handle.ondragend = () => { drag = null }
+    const card = box('proxy-card')
+    card.ondragover = e => { if (drag != null) e.preventDefault() }
+    card.ondrop = e => { e.preventDefault(); move(drag, index); drag = null }
+    const head = row(handle, dot(active ? state.phase : p.failed ? 'failed' : p.checked ? 'online' : 'off'),
+      title(p.name), caption(p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
+    for (const [delta, sym, label] of [[-1,'↑',974],[1,'↓',975]]) {
+      const button = control(sym, t(label, { name: p.name }), () => move(index, index + delta))
+      button.disabled = !state.profiles[index + delta]
+      head.append(button)
+    }
+    card.append(head)
+    if (target) card.append(caption(t(1046)))
+    if (p.checked) card.append(caption(info(p)))
+    const controls = row(action(1047, () => perform('test', { id: p.id })))
+    if (!active && !target) controls.append(action(1004, () => perform('connect', { id: p.id }), true))
+    if (!p.sub && !active && !target) {
+      controls.append(action(1066, () => profileEditor(p.id)))
+      controls.append(action(1069, () => remove('remove', p)))
+    }
+    card.append(controls)
+    return card
+  }
+
+  function remove(operation, item) {
+    if (window.confirm(t(1048, { name: item.name }))) void perform(operation, { id: item.id })
+  }
+
+  function render(next, force = false) {
+    state = next
+    const key = JSON.stringify([next, document.documentElement.lang, saving])
+    if (key === signature && !force) return
+    signature = key
+    status.replaceChildren()
+    body.replaceChildren()
+    heading.replaceChildren()
+    if (next.unavailable) {
+      heading.append(el('p', '', t(1001)))
+      return
+    }
+    const { profiles, subscriptions, version, previous, latest, phase, settings } = next
+    const busy = saving || next.busy
+    const active = profiles.find(p => p.id === next.active)
+    const primary = profiles.find(p => p.id === next.desired)
+    const current = active || primary
+    const main = row()
+    if (next.desired) main.append(action(1005, () => perform('disconnect')))
+    else if (profiles.length) main.append(action(1004, () => perform('connect', { id: profiles[0].id }), true))
+    const phaseNow = busy && (phase === 'connecting' || saving === 'connect') ? 'connecting' : phase
+    main.append(dot(phaseNow), title(t(names[phaseNow])))
+    status.append(main)
+    if (current) status.append(title(current.name), caption(info(current)))
+    if (next.problem) status.append(el('p', 'plugin-error', next.problem + ' · ' + t(TerminalI18n.errorId(next.problem))))
+    if (phase === 'failed') status.append(caption(t(settings.block ? 1049 : 1050)))
+    if (busy) status.append(caption(t(saving === 'install' ? 1051 : 1052)))
+    const core = row(title('Xray-core'), caption(version || t(1053)))
+    if (!version) {
+      core.append(action(1054, () => perform('install'), true))
+      body.append(core, caption(t(1055)))
+    } else {
+      core.append(action(1056, () => perform('checkVersion')))
+      if (latest && latest !== version) core.append(action(1057, () => perform('install'), true), caption(latest))
+      if (previous) core.append(action(1058, () => perform('rollback')), caption(previous))
+      const add = row(title(t(1059)), action(1002, () => profileEditor()), action(1033, policyEditor))
+      body.append(core, add, ...profiles.map(profileCard))
+      const subs = row(title(t(1060)), action(1030, subscriptionEditor))
+      body.append(subs)
+      for (const sub of subscriptions) {
+        const subRow = row(title(sub.name), action(1061, () => perform('refresh', { id: sub.id })),
+          action(1069, () => remove('unsubscribe', sub)))
+        body.append(box('proxy-card', subRow, caption(t(1062, { time: when(sub.next) })),
+          ...(sub.failed ? [el('span', 'plugin-error', t(1637))] : [])))
+      }
+    }
+    if (next.logs.length) {
+      const log = el('details')
+      log.open = logOpen
+      log.ontoggle = () => { if (log.isConnected) logOpen = log.open }
+      log.append(el('summary', '', t(1068)))
+      for (const item of next.logs) {
+        log.append(el('p', 'proxy-caption', [when(item.at), t(events[item.kind] || 1009), item.name,
+          item.code].filter(Boolean).join(' · ')))
+      }
+      body.append(log)
+    }
+    body.inert = !!busy
+    editor.inert = !!saving
+    if (!version && !busy) {
+      const select = field(heading, 1011, initialType, [['socks','SOCKS5'], ['http','HTTP'], ['xray','Xray']])
+      select.onchange = () => { initialType = select.value }
+    }
+  }
+
+  let logOpen = false, initialType = 'socks', generation = 0
+  async function perform(action, fields, fromEditor = false) {
+    if (!state || saving && action !== 'disconnect') return
+    saving = action
+    alert.textContent = editorError.textContent = ''
+    render(state, true)
+    const revision = ++generation
+    try {
+      const result = await request(action, fields)
+      if (revision !== generation) return
+      if (fromEditor) closeEditor()
+      if (result.profiles) state = result
+      if (action === 'install' && !state.profiles.length) profileEditor()
+      return result
+    } catch (e) {
+      if (revision === generation) (fromEditor ? editorError : alert).textContent = errorText(e)
+    } finally {
+      if (revision === generation) {
+        saving = null
+        if (state) render(state, true)
+        void refresh()
+      }
+    }
+  }
+
+  async function refresh() {
+    clearTimeout(timer)
+    if (root.hidden || !root.closest('dialog[open]')) return
+    const revision = generation
+    try {
+      const result = await request('status')
+      if (revision === generation) {
+        if (!state) alert.textContent = ''
+        render(result)
+      }
+    } catch (e) {
+      if (revision !== generation) return
+      state = signature = null
+      heading.replaceChildren()
+      body.replaceChildren()
+      status.replaceChildren(row(dot('failed'), title(t(1009))))
+      alert.textContent = errorText(e)
+      editor.inert = true
+    } finally {
+      clearTimeout(timer)
+      timer = setTimeout(refresh, 3000)
+    }
+  }
+
+  return { open: refresh, clear: closeEditor }
+}

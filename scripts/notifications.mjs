@@ -4,6 +4,13 @@ import { Fault } from './fault.mjs'
 const CHANNELS = new Set(['direct', 'firebase', 'ntfy'])
 const DETAIL_LEVELS = new Set(['short', 'full'])
 const LANGUAGES = new Set(['ru', 'en'])
+const proxyAlerts = {
+  lost: ['Proxy disconnected', 'Потеряно соединение с прокси'],
+  restored: ['Proxy reconnected', 'Соединение с прокси восстановлено'],
+  switched: ['Switched proxy server', 'Сменился прокси-сервер'],
+  subscription: ['Proxy subscription update failed', 'Не удалось обновить подписку прокси'],
+  update: ['Xray-core update available', 'Доступно обновление Xray-core'],
+}
 const MAX_SSE_CLIENTS = 32
 const MAX_WS_CLIENTS = 32
 const ALLOWED_GOOGLE_TOKEN_URIS = new Set([
@@ -34,6 +41,10 @@ function sanitizeSnippet(text, maxLength = 700) {
 
 function formatMessage(payload, settings) {
   const lang = settings.language === 'en' ? 'en' : 'ru'
+  if (payload.event === 'proxy') {
+    const label = proxyAlerts[payload.kind][lang === 'en' ? 0 : 1]
+    return { title: 'Utaru · ' + label, body: payload.name || label, shortBody: label }
+  }
   const labels = lang === 'en'
     ? {
         completed: 'Task completed',
@@ -168,6 +179,7 @@ export class Notifications {
     }
     return {
       enabled: parsed.enabled !== false,
+      proxy: parsed.proxy || {},
       weeklyReset: parsed.weeklyReset !== false,
       fiveHourReset: parsed.fiveHourReset !== false,
       weeklyMinimum: parsed.weeklyMinimum ?? 5,
@@ -201,6 +213,7 @@ export class Notifications {
     const hasClient = Boolean(client?.projectId && client?.appId && client?.apiKey && client?.messagingSenderId)
     return {
       enabled: s.enabled,
+      proxy: s.proxy,
       weeklyReset: s.weeklyReset,
       fiveHourReset: s.fiveHourReset,
       weeklyMinimum: s.weeklyMinimum,
@@ -248,6 +261,7 @@ export class Notifications {
       }
       current.weeklyMinimum = payload.weeklyMinimum
     }
+    if (payload.proxy) current.proxy = Object.fromEntries(Object.keys(proxyAlerts).map(k => [k, payload.proxy[k] !== false]))
     if (payload.enabled !== undefined) current.enabled = Boolean(payload.enabled)
     if (payload.onlyWhenAway !== undefined) current.onlyWhenAway = Boolean(payload.onlyWhenAway)
     if (payload.channel !== undefined) {
@@ -439,6 +453,7 @@ export class Notifications {
   async notify(payload) {
     const settings = this.#readRaw()
     this.broadcastStatus()
+    if (payload.event === 'proxy' && settings.proxy[payload.kind] === false) return { skipped: true }
     if (!settings.enabled && payload.event !== 'test') return { skipped: true }
     if (payload.event !== 'test' && settings.onlyWhenAway && payload.viewing) return { skipped: true }
 

@@ -195,3 +195,15 @@
 | `UTR-623` | Check the plugin selection and order. |
 | `UTR-624` | Could not scan the shared plugins directory. |
 | `UTR-625` | Could not prepare plugin rules for this session. |
+| `UTR-630` | The Utaru proxy service is unavailable. Check the proxy Compose configuration. |
+| `UTR-631` | Check the proxy profile, format and required fields. |
+| `UTR-632` | Check the proxy interval, exclusions and selection policy. |
+| `UTR-633` | Could not download or verify the official Xray-core release. |
+| `UTR-634` | Install Xray-core or select an available version. |
+| `UTR-635` | Xray-core rejected the client configuration or could not start. |
+| `UTR-636` | The connection did not pass the network check. |
+| `UTR-637` | Could not refresh the HTTPS subscription. The previous list was kept. |
+| `UTR-638` | Disconnect before changing the active connection or core version. |
+| `UTR-639` | Another proxy operation is in progress. |
+| `UTR-640` | Could not apply the proxy configuration. Check TUN and network permissions. |
+| `UTR-641` | The proxy operation timed out. Check the connection status. |

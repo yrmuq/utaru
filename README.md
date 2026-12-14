@@ -151,6 +151,27 @@ Utaru copies missing bundled fonts into a writable font directory at startup. Ad
 
 Put each custom theme in a folder containing a matching INI file under `/terminal/themes/<Name>/<Name>.ini` starting with `theme = Black` or `theme = White`. Omitted colors resolve from the chosen dark/light base, and optional `background_image` / `background_mode` (`stretch` or `tile`) lines apply a theme background image. Reopen **Settings** to refresh the Utaru theme list.
 
+#### Optional outbound proxy
+
+Use [utaru.yml](utaru.yml) in place of `compose.yaml` to route Utaru, account shells, bots and integrations through one connection. It contains both services. Keep your existing Compose project name, volume names and bind paths when switching. Stop the previous Utaru service before moving its published port. To include the file from a parent Compose project, save it next to the parent file and add this entry.
+
+```yaml
+include:
+  - utaru.yml
+```
+
+Run `docker compose pull` and `docker compose up -d` from the parent project. For standalone use, add `-f utaru.yml` after `docker compose` in each command. The Linux Docker host needs `/dev/net/tun` and nftables support. Only `utaru-proxy` receives the TUN device and `NET_ADMIN`. It publishes the web port and shares its network with `utaru`. The helper has no public control port. Attach any additional reverse proxy networks to the helper.
+
+1. Open **Settings → Proxy**, select the connection type and click **Install**. All three types use Xray-core. Utaru downloads the official Linux build from GitHub and verifies its SHA-256 digest. Updates and rollback require manual confirmation with the connection disconnected.
+2. Enter SOCKS5 or HTTP(S) credentials, paste a share link or configure VLESS, VMess, Trojan or Shadowsocks manually. The form supports Vision, REALITY and XHTTP. Advanced profiles accept a single Xray client outbound. Utaru manages listeners, DNS and routing. Use only trusted profiles and subscriptions.
+3. Click **Connect**. The status shows the result of an HTTPS request to Cloudflare’s `/cdn-cgi/trace`, including the exit IP, country and elapsed time. The default check interval is 60 seconds. A blocked check endpoint can trigger failover.
+4. Under **Routing**, choose failover in list order or by measured latency. Automatic return to the preferred server is optional. By default Utaru reconnects on startup, keeps local networks reachable and blocks direct internet traffic during an outage. **Disconnect** deliberately restores direct access. Change connections between tasks when possible, as existing streams may break.
+5. Under **Notifications**, select proxy alerts. Alerts may be delayed while external traffic is blocked. The local log keeps the last 100 events.
+
+By default, public address lookups use DNS over HTTPS via the proxy to `1.1.1.1`. Resolving the upstream server and local names uses the system resolver. IP and CIDR exclusions apply at the network layer. Domain exclusions require a visible hostname. Proxy transport limits still apply, including lack of general UDP forwarding on HTTP proxies.
+
+A subscription accepts a public HTTPS URL without redirects and a list of links (plain text or Base64) or JSON outbounds. Choose a refresh interval or refresh manually. A failed refresh keeps the previous list. The private `utaru-proxy-data` volume contains installed binaries and a root-only state file with unencrypted connection secrets and subscription URLs. Protect backups accordingly. Replacing a profile requires entering its credentials again.
+
 #### Updating Utaru
 
 **One-time change for older installations.** `docker compose pull` leaves your Compose file unchanged. Replace the `image` line under `services.utaru` with the line below. Keep your project name, volume mappings and other settings.
@@ -289,6 +310,7 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
 | OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
+| Xray-core | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) | `MPL-2.0` | Optional proxy engine downloaded on request. |
 | Playwright | [microsoft/playwright](https://github.com/microsoft/playwright) | `Apache-2.0` | Browser automation on the included Chromium. |
 | Chrome DevTools MCP | [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `Apache-2.0` | Connects supported agents to Chromium. |
 | tmux | [tmux/tmux](https://github.com/tmux/tmux) | `ISC` | Keeps terminal sessions running after the browser disconnects. |
