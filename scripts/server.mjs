@@ -27,6 +27,7 @@ import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
 import { ProjectPolicy } from './project-policy.mjs'
+import { GitHubProjects } from './github-projects.mjs'
 import { Bots } from './bots.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
 import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatThemes, listNotificationSounds,
@@ -85,6 +86,7 @@ const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const plugins = new Plugins(state, shared.plugins, runtime)
 shared.pluginIndex = plugins
+const githubProjects = new GitHubProjects(integrations.github)
 const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
@@ -857,6 +859,7 @@ const server = createServer(async (request, response) => {
       return json(response,200,{ ok:true })
     }
     if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
+    if (path === '/api/github/projects') return json(response, 200, await githubProjects.api(payload))
     if (path === '/api/bots') return json(response,200,await bots.api(payload))
     if (path === '/api/appearance/themes') {
       const editing = payload.id !== undefined

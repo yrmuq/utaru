@@ -45,7 +45,6 @@
   flex: 1;
 }
 .bot-line,
-.bot-header,
 .bot-actions,
 .bot-author,
 .bot-composer,
@@ -123,15 +122,6 @@
   width: 100%;
   min-width: 0;
 }
-.bot-model-button {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  text-align: start;
-  gap: 8px;
-  width: 100%;
-}
-.bot-model-button::after { content: '▾'; }
 .bot-model-status { overflow-wrap: anywhere; }
 .bot-dialog textarea {
   min-height: 94px;
@@ -217,24 +207,9 @@
   color: var(--bot-dim);
   overflow-wrap: anywhere;
 }
-.bot-header {
-  padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bar-bg);
-}
-.bot-header .bot-avatar {
-  width: 40px;
-  height: 40px;
-}
-.bot-identity {
-  display: grid;
-  flex: 1;
-  min-width: 0;
-}
-.bot-identity > * {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+#active-session-identity .bot-avatar {
+  width: 26px;
+  height: 26px;
 }
 .bot-feed {
   flex: 1;
@@ -360,7 +335,7 @@
   align-items: center;
   gap: 5px 3px;
 }
-.bot-grid .bot-row, .bot-grid .bot-add, .bot-grid .chat-row-btn {
+.bot-grid .bot-row, .bot-grid .chat-row-btn {
   box-sizing: border-box;
   width: 42px;
   height: 42px;
@@ -375,7 +350,6 @@
 .bot-grid .chat-row-indicators { position: absolute; z-index: 1; right: 0; top: 1px; }
 .bot-grid .bot-muted { position: absolute; right: 0; bottom: 0; background: var(--bar-bg); border-radius: 50%; }
 .bot-grid .bot-row:is(.active,:hover), .bot-drop { outline: 2px solid var(--link); }
-.bot-grid .bot-add { font-size: 22px; border: 1px dashed var(--border); }
 .bot-toggle { color: inherit; background: transparent; border: 0; font-weight: 600; cursor: pointer; }
 .bot-task-tabs {
   flex: none;
@@ -393,7 +367,6 @@ details.bot-card { display: block; }
 details.bot-card > summary { cursor: pointer; }
 details.bot-card[open] > summary { margin-bottom: 12px; }
 #security-log { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; }
-#topbar > #security-log { margin-inline-start: auto; margin-inline-end: 10px; }
 #security-log > span {
   position: absolute; inset: -2px -3px auto auto; font-size: 10px; font-weight: 700;
   padding: 1px 4px; background: #bf2532; color: white; border-radius: 10px;

@@ -34,6 +34,16 @@
 }
 .proxy-row { flex-wrap: wrap; }
 .proxy-row strong { margin-inline-end: auto; }
+.proxy-card-head { flex-wrap: nowrap; }
+.proxy-card-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proxy-card-actions,
+.proxy-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.proxy-card-meta { margin-inline-start: auto; gap: 6px; }
 .proxy-field {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);

@@ -651,6 +651,7 @@ export class SharedAuth {
     let closing = false
     let reconnecting = null
     let initRequest = null
+    let initialized = false
     let initializedNotification = null
     let reinitSeq = 0
     let unexpectedCloses = []
@@ -658,6 +659,7 @@ export class SharedAuth {
     const pendingRequests = new Map()
     let pendingInit = null
     const endClient = () => { if (!closing && !socket.destroyed) socket.end() }
+    const currentSecrets = () => [remote.entry?.bearer, remote.entry?.clientSecret, remote.entry?.tokens?.access_token].filter(Boolean)
 
     const detachTransport = target => {
       if (!target) return
@@ -678,12 +680,16 @@ export class SharedAuth {
           return
         }
         if (message?.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-        if (message?.id !== undefined) pendingRequests.delete(message.id)
+        if (message?.id !== undefined) {
+          const request = pendingRequests.get(message.id)
+          pendingRequests.delete(message.id)
+          if (request?.method === 'initialize' && !message.error) initialized = true
+        }
         send(message)
       }
       target.onerror = error => {
         if (closing || socket.destroyed) return
-        if (initRequest && !reconnecting && isRecoverableMcpError(error)) {
+        if (initialized && initRequest && !reconnecting && isRecoverableMcpError(error)) {
           void reconnect().catch(endClient)
         }
       }
@@ -693,7 +699,7 @@ export class SharedAuth {
         const now = Date.now()
         unexpectedCloses = unexpectedCloses.filter(at => now - at < 15_000)
         unexpectedCloses.push(now)
-        if (!initRequest || unexpectedCloses.length > 3) {
+        if (!initialized || !initRequest || unexpectedCloses.length > 3) {
           socket.end()
           return
         }
@@ -745,7 +751,8 @@ export class SharedAuth {
       try {
         await active.send(message)
       } catch (error) {
-        if (!closing && !socket.destroyed && initRequest && attempts < 2 && isRecoverableMcpError(error)) {
+        if (!closing && !socket.destroyed && initialized && initRequest && message.method !== 'initialize' &&
+            attempts < 2 && isRecoverableMcpError(error)) {
           await reconnect()
           return deliver(message, attempts + 1)
         }
@@ -797,12 +804,16 @@ export class SharedAuth {
         if (isJSONRPCRequest(message)) pendingRequests.set(message.id, message)
         if (++inFlight > 64) { socket.destroy(); return }
         void forwardLine(message).catch(error => {
+          const detail = scrubText(error?.message || '', currentSecrets()).replace(/\s+/g, ' ').trim().slice(0, 300)
+          if (!(error instanceof Fault)) {
+            console.warn('UTR-094', remote.name || remote.entry?.name || '', message.method || '', detail)
+          }
           if (isJSONRPCRequest(message)) {
             pendingRequests.delete(message.id)
             send({
               jsonrpc: '2.0', id: message.id, error: {
                 code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
-                  : 'UTR-094: The shared MCP server could not complete the request.',
+                  : 'UTR-094: The shared MCP server could not complete the request.' + (detail ? ` (${detail})` : ''),
               },
             })
           }

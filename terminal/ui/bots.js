@@ -9,8 +9,6 @@ window.UtaruBots = function ({
   control,
   activityDot,
   pluginUi,
-  positionPopover,
-  positionSubmenu,
   state,
   quota,
   refresh,
@@ -155,11 +153,11 @@ window.UtaruBots = function ({
     await refresh()
   }
   function sidebar() {
+    const bots = state().bots || []
+    if (!bots.length) return null
     const vertical = state().preferences?.botLayout === 'vertical'
     const root = box('bot-sidebar')
     const list = box(vertical ? 'bot-column' : 'bot-grid')
-    const add = icon(804,'+',() => settings())
-    add.classList.add('bot-add')
     if (vertical) {
       list.hidden = localStorage.getItem('utaru.collapseBots') === 'true'
       const toggle = control('',t(1107),() => {
@@ -172,9 +170,8 @@ window.UtaruBots = function ({
         toggle.setAttribute('aria-expanded',String(!list.hidden))
       }
       label()
-      root.append(box('bot-line',toggle,add))
+      root.append(box('bot-line',toggle))
     }
-    const bots = state().bots || []
     for (const [i,bot] of bots.entries()) {
       const entry = row(bot)
       const target = entry.querySelector('.chat-row-btn')
@@ -209,12 +206,12 @@ window.UtaruBots = function ({
       entry.querySelector('img').draggable = false
       list.append(entry)
     }
-    if (!vertical) list.append(add)
     root.append(list)
     return root
   }
 
   let active,
+    activeBot,
     timer,
     loading,
     last,
@@ -223,19 +220,34 @@ window.UtaruBots = function ({
     history,
     older = [],
     more
-  function close(all = false) {
+  function close(all = false, silent = false) {
     if (all) document.querySelectorAll('.bot-dialog').forEach((d) => d.close())
     if (!active) return
     if (taskId) drafts.set(taskId,draft.value)
-    active = last = loading = taskId = null
+    active = activeBot = last = loading = taskId = null
     clearInterval(timer)
     view.replaceChildren()
     view.hidden = true
     document.getElementById('empty').hidden = false
+    if (!silent) render()
   }
   function sync() {
-    if (active && !state().bots?.some((b) => b.id === active)) close()
+    if (active && !state().bots?.some((b) => b.id === active)) close(false, true)
     if (active) document.getElementById('empty').hidden = true
+  }
+  function header() {
+    if (!active) return null
+    const listed = state().bots?.find((b) => b.id === active)
+    const bot = listed ? { ...(activeBot || {}), ...listed, name: listed.title } : activeBot
+    if (!bot) return null
+    const id = active
+    const title = bot.name || bot.title || ''
+    return {
+      avatar: avatar(bot.avatar),
+      name: title,
+      openMenu: () => menu({ ...bot, id, title }),
+      openTasks: () => tasks(id),
+    }
   }
   function row(bot) {
     const line = box('chat-row bot-row')
@@ -312,6 +324,8 @@ window.UtaruBots = function ({
   function open(id, selected = remembered.get(id)) {
     activate()
     active = id
+    const listed = state().bots?.find((b) => b.id === id)
+    activeBot = listed ? { ...listed, name: listed.title } : null
     taskId = selected
     last = null
     older = []
@@ -345,7 +359,7 @@ window.UtaruBots = function ({
     }
     tabsBar = box('bot-task-tabs')
     tabsBar.setAttribute('aria-label',t(1157))
-    view.replaceChildren(box('bot-header'), tabsBar, feed, box('bot-composer', draft, send))
+    view.replaceChildren(tabsBar, feed, box('bot-composer', draft, send))
     view.lastElementChild.hidden = true
     view.hidden = false
     document.getElementById('empty').hidden = true
@@ -416,17 +430,11 @@ window.UtaruBots = function ({
       tabsBar.scrollLeft = x
       const current = tabsBar.querySelector('[aria-pressed=true]')
       if (current && switching) current.scrollIntoView({block:'nearest',inline:'nearest'})
+      const prevName = activeBot?.name
+      const prevAvatar = activeBot?.avatar
+      activeBot = { ...bot, title: bot.name }
       view.lastElementChild.hidden = !selected || !!selected.archived || !!selected.suspended || !selected.project
-      view.firstElementChild.replaceChildren(
-        avatar(bot.avatar),
-        box(
-          'bot-identity',
-          el('strong', '', bot.name),
-          el('span', 'bot-muted', (bot.project || (selected ? t(1142) : t(1157))) + (bot.paused ? ' · ' + t(906) : '')),
-        ),
-        action(806, () => tasks(id)),
-        icon(920, '⋯', () => menu({ ...bot, title: bot.name })),
-      )
+      if (prevName !== bot.name || prevAvatar !== bot.avatar) render()
       history = [...older, ...jobs]
       const nodes = []
       const currentTask = taskId
@@ -669,7 +677,6 @@ window.UtaruBots = function ({
       box('bot-pair', field(826, memory), field(827, retention), field(828, ttl), field(829, policy)),
       note,
     )
-    models.append(el('p', '', t(840)))
     const picker = modelPickers(models, bot)
     const weekly = input(bot.weekly ?? 5, 'number'),
       five = input(bot.five ?? 15, 'number')
@@ -677,7 +684,7 @@ window.UtaruBots = function ({
       n.min = 0
       n.max = 100
     }
-    accounts.append(el('p', '', t(843)), box('bot-pair', field(841, weekly), field(842, five)))
+    accounts.append(box('bot-pair', field(841, weekly), field(842, five)))
     const backups = choices(
       accounts,
       bot.accounts,
@@ -691,7 +698,6 @@ window.UtaruBots = function ({
           ]
         }),
     )
-    pinned.append(el('p', '', t(940)))
     const paths = choices(
       pinned,
       bot.skills,
@@ -699,7 +705,6 @@ window.UtaruBots = function ({
     )
     let writable = bot.writable !== false
     permissions.append(
-      el('p', '', t(845)),
       check(951, writable, (value) => {
         writable = value
         if (!writable && policy.value === 'worktree') {
@@ -768,88 +773,79 @@ window.UtaruBots = function ({
     dlg.showModal()
   }
 
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 }
+
   function modelPickers(container, settings, bot, project) {
     const values = {}
     const cache = new Map()
+    const formatModel = (item) => window.UtaruModelLabel(item?.label || item?.id || '')
+    const formatEffort = (id) => (Object.hasOwn(effortLabels, id) ? t(effortLabels[id]) : id)
     const pickers = ['codex', 'antigravity'].map(provider => {
       const title = provider === 'codex' ? 'Codex' : 'Antigravity'
       const key = provider + 'Effort'
       values[provider] = settings[provider]
       values[key] = settings[key]
-      const modelButton = el('button', 'action bot-model-button')
-      const modelItems = box('bot-model-items')
-      const effortTrigger = el('button', 'web-menu-option web-effort-trigger')
-      const effortList = box('bot-model-menu')
-      const modelList = box('bot-model-menu', modelItems, effortTrigger, effortList)
-      modelButton.type = effortTrigger.type = 'button'
-      modelList.popover = effortList.popover = 'auto'
-      modelButton.popoverTargetElement = modelList
+      const modelSelect = el('select')
+      const effortSelect = el('select')
+      modelSelect.setAttribute('aria-label', title + ' · ' + t(308))
+      effortSelect.setAttribute('aria-label', title + ' · ' + t(309))
       const status = el('small', 'bot-muted')
       status.setAttribute('role', 'status')
       const retry = action(1061, () => load(true))
-      container.append(field(title, modelButton), modelList, box('bot-line bot-model-status', status, retry))
-
-      const placeEfforts = () => {
-        if (effortList.matches(':popover-open')) positionSubmenu(effortList, effortTrigger, modelList, 320, { alignBottom: true })
-      }
-      const place = () => {
-        if (modelList.matches(':popover-open')) positionPopover(modelList, modelButton, { maxHeight: 360 })
-        placeEfforts()
-      }
-      effortList.addEventListener('submenu-position', placeEfforts)
-      modelList.addEventListener('scroll', placeEfforts)
-      modelList.ontoggle = event => {
-        const body = container.closest('dialog')?.querySelector('.bot-fields')
-        if (event.newState === 'open') {
-          place()
-          window.addEventListener('resize', place)
-          body?.addEventListener('scroll', place)
-        } else {
-          window.removeEventListener('resize', place)
-          body?.removeEventListener('scroll', place)
-        }
-      }
+      container.append(
+        box('bot-pair', field(title, modelSelect), field(309, effortSelect)),
+        box('bot-line bot-model-status', status, retry),
+      )
 
       let models = []
       let failed = []
       let hasAccounts = false
-      const draw = window.UtaruModelMenu({
-        t, modelButton, modelList, modelItems, effortTrigger, effortList, prefix: title + ' · ',
-        change(kind, id) {
-          if (kind === 'model') {
-            values[provider] = id === '@bot' ? undefined : id
-            values[key] = id === '@bot' ? undefined : ''
-          } else {
-            values[provider] = current().model
-            values[key] = id
-          }
-          renderPicker()
-        },
-      })
       function current() {
         const model = values[provider] ?? bot?.[provider] ?? ''
         const effort = values[key] ?? bot?.[key] ?? ''
         const variant = provider === 'antigravity' && /-(low|medium|high|xhigh|max)$/.exec(model)
         return variant ? { model: model.slice(0, variant.index), effort: effort || variant[1] } : { model, effort }
       }
-      function renderPicker() {
+      function renderPicker(busy = false) {
         const { model, effort } = current()
         const selected = models.find(item => item.id === model)
-        const inherit = bot && values[provider] === undefined && values[key] === undefined
-        const pinned = [{ id: '', label: t(839) }]
-        if (bot) pinned.unshift({ id: '@bot', label: t(1131) })
-        if (!inherit && model && !selected) pinned.push({ id: model, label: window.UtaruModelLabel(model) })
-        const levels = inherit ? [] : selected?.efforts || []
-        const defaults = levels.length || (!inherit && effort) ? [{ id: '', label: t(1163) }] : []
-        if (!inherit && effort && !levels.includes(effort)) defaults.push({ id: effort })
-        draw({ current: inherit ? '@bot' : model, pinned, values: models },
-          { current: inherit ? '' : effort, pinned: defaults, values: levels.map(id => ({ id })) })
+        const inherit = Boolean(bot && values[provider] === undefined && values[key] === undefined)
+        const modelOptions = [['', t(839)]]
+        if (bot) modelOptions.unshift(['@bot', t(1131)])
+        if (!inherit && model && !selected) modelOptions.push([model, window.UtaruModelLabel(model)])
+        for (const item of window.UtaruSortModels(models)) modelOptions.push([item.id, formatModel(item)])
+        modelSelect.replaceChildren(...modelOptions.map(([id, label]) => new Option(label, id)))
+        modelSelect.value = inherit ? '@bot' : model
+        modelSelect.disabled = busy
+
+        const defaultModel = inherit || !model
+        const levels = defaultModel ? [] : selected?.efforts || []
+        const effortOptions = [['', t(inherit ? 1131 : 1163)]]
+        if (!defaultModel && effort && !levels.includes(effort)) effortOptions.push([effort, formatEffort(effort)])
+        for (const item of window.UtaruSortEfforts(levels.map(id => ({ id })))) {
+          effortOptions.push([item.id, formatEffort(item.id)])
+        }
+        effortSelect.replaceChildren(...effortOptions.map(([id, label]) => new Option(label, id)))
+        effortSelect.value = defaultModel ? '' : effort
+        effortSelect.disabled = busy || defaultModel || (!levels.length && !effort)
+
         const mismatch = model && (!selected || (effort && !selected.efforts.includes(effort)))
-        status.textContent = failed.length ? t(1170, { accounts: failed.join(', ') }) :
+        status.textContent = busy ? t(1169) : failed.length ? t(1170, { accounts: failed.join(', ') }) :
           !models.length ? t(1171) : mismatch ? t(1172) : ''
-        retry.hidden = !hasAccounts || !status.textContent
+        retry.hidden = busy || !hasAccounts || !status.textContent
         status.parentElement.hidden = !status.textContent
-        place()
+      }
+      modelSelect.onchange = () => {
+        const id = modelSelect.value
+        values[provider] = id === '@bot' ? undefined : id
+        values[key] = id === '@bot' ? undefined : ''
+        renderPicker()
+      }
+      effortSelect.onchange = () => {
+        if (modelSelect.value === '@bot' || !modelSelect.value) return
+        values[provider] = current().model
+        values[key] = effortSelect.value
+        renderPicker()
       }
 
       renderPicker()
@@ -860,10 +856,7 @@ window.UtaruBots = function ({
         const owner = stateNow.projects.find(p => p.name === project?.value)?.profile
         const accounts = stateNow.profiles.filter(p => p.provider === provider && !p.deleting &&
           (!project || !project.value || p.id === owner || bot.accounts?.includes(p.id)))
-        status.parentElement.hidden = false
-        status.textContent = t(1169)
-        retry.hidden = true
-        modelButton.disabled = true
+        renderPicker(true)
         const results = await Promise.allSettled(accounts.map(p => {
           if (refresh || !cache.has(p.id)) cache.set(p.id, call('models', null, { profile: p.id }))
           return cache.get(p.id)
@@ -884,7 +877,7 @@ window.UtaruBots = function ({
           }
         })
         models = [...available.values()]
-        renderPicker()
+        renderPicker(false)
       }
       return load
     })
@@ -1253,5 +1246,5 @@ window.UtaruBots = function ({
     if (!manual) footer.append(action(860, () => taskEditor(id, {}, timezone, list), 'action primary', '＋ ' + t(860)))
     dlg.showModal()
   }
-  return { sidebar, open, close, sync, dragging:() => !!dragged }
+  return { sidebar, create: () => settings(), header, open, close, sync, dragging:() => !!dragged }
 }

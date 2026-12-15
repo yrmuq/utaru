@@ -473,3 +473,50 @@ test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat au
 
   auth.closeChatSocket('chat-isolated-1')
 })
+
+test('SharedAuth returns a scrubbed JSON-RPC error instead of closing the socket on initial MCP initialize failures', async context => {
+  let requests = 0
+  const mcpServer = createServer(async (req, res) => {
+    requests += 1
+    for await (const _ of req) { /* drain */ }
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Rejected token super-secret-n8n-token' }))
+  })
+  mcpServer.listen(0, '127.0.0.1')
+  await once(mcpServer, 'listening')
+  context.after(() => { mcpServer.closeAllConnections(); mcpServer.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-init-fail-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { close() {} })
+  auth.add({ name: 'n8n', kind: 'remote', url: `http://127.0.0.1:${mcpServer.address().port}/mcp`, bearer: 'super-secret-n8n-token' }, 'https://utaru.example')
+  await auth.listen()
+  context.after(() => auth.close())
+
+  const sock = createConnection(auth.socketPath)
+  sock.setEncoding('utf8')
+  await once(sock, 'connect')
+  context.after(() => sock.destroy())
+  sock.write('remote n8n\n')
+  sock.write(JSON.stringify({
+    jsonrpc: '2.0', id: 0, method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex', version: '1' } },
+  }) + '\n')
+
+  let reply = ''
+  await new Promise((resolve, reject) => {
+    sock.on('data', chunk => {
+      reply += chunk
+      if (reply.includes('\n')) resolve()
+    })
+    sock.once('close', () => reject(new Error('Socket closed before JSON-RPC error reply')))
+    sock.once('error', reject)
+  })
+  const parsed = JSON.parse(reply.trim())
+  assert.equal(parsed.id, 0)
+  assert.equal(parsed.error.code, -32000)
+  assert.match(parsed.error.message, /^UTR-094:/)
+  assert.match(parsed.error.message, /\[REDACTED\]/)
+  assert.doesNotMatch(parsed.error.message, /super-secret-n8n-token/)
+  assert.equal(requests, 1)
+})

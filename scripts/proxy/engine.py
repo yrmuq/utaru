@@ -158,11 +158,15 @@ def config(profile, settings, proxy=None):
         rules.append({"type": "field", "domain": names, "inboundTag": ["traffic"], "outboundTag": "bypass"})
     if settings["dns"]:
         out["inbounds"].append({"protocol": "dokodemo-door", "listen": "127.0.0.1", "port": 1053, "tag": "dns",
-                                "settings": {"address": "1.1.1.1", "port": 53, "network": "tcp,udp"}})
+                                "settings": {"address": "9.9.9.9", "port": 53, "network": "tcp,udp"}})
         out["outbounds"].append({"protocol": "dns", "tag": "resolver", "settings": {"rules": [
             {"action": "hijack", "qType": "1,28"}, {"action": "return", "rCode": 0}]}})
-        out["dns"] = {"servers": [{"address": "localhost", "domains": ["regexp:^[^.]+$", "domain:local"],
-                                    "skipFallback": True}, "https://1.1.1.1/dns-query"]}
+        local_domains = [
+            "regexp:^[^.]+$", "domain:local", "domain:lan", "domain:home",
+            "domain:home.arpa", "domain:internal", "domain:localhost", *names,
+        ]
+        out["dns"] = {"servers": [{"address": "localhost", "domains": local_domains,
+                                    "skipFallback": True}, "https://9.9.9.9/dns-query"]}
         rules.append({"type": "field", "inboundTag": ["dns"], "outboundTag": "resolver"})
     if rules:
         out["routing"] = {"rules": rules}

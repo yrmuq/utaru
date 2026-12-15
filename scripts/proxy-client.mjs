@@ -25,7 +25,7 @@ function fault(code) {
 export function proxyRequest(body, path = '/run/utaru-proxy/control.sock', internal = false) {
   return new Promise((resolve, reject) => {
     const client = createConnection(path)
-    client.setTimeout(body.action === 'status' ? 4000 : 140000, () => client.destroy(fault('UTR-641')))
+    client.setTimeout(body.action === 'status' || body.action === 'inspect' ? 4000 : 140000, () => client.destroy(fault('UTR-641')))
     let text = ''
     client.setEncoding('utf8')
     client.on('connect', () => client.write(JSON.stringify(body) + '\n'))

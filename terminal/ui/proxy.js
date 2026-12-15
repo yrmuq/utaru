@@ -18,7 +18,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   editorWrap.hidden = true
   const heading = el('div', 'proxy-head')
   root.replaceChildren(heading, status, alert, editorWrap, body)
-  let state, timer, saving, signature, drag
+  let state, timer, saving, signature
   const names = { off: 1006, connecting: 1007, online: 1008, failed: 1009 }
   const events = { connected: 1008, disconnected: 1006, lost: 1080, restored: 1081, switched: 1082,
     subscription: 1083, update: 1084, failed: 1009, install: 1063, rollback: 1064, refreshed: 1065 }
@@ -46,13 +46,16 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     return node
   }
 
-  function showEditor(name, save, connect) {
+  function showEditor(name, save, connect, readonly = false) {
     editor.replaceChildren(title(name))
     editorError.textContent = ''
     editorWrap.hidden = false
     const form = el('div', 'proxy-form')
-    const footer = row(action(814, closeEditor), action(815, () => save(false), !connect))
-    if (connect) footer.append(action(1004, () => save(true), true))
+    const footer = row(action(814, closeEditor))
+    if (!readonly) {
+      footer.append(action(815, () => save(false), !connect))
+      if (connect) footer.append(action(1004, () => save(true), true))
+    }
     editor.append(form, footer)
     editorWrap.scrollIntoView({ block: 'nearest' })
     return form
@@ -63,24 +66,39 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     editorError.textContent = ''
   }
 
-  function profileEditor(id) {
+  async function openProfileEditor(id) {
+    alert.textContent = ''
+    try {
+      const existing = await request('inspect', { id })
+      profileEditor(id, existing)
+    } catch (e) {
+      alert.textContent = errorText(e)
+    }
+  }
+
+  function profileEditor(id, existing = null) {
     let inputs = {}
-    const form = showEditor(t(id ? 1066 : 1002), async connect => {
+    let seed = existing ? { ...(existing.fields || {}), json: existing.json || '' } : null
+    const readonly = Boolean(existing?.readonly)
+    const isActive = Boolean(id && (id === state?.active || id === state?.desired))
+    const form = showEditor(t(id ? 597 : 1002), async connect => {
       const profile = { name: name.value.trim() }
       for (const [key, node] of Object.entries(inputs)) profile[key] = node.value
       if (type.value !== 'xray') profile.protocol = type.value
       const result = await perform('save', { id, profile }, true)
       if (connect && result) await perform('connect', { id: id || result.profiles.at(-1).id })
-    }, true)
-    const type = field(form, 1011, initialType, [['socks', 'SOCKS5'], ['http', 'HTTP'], ['xray', 'Xray']])
-    const name = field(form, 823)
-    const mode = field(form, 1012, 'link', [['link', 1013], ['manual', 1014], ['json', 1015]])
+    }, !readonly && !isActive, readonly)
+    const type = field(form, 1011, existing ? existing.type : initialType, [['socks', 'SOCKS5'], ['http', 'HTTP'], ['xray', 'Xray']])
+    const name = field(form, 823, existing?.name || '')
+    const mode = field(form, 1012, existing ? existing.mode : 'link', [['link', 1013], ['manual', 1014], ['json', 1015]])
     const fields = el('div', 'proxy-form')
     form.append(fields)
     function add(key, label, defaultValue = '', options, kind) {
-      const node = field(fields, label, defaultValue, options, kind)
+      const seeded = seed && Object.hasOwn(seed, key) ? seed[key] : defaultValue
+      const node = field(fields, label, seeded, options, kind)
       inputs[key] = node
       if (kind === 'password') {
+        if (existing?.hasSecret && (key === 'uuid' || key === 'password')) node.placeholder = t(601)
         const eye = control('◉', t(1016), () => {
           node.type = node.type === 'password' ? 'text' : 'password'
           eye.setAttribute('aria-pressed', String(node.type === 'text'))
@@ -90,6 +108,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
       }
       return node
     }
+    function applyReadonly() {
+      if (!readonly) return
+      for (const controlNode of form.querySelectorAll('input, select, textarea')) controlNode.disabled = true
+    }
     function render() {
       const xray = type.value === 'xray'
       mode.parentElement.hidden = !xray
@@ -97,11 +119,15 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
       fields.replaceChildren()
       if (xray && mode.value === 'link') {
         add('link', 1017, '', null, 'password').placeholder = 'vless://…'
+        seed = null
+        applyReadonly()
         return
       }
       if (xray && mode.value === 'json') {
         add('json', 1018, '', null, 'area').placeholder = '{"protocol":"vless","settings":{…}}'
         fields.append(caption(t(1067)))
+        seed = null
+        applyReadonly()
         return
       }
       const protocol = xray && add('protocol', 1019, 'vless',
@@ -112,6 +138,8 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
         add('username', 1022)
         add('password', 1023, '', null, 'password')
         if (type.value === 'http') add('security', 1024, 'none', [['none', 'HTTP'], ['tls', 'HTTPS']])
+        seed = null
+        applyReadonly()
         return
       }
       const fixed = { ...inputs }
@@ -119,7 +147,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
         const previous = inputs
         const keep = (k, ...args) => {
           const n = add(k, ...args)
-          if (previous[k] && (!n.options || [...n.options].some(o => o.value === previous[k].value))) {
+          if (!seed && previous[k] && (!n.options || [...n.options].some(o => o.value === previous[k].value))) {
             n.value = previous[k].value
           }
           return n
@@ -150,8 +178,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
         if (['xhttp', 'ws', 'httpupgrade'].includes(network.value)) {
           keep('host', 'Host')
           keep('path', 'Path', '/')
-          if (network.value === 'xhttp') keep('mode', 1029, 'auto',
-            ['auto', 'packet-up', 'stream-up', 'stream-one'].map(k => [k, k]))
+          if (network.value === 'xhttp') {
+            keep('mode', 1029, 'auto', ['auto', 'packet-up', 'stream-up', 'stream-one'].map(k => [k, k]))
+            keep('extra', 'Extra JSON', '')
+          }
         }
         if (network.value === 'grpc') {
           keep('serviceName', 'Service name')
@@ -159,7 +189,9 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
           keep('mode', 1029, 'gun', [['gun','Gun'], ['multi','Multi']])
         }
         if (network.value === 'kcp') keep('seed', 'Seed')
+        seed = null
         protocol.onchange = network.onchange = security.onchange = setup
+        applyReadonly()
       }
       setup()
     }
@@ -210,31 +242,33 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   function profileCard(p, index) {
     const active = p.id === state.active
     const target = p.id === state.desired
-    const handle = el('span', 'plugin-grip', '⠿')
-    handle.title = t(973)
-    handle.draggable = true
-    handle.ondragstart = e => { drag = index; e.dataTransfer.setData('text/plain', p.id) }
-    handle.ondragend = () => { drag = null }
     const card = box('proxy-card')
-    card.ondragover = e => { if (drag != null) e.preventDefault() }
-    card.ondrop = e => { e.preventDefault(); move(drag, index); drag = null }
-    const head = row(handle, dot(active ? state.phase : p.failed ? 'failed' : p.checked ? 'online' : 'off'),
-      title(p.name), caption(p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
-    for (const [delta, sym, label] of [[-1,'↑',974],[1,'↓',975]]) {
-      const button = control(sym, t(label, { name: p.name }), () => move(index, index + delta))
-      button.disabled = !state.profiles[index + delta]
-      head.append(button)
+    const checkBtn = control('↻', t(1047), () => perform('test', { id: p.id }), 'icon-btn')
+    const editBtn = control('✎', t(597), () => void openProfileEditor(p.id), 'icon-btn')
+    const deleteBtn = control('×', t(1069), () => remove('remove', p), 'icon-btn danger')
+    if (active || target || p.sub) {
+      deleteBtn.disabled = true
+      if (active || target) deleteBtn.title = t(1638)
     }
+    const head = row(
+      dot(active ? state.phase : p.failed ? 'failed' : p.checked ? 'online' : 'off'),
+      title(p.name),
+      box('proxy-card-actions', checkBtn, editBtn, deleteBtn),
+    )
+    head.classList.add('proxy-card-head')
     card.append(head)
     if (target) card.append(caption(t(1046)))
     if (p.checked) card.append(caption(info(p)))
-    const controls = row(action(1047, () => perform('test', { id: p.id })))
-    if (!active && !target) controls.append(action(1004, () => perform('connect', { id: p.id }), true))
-    if (!p.sub && !active && !target) {
-      controls.append(action(1066, () => profileEditor(p.id)))
-      controls.append(action(1069, () => remove('remove', p)))
+    const footer = row()
+    if (!active && !target) footer.append(action(1004, () => perform('connect', { id: p.id }), true))
+    const meta = box('proxy-card-meta', caption(p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
+    for (const [delta, sym, label] of [[-1, '↑', 974], [1, '↓', 975]]) {
+      const button = control(sym, t(label, { name: p.name }), () => move(index, index + delta))
+      button.disabled = !state.profiles[index + delta]
+      meta.append(button)
     }
-    card.append(controls)
+    footer.append(meta)
+    card.append(footer)
     return card
   }
 
@@ -259,11 +293,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     const active = profiles.find(p => p.id === next.active)
     const primary = profiles.find(p => p.id === next.desired)
     const current = active || primary
-    const main = row()
+    const phaseNow = busy && (phase === 'connecting' || saving === 'connect') ? 'connecting' : phase
+    const main = row(dot(phaseNow), title(t(names[phaseNow])))
     if (next.desired) main.append(action(1005, () => perform('disconnect')))
     else if (profiles.length) main.append(action(1004, () => perform('connect', { id: profiles[0].id }), true))
-    const phaseNow = busy && (phase === 'connecting' || saving === 'connect') ? 'connecting' : phase
-    main.append(dot(phaseNow), title(t(names[phaseNow])))
     status.append(main)
     if (current) status.append(title(current.name), caption(info(current)))
     if (next.problem) status.append(el('p', 'plugin-error', next.problem + ' · ' + t(TerminalI18n.errorId(next.problem))))

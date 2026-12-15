@@ -214,7 +214,10 @@ if (action === 'gh') {
   }
 } else if (action === 'remote') {
   const connection = socket()
-  connection.on('error', () => { process.exitCode = 1 })
+  connection.on('error', error => {
+    console.error(`UTR-094: Shared MCP socket error (${error.code || error.message}).`)
+    process.exitCode = 1
+  })
   process.stdin.on('error', () => {})
   connection.write(authPrefix() + 'remote ' + args[0] + '\n')
   connection.once('close', () => process.stdin.pause())

@@ -35,9 +35,9 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
     const error = el('p', 'plugin-error')
     error.setAttribute('role', 'alert')
     const list = el('div', 'plugin-list')
-    const intro = el('p', 'plugin-hint')
+    const intro = bot ? null : el('p', 'plugin-hint')
     root.classList.add('plugin-panel')
-    root.replaceChildren(intro, total, warning, error, list)
+    root.replaceChildren(...(intro ? [intro] : []), total, warning, error, list)
     let entries = [], revision, timer, drag, pending
 
     function mode(entry) {
@@ -158,7 +158,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
         if (key !== revision || action !== 'list') {
           revision = key
           entries = items
-          intro.textContent = t(bot ? 977 : project ? 976 : 962)
+          if (intro) intro.textContent = t(project ? 976 : 962)
           list.replaceChildren(...entries.map(row))
           if (!entries.length) list.append(el('p', 'plugin-empty', t(972)))
           updateTotal()

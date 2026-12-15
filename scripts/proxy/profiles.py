@@ -149,7 +149,124 @@ def share(link):
     return name, f
 
 
-def parse_profile(source):
+def _stored_secret(existing, protocol):
+    if not existing:
+        return ""
+    outbound = existing.get("outbound") or {}
+    old_proto = (outbound.get("protocol") or "").lower()
+    settings = outbound.get("settings") or {}
+    if protocol in ("vless", "vmess") and old_proto in ("vless", "vmess"):
+        vnext = settings.get("vnext") or []
+        users = (vnext[0].get("users") or []) if vnext else []
+        return users[0].get("id", "") if users else ""
+    if protocol in ("trojan", "shadowsocks") and old_proto in ("trojan", "shadowsocks"):
+        servers = settings.get("servers") or []
+        return servers[0].get("password", "") if servers else ""
+    if protocol in ("socks", "http") and old_proto in ("socks", "http"):
+        servers = settings.get("servers") or []
+        users = (servers[0].get("users") or []) if servers else []
+        return users[0].get("pass", "") if users else ""
+    return ""
+
+
+def _redact_json(value):
+    if isinstance(value, dict):
+        return {k: ("" if k.lower() in ("password", "pass", "id", "secretkey", "privatekey") and isinstance(v, str)
+                    else _redact_json(v)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_json(v) for v in value]
+    return value
+
+
+def describe_profile(profile):
+    outbound = profile.get("outbound") or {}
+    protocol = (outbound.get("protocol") or "").lower()
+    readonly = bool(profile.get("sub"))
+    stream_cfg = outbound.get("streamSettings") or {}
+    network = stream_cfg.get("network") or "raw"
+    security = stream_cfg.get("security") or "none"
+    settings = outbound.get("settings") or {}
+    manual_ok = protocol in PROTOCOLS and network in TRANSPORTS and security in ("none", "tls", "reality")
+    if manual_ok:
+        try:
+            fields = {"protocol": protocol, "network": network, "security": security}
+            if protocol in ("vless", "vmess"):
+                server = settings["vnext"][0]
+                user = server["users"][0]
+                fields["address"] = str(server["address"])
+                fields["port"] = str(server["port"])
+                has_secret = bool(user.get("id"))
+                if protocol == "vless":
+                    fields["flow"] = user.get("flow", "")
+                    fields["encryption"] = user.get("encryption") or "none"
+                else:
+                    fields["cipher"] = user.get("security") or "auto"
+                    fields["aid"] = str(user.get("alterId") or 0)
+            else:
+                server = settings["servers"][0]
+                fields["address"] = str(server["address"])
+                fields["port"] = str(server["port"])
+                if protocol in ("socks", "http"):
+                    user = (server.get("users") or [{}])[0]
+                    fields["username"] = user.get("user", "")
+                    has_secret = bool(user.get("pass"))
+                else:
+                    has_secret = bool(server.get("password"))
+                    if protocol == "shadowsocks":
+                        fields["cipher"] = server.get("method", "")
+            if security == "tls":
+                tls = stream_cfg.get("tlsSettings") or {}
+                fields["sni"] = tls.get("serverName", "")
+                fields["fp"] = tls.get("fingerprint", "")
+                fields["alpn"] = ",".join(tls.get("alpn") or [])
+            elif security == "reality":
+                rel = stream_cfg.get("realitySettings") or {}
+                fields["sni"] = rel.get("serverName", "")
+                fields["fp"] = rel.get("fingerprint", "")
+                fields["pbk"] = rel.get("publicKey", "")
+                fields["sid"] = rel.get("shortId", "")
+                fields["spx"] = rel.get("spiderX", "")
+                fields["pqv"] = rel.get("mldsa65Verify", "")
+            if network in ("xhttp", "ws", "httpupgrade"):
+                net = stream_cfg.get(TRANSPORTS[network]) or {}
+                fields["host"] = net.get("host", "")
+                fields["path"] = net.get("path") or "/"
+                if network == "xhttp":
+                    fields["mode"] = net.get("mode") or "auto"
+                    if "extra" in net and net["extra"] is not None:
+                        fields["extra"] = json.dumps(net["extra"], ensure_ascii=False)
+            elif network == "grpc":
+                net = stream_cfg.get("grpcSettings") or {}
+                fields["serviceName"] = net.get("serviceName", "")
+                fields["authority"] = net.get("authority", "")
+                fields["mode"] = "multi" if net.get("multiMode") else "gun"
+            elif network == "kcp":
+                net = stream_cfg.get("kcpSettings") or {}
+                fields["seed"] = net.get("seed", "")
+            return {
+                "id": profile.get("id", ""),
+                "name": profile["name"],
+                "readonly": readonly,
+                "type": protocol if protocol in ("socks", "http") else "xray",
+                "mode": "manual",
+                "hasSecret": has_secret,
+                "fields": fields,
+            }
+        except (KeyError, IndexError, TypeError, AttributeError):
+            pass
+    clean = {k: v for k, v in _redact_json(outbound).items() if k != "tag"}
+    return {
+        "id": profile.get("id", ""),
+        "name": profile["name"],
+        "readonly": readonly,
+        "type": "xray",
+        "mode": "json",
+        "hasSecret": True,
+        "json": json.dumps(clean, indent=2, ensure_ascii=False),
+    }
+
+
+def parse_profile(source, existing=None):
     try:
         name = source.get("name", "").strip()
         if source.get("link"):
@@ -168,7 +285,20 @@ def parse_profile(source):
             check(raw["protocol"].lower() not in ("freedom", "direct", "blackhole", "block", "dns", "loopback"))
             outbound = raw
         else:
-            outbound = manual(source)
+            merged = dict(source)
+            proto = merged.get("protocol")
+            if existing and proto in PROTOCOLS:
+                saved = _stored_secret(existing, proto)
+                if saved:
+                    if proto in ("vless", "vmess") and not merged.get("uuid"):
+                        merged["uuid"] = saved
+                    elif proto in ("trojan", "shadowsocks") and not merged.get("password"):
+                        merged["password"] = saved
+                    elif proto in ("socks", "http") and not merged.get("password") and (
+                        merged.get("username") or not (existing.get("outbound", {}).get("settings", {}).get("servers", [{}])[0].get("users") or [{}])[0].get("user")
+                    ):
+                        merged["password"] = saved
+            outbound = manual(merged)
         name = name or outbound["protocol"].upper()
         check(len(name) <= 120 and name.isprintable() and len(json.dumps(outbound)) < 131072)
         return {"name": name, "outbound": {**outbound, "tag": "upstream"}}

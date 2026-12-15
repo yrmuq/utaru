@@ -19,8 +19,6 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
 
   function sync() {
     const { security, securityUnread } = state()
-    const anchor = document.getElementById('active-session-bar').hidden ? 'topbar' : 'active-session-tools'
-    if (button.parentElement.id !== anchor) document.getElementById(anchor).append(button)
     badge.hidden = !securityUnread
     badge.textContent = securityUnread > 99 ? '99+' : String(securityUnread || '')
     if (!security) return

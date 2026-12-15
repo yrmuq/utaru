@@ -34,6 +34,15 @@ const dialog = byId('dialog')
 const dialogClose = byId('dialog-close')
 const dialogCancel = byId('dialog-cancel')
 const dialogSave = byId('dialog-save')
+const sidebarModeBtn = byId('sidebar-title')
+const sidebarModeLabel = byId('sidebar-mode-label')
+const sidebarModeMenu = byId('sidebar-mode-menu')
+const sidebarModeChats = byId('sidebar-mode-chats')
+const sidebarModeProjects = byId('sidebar-mode-projects')
+const githubRepoFilterBtn = byId('github-repo-filter')
+const githubRepoFilterMenu = byId('github-repo-filter-menu')
+const addButton = byId('new-account')
+const addMenu = byId('add-menu')
 const accountMenu = byId('account-menu')
 const projectMenu = byId('project-menu')
 const projectRemoteToggle = byId('project-remote-toggle')
@@ -57,6 +66,7 @@ const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
 const activeSessionTools = byId('active-session-tools')
 const activeSessionToolsToggle = byId('active-session-tools-toggle')
 const activeSessionToolsTray = byId('active-session-tools-tray')
+const activeSessionBotActions = byId('active-session-bot-actions')
 const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
@@ -310,6 +320,7 @@ const authUi = window.UtaruAuthUi({
     void applyLanguage().catch(report)
   },
   onSignedOut: () => {
+    setSidebarMode('chats')
     botUi.close(true)
     clearTimeout(statePollTimer)
     clearTimeout(reconnect)
@@ -366,12 +377,36 @@ const integrationsUi = window.UtaruIntegrations({
 const proxyPanel = byId('settings-panel-proxy')
 const proxyTab = byId('settings-tab-proxy')
 const proxyUi = window.UtaruProxy({ api, t, errorText, element, control, root: proxyPanel })
+const projectsUi = window.UtaruGitHubProjects({
+  api, t, errorText, element, control,
+  renderApp: render,
+  openVault: () => openSettingsDialog('vault'),
+  onSelect: () => { if (narrow.matches) setSidebar(false) },
+})
+function setSidebarMode(mode) {
+  const projects = mode === 'projects'
+  sidebarModeLabel.dataset.text = projects ? '8' : '1178'
+  sidebarModeLabel.textContent = t(projects ? 8 : 1178)
+  sidebarModeChats.setAttribute('aria-checked', String(!projects))
+  sidebarModeProjects.setAttribute('aria-checked', String(projects))
+  layout.hidden = projects
+  byId('chat-filter').hidden = projects
+  addButton.hidden = projects
+  githubRepoFilterBtn.hidden = !projects
+  sidebarModeMenu.hidePopover()
+  githubRepoFilterMenu.hidePopover()
+  addMenu.hidePopover()
+  if (projects) projectsUi.enter()
+  else projectsUi.leave()
+  render()
+  sendChatViewing()
+}
 const pluginUi = window.UtaruPlugins({ api, t, errorText, element, control })
 const pluginPanel = byId('settings-panel-plugins')
 const pluginTab = byId('settings-tab-plugins')
 const globalPlugins = pluginUi.panel(pluginPanel)
 const botUi = window.UtaruBots({
-  pluginUi, positionPopover, positionSubmenu,
+  pluginUi,
   api, t, report, errorText, element, control, activityDot, refresh, render,
   state: () => snapshot, quota: id => quotas.get(id),
   activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
@@ -397,11 +432,11 @@ byId('bot-layout').onchange = event => {
 }
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
-  changed: () => { applyTheme(); sendChatViewing() }, refresh })
+  changed: () => { render(); sendChatViewing() }, refresh })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityValue,
-  viewing: () => !accountLogin.profile() && document.visibilityState === 'visible' && document.hasFocus(),
+  viewing: () => !accountLogin.profile() && !projectsUi.active() && document.visibilityState === 'visible' && document.hasFocus(),
   serverChanged: () => void refresh(),
   onSoundEvent: session => chatSounds.notify(session) })
 
@@ -1365,12 +1400,13 @@ function renderProject(project) {
   block.append(row, children)
   if (isOpen) {
     const chats = project.chats.filter(chat => showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile)))
-    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project,chat))
+    const activeChats = chats.filter(chat => !chat.archived)
+    for (const chat of activeChats) children.append(renderChat(project, chat))
     const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
       (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
     for (const session of liveOnly) children.append(renderSession(session, project))
-    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
-    const archived = chats.filter(chat => chat.archived)
+    const archived = showAllChats ? chats.filter(chat => chat.archived) : []
+    if (activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
     if (archived.length) {
       const archive = element('details', 'project-archive')
       archive.open = archives.has(project.name)
@@ -1499,7 +1535,7 @@ function clampHeaderPart(value, limit = 15) {
   return chars.slice(0, limit).join('').trimEnd() + '…'
 }
 
-function setSessionToolsExpanded(open, collapsible = Boolean(byId('active-session-bar')?.hasAttribute('data-chat'))) {
+function setSessionToolsExpanded(open, collapsible = !activeSessionToolsToggle.hidden) {
   sessionToolsExpanded = collapsible && Boolean(open)
   if (!collapsible) {
     delete activeSessionTools.dataset.expanded
@@ -1588,7 +1624,8 @@ function render() {
   if (!drag && !accountDrag && !botUi.dragging()) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
-    const actions = [botUi.sidebar()]
+    const botSidebar = botUi.sidebar()
+    const actions = botSidebar ? [botSidebar] : []
     const reorderable = snapshot.profiles.length > 1
     for (const account of snapshot.profiles) {
       if (reorderable) actions.push(accountDrop(account.id))
@@ -1625,20 +1662,34 @@ function render() {
   const header = byId('active-session-bar')
   const identity = byId('active-session-identity')
   const actions = byId('active-session-actions')
-  const chatSession = ['new', 'resume'].includes(session?.mode)
-  header.hidden = !session
+  const loginOpen = Boolean(accountLogin.profile())
+  const projectsHeader = !loginOpen ? projectsUi.header() : null
+  const botHeader = !loginOpen && !projectsHeader && !session ? botUi.header() : null
+  const chatSession = !loginOpen && !projectsHeader && ['new', 'resume'].includes(session?.mode)
+  const splitHeader = loginOpen || Boolean(projectsHeader) || chatSession || !session
+  header.hidden = false
   policyUi.sync()
-  header.toggleAttribute('data-chat', chatSession)
-  const sessionKey = session ? (appearanceDemo ? '__demo__' : session.id) : null
+  header.toggleAttribute('data-chat', splitHeader)
+  const sessionKey = loginOpen ? '__login__' : projectsHeader ? '__projects__' : session ? (appearanceDemo ? '__demo__' : session.id) : botHeader ? '__bot__' : null
   if (sessionKey !== sessionToolsSessionId) {
     sessionToolsSessionId = sessionKey
     sessionToolsExpanded = false
   }
   setSessionToolsExpanded(sessionToolsExpanded, chatSession)
+  activeSessionToolsTray.hidden = !session || loginOpen || Boolean(projectsHeader)
+  activeSessionBotActions.replaceChildren()
+  activeSessionBotActions.hidden = !botHeader && !projectsHeader
   identity.replaceChildren()
   actions.replaceChildren()
-  webChatCommands.hidden = session?.view !== 'utaru'
-  if (session) {
+  webChatCommands.hidden = loginOpen || Boolean(projectsHeader) || session?.view !== 'utaru'
+  if (loginOpen) {
+    identity.append(element('span', 'active-session-label', t(1177)))
+  } else if (projectsHeader) {
+    const labelNode = element('span', 'active-session-label', projectsHeader.title)
+    labelNode.title = projectsHeader.title
+    identity.append(labelNode)
+    activeSessionBotActions.append(...projectsHeader.actions)
+  } else if (session) {
     const owner = profile(session.profile)
     const chatTitle = sessionLabel(session, false)
     const readOnly = session.project && !session.writable && t(31)
@@ -1667,6 +1718,16 @@ function render() {
           await refresh()
         } catch (error) { report(error) }
       }))
+  } else if (botHeader) {
+    const labelNode = element('span', 'active-session-label', botHeader.name)
+    labelNode.title = botHeader.name
+    identity.append(botHeader.avatar, labelNode)
+    activeSessionBotActions.append(
+      control('⋯', t(920), () => void botHeader.openMenu(), 'icon-btn'),
+      control(t(806), t(806), () => void botHeader.openTasks(), 'action'),
+    )
+  } else {
+    identity.append(element('span', 'active-session-label', t(1176)))
   }
   renderUsage()
   renderReleases()
@@ -2290,6 +2351,7 @@ async function applyLanguage() {
   chatSounds.language()
   appearanceDemo?.show()
   themeEditor.language()
+  projectsUi.rerender()
   authUi?.refreshLanguage()
   renderSettingsMenus()
   renderFontPicker()
@@ -2304,6 +2366,9 @@ function setSidebar(open) {
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
+    sidebarModeMenu.hidePopover()
+    githubRepoFilterMenu.hidePopover()
+    addMenu.hidePopover()
     devSettingsPopover.hidePopover()
     projectMenu.hidePopover()
   }
@@ -2482,7 +2547,16 @@ byId('sidebar-toggle-btn').onclick = () => {
   localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   updatePreferences({ sidebarOpen })
 }
-byId('new-account').onclick = () => accountForm()
+sidebarModeChats.onclick = () => setSidebarMode('chats')
+sidebarModeProjects.onclick = () => setSidebarMode('projects')
+byId('add-account-item').onclick = () => {
+  addMenu.hidePopover()
+  accountForm()
+}
+byId('add-bot-item').onclick = () => {
+  addMenu.hidePopover()
+  void botUi.create().catch(report)
+}
 byId('connect-terminal').onclick = connectTerminal
 byId('edit-account').onclick = () => accountAction('edit')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
@@ -3040,6 +3114,15 @@ function positionSettingsPopovers() {
     const bounds = settingsDialog.getBoundingClientRect()
     clampSettingsDialog(bounds.left, bounds.top)
   }
+  if (sidebarModeMenu.matches(':popover-open')) {
+    positionPopover(sidebarModeMenu, sidebarModeBtn)
+  }
+  if (githubRepoFilterMenu.matches(':popover-open')) {
+    positionPopover(githubRepoFilterMenu, githubRepoFilterBtn)
+  }
+  if (addMenu.matches(':popover-open')) {
+    positionPopover(addMenu, addButton)
+  }
   if (devSettingsPopover.matches(':popover-open')) {
     positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
   }
@@ -3147,6 +3230,9 @@ webChatModelList.addEventListener('scroll', () => {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 }, { passive: true })
+bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
+bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
+bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)
 bindPopoverTrigger(devSettingsButton, devSettingsPopover, positionSettingsPopovers)
 settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()

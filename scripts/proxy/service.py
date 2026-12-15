@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import engine
-from profiles import Fault, check, exceptions, parse_profile, subscription
+from profiles import Fault, check, describe_profile, exceptions, parse_profile, subscription
 
 CONTROL = Path("/run/utaru-proxy/control.sock")
 DEFAULT = dict(block=True, local=True, dns=True, automatic=True, fallback=True, restore=False,
@@ -243,14 +243,17 @@ class Manager:
                 self.recover()
             self.due = now() + cfg["interval"]
         elif action == "save":
-            p = parse_profile(body["profile"])
+            old = self.profile(key) if key else None
+            if old:
+                check(not old.get("sub"), 638)
+            p = parse_profile(body["profile"], old)
             self.engine.spawn(s["version"], p, self.settings, validate=True)
             if key:
-                check(key not in (self.active, s["desired"]), 638)
-                old = self.profile(key)
-                check(not old.get("sub"))
                 old.update(p)
                 self.metrics.pop(key, None)
+                if key in (self.active, s["desired"]):
+                    self.recover()
+                    self.due = now() + self.settings["interval"]
             else:
                 check(len(s["profiles"]) < 512)
                 s["profiles"].append(dict(p, id=uuid.uuid4().hex))
@@ -315,6 +318,8 @@ class Manager:
         action = body.get("action")
         if action == "status":
             return {**self.public, "busy": self.lock.locked()}
+        if action == "inspect":
+            return describe_profile(self.profile(body.get("id")))
         if not self.lock.acquire(False):
             if action == "disconnect":
                 self.stop_requested = True

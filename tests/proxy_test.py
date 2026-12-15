@@ -93,6 +93,12 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(cfg["routing"]["rules"][0]["domain"], ["domain:example.org"])
         self.assertEqual(cfg["outbounds"][0]["protocol"], "socks")
         self.assertTrue(any(i["protocol"] == "tun" for i in cfg["inbounds"]))
+        dns_in = next(i for i in cfg["inbounds"] if i["tag"] == "dns")
+        self.assertEqual(dns_in["settings"]["address"], "9.9.9.9")
+        self.assertEqual(cfg["dns"]["servers"][1], "https://9.9.9.9/dns-query")
+        self.assertIn("domain:example.org", cfg["dns"]["servers"][0]["domains"])
+        self.assertIn("domain:lan", cfg["dns"]["servers"][0]["domains"])
+        self.assertIn("domain:home.arpa", cfg["dns"]["servers"][0]["domains"])
 
     def test_order_and_restore(self):
         a, b, c = self.ids
@@ -145,6 +151,42 @@ class ProxyTest(unittest.TestCase):
                 self.api("refresh", id=key)
         self.assertEqual(self.api("status")["profiles"], state["profiles"])
         self.assertTrue(self.api("status")["subscriptions"][0]["failed"])
+
+    def test_inspect_and_edit_active_preserves_secret_and_reconnects(self):
+        key = "12345678-1234-1234-1234-123456789abc"
+        extra = json.dumps({"scMaxEachPostBytes": 1000000})
+        link = (
+            f"vless://{key}@edge.test:443?security=reality&type=xhttp&host=cdn.test"
+            f"&path=%2Fx&mode=packet-up&sni=sni.test&fp=firefox&pbk=pubk&sid=abcd&spx=%2F&extra={extra}#XNode"
+        )
+        saved = self.api("save", profile={"link": link})
+        pid = saved["profiles"][-1]["id"]
+        self.driver.status["XNode"] = 18
+        self.assertEqual(self.api("connect", id=pid)["active"], pid)
+
+        inspected = self.api("inspect", id=pid)
+        self.assertEqual(inspected["name"], "XNode")
+        self.assertEqual(inspected["type"], "xray")
+        self.assertEqual(inspected["mode"], "manual")
+        self.assertEqual(inspected["hasSecret"], True)
+        self.assertEqual(inspected["readonly"], False)
+        self.assertNotIn(key, json.dumps(inspected))
+        self.assertEqual(inspected["fields"]["network"], "xhttp")
+        self.assertEqual(inspected["fields"]["path"], "/x")
+        self.assertEqual(inspected["fields"]["mode"], "packet-up")
+        self.assertEqual(inspected["fields"]["pbk"], "pubk")
+        self.assertIn("scMaxEachPostBytes", inspected["fields"]["extra"])
+
+        # Edit active profile leaving uuid blank: secret is preserved and tunnel reconnects immediately.
+        updated_fields = {**inspected["fields"], "name": "XNode2", "path": "/x2", "uuid": ""}
+        self.driver.status["XNode2"] = 12
+        after = self.api("save", id=pid, profile=updated_fields)
+        self.assertEqual(after["active"], pid)
+        stored = self.manager.profile(pid)
+        self.assertEqual(stored["name"], "XNode2")
+        self.assertEqual(stored["outbound"]["settings"]["vnext"][0]["users"][0]["id"], key)
+        self.assertEqual(stored["outbound"]["streamSettings"]["xhttpSettings"]["path"], "/x2")
+        self.assertEqual(after["profiles"][-1]["latency"], 12)
 
 
 if __name__ == "__main__":
