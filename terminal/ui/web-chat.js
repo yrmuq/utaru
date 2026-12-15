@@ -128,6 +128,117 @@
     });
   }
 
+  function isMobileDevice() {
+    return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
+  }
+
+  function bindSubmenu(parent, trigger, submenu) {
+    let hoverTimer;
+    function showSubmenu() {
+      clearTimeout(hoverTimer);
+      if (trigger.hidden) return;
+      if (!submenu.matches(':popover-open')) {
+        submenu.style.visibility = 'hidden';
+        try {
+          submenu.showPopover();
+          submenu.dispatchEvent(new CustomEvent('submenu-position'));
+        } finally {
+          submenu.style.visibility = '';
+        }
+      } else {
+        submenu.dispatchEvent(new CustomEvent('submenu-position'));
+      }
+    }
+    function hideSubmenuSoon() {
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => {
+        if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
+      }, 200);
+    }
+    trigger.onclick = () => {
+      if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
+      else showSubmenu();
+    };
+    for (const target of [trigger, submenu]) {
+      target.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
+      });
+      target.addEventListener('pointerleave', event => {
+        if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
+      });
+    }
+    parent.addEventListener('toggle', event => {
+      if (event.newState === 'closed') {
+        clearTimeout(hoverTimer);
+        submenu.hidePopover();
+      }
+    });
+  }
+  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, change, prefix = '' }) {
+    bindSubmenu(modelList, effortTrigger, effortList);
+    function modelText(value) {
+      const raw = value?.label || value?.id || '';
+      return globalThis.UtaruModelLabel?.(raw) ?? raw;
+    }
+
+    function effortText(value) {
+      if (!value) return '';
+      return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
+    }
+
+    return function render(modelOption, effortOption) {
+      const rawModels = modelOption?.values ?? [];
+      const models = [...(modelOption?.pinned ?? []), ...globalThis.UtaruSortModels(rawModels)];
+      const currentModelId = modelOption?.current || '';
+      const activeModel = models.find(item => item.id === currentModelId);
+      const rawEfforts = effortOption?.values ?? [];
+      const efforts = [...(effortOption?.pinned ?? []), ...globalThis.UtaruSortEfforts(rawEfforts)];
+      const currentEffortId = effortOption?.current || '';
+      const activeEffort = efforts.find(item => item.id === currentEffortId);
+
+      const modelLabel = activeModel ? modelText(activeModel) : t(308);
+      const effortLabel = activeEffort?.id ? effortText(activeEffort) : '';
+      const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
+      modelButton.textContent = buttonLabel;
+      const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
+      modelButton.title = aria;
+      modelButton.setAttribute('aria-label', prefix + aria);
+      modelButton.disabled = !models.length;
+      modelButton.hidden = !models.length;
+
+      modelList.setAttribute('aria-label', t(308));
+      modelItems.replaceChildren(...models.map(value => {
+        const entry = node('button', 'web-menu-option', modelText(value));
+        entry.type = 'button';
+        if (value.id === currentModelId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentModelId) change('model', value.id);
+        };
+        return entry;
+      }));
+
+      effortTrigger.hidden = !efforts.length;
+      effortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
+      effortList.setAttribute('aria-label', t(309));
+      effortList.replaceChildren(...efforts.map(value => {
+        const entry = node('button', 'web-menu-option', effortText(value));
+        entry.type = 'button';
+        if (value.id === currentEffortId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentEffortId) change('effort', value.id);
+        };
+        return entry;
+      }));
+
+      if (!efforts.length) effortList.hidePopover();
+      if (!models.length) modelList.hidePopover();
+    };
+  };
+
   window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
@@ -220,10 +331,6 @@
     function isEditor(element) {
       if (element?.dataset?.utaruCopyHelper === 'true') return false;
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
-    }
-
-    function isMobileDevice() {
-      return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
     }
 
     function syncEnterHint() {
@@ -691,68 +798,12 @@
       if (!values.length) modeList.hidePopover();
     }
 
-    function modelText(value) {
-      const raw = value?.label || value?.id || '';
-      return globalThis.UtaruModelLabel?.(raw) ?? raw;
-    }
-
-    function effortText(value) {
-      if (!value) return '';
-      return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
-    }
-
+    const drawModels = window.UtaruModelMenu({
+      t, modelButton, modelList, modelItems, effortTrigger, effortList,
+      change: (kind, id) => applySetting(kind, id, renderModelMenu),
+    });
     function renderModelMenu() {
-      const modelOption = current?.settings?.model;
-      const effortOption = current?.settings?.effort;
-      const rawModels = modelOption?.values ?? [];
-      const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(rawModels) : rawModels;
-      const currentModelId = modelOption?.current || '';
-      const activeModel = models.find(item => item.id === currentModelId);
-      const rawEfforts = effortOption?.values ?? [];
-      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(rawEfforts) : rawEfforts;
-      const currentEffortId = effortOption?.current || '';
-      const activeEffort = efforts.find(item => item.id === currentEffortId);
-
-      const modelLabel = activeModel ? modelText(activeModel) : t(308);
-      const effortLabel = activeEffort ? effortText(activeEffort) : '';
-      const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
-      modelButton.textContent = buttonLabel;
-      const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
-      modelButton.title = aria;
-      modelButton.setAttribute('aria-label', aria);
-      modelButton.disabled = !models.length;
-      modelButton.hidden = !models.length;
-
-      modelList.setAttribute('aria-label', t(308));
-      modelItems.replaceChildren(...models.map(value => {
-        const entry = node('button', 'web-menu-option', modelText(value));
-        entry.type = 'button';
-        if (value.id === currentModelId) entry.setAttribute('aria-current', 'true');
-        entry.onclick = () => {
-          effortList.hidePopover();
-          modelList.hidePopover();
-          if (value.id !== currentModelId) applySetting('model', value.id, renderModelMenu);
-        };
-        return entry;
-      }));
-
-      effortTrigger.hidden = !efforts.length;
-      effortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
-      effortList.setAttribute('aria-label', t(309));
-      effortList.replaceChildren(...efforts.map(value => {
-        const entry = node('button', 'web-menu-option', effortText(value));
-        entry.type = 'button';
-        if (value.id === currentEffortId) entry.setAttribute('aria-current', 'true');
-        entry.onclick = () => {
-          effortList.hidePopover();
-          modelList.hidePopover();
-          if (value.id !== currentEffortId) applySetting('effort', value.id, renderModelMenu);
-        };
-        return entry;
-      }));
-
-      if (!efforts.length) effortList.hidePopover();
-      if (!models.length) modelList.hidePopover();
+      drawModels(current?.settings?.model, current?.settings?.effort);
     }
 
     function updateControls() {
@@ -1532,49 +1583,6 @@
       });
     }
 
-    function bindSubmenu(parent, trigger, submenu) {
-      let hoverTimer;
-      function showSubmenu() {
-        clearTimeout(hoverTimer);
-        if (trigger.hidden) return;
-        if (!submenu.matches(':popover-open')) {
-          submenu.style.visibility = 'hidden';
-          try {
-            submenu.showPopover();
-            submenu.dispatchEvent(new CustomEvent('submenu-position'));
-          } finally {
-            submenu.style.visibility = '';
-          }
-        } else {
-          submenu.dispatchEvent(new CustomEvent('submenu-position'));
-        }
-      }
-      function hideSubmenuSoon() {
-        clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => {
-          if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
-        }, 200);
-      }
-      trigger.onclick = () => {
-        if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
-        else showSubmenu();
-      };
-      for (const target of [trigger, submenu]) {
-        target.addEventListener('pointerenter', event => {
-          if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
-        });
-        target.addEventListener('pointerleave', event => {
-          if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
-        });
-      }
-      parent.addEventListener('toggle', event => {
-        if (event.newState === 'closed') {
-          clearTimeout(hoverTimer);
-          submenu.hidePopover();
-        }
-      });
-    }
-    bindSubmenu(modelList, effortTrigger, effortList);
     bindSubmenu(addList, skillsTrigger, skillsList);
     return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;

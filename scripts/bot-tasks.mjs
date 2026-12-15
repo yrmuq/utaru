@@ -14,6 +14,21 @@ const invalid = () => {
 }
 const short = (s, max = 120) => (typeof s === 'string' && s.trim() && s.length <= max ? s.trim() : invalid())
 
+export function botModels(input, invalid, partial = false) {
+  const settings = {}
+  for (const provider of ['codex', 'antigravity']) {
+    const model = input[provider] ?? ''
+    if (typeof model !== 'string' || (model && !modelPattern.test(model))) invalid()
+    const key = provider + 'Effort'
+    const effort = input[key] ?? input.effort
+    if (effort !== undefined && effort !== '' && !supportsReasoning(provider, effort)) invalid()
+    const explicitDefault = input[provider] === '' && input[key] !== undefined
+    if (!partial || model || explicitDefault) settings[provider] = model
+    if (!partial || effort || input[key] !== undefined) settings[key] = effort ?? ''
+  }
+  return settings
+}
+
 export function taskConfig(input, now = Date.now()) {
   const { trigger, service, kind, days, every, time, date, events, repos } = input
   const task = {
@@ -21,7 +36,6 @@ export function taskConfig(input, now = Date.now()) {
     message: trigger === 'webhook' && !input.message ? '' : short(input.message, 32000),
     project: input.project,
     webhook: trigger === 'webhook' || input.webhook === true,
-    overrides: {},
     trigger,
     service,
     enabled: input.enabled !== false,
@@ -29,17 +43,8 @@ export function taskConfig(input, now = Date.now()) {
     latest: Boolean(input.latest),
   }
   const opts = input.overrides || {}
-  for (const key of ['codex', 'antigravity']) {
-    if (opts[key]) {
-      if (typeof opts[key] !== 'string' || !modelPattern.test(opts[key])) invalid()
-      task.overrides[key] = opts[key]
-    }
-  }
+  task.overrides = botModels(opts, invalid, true)
   if (opts.instructions) task.overrides.instructions = short(opts.instructions,32000)
-  if (opts.effort) {
-    if (!supportsReasoning('antigravity',opts.effort)) invalid()
-    task.overrides.effort = opts.effort
-  }
   for (const key of ['skills','grants']) {
     if (opts[key] === undefined) continue
     if (!Array.isArray(opts[key])) invalid()

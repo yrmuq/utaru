@@ -371,7 +371,7 @@ const pluginPanel = byId('settings-panel-plugins')
 const pluginTab = byId('settings-tab-plugins')
 const globalPlugins = pluginUi.panel(pluginPanel)
 const botUi = window.UtaruBots({
-  pluginUi,
+  pluginUi, positionPopover, positionSubmenu,
   api, t, report, errorText, element, control, activityDot, refresh, render,
   state: () => snapshot, quota: id => quotas.get(id),
   activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },

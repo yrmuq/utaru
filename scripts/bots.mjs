@@ -3,8 +3,8 @@ import { Fault } from './fault.mjs'
 import { pluginOverrides } from './plugins.mjs'
 import { idempotency } from './webhook.mjs'
 import { initializeBots, taskToken } from './bot-schema.mjs'
-import { modelPattern } from './webhook-models.mjs'
-import { GitHubMonitor, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
+import { modelOptions, resolveWebhookModel } from './webhook-models.mjs'
+import { GitHubMonitor, botModels, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
 import { runBot, cleanBotSession } from './bot-runner.mjs'
 import { serverTimezone } from './schedule-time.mjs'
 
@@ -58,14 +58,9 @@ export function botConfig(input) {
     skills: list(input.skills),
     plugins: pluginOverrides(input.plugins),
     grants: list(input.grants),
-    effort: choice(input.effort, ['', 'low','medium','high','xhigh','max']),
+    ...botModels(input, invalid),
     writable: input.writable !== false,
     alerts: list(input.alerts ?? ['completed', 'failed', 'approval', 'quota']),
-  }
-  for (const provider of ['codex', 'antigravity']) {
-    const model = input[provider] || ''
-    if (model && (typeof model !== 'string' || !modelPattern.test(model))) invalid()
-    config[provider] = model
   }
   if (!config.writable && config.policy === 'worktree') invalid()
   return config
@@ -95,7 +90,15 @@ export function cutoff(retention, now) {
 function unpack(row) {
   if (!row) missing()
   const { config, ...info } = row
-  return { ...JSON.parse(config), ...info }
+  const saved = JSON.parse(config)
+  // Older bots and task overrides stored one reasoning level for both providers.
+  const settings = saved.overrides || saved
+  if (settings.effort !== undefined) {
+    settings.codexEffort ??= settings.effort
+    settings.antigravityEffort ??= settings.effort
+    delete settings.effort
+  }
+  return { ...saved, ...info }
 }
 
 export class Bots {
@@ -252,7 +255,13 @@ export class Bots {
     }
   }
 
-  async api({ action, id, project, config, message, task, taskId, requestId, decision, before, jobId }) {
+  async api({ action, id, profile, project, config, message, task, taskId, requestId, decision, before, jobId }) {
+    if (action === 'models') {
+      const account = this.state.profile(profile)
+      if (this.sessions.updating?.has(account.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
+      await this.sandbox.bus(account)
+      return modelOptions(this.sandbox, account)
+    }
     if (action === 'create') return { id: this.save(config) }
     const bot = this.get(id)
     if (action === 'order') {
@@ -552,30 +561,47 @@ export class Bots {
 
   async select(bot, excluded) {
     const primary = this.state.binding(bot.project)
-    if (!primary) return null
-    const profiles = this.state
-      .profiles()
-      .filter(
-        (p) =>
-          !p.deleting &&
-          !excluded.has(p.id) &&
-          !this.sessions.updating?.has(p.provider) &&
-          (p.id === primary || bot.accounts.includes(p.id)),
-      )
-    profiles.sort((a, b) => Number(b.id === primary) - Number(a.id === primary))
-    let selected,
-      best = -1
-    for (const profile of profiles) {
-      const data = await this.usage.read(profile, { checkingSignIn: true }).catch(() => null)
-      const score = quotaScore(bot, data)
-      if (score === null) continue
-      if (profile.id === primary) return profile
-      if (score > best) {
-        best = score
-        selected = profile
+    if (!primary) return {}
+    const profiles = this.state.profiles()
+    const owner = profiles.find(p => p.id === primary)
+    if (!owner) return {}
+    const backups = []
+    let error
+    let waiting = false
+    const check = async profile => {
+      const model = bot[profile.provider] || null
+      const effort = bot[profile.provider + 'Effort'] || null
+      try {
+        await this.sessions.prepare(profile, 'headless')
+        const selection = await resolveWebhookModel(this.sandbox, profile, { project: bot.project, model, effort })
+        return { profile, selection }
+      } catch (failure) {
+        error ??= failure instanceof Fault ? failure : new Fault('UTR-614', 'Could not start isolated bot session.')
       }
     }
-    return selected
+    const candidates = [owner, ...profiles.filter(p => p.id !== primary && bot.accounts.includes(p.id))]
+    for (const profile of candidates) {
+      if (profile.deleting || (bot[owner.provider] && !bot[profile.provider])) continue
+      if (excluded.has(profile.id) || this.sessions.updating?.has(profile.provider)) {
+        waiting = true
+        continue
+      }
+      const data = await this.usage.read(profile, { checkingSignIn: true }).catch(() => null)
+      const score = quotaScore(bot, data)
+      if (score === null) {
+        waiting = true
+        continue
+      }
+      if (profile.id === primary) {
+        const match = await check(profile)
+        if (match) return match
+      } else backups.push({ profile, score })
+    }
+    for (const { profile } of backups.sort((a, b) => b.score - a.score)) {
+      const match = await check(profile)
+      if (match) return match
+    }
+    return waiting ? {} : { error }
   }
 
   async dispatch() {
@@ -598,7 +624,7 @@ export class Bots {
       const owner = this.state.binding(bot.project)
       const attempts = JSON.parse(job.attempt || '[]')
       const exclude = new Set(attempts.filter((a) => a.until > Date.now()).map((a) => a.profile))
-      const profile = await this.select(bot, exclude)
+      const { profile, selection, error } = await this.select(bot, exclude)
       await this.state.serial(() => {
         const fresh = this.db.prepare('SELECT * FROM bots WHERE id=?').get(bot.id)
         if (
@@ -621,6 +647,11 @@ export class Bots {
             .get(job.id, Date.now())
         )
           return
+        if (error) {
+          this.finish(bot, job, null, error.code + ': ' + error.message)
+          this.state.onStatusChanged?.()
+          return
+        }
         if (!profile) {
           this.db.prepare("UPDATE bot_jobs SET status='waiting' WHERE id=?").run(job.id)
           if (job.status !== 'waiting') this.notify(bot, job, 'quota')
@@ -641,7 +672,7 @@ export class Bots {
           title:bot.name + ' · ' + bot.taskName,
         })
         this.state.onStatusChanged?.()
-        void this.run(bot, job, profile, attempts, controller)
+        void this.run(bot, job, profile, attempts, controller, selection)
           .finally(() => {
             this.active.delete(bot.project)
             this.state.onStatusChanged?.()
@@ -668,10 +699,10 @@ export class Bots {
     return history
   }
 
-  async run(bot, job, profile, attempts, controller) {
+  async run(bot, job, profile, attempts, controller, selection) {
     let result
     try {
-      result = await this.runner(this, bot, job, profile, AbortSignal.any([this.controller.signal,controller.signal]))
+      result = await this.runner(this, bot, job, profile, AbortSignal.any([this.controller.signal,controller.signal]), selection)
     } catch (error) {
       result = {
         error:

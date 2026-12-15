@@ -31,7 +31,7 @@ function fixture(t, runner = async () => ({ response: 'done' })) {
   const projects = join(root, 'projects')
   mkdirSync(projects)
   const sandbox = { metadata: async () => [] }
-  const sessions = { list: () => [], forProject: () => false }
+  const sessions = { list: () => [], forProject: () => false, prepare: async () => {} }
   const state = new State(root, projects, sandbox, sessions)
   const a = state.addProfile('codex', 'A'),
     b = state.addProfile('antigravity', 'B')
@@ -376,4 +376,65 @@ test('bot migration rolls back invalid records, preserves a private backup, then
   assert.equal(task('u').archived,1)
   assert.equal(task('w').checkpoint,'baseline')
   assert.equal(db.prepare('SELECT task FROM bot_log').get().task,'t')
+})
+
+test('bot and task model settings preserve legacy effort and allow independent provider overrides', async t => {
+  const { bots, state, id } = fixture(t)
+  const taskId = bots.addTask(id, taskConfig(github))
+  const old = { ...bots.get(id), codex: 'gpt-6.1-sol', antigravity: 'gemini-4-neon', effort: 'high' }
+  delete old.codexEffort
+  delete old.antigravityEffort
+  state.db.prepare('UPDATE bots SET config=? WHERE id=?').run(JSON.stringify(old), id)
+  state.db.prepare('UPDATE bot_tasks SET config=? WHERE id=?')
+    .run(JSON.stringify({ ...taskConfig(github), overrides: { effort: 'medium' } }), taskId)
+  const settings = bots.get(id)
+  assert.equal(settings.codexEffort, 'high')
+  assert.equal(settings.antigravityEffort, 'high')
+  assert.equal(bots.effective(id, taskId).codexEffort, 'medium')
+  assert.equal(bots.effective(id, taskId).antigravityEffort, 'medium')
+  assert.equal(bots.tasks(id)[0].overrides.codexEffort, 'medium')
+  bots.save({ ...settings, codexEffort: 'minimal' }, id)
+  const save = overrides => bots.api({ action: 'task', id, taskId, task: { ...github, enabled: false, overrides } })
+  await save({ antigravity: 'gemini-5-neon', antigravityEffort: '' })
+  const effective = bots.effective(id, taskId)
+  assert.equal(effective.codexEffort, 'minimal')
+  assert.equal(effective.antigravity, 'gemini-5-neon')
+  assert.equal(effective.antigravityEffort, '')
+  await save({})
+  assert.equal(bots.effective(id, taskId).antigravityEffort, 'high')
+  await assert.rejects(save({ antigravityEffort: 'minimal' }), { code: 'UTR-606' })
+  assert.throws(() => botConfig({ ...config, codexEffort: 'invalid' }), { code: 'UTR-601' })
+})
+
+test('bot menus group variants and dispatch skips accounts without the chosen reasoning level', async t => {
+  const calls = []
+  const { bots, state, id, a, b } = fixture(t, async (_, bot, job, profile, signal, selection) => {
+    calls.push([profile.id, selection])
+    return { response: 'done' }
+  })
+  const c = state.addProfile('antigravity', 'C')
+  bots.sandbox.bus = async () => {}
+  bots.sandbox.runCli = async profile => ({ stdout: [
+    'gemini-4-neon-low   Gemini 4 Neon (Low)',
+    ...(profile.id === c.id ? ['gemini-4-neon-high   Gemini 4 Neon (High)'] : []),
+  ].join('\n') })
+  assert.deepEqual(await bots.api({ action: 'models', profile: c.id }), [
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon', efforts: ['low', 'high'] },
+  ])
+  await assert.rejects(bots.api({ action: 'models', profile: 'missing' }), { code: 'UTR-012' })
+  bots.usage.read = async profile => balance(profile.id === a.id ? 0 : profile.id === b.id ? 90 : 50)
+  bots.save({ ...config, codex: 'gpt-6.1-sol', accounts: [b.id, c.id] }, id)
+  const taskId = bots.addTask(id, taskConfig(github))
+  assert.deepEqual(await bots.select(bots.effective(id, taskId), new Set()), {})
+  bots.save({ ...bots.get(id), antigravity: 'gemini-4-neon', antigravityEffort: 'high' }, id)
+  bots.enqueue(bots.effective(id, taskId), 'Check release', 'user')
+  await until(() => calls.length && !bots.running('one'))
+  assert.deepEqual(calls, [[c.id, { model: 'gemini-4-neon-high', effort: null, reasoning: 'high' }]])
+  await state.bind('one', b.id)
+  bots.save({ ...bots.get(id), accounts: [] }, id)
+  const { jobId } = bots.enqueue(bots.effective(id, taskId), 'Check again', 'user')
+  const result = () => state.db.prepare('SELECT * FROM bot_jobs WHERE id=?').get(jobId)
+  await until(() => result().status === 'failed')
+  assert.match(result().error, /^UTR-118/)
+  assert.equal(calls.length, 1)
 })

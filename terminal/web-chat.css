@@ -464,7 +464,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 .web-drop-plus { font-size: 28px; font-weight: 700; line-height: 1; color: var(--utaru-accent, var(--accent)); }
 #web-chat-files:not([hidden]) { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; align-items: center; }
-#web-chat-add-list, #web-chat-skills-list, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list {
+#web-chat-add-list, #web-chat-skills-list, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, .bot-model-menu {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
   gap: 4px; overflow: auto; padding: 6px; background: var(--submenu-bg, var(--utaru-input, var(--bar-bg))); color: var(--submenu-fg, var(--bar-fg));
   border: 1px solid var(--border); border-radius: 7px;
@@ -475,8 +475,12 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-add-list #web-chat-skills-list, #web-chat-model-list #web-chat-effort-list { zoom: 1; }
 #web-chat-add-list:popover-open, #web-chat-skills-list:popover-open,
 #web-chat-command-list:popover-open, #web-chat-mode-list:popover-open,
-#web-chat-model-list:popover-open, #web-chat-effort-list:popover-open { display: grid; }
-#web-chat-model-items { display: grid; gap: 4px; }
+#web-chat-model-list:popover-open, #web-chat-effort-list:popover-open, .bot-model-menu:popover-open { display: grid; }
+.bot-dialog .bot-model-menu {
+  zoom: 1; min-width: min(175px, calc(100vw / var(--interface-scale) - 24px));
+  max-width: min(320px, calc(100vw / var(--interface-scale) - 24px)); overflow-wrap: anywhere;
+}
+#web-chat-model-items, .bot-model-items { display: grid; gap: 4px; }
 .web-menu-option {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; padding: 5px 8px;
   border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--submenu-fg, var(--bar-fg)); font-size: 12px;

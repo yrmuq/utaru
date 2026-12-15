@@ -34,9 +34,9 @@ async function codexCatalog(sandbox, profile, project) {
     let cursor = null
     do {
       const { data, nextCursor } = await rpc.request('model/list', { cursor, limit: 100 })
-      for (const { model, supportedReasoningEfforts } of data) {
+      for (const { model, displayName, hidden, supportedReasoningEfforts } of data) {
         if (typeof model !== 'string' || !modelPattern.test(model)) continue
-        models.push({ id: model, base: model, ...familyOf(model), variant: null,
+        models.push({ id: model, label: displayName || model, hidden, base: model, ...familyOf(model), variant: null,
           efforts: (supportedReasoningEfforts ?? []).map(option => option.reasoningEffort) })
       }
       cursor = nextCursor
@@ -51,23 +51,41 @@ async function codexCatalog(sandbox, profile, project) {
 
 async function antigravityCatalog(sandbox, profile, project) {
   const { stdout } = await sandbox.runCli(profile, ['models'], { project })
-  return stdout.split('\n').map(line => line.trim().split(/ {2,}|\t+/)[0]).filter(id => modelPattern.test(id)).map(id => {
+  return stdout.split('\n').flatMap(line => {
+    const [id, title] = line.trim().split(/ {2,}|\t+/)
+    if (!modelPattern.test(id)) return []
     const { variant, base } = antigravityModelVariant(id)
-    return { id, base, ...familyOf(base), variant, efforts: variant ? [variant] : [] }
+    const label = variant ? title?.replace(/\s+\(?(?:low|medium|high|xhigh|max)\)?$/i, '') : title
+    return [{ id, label: label || base, base, ...familyOf(base), variant, efforts: variant ? [variant] : [] }]
   })
+}
+
+async function readCatalog(sandbox, profile, project) {
+  try {
+    return profile.provider === 'codex' ? await codexCatalog(sandbox, profile, project) :
+      await antigravityCatalog(sandbox, profile, project)
+  } catch {
+    throw new Fault('UTR-117', `Could not read the model catalog for account "${profile.label}".`)
+  }
+}
+
+export async function modelOptions(sandbox, profile) {
+  const groups = new Map()
+  for (const { base, label, hidden, efforts } of await readCatalog(sandbox, profile)) {
+    if (hidden) continue
+    if (!groups.has(base)) groups.set(base, { id: base, label, efforts: [] })
+    const group = groups.get(base)
+    for (const level of efforts) {
+      if (supportsReasoning(profile.provider, level) && !group.efforts.includes(level)) group.efforts.push(level)
+    }
+  }
+  return [...groups.values()]
 }
 
 export async function resolveWebhookModel(sandbox, profile, { project, model, effort }) {
   if (model === null) return { model, effort, reasoning: effort }
   const candidates = Array.isArray(model) ? model : [model]
-  let catalog
-  try {
-    catalog = profile.provider === 'codex' ? await codexCatalog(sandbox, profile, project) :
-      await antigravityCatalog(sandbox, profile, project)
-  } catch {
-    throw new Fault('UTR-117', `Could not read the model catalog for account "${profile.label}".`)
-  }
-
+  const catalog = await readCatalog(sandbox, profile, project)
   for (const candidate of candidates) {
     const matches = catalog.filter(row => (row.id === candidate || row.base === candidate || row.family === candidate) &&
       (effort === null || row.efforts.includes(effort)))

@@ -256,6 +256,10 @@ Create bots above the account list and drag portraits to reorder them. **Setting
 
 Create a task in the bot settings and select its project. Each tab has its own conversation, incoming messages, schedule and check log. You can write directly in a task chat. Tasks can use different projects concurrently. A task inherits the bot defaults and can customize instructions, models, effort, skills, plugins and Vault access. Project access always takes precedence.
 
+In **Bot settings → Models**, select a model for each provider. Open the same menu again to choose a supported reasoning level. **Advanced settings** in a task lets you override either provider or return to **Inherit from bot**. The task menu uses the project account and the bot’s selected backups.
+
+Utaru checks the selected model and reasoning level before sending the task. It skips incompatible accounts. If you choose a specific model for the project’s provider, choose one for the other provider too if you want to use its backups. If no eligible account supports the selection, check the bot’s model settings and account limits.
+
 Reassigning the project to another account preserves the task and history. Changing a task’s project archives its old chat, cancels pending work and creates a fresh chat and token. Deleting a project suspends its tasks. Each job starts a fresh CLI session. The default memory window is one hour. Completed messages and check logs remain visible for six months by default. Change these periods independently in the bot settings. Project files and external services can retain the results of older work.
 
 On upgrade Utaru saves a private `before-task-chats-*.sqlite` copy in `/core` before migrating project bots. Keep it as sensitive data. Unique scheduled task names identify old messages. Unmatched completed messages go into a read-only archive. Existing webhook bots receive a webhook task with the original token.

@@ -11,14 +11,29 @@
   color: var(--bar-fg);
 }
 .bot-avatar {
-  width: 28px;
-  height: 28px;
+  display: block;
+  width: 31px;
+  height: 31px;
   flex: none;
-  object-fit: contain;
+  border-radius: 50%;
+  overflow: hidden;
 }
+.bot-avatar img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scale(1.13) translate(2%, 0);
+}
+/* Compensate for the transparent margins in each portrait. */
+.bot-avatar[data-portrait='0'] img { transform: scale(1.09) translate(2%, -6%); }
+.bot-avatar[data-portrait='1'] img { transform: scale(1.08) translate(1%, -5%); }
+.bot-avatar[data-portrait='2'] img { transform: scale(1.11) translate(2%, -2%); }
+.bot-avatar[data-portrait='3'] img { transform: scale(1.08) translate(-2%, -7%); }
+.bot-avatar[data-portrait='4'] img { transform: scale(1.08) translate(0, -6%); }
+.bot-avatar[data-portrait='5'] img { transform: scale(1.13); }
 .bot-row .bot-avatar {
-  width: 21px;
-  height: 21px;
+  width: 24px;
+  height: 24px;
 }
 .bot-row .chat-row-btn {
   gap: 5px;
@@ -108,6 +123,16 @@
   width: 100%;
   min-width: 0;
 }
+.bot-model-button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: start;
+  gap: 8px;
+  width: 100%;
+}
+.bot-model-button::after { content: '▾'; }
+.bot-model-status { overflow-wrap: anywhere; }
 .bot-dialog textarea {
   min-height: 94px;
   resize: vertical;
@@ -165,9 +190,9 @@
   height: auto;
   aspect-ratio: 1;
   border-radius: 12px;
-  padding: 3px;
+  padding: 1px;
 }
-.bot-portraits img {
+.bot-portraits .bot-avatar {
   width: 100%;
   height: 100%;
 }
@@ -198,8 +223,8 @@
   background: var(--bar-bg);
 }
 .bot-header .bot-avatar {
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
 }
 .bot-identity {
   display: grid;
@@ -268,8 +293,8 @@
   text-align: center;
 }
 .bot-empty .bot-avatar {
-  width: 76px;
-  height: 76px;
+  width: 84px;
+  height: 84px;
 }
 .bot-composer {
   margin: 10px max(12px, calc(50% - 420px)) 18px;
@@ -345,9 +370,9 @@
   justify-content: center;
 }
 .bot-grid .chat-row-btn { display: flex; align-items: center; }
-.bot-grid .bot-row .bot-avatar { width: 36px; height: 36px; }
+.bot-grid .bot-row .bot-avatar { width: 40px; height: 40px; }
 .bot-grid .bot-row > .icon-btn, .bot-grid .chat-row-title { display: none; }
-.bot-grid .chat-row-indicators { position: absolute; right: 0; top: 1px; }
+.bot-grid .chat-row-indicators { position: absolute; z-index: 1; right: 0; top: 1px; }
 .bot-grid .bot-muted { position: absolute; right: 0; bottom: 0; background: var(--bar-bg); border-radius: 50%; }
 .bot-grid .bot-row:is(.active,:hover), .bot-drop { outline: 2px solid var(--link); }
 .bot-grid .bot-add { font-size: 22px; border: 1px dashed var(--border); }

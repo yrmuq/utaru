@@ -9,6 +9,8 @@ window.UtaruBots = function ({
   control,
   activityDot,
   pluginUi,
+  positionPopover,
+  positionSubmenu,
   state,
   quota,
   refresh,
@@ -46,10 +48,13 @@ window.UtaruBots = function ({
     )
   const icon = (label, symbol, fn) => action(label, fn, 'icon-btn', symbol)
   function avatar(n) {
-    const img = el('img', 'bot-avatar')
+    const img = el('img')
     img.alt = ''
     img.src = '/avatars/bots/' + n + '.webp'
-    return img
+    const frame = el('span', 'bot-avatar')
+    frame.dataset.portrait = n
+    frame.append(img)
+    return frame
   }
   function dialog(title) {
     const dlg = el('dialog', 'bot-dialog')
@@ -567,6 +572,7 @@ window.UtaruBots = function ({
     }
     function show(current) {
       if (current === plugins) void pluginSettings.load()
+      if (current === models) picker.load()
       for (const { area, button } of tabs) {
         area.hidden = current !== area
         button.setAttribute('aria-pressed', String(!area.hidden))
@@ -663,10 +669,8 @@ window.UtaruBots = function ({
       box('bot-pair', field(826, memory), field(827, retention), field(828, ttl), field(829, policy)),
       note,
     )
-    const codex = input(bot.codex, 'text', t(839)),
-      agy = input(bot.antigravity, 'text', t(839))
-    const effort = reasoning(bot.effort,1163)
-    models.append(el('p', '', t(840)), field('Codex', codex), field('Antigravity', agy),field(1132,effort))
+    models.append(el('p', '', t(840)))
+    const picker = modelPickers(models, bot)
     const weekly = input(bot.weekly ?? 5, 'number'),
       five = input(bot.five ?? 15, 'number')
     for (const n of [weekly, five]) {
@@ -742,8 +746,7 @@ window.UtaruBots = function ({
             retention: retention.value,
             ttl: +ttl.value,
             policy: policy.value,
-            codex: codex.value.trim(),
-            antigravity: agy.value.trim(),
+            ...picker.values,
             weekly: +weekly.value,
             five: +five.value,
             accounts: backups(),
@@ -751,7 +754,6 @@ window.UtaruBots = function ({
             plugins: pluginSettings.choices,
             grants: grants.flatMap((g) => g()),
             alerts: notices(),
-            effort:effort.value,
             writable,
           }
           const saved = await call(id ? 'save' : 'create', id, { project, config })
@@ -766,9 +768,129 @@ window.UtaruBots = function ({
     dlg.showModal()
   }
 
-  function reasoning(value,base) {
-    return select([['',base],['low',1158],['medium',1159],['high',1160],['xhigh',1161],['max',1162]],value)
+  function modelPickers(container, settings, bot, project) {
+    const values = {}
+    const cache = new Map()
+    const pickers = ['codex', 'antigravity'].map(provider => {
+      const title = provider === 'codex' ? 'Codex' : 'Antigravity'
+      const key = provider + 'Effort'
+      values[provider] = settings[provider]
+      values[key] = settings[key]
+      const modelButton = el('button', 'action bot-model-button')
+      const modelItems = box('bot-model-items')
+      const effortTrigger = el('button', 'web-menu-option web-effort-trigger')
+      const effortList = box('bot-model-menu')
+      const modelList = box('bot-model-menu', modelItems, effortTrigger, effortList)
+      modelButton.type = effortTrigger.type = 'button'
+      modelList.popover = effortList.popover = 'auto'
+      modelButton.popoverTargetElement = modelList
+      const status = el('small', 'bot-muted')
+      status.setAttribute('role', 'status')
+      const retry = action(1061, () => load(true))
+      container.append(field(title, modelButton), modelList, box('bot-line bot-model-status', status, retry))
+
+      const placeEfforts = () => {
+        if (effortList.matches(':popover-open')) positionSubmenu(effortList, effortTrigger, modelList, 320, { alignBottom: true })
+      }
+      const place = () => {
+        if (modelList.matches(':popover-open')) positionPopover(modelList, modelButton, { maxHeight: 360 })
+        placeEfforts()
+      }
+      effortList.addEventListener('submenu-position', placeEfforts)
+      modelList.addEventListener('scroll', placeEfforts)
+      modelList.ontoggle = event => {
+        const body = container.closest('dialog')?.querySelector('.bot-fields')
+        if (event.newState === 'open') {
+          place()
+          window.addEventListener('resize', place)
+          body?.addEventListener('scroll', place)
+        } else {
+          window.removeEventListener('resize', place)
+          body?.removeEventListener('scroll', place)
+        }
+      }
+
+      let models = []
+      let failed = []
+      let hasAccounts = false
+      const draw = window.UtaruModelMenu({
+        t, modelButton, modelList, modelItems, effortTrigger, effortList, prefix: title + ' · ',
+        change(kind, id) {
+          if (kind === 'model') {
+            values[provider] = id === '@bot' ? undefined : id
+            values[key] = id === '@bot' ? undefined : ''
+          } else {
+            values[provider] = current().model
+            values[key] = id
+          }
+          renderPicker()
+        },
+      })
+      function current() {
+        const model = values[provider] ?? bot?.[provider] ?? ''
+        const effort = values[key] ?? bot?.[key] ?? ''
+        const variant = provider === 'antigravity' && /-(low|medium|high|xhigh|max)$/.exec(model)
+        return variant ? { model: model.slice(0, variant.index), effort: effort || variant[1] } : { model, effort }
+      }
+      function renderPicker() {
+        const { model, effort } = current()
+        const selected = models.find(item => item.id === model)
+        const inherit = bot && values[provider] === undefined && values[key] === undefined
+        const pinned = [{ id: '', label: t(839) }]
+        if (bot) pinned.unshift({ id: '@bot', label: t(1131) })
+        if (!inherit && model && !selected) pinned.push({ id: model, label: window.UtaruModelLabel(model) })
+        const levels = inherit ? [] : selected?.efforts || []
+        const defaults = levels.length || (!inherit && effort) ? [{ id: '', label: t(1163) }] : []
+        if (!inherit && effort && !levels.includes(effort)) defaults.push({ id: effort })
+        draw({ current: inherit ? '@bot' : model, pinned, values: models },
+          { current: inherit ? '' : effort, pinned: defaults, values: levels.map(id => ({ id })) })
+        const mismatch = model && (!selected || (effort && !selected.efforts.includes(effort)))
+        status.textContent = failed.length ? t(1170, { accounts: failed.join(', ') }) :
+          !models.length ? t(1171) : mismatch ? t(1172) : ''
+        retry.hidden = !hasAccounts || !status.textContent
+        status.parentElement.hidden = !status.textContent
+        place()
+      }
+
+      renderPicker()
+      let generation = 0
+      async function load(refresh) {
+        const request = ++generation
+        const stateNow = state()
+        const owner = stateNow.projects.find(p => p.name === project?.value)?.profile
+        const accounts = stateNow.profiles.filter(p => p.provider === provider && !p.deleting &&
+          (!project || !project.value || p.id === owner || bot.accounts?.includes(p.id)))
+        status.parentElement.hidden = false
+        status.textContent = t(1169)
+        retry.hidden = true
+        modelButton.disabled = true
+        const results = await Promise.allSettled(accounts.map(p => {
+          if (refresh || !cache.has(p.id)) cache.set(p.id, call('models', null, { profile: p.id }))
+          return cache.get(p.id)
+        }))
+        if (generation !== request) return
+        const available = new Map()
+        failed = []
+        hasAccounts = accounts.length > 0
+        results.forEach((result, index) => {
+          if (result.status === 'rejected') {
+            failed.push(`${accounts[index].label} (${result.reason?.code || 'UTR-117'})`)
+            cache.delete(accounts[index].id)
+            return
+          }
+          for (const item of result.value) {
+            const previous = available.get(item.id)
+            available.set(item.id, { ...item, efforts: [...new Set([...(previous?.efforts || []), ...item.efforts])] })
+          }
+        })
+        models = [...available.values()]
+        renderPicker()
+      }
+      return load
+    })
+    return { values, load: () => pickers.forEach(load => void load(false)) }
   }
+
 
   async function taskEditor(id, task, zone, updated) {
     const [info,all] = await Promise.all([call('settings',id),api('/policy')])
@@ -779,11 +901,12 @@ window.UtaruBots = function ({
     const advanced = el('details','bot-card')
     const custom = box('bot-fields')
     advanced.append(el('summary','',t(1130)),custom)
-    const codex = input(overrides.codex,'text',bot.codex || t(1131))
-    const agy = input(overrides.antigravity,'text',bot.antigravity || t(1131))
-    const effort = reasoning(overrides.effort,1131)
+    const picker = modelPickers(custom, overrides, bot, project)
+    advanced.ontoggle = project.onchange = () => {
+      if (advanced.open) picker.load()
+    }
     const instructions = input(overrides.instructions,'textarea')
-    custom.append(field('Codex',codex),field('Antigravity',agy),field(1132,effort),field(1133,instructions),el('p','bot-muted',t(1150)))
+    custom.append(field(1133,instructions),el('p','bot-muted',t(1150)))
     const sections = {}
     for (const [key,label] of [['skills',1134],['grants',1135],['plugins',1136]]) {
       const section = box('bot-fields')
@@ -998,7 +1121,7 @@ window.UtaruBots = function ({
     const config = () => ({
       ...values,
       project:project.value, webhook,
-      overrides:{ codex:codex.value.trim(), antigravity:agy.value.trim(), effort:effort.value,
+      overrides:{ ...picker.values,
         instructions:instructions.value.trim(), skills:sections.skills(), plugins:sections.plugins(), grants:sections.grants() },
       name: title.value,
       enabled,

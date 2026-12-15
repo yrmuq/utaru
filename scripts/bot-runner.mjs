@@ -4,7 +4,6 @@ import { chownSync, chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } 
 import { join, dirname } from 'node:path'
 import { Fault } from './fault.mjs'
 import { runHeadless } from './headless.mjs'
-import { resolveWebhookModel } from './webhook-models.mjs'
 import { realDirectory, UUID } from './paths.mjs'
 
 const exec = promisify(execFile)
@@ -69,23 +68,17 @@ async function temporaryHome(sandbox, profile, dir) {
   chownSync(dir, profile.uid, 1000)
 }
 
-export async function runBot(service, bot, job, profile, signal) {
-  const { sessions, sandbox, state } = service
+export async function runBot(service, bot, job, profile, signal, { model, effort }) {
+  const { sandbox, state } = service
   const project = state.project(bot.project)
   const work = join(state.projects, project)
   const scope = 'bot-' + job.id
-  await sessions.prepare(profile, 'headless')
   const catalog = await sandbox.shared.skillIndex.list()
   const allowed = state.policy?.read(project).skills
   const skills = bot.skills.filter(path => !allowed || allowed.includes(path)).map((path) => {
     const skill = catalog.find((s) => s.path === path)
     if (!skill) throw new Fault('UTR-339', 'Choose available shared skills.')
     return skill
-  })
-  const { model, effort } = await resolveWebhookModel(sandbox, profile, {
-    project,
-    model: bot[profile.provider] || null,
-    effort: bot.effort || null,
   })
   const temp = botDirectory(sandbox, job.id)
   mkdirSync(temp, { mode: 0o700 })
