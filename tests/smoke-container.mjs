@@ -200,12 +200,26 @@ try {
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
+  const shellScripts = [...markup.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
-    assert.ok(markup.includes(`src="${script}"`))
-    const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
-    assert.equal(asset.status, 200)
-    assert.match(asset.headers.get('content-type'), /javascript/)
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
+    '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
+    assert.ok(shellScripts.includes(script), script)
+  }
+  for (const script of shellScripts) {
+    const asset = await fetch(origin + script)
+    assert.equal(asset.status, 200, script)
+    assert.match(asset.headers.get('content-type'), /javascript/, script)
+    await asset.arrayBuffer()
+  }
+  const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
+  for (const style of ['/style.css', '/web-chat.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+    assert.ok(shellStyles.includes(style), style)
+  }
+  for (const style of shellStyles) {
+    const asset = await fetch(origin + style)
+    assert.equal(asset.status, 200, style)
+    assert.match(asset.headers.get('content-type'), /text\/css/, style)
     await asset.arrayBuffer()
   }
   for (const [path, file, format] of [
