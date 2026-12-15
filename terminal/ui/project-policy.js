@@ -34,24 +34,41 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
     }
   }
 
-  async function editor(project) {
-    const { catalog, policy } = await api('/policy' + (project ? '?project=' + encodeURIComponent(project) : ''))
+  async function editor(project, fields) {
+    const { catalog, policy } = await api('/policy' + (project ? '?project=' + encodeURIComponent(project.name) : ''))
     const root = el('div','policy-editor')
     const tabs = el('div','bot-tabs')
     const panel = el('section','policy-list')
     const selected = {}
-    root.append(tabs,panel)
-    function show(key, index, groups) {
-      Array.from(tabs.children).forEach((btn,i) => btn.setAttribute('aria-pressed',String(i === index)))
-      const note = el('p','vault-empty',t([1112,1151,1152][index]))
+    root.append(tabs)
+    function tab(label, section, render) {
+      const select = () => {
+        for (const other of tabs.children) other.setAttribute('aria-pressed',String(other === button))
+        for (const child of root.children) child.hidden = child !== tabs && child !== section
+        render?.()
+      }
+      const button = action(label,select)
+      tabs.append(button)
+      return select
+    }
+    if (project) {
+      const general = el('section','policy-general')
+      general.append(...fields)
+      root.append(general)
+      const showGeneral = tab(1167,general)
+      general.addEventListener('invalid',showGeneral,true)
+    }
+    root.append(panel)
+    function show(key, hint, groups) {
+      const note = el('p','vault-empty',t(hint))
       const actions = el('div','bot-actions')
       const set = selected[key]
       const choose = yes => {
         for (const item of catalog[key]) yes ? set.add(item.key) : set.delete(item.key)
-        show(key,index,groups)
+        show(key,hint,groups)
       }
       actions.append(action(1110,() => choose(true)), action(1111,() => choose(false)))
-      if (index === 2 && project) actions.append(action(1164,() => plugins.projectSettings(project)))
+      if (key === 'plugins' && project) actions.append(action(1164,() => plugins.projectSettings(project.name)))
       panel.replaceChildren(note,actions)
       if (!catalog[key].length) panel.append(el('p','vault-empty',t(844)))
       for (const [prefix,title] of groups) {
@@ -71,7 +88,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
           group.append(label)
           master.onchange = () => {
             for (const item of items) master.checked ? set.add(item.key) : set.delete(item.key)
-            show(key,index,groups)
+            show(key,hint,groups)
           }
         }
         for (const item of items) {
@@ -89,13 +106,18 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
       }
     }
     const tools = [['github',t(846)],['mcp:','MCP'],['ssh:','SSH'],['secret:',t(847)]]
-    const categories = [['tools',1108,tools],['skills',1109,[['']]],['plugins',960,[['']]]]
-    categories.forEach(([key,label,groups],index) => {
-      selected[key] = new Set(policy[key].filter(k => catalog[key].some(item => item.key === k)))
-      tabs.append(action(label,() => show(key,index,groups)))
+    const categories = [['tools',1108,1112,tools],['skills',1109,1151],['plugins',960,1152]]
+    const initial = {}
+    categories.forEach(([key,label,hint,groups = [['']]]) => {
+      const available = new Set(catalog[key].map(item => item.key))
+      initial[key] = new Set(policy[key].filter(k => available.has(k)))
+      selected[key] = new Set(initial[key])
+      tab(label,panel,() => show(key,hint,groups))
     })
-    show('tools',0,tools)
-    return { root, value:() => Object.fromEntries(Object.entries(selected).map(([k,v]) => [k,[...v]])) }
+    tabs.firstElementChild.click()
+    const changed = () => Object.entries(selected).some(([key,set]) =>
+      set.size !== initial[key].size || [...set].some(item => !initial[key].has(item)))
+    return { root, changed, value:() => Object.fromEntries(Object.entries(selected).map(([k,v]) => [k,[...v]])) }
   }
 
   button.onclick = () => {

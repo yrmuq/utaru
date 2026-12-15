@@ -81,7 +81,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. An unclassified error can be retried from its popover after ten minutes. |
 | Hold a supported Codex usage card for one second or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
-| Project name | Open its menu to edit project settings, manage Remote Control using the assigned account, or request permanent deletion. |
+| Project name | Open **Project settings** to rename the project or change its account under **General**. The other tabs control tools, skills and plugins. The menu also includes Remote Control and deletion. |
 | Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
 | Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |

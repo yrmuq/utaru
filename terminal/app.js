@@ -988,7 +988,7 @@ function showProjectMenu(project, button) {
   updateProjectMenu(project)
   projectMenu.showPopover()
   positionPopover(projectMenu, button)
-  byId('edit-project').focus({ preventScroll: true })
+  byId('project-settings').focus({ preventScroll: true })
 }
 
 function projectAction(action) {
@@ -997,15 +997,7 @@ function projectAction(action) {
   if (project) action(project)
 }
 
-byId('edit-project').onclick = () => projectAction(projectOptions)
-byId('project-settings').onclick = () => projectAction(project => {
-  policyUi.editor(project.name).then(editor => {
-    ask(t(961) + ' · ' + project.name,[editor.root],async () => {
-      await api('/policy',{ project:project.name,policy:editor.value() })
-      await refresh()
-    })
-  }).catch(report)
-})
+byId('project-settings').onclick = () => projectAction(project => projectOptions(project).catch(report))
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
@@ -1137,20 +1129,31 @@ async function bind(name, assignedProfile) {
   await refresh()
 }
 
-function projectOptions(project) {
-  ask(t(20, { name: project.name }), [
-    field('name', t(18), { required: true, value: project.name }),
-    field('profile', t(19), { values: projectAccounts(), value: project.profile || '' }),
-  ], async form => {
+async function projectOptions({ name, profile }) {
+  const current = { name, profile }
+  const editor = await policyUi.editor(current, [
+    field('name', t(1168), { required: true, value: name }),
+    field('profile', t(19), { values: projectAccounts(), value: profile || '' }),
+  ])
+  ask(t(961), [editor.root], async form => {
     const name = form.get('name')
-    if (name !== project.name) {
-      await api('/projects/rename', { name: project.name, newName: name })
-      if (expanded.delete(project.name)) expanded.add(name)
-      saveExpanded()
-    }
     const owner = form.get('profile') || null
-    if (owner !== project.profile) await bind(name, owner)
-    await refresh()
+    const policy = editor.changed() ? editor.value() : null
+    try {
+      if (name !== current.name) {
+        await api('/projects/rename', { name: current.name, newName: name })
+        if (expanded.delete(current.name)) expanded.add(name)
+        current.name = name
+        saveExpanded()
+      }
+      if (owner !== current.profile) {
+        await api('/projects/bind', { name, profile: owner })
+        current.profile = owner
+      }
+      if (policy) await api('/policy', { project: name, policy })
+    } finally {
+      await refresh()
+    }
   })
 }
 

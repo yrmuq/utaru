@@ -376,7 +376,13 @@ details.bot-card[open] > summary { margin-bottom: 12px; }
 .policy-settings input[type=number] { width: 6em; flex: none; }
 #dialog:has(.policy-editor) { width: min(535px,calc((100vw - 20px) / var(--interface-scale))); }
 #dialog-fields:has(.policy-editor), .policy-editor { min-width: 0; grid-template-columns: minmax(0,1fr); }
-.policy-editor { --bot-dim: var(--window-muted,var(--subtle)); display: grid; gap: 8px; }
+.policy-editor { --bot-dim: var(--window-muted,var(--subtle)); display: grid; gap: 8px; container-type: inline-size; }
+.policy-general { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
+.policy-general :is(input, select) { min-width: 0; width: 100%; }
+@container (max-width: 360px) {
+  .policy-editor .bot-tabs:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .policy-editor .bot-tabs .action { min-width: 0; padding-inline: 3px; white-space: normal; overflow-wrap: anywhere; }
+}
 .policy-list { overflow: auto; max-height: 41dvh; display: grid; gap: 10px; padding: 2px; }
 .policy-list .bot-actions button { white-space: normal; height: auto; padding: 5px 8px; }
 .policy-group { border: 1px solid var(--border); border-radius: 10px; padding: 9px; display: grid; gap: 6px; }
