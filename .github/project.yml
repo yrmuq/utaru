@@ -34,7 +34,7 @@ commands:
     cp android/app/build/outputs/apk/release/app-release-unsigned.apk client.bin
 docker:
   license: GPL-3.0
-  node: 24.24.0
+  node: 26.15.0
   variants:
     default: Dockerfile
   companion:

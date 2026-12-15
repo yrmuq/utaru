@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import { createConnection } from 'node:net'
+import { createInterface } from 'node:readline'
 import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { State } from '../scripts/state.mjs'
 import { ProjectPolicy } from '../scripts/project-policy.mjs'
+import { SharedAuth } from '../scripts/shared-auth.mjs'
 import { Plugins } from '../scripts/plugins.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
 
@@ -87,6 +92,51 @@ test('security limits combine denied tools per chat, redact details, group alert
   assert.equal(await policy.authorize(allowed,gh),true)
   assert.equal(prompts,1)
   assert.equal(await policy.authorize({ ...allowed, ask:() => { policy.revoke('github');return true } },gh),false)
+})
+
+test('MCP discovery stays visible without counting as a denied call or triggering a stop', { timeout: 5000 }, async t => {
+  const { state, policy, profile, alerts } = await setup(t)
+  policy.configure({ notify:true, stop:true, attempts:1 })
+  const upstream = []
+  const server = createServer(async (req, res) => {
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    let body = ''
+    for await (const chunk of req) body += chunk
+    const { method, id } = JSON.parse(body)
+    upstream.push(method)
+    const result = method === 'server/discover'
+      ? { serverInfo:{name:'fixture',version:'1'}, capabilities:{tools:{}}, supportedVersions:['2026-07-28'] }
+      : { tools:[{ name:'run_workflow', inputSchema:{type:'object'} }] }
+    res.writeHead(200, { 'Content-Type':'application/json' }).end(JSON.stringify({ jsonrpc:'2.0', id, result }))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const auth = new SharedAuth(join(state.data,'auth'), join(state.data,'r'), { close() {} })
+  t.after(() => { auth.close(); server.closeAllConnections(); server.close() })
+  auth.add({ name:'fixture', kind:'remote', url:'http://127.0.0.1:' + server.address().port }, 'https://utaru.example')
+  const info = { id:'test', profile, project:'new', chat:'chat' }
+  let stops = 0
+  auth.mayDiscover = (_,key) => policy.allowed(info,key)
+  auth.setAuthorizer(request => policy.authorize({ info, stop:() => stops++ },request))
+  const socket = createConnection(auth.openBoundSocket(info.id).socketPath)
+  const lines = createInterface({input:socket})[Symbol.asyncIterator]()
+  socket.write('remote fixture\n')
+  async function rpc(id, method, params = {}) {
+    socket.write(JSON.stringify({ jsonrpc:'2.0', id, method, params }) + '\n')
+    return JSON.parse((await lines.next()).value)
+  }
+  assert.equal((await rpc(1,'server/discover')).result.serverInfo.name,'fixture')
+  assert.equal((await rpc(2,'tools/list')).result.tools[0].name,'run_workflow')
+  assert.equal(policy.unread(),0)
+  assert.equal(alerts.length,0)
+  assert.equal(stops,0)
+  assert.match((await rpc(3,'tools/call',{name:'run_workflow'})).error.message,/UTR-647/)
+  assert.deepEqual(upstream,['server/discover','tools/list'])
+  assert.equal(stops,1)
+  assert.equal(alerts.length,1)
+  assert.deepEqual(policy.journal({}).events.map(e => [e.tool,e.operation,e.stopped]), [
+    ['mcp:fixture','run_workflow',1], ['mcp:fixture','run_workflow',0],
+  ])
 })
 
 test('sandbox grants individual skill files only, blocks nested skills and limits plugin overrides',async t => {

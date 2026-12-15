@@ -756,7 +756,7 @@ export class SharedAuth {
     const forwardLine = async message => {
       if (closing || socket.destroyed) return
       const name = remote.name || remote.entry?.name || ''
-      const discovery = ['initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
+      const discovery = ['server/discover','initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
       if (!discovery && message.method !== 'tools/call' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + name)) {
         if (isJSONRPCRequest(message)) {
           pendingRequests.delete(message.id)

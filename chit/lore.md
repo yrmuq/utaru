@@ -37,7 +37,7 @@
 - Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
 - Switch chat views by resuming the same provider conversation ID in its original account and workspace. Complete the active turn before switching, and keep the original view available if the new connection fails.
 - Default new projects and newly added resources to denied. Snapshot the catalog once for existing projects. Hide denied shared skills and plugins while preserving personal and built-in skills.
-- Bind each Vault socket to its originating session. Keep restricted integrations discoverable, deny their use before approval shortcuts and log the attempt without arguments. Apply optional automatic stops per chat and suspend only the affected bot task.
+- Bind each Vault socket to its originating session. Keep restricted integrations discoverable. Automatic MCP discovery (`server/discover`, initialization and tool listings) must never count toward alerts or automatic stops. Deny actual restricted calls before approval shortcuts and log the attempt without arguments. Apply optional automatic stops per chat and suspend only the affected bot task.
 - Run local MCP commands inside the calling account’s sandbox to enforce the same project restrictions as shell commands.
 - Give each web chat its own broker socket and randomize non-listable shell socket paths so clearing environment variables cannot bypass vault approvals.
 - Keep vault prompts distinct from provider approvals. Honor the selected turbo mode and saved project grants, including GitHub and MCP scope grants.
