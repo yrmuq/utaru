@@ -178,7 +178,7 @@ export class CodexChat {
     if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
     this.context.options({
       ...this.nextOptions({}),
-      attachments: { image: true, text: true },
+      attachments: { image: true, audio: true, text: true },
       commands: ['compact', 'goal', 'persistent'],
       canFork: true,
     })
@@ -187,7 +187,15 @@ export class CodexChat {
       catch (error) {
         if (error.code !== -32601) throw error
         const previous = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 45_000)
-        this.context.prepend(this.transcript(previous?.thread?.turns ?? []))
+        const allTurns = previous?.thread?.turns ?? []
+        if (allTurns.length > 25) {
+          this.bufferedTurns = allTurns.slice(0, -25)
+          this.context.prepend(this.transcript(allTurns.slice(-25)))
+          this.context.options({ history: 'buffered' })
+        } else {
+          this.bufferedTurns = null
+          this.context.prepend(this.transcript(allTurns))
+        }
       }
     }
     await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
@@ -288,6 +296,12 @@ export class CodexChat {
   }
 
   async history(cursor) {
+    if (cursor === 'buffered' && Array.isArray(this.bufferedTurns) && this.bufferedTurns.length) {
+      const chunk = this.bufferedTurns.splice(-25)
+      this.context.prepend(this.transcript(chunk))
+      this.context.options({ history: this.bufferedTurns.length ? 'buffered' : null })
+      return
+    }
     const result = await this.rpc.request('thread/turns/list', {
       threadId: this.thread, cursor, sortDirection: 'desc', limit: 25, itemsView: 'full',
     }, 45_000)
@@ -335,8 +349,11 @@ export class CodexChat {
       return { role: 'agent', text: item.text || textContent(blocks.filter(b => b.type === 'text')),
         phase: item.phase ?? undefined, ...(files.length && { files }) }
     }
-    if (item.type === 'imageGeneration' && typeof item.result === 'string' && item.result) {
-      const url = item.result.startsWith('data:') ? item.result : 'data:image/png;base64,' + item.result
+    if ((item.type === 'imageGeneration' || item.type === 'imageGenerationAnimation' || item.type === 'image_generation_animation') &&
+        typeof item.result === 'string' && item.result) {
+      const isGif = item.type !== 'imageGeneration' || item.mimeType === 'image/gif' || item.format === 'gif' || item.result.startsWith('R0lGOD')
+      const mime = isGif ? 'image/gif' : (imageMimes.has(item.mimeType) ? item.mimeType : 'image/png')
+      const url = item.result.startsWith('data:') ? item.result : `data:${mime};base64,${item.result}`
       if (dataImageUrl.test(url)) return { role: 'agent', files: [{ type: 'image', url }] }
     }
     if (item.type === 'reasoning') {
@@ -511,6 +528,9 @@ export class CodexChat {
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data && imageMimes.has(file.mime))) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const file of files.filter(file => file.data && file.kind === 'audio' && file.mime)) {
+      input.push({ type: 'audio', url: `data:${file.mime};base64,${file.data}`, mimeType: file.mime })
+    }
     for (const { name, path } of skills) input.push({ type: 'skill', name, path })
     return input
   }
@@ -714,15 +734,39 @@ export class AntigravityChat {
     if (persistStale && Object.keys(stale).length) this.context.saveSettings?.(stale)
   }
 
+  acpHttpMcpConfig() {
+    if (!this.canHttpMcp || !this.context.info?.project) return { mcpServers: [], eagerMcpServers: [] }
+    const active = this.sandbox?.shared?.pluginIndex?.activePlugins?.(this.context.info.project) ?? []
+    const mcpServers = []
+    const eagerMcpServers = []
+    for (const plugin of active) {
+      if (!plugin.mcp || typeof plugin.mcp !== 'object') continue
+      for (const [name, cfg] of Object.entries(plugin.mcp)) {
+        if (!cfg || typeof cfg.url !== 'string' || !/^https?:\/\//i.test(cfg.url) || cfg.command) continue
+        const serverName = `utaru-plugin-${plugin.id}-${name}`
+        const headers = cfg.headers && typeof cfg.headers === 'object'
+          ? Object.entries(cfg.headers).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').map(([k, v]) => ({ name: k, value: v }))
+          : []
+        mcpServers.push({ type: 'http', name: serverName, url: cfg.url, headers })
+        if (cfg.eager === true) eagerMcpServers.push(serverName)
+      }
+    }
+    return { mcpServers, eagerMcpServers }
+  }
+
   async open(chat, saved) {
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
-    const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+    const result = await this.rpc.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { mcpCapabilities: { http: true } },
+      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' },
+    })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
     const capabilities = result.agentCapabilities ?? {}
     this.canLoadSession = Boolean(capabilities.loadSession)
     this.canAudio = capabilities.promptCapabilities?.audio === true
     this.embedded = capabilities.promptCapabilities?.embeddedContext === true
+    this.canHttpMcp = capabilities.mcpCapabilities?.http === true
     this.canFork = Boolean(capabilities.sessionCapabilities?.fork || capabilities.session_capabilities?.fork)
     this.context.options({
       attachments: {
@@ -735,7 +779,12 @@ export class AntigravityChat {
       canFork: this.canFork,
     })
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
-    const base = { cwd: this.context.cwd, mcpServers: [] }
+    const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
+    const base = {
+      cwd: this.context.cwd,
+      mcpServers,
+      ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
+    }
     this.session = chat
     this.replaying = Boolean(chat)
     this.replayMessages.clear()
@@ -863,8 +912,14 @@ export class AntigravityChat {
 
   async fork(messageId = null) {
     if (!this.canFork) throw new Fault('UTR-241', 'This chat option is unavailable.')
-    const params = { sessionId: this.session, cwd: this.context.cwd, mcpServers: [] }
-    if (messageId) params._meta = { jetbrains: { air: { fork: { messageId } } } }
+    const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
+    const params = { sessionId: this.session, cwd: this.context.cwd, mcpServers }
+    if (messageId || eagerMcpServers.length) {
+      params._meta = {
+        ...(messageId ? { jetbrains: { air: { fork: { messageId } } } } : {}),
+        ...(eagerMcpServers.length ? { antigravity: { eagerMcpServers } } : {}),
+      }
+    }
     const result = await this.rpc.request('session/fork', params, 45_000)
     const id = result?.sessionId
     if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)

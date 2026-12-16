@@ -1008,20 +1008,38 @@ const server = createServer(async (request, response) => {
       const owner = state.profile(payload.profile)
       if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
       const action = payload.action || 'list'
+      const listArgs = ['conversations', 'list', '--limit', '0', '--sort', 'size']
       const allowed = {
-        list: ['conversations', 'list', '--limit', '0', '--sort', 'size'],
+        list: listArgs,
         compact: ['conversations', 'compact', '--yes'],
         undo: ['conversations', 'compact', '--undo', '--yes'],
         'delete-backups': ['conversations', 'compact', '--delete-backups', '--yes'],
       }
-      if (!Object.hasOwn(allowed, action)) throw new Fault('UTR-241', 'This chat option is unavailable.')
-      if (action !== 'list' && sessions.list().some(s => s.profile === owner.id && s.status !== 'idle')) {
+      let cliArgs = allowed[action]
+      if (action === 'clean-preview' || action === 'clean') {
+        const ids = Array.isArray(payload.ids) ? payload.ids.filter(id => typeof id === 'string' && UUID.test(id)).slice(0, 50) : []
+        const olderThan = typeof payload.olderThan === 'string' && /^\d{1,4}[hdwm]$/i.test(payload.olderThan.trim()) ? payload.olderThan.trim() : ''
+        const minSize = typeof payload.minSize === 'string' && /^\d{1,6}(?:\.\d{1,2})?\s*(?:B|KB|MB|GB)$/i.test(payload.minSize.trim()) ? payload.minSize.trim().replace(/\s+/g, '') : ''
+        const keepRecent = Number.isInteger(Number(payload.keepRecent)) && Number(payload.keepRecent) >= 0 && Number(payload.keepRecent) <= 500
+          ? Number(payload.keepRecent) : null
+        if (!ids.length && !olderThan && !minSize) throw new Fault('UTR-241', 'Specify at least one cleanup filter or conversation ID.')
+        cliArgs = ['conversations', 'clean']
+        if (olderThan) cliArgs.push('--older-than', olderThan)
+        if (minSize) cliArgs.push('--min-size', minSize)
+        if (keepRecent !== null && keepRecent > 0) cliArgs.push('--keep-recent', String(keepRecent))
+        cliArgs.push(action === 'clean-preview' ? '--dry-run' : '--yes')
+        if (ids.length) cliArgs.push(...ids)
+      }
+      if (!cliArgs) throw new Fault('UTR-241', 'This chat option is unavailable.')
+      if (!['list', 'clean-preview'].includes(action) && sessions.list().some(s => s.profile === owner.id && s.status !== 'idle')) {
         throw new Fault('UTR-074', 'Wait for this account’s tasks before running storage maintenance.', 409)
       }
-      const out = await sandbox.runCli(owner, allowed[action])
+      const out = await sandbox.runCli(owner, cliArgs)
       if (action === 'list') result = parseAgyConversations(out.stdout)
-      else {
-        const refreshed = await sandbox.runCli(owner, allowed.list).catch(() => ({ stdout: '' }))
+      else if (action === 'clean-preview') {
+        result = { previewOutput: (out.stdout || out.stderr || '').trim() }
+      } else {
+        const refreshed = await sandbox.runCli(owner, listArgs).catch(() => ({ stdout: '' }))
         result = { ...parseAgyConversations(refreshed.stdout), actionOutput: (out.stdout || out.stderr || '').trim() }
       }
     }

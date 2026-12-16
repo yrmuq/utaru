@@ -17,11 +17,24 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
     return content
   }
 
+  function extWarnings(entry) {
+    if (!entry?.hasHooks && !entry?.hasMcp) return null
+    const box = el('div', 'plugin-ext-warnings')
+    if (entry.hasHooks) box.append(el('span', 'plugin-ext-warn', t(1290)))
+    if (entry.hasMcp) {
+      const suffix = entry.mcpNames?.length ? ` (${entry.mcpNames.join(', ')})` : ''
+      box.append(el('span', 'plugin-ext-warn', t(1291) + suffix))
+    }
+    return box
+  }
+
   async function preview(entry) {
     const content = dialog(entry.name)
     try {
-      const { files } = await request('preview', { id: entry.id })
-      for (const { path, text } of files) content.append(el('strong', '', path), el('pre', '', text))
+      const data = await request('preview', { id: entry.id })
+      const warnBox = extWarnings(data)
+      if (warnBox) content.append(warnBox)
+      for (const { path, text } of data.files) content.append(el('strong', '', path), el('pre', '', text))
     } catch (e) {
       content.append(el('p', 'plugin-error', errorText(e)))
     }
@@ -104,6 +117,8 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
         card.append(el('span', 'plugin-dim', [entry.id, entry.author].filter(Boolean).join(' · ')))
       }
       if (entry.description) card.append(el('p', '', entry.description))
+      const warnBox = extWarnings(entry)
+      if (warnBox) card.append(warnBox)
       if (entry.error) {
         card.append(el('p', 'plugin-error', entry.error + ' · ' + t(TerminalI18n.errorId(entry.error))))
         return card

@@ -97,6 +97,11 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
           check.onchange = () => { check.checked ? set.add(item.key) : set.delete(item.key); count() }
           label.title = item.key
           label.append(check, el('span','',item.name))
+          if (item.hasHooks) label.append(el('span', 'plugin-ext-warn', t(1290)))
+          if (item.hasMcp) {
+            const suffix = item.mcpNames?.length ? ` (${item.mcpNames.join(', ')})` : ''
+            label.append(el('span', 'plugin-ext-warn', t(1291) + suffix))
+          }
           group.append(label)
         }
         count()

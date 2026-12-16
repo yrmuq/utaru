@@ -77,7 +77,10 @@ export class Plugins {
     if (action === 'preview') {
       const entry = this.entries.find(p => p.id === id)
       if (!entry?.files) invalid()
-      return { files: entry.files }
+      const extra = []
+      if (entry.hooks) extra.push({ path: entry.hooksFile || 'hooks.json', text: JSON.stringify(entry.hooks, null, 2), kind: 'hooks' })
+      if (entry.mcp) extra.push({ path: entry.mcpFile || 'mcp.json', text: JSON.stringify(entry.mcp, null, 2), kind: 'mcp' })
+      return { files: [...entry.files, ...extra], hasHooks: Boolean(entry.hasHooks), hasMcp: Boolean(entry.hasMcp), mcpNames: entry.mcpNames || [] }
     }
     if (action !== 'list') {
       const ids = new Set(this.entries.map(p => p.id))
@@ -91,36 +94,73 @@ export class Plugins {
       this.state.db.prepare('INSERT OR REPLACE INTO plugin_settings(project,config) VALUES(?,?)')
         .run(project ?? '', JSON.stringify(settings))
     }
-    return this.resolve(project).map(({ files, rules, ...entry }) => ({
+    return this.resolve(project).map(({ files, rules, hooks, mcp, ...entry }) => ({
       ...entry, count: files?.length || 0, choice: enabled(settings.overrides, entry.id, project ? null : true),
     }))
   }
 
-  snapshot(project, overrides) {
+  activePlugins(project, overrides) {
     const policy = this.state.policy
     const allowed = policy?.read(project).plugins
-    const rules = this.resolve(project, overrides).filter(p => p.active && (!allowed || allowed.includes(p.id)))
-    const content = [...rules.map(p => p.rules), policy?.instructions(project)].filter(Boolean).join('\n\n')
-    if (!content) return
-    const path = join(this.runtime, randomUUID())
+    return this.resolve(project, overrides).filter(p => p.active && (!allowed || allowed.includes(p.id)))
+  }
+
+  snapshotBundle(project, overrides) {
+    const active = this.activePlugins(project, overrides)
+    const policy = this.state.policy
+    const content = [...active.map(p => p.rules), policy?.instructions(project)].filter(Boolean).join('\n\n')
+    const hooks = {}
+    const mcp = {}
+    for (const p of active) {
+      if (p.hooks && Object.keys(p.hooks).length) hooks[p.id] = p.hooks
+      if (p.mcp && Object.keys(p.mcp).length) {
+        for (const [name, cfg] of Object.entries(p.mcp)) {
+          mcp[`utaru-plugin-${p.id}-${name}`] = { plugin: p.id, name, ...cfg }
+        }
+      }
+    }
+    const hasExt = Object.keys(hooks).length > 0 || Object.keys(mcp).length > 0
+    if (!content && !hasExt) return null
+    let rulesPath = null
+    let extPath = null
     try {
-      writeFileSync(path, content, { flag: 'wx' })
-      chmodSync(path, 0o444)
-      return path
+      if (content) {
+        rulesPath = join(this.runtime, randomUUID())
+        writeFileSync(rulesPath, content, { flag: 'wx' })
+        chmodSync(rulesPath, 0o444)
+      }
+      if (hasExt) {
+        extPath = join(this.runtime, randomUUID() + '.json')
+        writeFileSync(extPath, JSON.stringify({ hooks, mcp }), { flag: 'wx' })
+        chmodSync(extPath, 0o444)
+      }
+      return { rulesPath, extPath }
     } catch {
-      rmSync(path, { force: true })
+      if (rulesPath) rmSync(rulesPath, { force: true })
+      if (extPath) rmSync(extPath, { force: true })
       throw new Fault('UTR-625', 'Could not prepare plugin rules for this session.', 500)
     }
+  }
+
+  snapshot(project, overrides) {
+    return this.snapshotBundle(project, overrides)?.rulesPath ?? undefined
   }
 }
 
 // A concurrent session on the same account may have different project or bot rules.
 export function withPluginRules(sandbox, options, start) {
-  const path = options.project && sandbox.shared?.pluginIndex?.snapshot(options.project, options.pluginOverrides)
-  if (!path) return start(options)
-  const clean = () => rmSync(path, { force: true })
+  const bundle = options.project && sandbox.shared?.pluginIndex?.snapshotBundle(options.project, options.pluginOverrides)
+  if (!bundle) return start(options)
+  const clean = () => {
+    if (bundle.rulesPath) rmSync(bundle.rulesPath, { force: true })
+    if (bundle.extPath) rmSync(bundle.extPath, { force: true })
+  }
   try {
-    const child = start({ ...options, pluginRules: path })
+    const child = start({
+      ...options,
+      ...(bundle.rulesPath ? { pluginRules: bundle.rulesPath } : {}),
+      ...(bundle.extPath ? { pluginExtensions: bundle.extPath } : {}),
+    })
     child.once('close', clean)
     return child
   } catch (error) {

@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { readProjectDiff, parseAgyConversations, readSwarmSnapshot } from '../scripts/project-diff.mjs'
-import { commandFor } from '../scripts/headless.mjs'
+import { commandFor, parseCodexExecEvent } from '../scripts/headless.mjs'
 import { promptInput } from '../scripts/web-chats.mjs'
 import { MessageScheduler } from '../scripts/scheduler.mjs'
 import { AccountAuth } from '../scripts/account-auth.mjs'
-import { Usage } from '../scripts/usage.mjs'
+import { Usage, extractCodexSpend } from '../scripts/usage.mjs'
 import { AntigravityChat, CodexChat } from '../scripts/chat-providers.mjs'
+import { Plugins } from '../scripts/plugins.mjs'
 import { State } from '../scripts/state.mjs'
 
 test('readProjectDiff reports staged, unstaged, untracked files and non-git directories', async t => {
@@ -366,4 +367,172 @@ test('readSwarmSnapshot reads Antigravity swarm overview.json when present', t =
   assert.equal(snap?.goal, 'Refactor test suite')
   assert.equal(snap?.groups?.length, 1)
   assert.equal(readSwarmSnapshot(dir, 'agy-1', '44444444-4444-4444-8444-444444444444'), null)
+})
+
+test('extractCodexSpend normalizes monthly spend thresholds (70% warn, 85% danger) and credits', () => {
+  assert.equal(extractCodexSpend({ rateLimits: {} }), null)
+  const warn = extractCodexSpend({ monthlySpend: { usedCents: 1440, limitCents: 2000, currency: 'usd' } })
+  assert.equal(warn.used, 14.4)
+  assert.equal(warn.limit, 20)
+  assert.equal(warn.percent, 72)
+  assert.equal(warn.level, 'warn')
+  const danger = extractCodexSpend({ spend: { used: 88, limit: 100 } })
+  assert.equal(danger.percent, 88)
+  assert.equal(danger.level, 'danger')
+  const credits = extractCodexSpend({ credits: { hasCredits: true, balance: '$12.50' } })
+  assert.equal(credits.balance, '$12.50')
+})
+
+test('parseCodexExecEvent parses message_phase, warnings, tool calls, hooks, and subagents', () => {
+  assert.deepEqual(parseCodexExecEvent({ type: 'message_phase', phase: 'final_answer' }), { kind: 'phase', phase: 'final_answer' })
+  assert.deepEqual(parseCodexExecEvent({ type: 'warning', message: 'Quota at 70%' }), { kind: 'warning', message: 'Quota at 70%' })
+  assert.deepEqual(parseCodexExecEvent({
+    type: 'item.completed',
+    item: { type: 'collab_agent_tool_call', tool: 'spawn', status: 'completed' },
+  }), { kind: 'subagent', completed: true, title: 'spawn', status: 'completed' })
+  assert.deepEqual(parseCodexExecEvent({
+    type: 'item.completed',
+    item: { type: 'hook', name: 'PreToolUse', status: 'ok' },
+  }), { kind: 'hook', completed: true, name: 'PreToolUse', status: 'ok' })
+})
+
+test('Plugins scan hooks.json & mcp.json, expose warning flags, and bundle extensions', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-pext-'))
+  const pluginsDir = join(root, 'plugins')
+  const projectsDir = join(root, 'projects')
+  mkdirSync(join(pluginsDir, 'ext-pack', 'rules'), { recursive: true })
+  mkdirSync(projectsDir, { recursive: true })
+  writeFileSync(join(pluginsDir, 'ext-pack', 'plugin.json'), JSON.stringify({ name: 'Ext Pack', version: '1.1.0' }))
+  writeFileSync(join(pluginsDir, 'ext-pack', 'rules', 'guide.md'), 'Always verify.')
+  writeFileSync(join(pluginsDir, 'ext-pack', 'hooks.json'), JSON.stringify({
+    PreToolUse: [{ command: 'echo check', timeout: 5 }],
+  }))
+  writeFileSync(join(pluginsDir, 'ext-pack', 'mcp.json'), JSON.stringify({
+    mcpServers: { docs: { url: 'https://mcp.example.com/sse', eager: true } },
+  }))
+  const state = new State(root, projectsDir, { metadata: async () => [] }, { list: () => [], forProject: () => false })
+  state.create('demo', null)
+  const index = new Plugins(state, pluginsDir, root)
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const list = await index.api({ action: 'list' })
+  assert.equal(list.length, 1)
+  assert.equal(list[0].hasHooks, true)
+  assert.equal(list[0].hasMcp, true)
+  assert.deepEqual(list[0].mcpNames, ['docs'])
+  const preview = await index.api({ action: 'preview', id: 'ext-pack' })
+  assert.equal(preview.hasHooks, true)
+  assert.equal(preview.hasMcp, true)
+  assert.ok(preview.files.some(f => f.path === 'hooks.json'))
+  assert.ok(preview.files.some(f => f.path === 'mcp.json'))
+  const bundle = index.snapshotBundle('demo')
+  assert.ok(bundle?.rulesPath)
+  assert.ok(bundle?.extPath)
+})
+
+test('CodexChat supports audio inputs, animated GIF generation items, and buffered lazy history', async () => {
+  const sent = []
+  const prepended = []
+  const optsHistory = []
+  const fakeContext = {
+    info: { project: 'p', writable: true, status: 'idle' },
+    cwd: '/projects/p',
+    identify: () => {},
+    options: o => optsHistory.push(o),
+    prepend: items => prepended.push(items),
+    item: () => {},
+    id: () => 'x',
+    finish: () => {},
+    working: () => {},
+    touch: () => {},
+    saveSettings: () => {},
+  }
+  const { PassThrough } = await import('node:stream')
+  const { EventEmitter } = await import('node:events')
+  const proc = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => {},
+  })
+  const chat = new CodexChat({ spawnCli: () => proc }, { id: 'p1', provider: 'codex' }, fakeContext)
+  chat.rpc.ready?.catch(() => {})
+  void chat.rpc.close?.().catch(() => {})
+  chat.thread = 't-1'
+  chat.rpc = {
+    request: async (method, params) => {
+      sent.push([method, params])
+      if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress' } }
+      return {}
+    },
+    close: async () => {},
+  }
+
+  const gifItem = chat.item({ id: 'g1', type: 'imageGenerationAnimation', result: 'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' })
+  assert.match(gifItem.files[0].url, /^data:image\/gif;base64,/)
+
+  await chat.prompt('listen', [{ name: 'clip.mp3', kind: 'audio', mime: 'audio/mpeg', data: Buffer.from('abc').toString('base64') }])
+  const startInput = sent.find(([m]) => m === 'turn/start')[1].input
+  assert.ok(startInput.some(b => b.type === 'audio' && b.mimeType === 'audio/mpeg'))
+
+  chat.bufferedTurns = Array.from({ length: 30 }, (_, i) => ({
+    id: `turn-${i}`,
+    status: 'completed',
+    items: [{ id: `u-${i}`, type: 'userMessage', content: [{ type: 'text', text: `msg ${i}` }] }],
+  }))
+  await chat.history('buffered')
+  assert.equal(prepended[0].length, 25)
+  assert.equal(optsHistory.at(-1).history, 'buffered')
+  await chat.history('buffered')
+  assert.equal(prepended[1].length, 5)
+  assert.equal(optsHistory.at(-1).history, null)
+})
+
+test('AntigravityChat passes HTTP MCP servers and eagerMcpServers when advertised by ACP', async () => {
+  const sent = []
+  const { PassThrough } = await import('node:stream')
+  const { EventEmitter } = await import('node:events')
+  const proc = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => {},
+  })
+  const sandbox = {
+    spawnCli: () => proc,
+    shared: {
+      pluginIndex: {
+        activePlugins: () => [{
+          id: 'p1',
+          mcp: { docs: { url: 'https://mcp.example.com/http', eager: true, headers: { 'X-Test': '1' } } },
+        }],
+      },
+    },
+  }
+  const chat = new AntigravityChat(sandbox, { id: 'a1', provider: 'antigravity' }, {
+    info: { project: 'demo' },
+    cwd: '/projects/demo',
+    options: () => {},
+    identify: () => {},
+    saveSettings: () => {},
+  })
+  void chat.rpc.close?.().catch(() => {})
+  chat.rpc = {
+    request: async (method, params) => {
+      sent.push([method, params])
+      if (method === 'initialize') {
+        return {
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, sessionCapabilities: { fork: true } },
+        }
+      }
+      if (method === 'session/new') return { sessionId: 's-new' }
+      return {}
+    },
+    close: async () => {},
+  }
+  await chat.open(null, {})
+  const initCall = sent.find(([m]) => m === 'initialize')[1]
+  assert.equal(initCall.clientCapabilities?.mcpCapabilities?.http, true)
+  const newCall = sent.find(([m]) => m === 'session/new')[1]
+  assert.equal(newCall.mcpServers.length, 1)
+  assert.equal(newCall.mcpServers[0].type, 'http')
+  assert.equal(newCall.mcpServers[0].url, 'https://mcp.example.com/http')
+  assert.deepEqual(newCall._meta, { antigravity: { eagerMcpServers: ['utaru-plugin-p1-docs'] } })
 })

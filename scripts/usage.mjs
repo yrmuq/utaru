@@ -117,6 +117,49 @@ export function quotaWindows(provider, data) {
   return ['5h', 'weekly'].flatMap(label => windows.has(label) ? [windows.get(label)] : [])
 }
 
+export function extractCodexSpend(data) {
+  if (!data || typeof data !== 'object') return null
+  const snap = data.rateLimitsByLimitId?.codex ?? data.rateLimits ?? data
+  const rawSpend = data.monthlySpend ?? data.monthly_spend ?? snap?.monthlySpend ?? snap?.monthly_spend ??
+    data.spend ?? snap?.spend ?? data.spending ?? snap?.spending ?? data.budget ?? snap?.budget
+  const rawCredits = data.credits ?? snap?.credits
+  if (rawSpend && typeof rawSpend === 'object') {
+    const usedCents = Number(rawSpend.usedCents ?? rawSpend.used_cents ?? rawSpend.spentCents ?? rawSpend.spent_cents)
+    const limitCents = Number(rawSpend.limitCents ?? rawSpend.limit_cents ?? rawSpend.capCents ?? rawSpend.cap_cents)
+    const usedRaw = Number(rawSpend.used ?? rawSpend.spent ?? rawSpend.amount ?? rawSpend.current)
+    const limitRaw = Number(rawSpend.limit ?? rawSpend.cap ?? rawSpend.max ?? rawSpend.budget)
+    const used = Number.isFinite(usedCents) ? usedCents / 100 : (Number.isFinite(usedRaw) ? usedRaw : null)
+    const limit = Number.isFinite(limitCents) ? limitCents / 100 : (Number.isFinite(limitRaw) ? limitRaw : null)
+    const rawPct = Number(rawSpend.usedPercent ?? rawSpend.used_percent ?? rawSpend.percent)
+    const percent = Number.isFinite(rawPct)
+      ? Math.round(Math.max(0, Math.min(100, rawPct)))
+      : (used != null && limit != null && limit > 0 ? Math.round(Math.max(0, Math.min(100, (used / limit) * 100))) : null)
+    if (used != null || limit != null || percent != null) {
+      const currency = typeof rawSpend.currency === 'string' && rawSpend.currency.trim() ? rawSpend.currency.trim().toUpperCase() : 'USD'
+      const level = percent != null ? (percent >= 85 ? 'danger' : percent >= 70 ? 'warn' : 'ok') : 'ok'
+      return {
+        used,
+        limit,
+        currency,
+        percent,
+        level,
+        resetAt: resetAt(rawSpend.resetsAt ?? rawSpend.resets_at ?? rawSpend.resetAt),
+      }
+    }
+  }
+  if (rawCredits && typeof rawCredits === 'object' && (rawCredits.hasCredits || rawCredits.balance != null || rawCredits.unlimited)) {
+    const balance = rawCredits.balance != null ? String(rawCredits.balance) : null
+    return {
+      balance,
+      hasCredits: Boolean(rawCredits.hasCredits),
+      unlimited: Boolean(rawCredits.unlimited),
+      currency: 'USD',
+      level: 'ok',
+    }
+  }
+  return null
+}
+
 export class Usage {
   #entries = new Map()
   #inFlight = new Map()
@@ -171,13 +214,15 @@ export class Usage {
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined, detail: detail || undefined }
       })
-      .then(({ windows, issue, signedIn, availableResets, detail }) => {
+      .then(({ windows, issue, signedIn, availableResets, spend, detail }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
         const result = windows.length
           ? { at, windows, unavailable: false, retryAt: null, signedIn: true,
-            ...(availableResets !== undefined && { availableResets }) }
+            ...(availableResets !== undefined && { availableResets }),
+            ...(spend && { spend }) }
           : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn,
+            ...(spend && { spend }),
             ...(detail && { detail }) }
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
@@ -228,7 +273,9 @@ export class Usage {
     }
     const data = await this.#codexRequest(profile, 'account/rateLimits/read')
     const count = data?.rateLimitResetCredits?.availableCount
+    const spend = extractCodexSpend(data)
     return { windows: quotaWindows(profile.provider, data),
+      ...(spend && { spend }),
       availableResets: Number.isSafeInteger(count) && count >= 0 ? count : undefined }
   }
 

@@ -1323,10 +1323,12 @@ async function openAccountStorage(account) {
   body.replaceChildren(element('p', 'project-diff-empty', t(1206)))
   if (!agyStorageDialog.open) agyStorageDialog.showModal()
 
-  const runAction = async (actionName = 'list') => {
+  let filterState = { olderThan: '', minSize: '', keepRecent: '' }
+
+  const runAction = async (actionName = 'list', extra = {}) => {
     body.replaceChildren(element('p', 'project-diff-empty', t(1206)))
     try {
-      const data = await api('/profiles/conversations', { profile: account.id, action: actionName })
+      const data = await api('/profiles/conversations', { profile: account.id, action: actionName, ...extra })
       const summary = element('div', 'agy-storage-summary')
       summary.append(element('span', '', t(1244, { count: data.count ?? 0 })))
       if (data.totalSize) summary.append(element('span', '', t(1245, { size: data.totalSize })))
@@ -1337,20 +1339,82 @@ async function openAccountStorage(account) {
         control(t(1239), t(1239), () => void runAction('undo'), 'action'),
         control(t(1240), t(1240), () => void runAction('delete-backups'), 'action danger'),
       )
+
+      const cleanBox = element('div', 'agy-clean-panel')
+      const cleanFields = element('div', 'agy-clean-fields')
+      const olderInput = element('input', 'agy-clean-input')
+      olderInput.type = 'text'
+      olderInput.placeholder = t(1294)
+      olderInput.value = filterState.olderThan
+      olderInput.oninput = () => { filterState.olderThan = olderInput.value.trim() }
+      const sizeInput = element('input', 'agy-clean-input')
+      sizeInput.type = 'text'
+      sizeInput.placeholder = t(1295)
+      sizeInput.value = filterState.minSize
+      sizeInput.oninput = () => { filterState.minSize = sizeInput.value.trim() }
+      const keepInput = element('input', 'agy-clean-input')
+      keepInput.type = 'number'
+      keepInput.min = '0'
+      keepInput.max = '500'
+      keepInput.placeholder = t(1296)
+      keepInput.value = filterState.keepRecent
+      keepInput.oninput = () => { filterState.keepRecent = keepInput.value.trim() }
+      cleanFields.append(olderInput, sizeInput, keepInput)
+
+      const previewBox = element('pre', 'agy-storage-note')
+      previewBox.hidden = true
+      const buildCleanPayload = () => ({
+        ...(filterState.olderThan ? { olderThan: filterState.olderThan } : {}),
+        ...(filterState.minSize ? { minSize: filterState.minSize } : {}),
+        ...(filterState.keepRecent !== '' ? { keepRecent: Number(filterState.keepRecent) } : {}),
+      })
+      const cleanActions = element('div', 'agy-storage-actions')
+      cleanActions.append(
+        control(t(1293), t(1293), async () => {
+          previewBox.hidden = false
+          previewBox.textContent = t(1206)
+          try {
+            const res = await api('/profiles/conversations', { profile: account.id, action: 'clean-preview', ...buildCleanPayload() })
+            previewBox.textContent = res?.previewOutput || '—'
+          } catch (err) {
+            previewBox.textContent = errorText(err)
+          }
+        }, 'action'),
+        control(t(1292), t(1292), () => {
+          const payload = buildCleanPayload()
+          if (!payload.olderThan && !payload.minSize) {
+            previewBox.hidden = false
+            previewBox.textContent = `${t(1294)} / ${t(1295)}`
+            return
+          }
+          ask(t(1292), [element('p', '', t(1298))], async () => {
+            await runAction('clean', payload)
+          }, { main: t(29), danger: true })
+        }, 'action danger'),
+      )
+      cleanBox.append(cleanFields, cleanActions, previewBox)
+
       const list = element('div', 'agy-storage-list')
       if (data.items?.length) {
         for (const item of data.items.slice(0, 50)) {
           const row = element('div', 'agy-storage-row')
+          const title = item.title || item.id
+          const delBtn = control('×', t(29), () => {
+            ask(t(29), [element('p', '', t(1297, { title }))], async () => {
+              await runAction('clean', { ids: [item.id] })
+            }, { main: t(29), danger: true })
+          }, 'icon-btn danger agy-storage-del')
           row.append(
-            element('span', 'agy-storage-row-title', item.title || item.id),
+            element('span', 'agy-storage-row-title', title),
             element('span', 'agy-storage-row-meta', `${item.size} · ${item.modified}`),
+            delBtn,
           )
           list.append(row)
         }
       } else if (data.raw) {
         list.append(element('pre', 'agy-storage-raw', data.raw))
       }
-      body.replaceChildren(summary, controls)
+      body.replaceChildren(summary, controls, cleanBox)
       if (data.actionOutput) body.append(element('p', 'agy-storage-note', data.actionOutput))
       body.append(list)
     } catch (error) {
@@ -1368,6 +1432,7 @@ function syncVoiceForm() {
   if (voiceModelInput && document.activeElement !== voiceModelInput) voiceModelInput.value = voiceConfig.model || 'whisper-1'
   if (voiceLanguageInput && document.activeElement !== voiceLanguageInput) voiceLanguageInput.value = voiceConfig.language || ''
   if (voiceApiKeyInput) voiceApiKeyInput.placeholder = voiceConfig.hasApiKey ? t(1281) : ''
+  webChat?.syncVoice?.()
 }
 
 async function loadVoiceConfig() {
@@ -1464,21 +1529,39 @@ async function openChatStatus() {
       addKv(t(320), data.settings?.mode?.current || '')
       if (data.settings?.contextUsage?.used != null && data.settings?.contextUsage?.limit) {
         const pct = Math.min(100, Math.round(data.settings.contextUsage.percent ?? ((data.settings.contextUsage.used / data.settings.contextUsage.limit) * 100)))
-        addKv(t(1226, { percent: pct }), `${data.settings.contextUsage.used.toLocaleString()} / ${data.settings.contextUsage.limit.toLocaleString()}`)
+        addKv(t(1232, { percent: pct }), `${data.settings.contextUsage.used.toLocaleString()} / ${data.settings.contextUsage.limit.toLocaleString()}`)
       }
       settingsSec.append(kv)
       sections.push(settingsSec)
 
       const quotaData = data.quota || quotas.get(session.profile)
-      if (quotaData?.windows?.length) {
+      if (quotaData?.windows?.length || quotaData?.spend) {
         const quotaSec = element('section', 'chat-status-section')
         quotaSec.append(element('h3', '', t(1283)))
         const list = element('div', 'chat-status-list')
-        for (const win of quotaData.windows) {
+        for (const win of quotaData?.windows ?? []) {
           const row = element('div', 'chat-status-row')
           const right = [win.remaining + '%', win.resetAt ? resetTime(win.resetAt) : ''].filter(Boolean).join(' · ')
           row.append(element('span', '', win.label || t(53)), element('strong', '', right))
           list.append(row)
+        }
+        if (quotaData?.spend) {
+          const sp = quotaData.spend
+          const money = amount => {
+            const sym = sp.currency === 'USD' ? '$' : `${sp.currency || ''} `
+            return `${sym}${Number(amount).toFixed(2)}`
+          }
+          const parts = []
+          if (sp.used != null && sp.limit != null) parts.push(`${money(sp.used)} / ${money(sp.limit)}`)
+          else if (sp.used != null) parts.push(money(sp.used))
+          else if (sp.balance != null) parts.push(sp.balance)
+          else if (sp.unlimited) parts.push('∞')
+          if (sp.percent != null) parts.push(`${sp.percent}%`)
+          if (sp.resetAt) parts.push(resetTime(sp.resetAt))
+          const spendRow = element('div', 'chat-status-row chat-status-spend')
+          if (sp.level) spendRow.dataset.level = sp.level
+          spendRow.append(element('span', '', t(1299)), element('strong', '', parts.join(' · ') || '—'))
+          list.append(spendRow)
         }
         quotaSec.append(list)
         sections.push(quotaSec)
@@ -2410,6 +2493,15 @@ function render() {
         const forkBtn = control(t(1225), t(1225), () => void webChat.fork(), 'action')
         forkBtn.disabled = session.status !== 'idle' || !webChat.canFork()
         actions.append(forkBtn)
+      }
+      if (session.view === 'utaru' && !appearanceDemo) {
+        const showing = webChat.showThinking()
+        const thinkingBtn = control(t(1287), t(showing ? 1289 : 1288), () => {
+          webChat.toggleThinking()
+          render()
+        }, 'action')
+        thinkingBtn.setAttribute('aria-pressed', String(showing))
+        actions.append(thinkingBtn)
       }
       const target = session.view === 'utaru' ? 'cli' : 'utaru'
       const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),

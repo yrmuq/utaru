@@ -62,7 +62,9 @@ export class ProjectPolicy {
       tools: [...(vault.github.connected ? [{ key:'github', name:'GitHub' }] : []),
         ...names(vault.mcp,'mcp'), ...names(vault.ssh,'ssh'), ...names(vault.secrets,'secret')],
       skills: skills.map(({name,path}) => ({key:path,name})),
-      plugins: this.plugins.resolve().filter(p => !p.error).map(p => ({key:p.id,name:p.name || p.id})),
+      plugins: this.plugins.resolve().filter(p => !p.error).map(p => ({
+        key: p.id, name: p.name || p.id, hasHooks: Boolean(p.hasHooks), hasMcp: Boolean(p.hasMcp), mcpNames: p.mcpNames || [],
+      })),
     }
   }
 

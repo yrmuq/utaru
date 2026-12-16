@@ -24,6 +24,60 @@ def fail(error):
     raise error
 
 
+HOOK_EVENTS = {
+    "PreToolUse", "PostToolUse", "SessionStart", "PreInvocation",
+    "Stop", "UserPromptSubmit", "PermissionRequest",
+}
+
+
+def read_optional_json(directory, candidates, limit=262144):
+    for rel in candidates:
+        parts = rel.split("/")
+        cur = directory
+        opened = []
+        try:
+            for folder in parts[:-1]:
+                cur = os.open(folder, FLAGS | os.O_DIRECTORY, dir_fd=cur)
+                opened.append(cur)
+            text, _ = read(cur, parts[-1], limit)
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                return rel, parsed
+        except (OSError, ValueError, OverflowError, RecursionError):
+            continue
+        finally:
+            for fd in reversed(opened):
+                os.close(fd)
+    return None, None
+
+
+def extract_hooks(raw):
+    if not isinstance(raw, dict):
+        return {}
+    source = raw.get("hooks") if isinstance(raw.get("hooks"), dict) else raw
+    result = {}
+    for event, entries in source.items():
+        if event not in HOOK_EVENTS or not isinstance(entries, list):
+            continue
+        clean = [item for item in entries if isinstance(item, dict)]
+        if clean:
+            result[event] = clean
+    return result
+
+
+def extract_mcp(raw):
+    if not isinstance(raw, dict):
+        return {}
+    source = raw.get("mcpServers") if isinstance(raw.get("mcpServers"), dict) else raw
+    result = {}
+    for name, cfg in source.items():
+        if not isinstance(name, str) or not name.strip() or not isinstance(cfg, dict):
+            continue
+        if isinstance(cfg.get("command"), str) or isinstance(cfg.get("url"), str):
+            result[name.strip()[:64]] = cfg
+    return result
+
+
 def rules(directory):
     files = []
     size = 0
@@ -52,12 +106,32 @@ def scan(directory, entry):
             entry[key] = value.strip()
     except (OSError, ValueError, OverflowError, RecursionError):
         return "UTR-620"
+
+    hooks_file, hooks_raw = read_optional_json(directory, ["hooks.json", "hooks/hooks.json", ".claude-plugin/hooks.json"])
+    mcp_file, mcp_raw = read_optional_json(directory, ["mcp.json", ".mcp.json", ".claude-plugin/mcp.json"])
+    hooks_data = extract_hooks(hooks_raw) if hooks_raw is not None else extract_hooks(manifest.get("hooks"))
+    mcp_data = extract_mcp(mcp_raw) if mcp_raw is not None else extract_mcp(manifest.get("mcpServers"))
+
     try:
         entry["files"], entry["bytes"] = rules(directory)
     except OverflowError:
         return "UTR-622"
     except (OSError, ValueError, RecursionError):
-        return "UTR-621"
+        if hooks_data or mcp_data:
+            entry["files"], entry["bytes"] = [], 0
+        else:
+            return "UTR-621"
+
+    entry["hasHooks"] = bool(hooks_data)
+    entry["hookCount"] = sum(len(v) for v in hooks_data.values())
+    entry["hasMcp"] = bool(mcp_data)
+    entry["mcpNames"] = sorted(mcp_data.keys())
+    if hooks_data:
+        entry["hooks"] = hooks_data
+        entry["hooksFile"] = hooks_file or "plugin.json"
+    if mcp_data:
+        entry["mcp"] = mcp_data
+        entry["mcpFile"] = mcp_file or "plugin.json"
 
 
 plugins = []

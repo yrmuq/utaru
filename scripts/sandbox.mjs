@@ -25,7 +25,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree, pluginRules }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree, pluginRules, pluginExtensions }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -46,6 +46,7 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   )
   if (shared.plugins && !shared.policy) args.push('--read', shared.plugins)
   if (pluginRules) args.push('--read', pluginRules)
+  if (pluginExtensions) args.push('--read', pluginExtensions)
   if (shared.auth) args.push('--read', shared.auth)
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
@@ -166,6 +167,7 @@ export class Sandbox {
       'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
     if (options.pluginRules) environment.push(`UTARU_PLUGIN_RULES=${options.pluginRules}`)
+    if (options.pluginExtensions) environment.push(`UTARU_PLUGIN_EXTENSIONS=${options.pluginExtensions}`)
     const gitConfig = []
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])

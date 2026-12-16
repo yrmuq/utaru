@@ -25,7 +25,9 @@ def ensure_vault_skill(provider):
         settings = json.loads(manifest.read_text()) if manifest.exists() else {}
         entries = settings.setdefault("entries", [])
         changed = False
-        for root in (Path("/skills"), BUILTIN_SKILLS_ROOT):
+        for root in (Path("/skills"), BUILTIN_SKILLS_ROOT, home / ".agents" / "skills"):
+            if root == home / ".agents" / "skills" and not root.is_dir():
+                continue
             if not any(Path(entry["path"]) == root for entry in entries):
                 entries.append({"path": str(root)})
                 changed = True
@@ -146,9 +148,81 @@ def sync_shared_mcp(config):
         write_json(path, settings)
 
 
+def load_plugin_extensions():
+    source = os.environ.get("UTARU_PLUGIN_EXTENSIONS")
+    if not source:
+        return {"hooks": {}, "mcp": {}}
+    try:
+        data = json.loads(Path(source).read_text())
+        if isinstance(data, dict):
+            return {
+                "hooks": data.get("hooks") if isinstance(data.get("hooks"), dict) else {},
+                "mcp": data.get("mcp") if isinstance(data.get("mcp"), dict) else {},
+            }
+    except (OSError, ValueError):
+        pass
+    return {"hooks": {}, "mcp": {}}
+
+
+def sanitize_mcp_entry(cfg):
+    clean = {}
+    if isinstance(cfg.get("command"), str) and cfg["command"].strip():
+        clean["command"] = cfg["command"].strip()
+        if isinstance(cfg.get("args"), list):
+            clean["args"] = [str(a) for a in cfg["args"] if isinstance(a, (str, int, float))]
+        if isinstance(cfg.get("env"), dict):
+            clean["env"] = {str(k): str(v) for k, v in cfg["env"].items() if isinstance(k, str) and isinstance(v, str)}
+    elif isinstance(cfg.get("url"), str) and cfg["url"].strip():
+        clean["url"] = cfg["url"].strip()
+        if isinstance(cfg.get("headers"), dict):
+            clean["headers"] = {str(k): str(v) for k, v in cfg["headers"].items() if isinstance(k, str) and isinstance(v, str)}
+    return clean
+
+
+def format_toml_value(value):
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, list):
+        return "[" + ", ".join(json.dumps(str(v)) for v in value) + "]"
+    return json.dumps(str(value))
+
+
+def sync_codex_plugin_mcp(text, mcp_map):
+    start_marker = "# BEGIN UTARU PLUGIN MCP"
+    end_marker = "# END UTARU PLUGIN MCP"
+    pattern = re.compile(r"\n*" + re.escape(start_marker) + r"[\s\S]*?" + re.escape(end_marker) + r"\n*", re.M)
+    cleaned = pattern.sub("\n", text).rstrip()
+    blocks = []
+    for key, raw in sorted(mcp_map.items()):
+        cfg = sanitize_mcp_entry(raw)
+        if not cfg:
+            continue
+        lines = [f'[mcp_servers.{json.dumps(key)}]']
+        if "command" in cfg:
+            lines.append(f'command = {format_toml_value(cfg["command"])}')
+            if cfg.get("args"):
+                lines.append(f'args = {format_toml_value(cfg["args"])}')
+        elif "url" in cfg:
+            lines.append(f'url = {format_toml_value(cfg["url"])}')
+        if cfg.get("env"):
+            lines.append(f'[mcp_servers.{json.dumps(key)}.env]')
+            for ek, ev in cfg["env"].items():
+                lines.append(f'{json.dumps(ek)} = {format_toml_value(ev)}')
+        if cfg.get("headers"):
+            lines.append(f'[mcp_servers.{json.dumps(key)}.http_headers]')
+            for hk, hv in cfg["headers"].items():
+                lines.append(f'{json.dumps(hk)} = {format_toml_value(hv)}')
+        blocks.append("\n".join(lines))
+    if not blocks:
+        return cleaned + ("\n" if cleaned else "")
+    section = f"\n\n{start_marker}\n" + "\n\n".join(blocks) + f"\n{end_marker}\n"
+    return cleaned + section
+
+
 def prepare(provider):
     home = Path.home()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    plugin_ext = load_plugin_extensions()
     with (runtime / "utaru-config.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ensure_vault_skill(provider)
@@ -160,20 +234,32 @@ def prepare(provider):
                 event: [{"command": f"/usr/bin/python3 {SCRIPT} event {event}", "timeout": 3}]
                 for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
             }
-            if hooks.get("utaru-session-status") != status_hooks:
-                hooks["utaru-session-status"] = status_hooks
-                write_json(hooks_path, hooks)
+            next_hooks = {k: v for k, v in hooks.items() if not k.startswith("utaru-plugin:")}
+            next_hooks["utaru-session-status"] = status_hooks
+            for plugin_id, p_hooks in plugin_ext["hooks"].items():
+                if isinstance(p_hooks, dict) and p_hooks:
+                    next_hooks[f"utaru-plugin:{plugin_id}"] = p_hooks
+            if hooks != next_hooks:
+                write_json(hooks_path, next_hooks)
             mcp_path = config / "mcp_config.json"
             mcp = json.loads(mcp_path.read_text()) if mcp_path.exists() else {}
-            servers = mcp.setdefault("mcpServers", {})
-            if "chrome-devtools" not in servers:
-                servers["chrome-devtools"] = {
+            servers = mcp.get("mcpServers", {})
+            next_servers = {k: v for k, v in servers.items() if not k.startswith("utaru-plugin-")}
+            if "chrome-devtools" not in next_servers:
+                next_servers["chrome-devtools"] = {
                     "command": "/usr/local/bin/utaru-chrome-mcp",
                     "args": [],
                 }
+            for key, raw in plugin_ext["mcp"].items():
+                clean = sanitize_mcp_entry(raw)
+                if clean:
+                    next_servers[key] = clean
+            if servers != next_servers:
+                mcp["mcpServers"] = next_servers
                 write_json(mcp_path, mcp)
         else:
-            config = Path(os.environ["CODEX_HOME"]) / "config.toml"
+            codex_home = Path(os.environ["CODEX_HOME"])
+            config = codex_home / "config.toml"
             text = config.read_text() if config.exists() else ""
             settings = tomllib.loads(text)
             updated = text
@@ -190,11 +276,24 @@ def prepare(provider):
             if "chrome-devtools" not in settings.get("mcp_servers", {}):
                 updated = updated.rstrip() + '\n\n[mcp_servers.chrome-devtools]\ncommand = "/usr/local/bin/utaru-chrome-mcp"\n'
                 changed = True
+            synced = sync_codex_plugin_mcp(updated, plugin_ext["mcp"])
+            if synced != updated:
+                updated = synced
+                changed = True
             if changed:
                 config.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as pending:
                     pending.write(updated)
                 os.replace(pending.name, config)
+            codex_hooks_path = codex_home / "hooks.json"
+            if codex_hooks_path.exists() or plugin_ext["hooks"]:
+                existing_hooks = json.loads(codex_hooks_path.read_text()) if codex_hooks_path.exists() else {}
+                next_codex_hooks = {k: v for k, v in existing_hooks.items() if not k.startswith("utaru-plugin:")}
+                for plugin_id, p_hooks in plugin_ext["hooks"].items():
+                    if isinstance(p_hooks, dict) and p_hooks:
+                        next_codex_hooks[f"utaru-plugin:{plugin_id}"] = p_hooks
+                if existing_hooks != next_codex_hooks:
+                    write_json(codex_hooks_path, next_codex_hooks)
 
 
 def plugin_context(event, payload, identifier, runtime):

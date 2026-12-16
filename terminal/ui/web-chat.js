@@ -381,6 +381,7 @@
     const groups = new Map();
     const userEnterStart = new Map();
     let density = initialDensity;
+    let showThinking = localStorage.getItem('utaru.showThinking') === 'true';
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
@@ -414,6 +415,22 @@
     let voiceStream = null;
     let voiceChunks = [];
     let btwState = null;
+
+    function browserVoiceSupported() {
+      return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    }
+
+    function customVoiceSupported() {
+      return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+    }
+
+    function syncVoiceVisibility() {
+      if (!voiceBtn) return;
+      const cfg = getVoiceConfig?.() || { engine: 'browser' };
+      const supported = cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
+      voiceBtn.hidden = !supported;
+      if (!supported) stopVoice();
+    }
 
     function stopVoice() {
       if (voiceRecognition) {
@@ -603,8 +620,10 @@
       cancel.hidden = !running;
       elapsed.hidden = !running || !Number.isFinite(milliseconds);
       if (phasePill) {
+        const wasHidden = phasePill.hidden;
         phasePill.hidden = !running || !phase?.kind;
         if (phasePill.hidden) phasePill.textContent = '';
+        if (wasHidden !== phasePill.hidden) requestAnimationFrame(() => sizeDock(atBottom()));
       }
       if (elapsed.hidden && (!phasePill || phasePill.hidden)) {
         elapsed.textContent = '';
@@ -762,7 +781,7 @@
       const result = node(collapsed ? 'details' : 'article', 'web-message');
       result.hidden = !hasBody && (speaker || !originalTitle) && !tool && item.role !== 'native';
       const old = elements.get(item.id);
-      if (collapsed) result.open = old?.open || false;
+      if (collapsed) result.open = old?.open ?? (item.role === 'thought' && showThinking);
       result.dataset.role = item.role;
       const title = node(collapsed ? 'summary' : 'header', '', tool ? '' : titleText);
       if (tool) {
@@ -938,12 +957,12 @@
           flush(true, density === 'minimal' && !grouped && Boolean(anchor));
           finished = true;
         } else if (element && !element.hidden) {
-          if (item.role === 'user' || (item.role === 'agent' && (density === 'compact' || item.final || item.files?.length))) {
+          if (item.role === 'user' || (item.role === 'thought' && showThinking) || (item.role === 'agent' && (density === 'compact' || item.final || item.files?.length))) {
             flush(true, density === 'minimal' && item.final && !grouped);
             visible.push(element);
             anchor = item.id;
             if (item.role === 'user') finished = grouped = false;
-            else if (item.final) finished = true;
+            else if (item.role === 'agent' && item.final) finished = true;
           } else {
             pending.push(item);
             problem ||= hasProblem(item);
@@ -976,6 +995,7 @@
     function sizeDock(follow = atBottom()) {
       if (!active || wrapper.hidden) return;
       const height = dock.offsetHeight + 'px';
+      const phaseOffset = (phasePill && !phasePill.hidden ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
       const wrapperRect = wrapper.getBoundingClientRect();
@@ -987,6 +1007,7 @@
         ? Math.max(0, Math.ceil(wrapperRect.bottom - (formRect.bottom - cornerHeight) + 2))
         : 0) + 'px';
       if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
+      if (wrapper.style.getPropertyValue('--chat-phase-offset') !== phaseOffset) wrapper.style.setProperty('--chat-phase-offset', phaseOffset);
       if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
         wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
       }
@@ -1033,7 +1054,7 @@
     }
 
     function addCommands() {
-      const supported = [...new Set([...(current?.settings?.commands ?? []), 'btw', ...(onOpenDiff ? ['diff'] : [])])];
+      const supported = [...new Set([...(current?.settings?.commands ?? []), 'btw', 'thinking', ...(onOpenDiff ? ['diff'] : [])])];
       const names = [...new Set([...supported, ...(nativeCommands[provider] ?? [])])];
       commandList.replaceChildren(...names.map(name => {
         const row = node('div', 'web-command');
@@ -1043,6 +1064,10 @@
             commandList.hidePopover();
             if (name === 'diff' && onOpenDiff && active?.project) {
               onOpenDiff(active.project);
+              return;
+            }
+            if (name === 'thinking') {
+              toggleThinking();
               return;
             }
             input.value = command + ' ';
@@ -1108,7 +1133,7 @@
         return;
       }
       contextPill.hidden = false;
-      contextPill.textContent = `ctx ${usage.percent}%`;
+      contextPill.textContent = `${usage.percent}%`;
       contextPill.dataset.level = usage.percent >= 90 ? 'danger' : usage.percent >= 75 ? 'warn' : 'ok';
       contextPill.title = usage.used != null && usage.limit != null
         ? t(1233, { used: usage.used.toLocaleString(), limit: usage.limit.toLocaleString(), percent: usage.percent })
@@ -1137,7 +1162,7 @@
       const chatId = current?.info?.chat || active?.chat;
       if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
       const native = slash(input.value);
-      const needsCli = native && native !== 'btw' && !(native === 'diff' && onOpenDiff) && !settings?.commands?.includes(native);
+      const needsCli = native && native !== 'btw' && native !== 'thinking' && !(native === 'diff' && onOpenDiff) && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
       if (needsCli && draftCommand.dataset.command !== native) {
         draftCommand.dataset.command = native;
@@ -1678,6 +1703,14 @@
         onOpenDiff(active.project);
         return;
       }
+      if (name === 'thinking') {
+        saved.text = '';
+        input.value = '';
+        fitDraft();
+        updateControls();
+        toggleThinking();
+        return;
+      }
       if (name === 'btw') {
         const question = text.trimStart().slice(name.length + 1).trim();
         if (!question) return;
@@ -1742,6 +1775,7 @@
       messages.replaceChildren();
       jump.hidden = true;
       stopVoice();
+      syncVoiceVisibility();
       btwState = null;
       renderBtw();
       renderSteps([]);
@@ -2024,6 +2058,8 @@
     dockResize.observe(scroll);
     dockResize.observe(cancel);
     dockResize.observe(form);
+    if (phasePill) dockResize.observe(phasePill);
+    syncVoiceVisibility();
     function applySetting(kind, value, revert) {
       const option = current?.settings?.[kind];
       const previous = option?.current;
@@ -2085,8 +2121,24 @@
       agentsBar.hidden = false;
     }
 
+    function toggleThinking(next) {
+      showThinking = typeof next === 'boolean' ? next : !showThinking;
+      localStorage.setItem('utaru.showThinking', String(showThinking));
+      const follow = nearBottom();
+      for (const [id, item] of records) {
+        if (item.role === 'thought') {
+          const el = elements.get(id);
+          if (el && el.tagName === 'DETAILS') el.open = showThinking;
+        }
+      }
+      renderTimeline();
+      if (follow) followLatest();
+      updateJump();
+      return showThinking;
+    }
+
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, fitDraft, renderAgents, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, fitDraft, renderAgents, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

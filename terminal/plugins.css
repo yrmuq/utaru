@@ -39,6 +39,13 @@
 .plugin-error { color: var(--danger); }
 .plugin-error:empty { display: none; }
 .plugin-warning { color: var(--warn); }
+.plugin-ext-warnings { display: flex; flex-wrap: wrap; gap: 6px; }
+.plugin-ext-warn {
+  display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px;
+  font-size: 11px; font-weight: 600; color: var(--warn);
+  border: 1px solid color-mix(in srgb, var(--warn) 50%, var(--border));
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
 .plugin-dialog pre {
   padding: 12px;
   border-radius: 7px;
