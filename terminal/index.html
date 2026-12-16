@@ -336,11 +336,11 @@
   </div>
   <div id="web-chat-model-list" popover>
     <div id="web-chat-model-items"></div>
+    <button type="button" id="web-chat-orchestrator-btn" class="web-menu-option" data-text="1273" hidden></button>
     <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
     <div id="web-chat-effort-list" popover></div>
     <button type="button" id="web-chat-summary-trigger" class="web-menu-option web-effort-trigger" hidden></button>
     <div id="web-chat-summary-list" popover></div>
-    <button type="button" id="web-chat-orchestrator-btn" class="web-menu-option" data-text="1273" hidden></button>
   </div>
   <dialog id="settings-dialog" class="modal-dialog" aria-labelledby="settings-dialog-title">
     <header id="settings-dialog-handle">
@@ -1047,17 +1047,17 @@
           <textarea id="schedule-text" rows="3" maxlength="200000" data-label="727"></textarea>
           <div class="schedule-composer-bar">
             <button type="button" class="action" id="schedule-attach" popovertarget="web-chat-add-list" data-label="746" data-title="746">+ <small aria-hidden="true">▾</small></button>
-            <div class="schedule-mode-wrap" id="schedule-mode-wrap" hidden>
-              <span id="schedule-mode-icon" class="schedule-mode-icon"></span>
-              <select id="schedule-mode" class="schedule-mode-select"></select>
-            </div>
-            <div class="schedule-model-wrap" id="schedule-model-wrap" hidden>
-              <select id="schedule-model" class="schedule-mode-select" data-label="308"></select>
-              <select id="schedule-effort" class="schedule-mode-select" data-label="309" disabled></select>
-            </div>
-            <div class="schedule-composer-actions">
-              <button type="button" id="schedule-cancel-edit" class="action" data-text="27" hidden></button>
-              <button type="submit" id="schedule-submit" class="action primary" data-text="722" disabled></button>
+            <div class="schedule-send-controls">
+              <button type="button" class="icon-btn" id="schedule-mode-btn" popovertarget="schedule-mode-list" data-label="320" hidden></button>
+              <button type="button" id="schedule-model-btn" popovertarget="schedule-model-list" data-label="308" hidden></button>
+              <button type="button" class="icon-btn web-voice-btn" id="schedule-voice" data-title="1255" data-label="1255">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+                  <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/>
+                </svg>
+              </button>
+              <button type="button" id="schedule-cancel-edit" class="icon-btn danger schedule-cancel-btn" data-title="27" data-label="27" hidden>×</button>
+              <button type="submit" class="action schedule-send-btn" id="schedule-submit" data-title="722" data-label="722" disabled><span aria-hidden="true">↑</span></button>
             </div>
           </div>
         </div>
@@ -1065,6 +1065,13 @@
       <p id="schedule-error" class="schedule-error" role="alert" hidden></p>
       <div id="schedule-list" class="schedule-list"></div>
       <p id="schedule-empty" class="schedule-empty" data-text="725" hidden></p>
+    </div>
+    <div id="schedule-mode-list" popover></div>
+    <div id="schedule-model-list" popover>
+      <div id="schedule-model-items"></div>
+      <button type="button" id="schedule-orchestrator-btn" class="web-menu-option" data-text="1273" hidden></button>
+      <button type="button" id="schedule-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
+      <div id="schedule-effort-list" popover></div>
     </div>
   </dialog>
 </body>

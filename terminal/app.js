@@ -82,6 +82,12 @@ const webChatEffortTrigger = byId('web-chat-effort-trigger')
 const webChatEffortList = byId('web-chat-effort-list')
 const webChatSummaryTrigger = byId('web-chat-summary-trigger')
 const webChatSummaryList = byId('web-chat-summary-list')
+const scheduleModeBtn = byId('schedule-mode-btn')
+const scheduleModeList = byId('schedule-mode-list')
+const scheduleModelBtn = byId('schedule-model-btn')
+const scheduleModelList = byId('schedule-model-list')
+const scheduleEffortTrigger = byId('schedule-effort-trigger')
+const scheduleEffortList = byId('schedule-effort-list')
 const chatSearchToggle = byId('chat-search-toggle')
 const chatSearchBar = byId('chat-search-bar')
 const chatSearchInput = byId('chat-search-input')
@@ -4048,6 +4054,15 @@ function positionSettingsPopovers() {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
+  if (scheduleModeList?.matches(':popover-open')) {
+    positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
+  }
+  if (scheduleModelList?.matches(':popover-open')) {
+    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
+  }
+  if (scheduleEffortList?.matches(':popover-open')) {
+    positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+  }
 }
 
 devSettingsButton.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
@@ -4113,6 +4128,31 @@ bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
 bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
 bindPopoverTrigger(byId('schedule-attach'), webChatAddList, positionSettingsPopovers)
+if (scheduleModeBtn && scheduleModeList) bindPopoverTrigger(scheduleModeBtn, scheduleModeList, positionSettingsPopovers)
+if (scheduleModelBtn && scheduleModelList) bindPopoverTrigger(scheduleModelBtn, scheduleModelList, positionSettingsPopovers)
+if (scheduleEffortList) {
+  scheduleEffortList.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') scheduleEffortList.style.visibility = 'hidden'
+    if (event.newState === 'closed') scheduleEffortList.style.visibility = ''
+  })
+  scheduleEffortList.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return
+    positionSettingsPopovers()
+    scheduleEffortList.style.visibility = ''
+  })
+  scheduleEffortList.addEventListener('submenu-position', () => {
+    if (scheduleEffortList.matches(':popover-open')) {
+      positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+    }
+  })
+}
+if (scheduleModelList) {
+  scheduleModelList.addEventListener('scroll', () => {
+    if (scheduleEffortList?.matches(':popover-open')) {
+      positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+    }
+  }, { passive: true })
+}
 webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
 webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
@@ -4128,6 +4168,15 @@ webChatEffortList.addEventListener('toggle', event => {
 webChatEffortList.addEventListener('submenu-position', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
+  }
+  if (scheduleModeList?.matches(':popover-open')) {
+    positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
+  }
+  if (scheduleModelList?.matches(':popover-open')) {
+    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
+  }
+  if (scheduleEffortList?.matches(':popover-open')) {
+    positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
   }
 })
 if (webChatSummaryList) {

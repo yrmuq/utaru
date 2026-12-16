@@ -818,11 +818,11 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   .chat-split-btn { display: none; }
   .chat-row-actions { opacity: 1; pointer-events: auto; }
   .auth-bar { flex-wrap: wrap; }
-  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, .appearance-menu) {
+  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu) {
     max-width: calc((100vw - 24px) / var(--interface-scale));
   }
   #dev-settings-popover { width: min(340px, calc((100vw - 24px) / var(--interface-scale))); }
-  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, .appearance-menu)::backdrop {
+  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu)::backdrop {
     background: #090a0d78;
   }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select {

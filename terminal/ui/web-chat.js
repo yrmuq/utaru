@@ -361,12 +361,15 @@
     const scheduleTimerHours = document.getElementById('schedule-timer-hours');
     const scheduleTimerMinutes = document.getElementById('schedule-timer-minutes');
     const scheduleText = document.getElementById('schedule-text');
-    const scheduleModeWrap = document.getElementById('schedule-mode-wrap');
-    const scheduleModeIcon = document.getElementById('schedule-mode-icon');
-    const scheduleModeSelect = document.getElementById('schedule-mode');
-    const scheduleModelWrap = document.getElementById('schedule-model-wrap');
-    const scheduleModelSelect = document.getElementById('schedule-model');
-    const scheduleEffortSelect = document.getElementById('schedule-effort');
+    const scheduleModeBtn = document.getElementById('schedule-mode-btn');
+    const scheduleModeList = document.getElementById('schedule-mode-list');
+    const scheduleModelBtn = document.getElementById('schedule-model-btn');
+    const scheduleModelList = document.getElementById('schedule-model-list');
+    const scheduleModelItems = document.getElementById('schedule-model-items');
+    const scheduleOrchestratorBtn = document.getElementById('schedule-orchestrator-btn');
+    const scheduleEffortTrigger = document.getElementById('schedule-effort-trigger');
+    const scheduleEffortList = document.getElementById('schedule-effort-list');
+    const scheduleVoiceBtn = document.getElementById('schedule-voice');
     const scheduleCancelEdit = document.getElementById('schedule-cancel-edit');
     const scheduleSubmit = document.getElementById('schedule-submit');
     const scheduleError = document.getElementById('schedule-error');
@@ -386,6 +389,7 @@
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
+    let scheduleSelectedMode = '', scheduleSelectedModel = '', scheduleSelectedEffort = '';
     const scheduleExpanded = new Set();
 
     function isEditor(element) {
@@ -414,6 +418,8 @@
     let voiceRecognition = null;
     let voiceStream = null;
     let voiceChunks = [];
+    let voiceTargetBtn = null;
+    let voiceTargetInput = null;
     let btwState = null;
 
     function browserVoiceSupported() {
@@ -425,10 +431,11 @@
     }
 
     function syncVoiceVisibility() {
-      if (!voiceBtn) return;
       const cfg = getVoiceConfig?.() || { engine: 'browser' };
       const supported = cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
-      voiceBtn.hidden = !supported;
+      for (const btn of [voiceBtn, scheduleVoiceBtn]) {
+        if (btn) btn.hidden = !supported;
+      }
       if (!supported) stopVoice();
     }
 
@@ -445,25 +452,34 @@
         for (const track of voiceStream.getTracks()) track.stop();
         voiceStream = null;
       }
-      if (voiceBtn) {
-        delete voiceBtn.dataset.recording;
-        voiceBtn.title = t(1255);
-        voiceBtn.setAttribute('aria-label', t(1255));
+      for (const btn of [voiceBtn, scheduleVoiceBtn]) {
+        if (!btn) continue;
+        delete btn.dataset.recording;
+        btn.title = t(1255);
+        btn.setAttribute('aria-label', t(1255));
+      }
+      voiceTargetBtn = null;
+      voiceTargetInput = null;
+    }
+
+    function appendVoiceText(text, targetInput = input) {
+      const clean = String(text || '').trim();
+      if (!clean || !targetInput) return;
+      const prefix = targetInput.value && !/\s$/.test(targetInput.value) ? ' ' : '';
+      targetInput.value = targetInput.value + prefix + clean;
+      if (targetInput === scheduleText) {
+        fitScheduleText();
+        syncScheduleSubmit();
+        scheduleText.focus();
+      } else {
+        inputChanged();
+        focusComposer();
       }
     }
 
-    function appendVoiceText(text) {
-      const clean = String(text || '').trim();
-      if (!clean) return;
-      const prefix = input.value && !/\s$/.test(input.value) ? ' ' : '';
-      input.value = input.value + prefix + clean;
-      inputChanged();
-      focusComposer();
-    }
-
-    async function toggleVoice() {
-      if (!voiceBtn || voiceBtn.dataset.transcribing === 'true') return;
-      if (voiceBtn.dataset.recording === 'true') {
+    async function toggleVoice(targetBtn = voiceBtn, targetInput = input) {
+      if (!targetBtn || targetBtn.dataset.transcribing === 'true') return;
+      if (targetBtn.dataset.recording === 'true') {
         if (voiceRecorder && voiceRecorder.state !== 'inactive') {
           voiceRecorder.stop();
           return;
@@ -471,6 +487,9 @@
         stopVoice();
         return;
       }
+      if (voiceTargetBtn && voiceTargetBtn !== targetBtn) stopVoice();
+      voiceTargetBtn = targetBtn;
+      voiceTargetInput = targetInput;
       const cfg = getVoiceConfig?.() || { engine: 'browser' };
       if (cfg.engine === 'custom') {
         if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
@@ -487,10 +506,12 @@
           voiceRecorder.onstop = async () => {
             const chunks = voiceChunks;
             const recMime = voiceRecorder?.mimeType || 'audio/webm';
+            const btn = targetBtn;
+            const field = targetInput;
             stopVoice();
             if (!chunks.length) return;
-            voiceBtn.dataset.transcribing = 'true';
-            voiceBtn.title = t(1280);
+            btn.dataset.transcribing = 'true';
+            btn.title = t(1280);
             try {
               const blob = new Blob(chunks, { type: recMime });
               const dataUrl = await new Promise((resolve, reject) => {
@@ -501,19 +522,19 @@
               });
               const audio = dataUrl.split(',')[1] || '';
               const res = await api('/voice/transcribe', { audio, mime: recMime, language: cfg.language || '' });
-              appendVoiceText(res?.text || '');
+              appendVoiceText(res?.text || '', field);
             } catch (error) {
               report(error);
             } finally {
-              delete voiceBtn.dataset.transcribing;
-              voiceBtn.title = t(1255);
-              voiceBtn.setAttribute('aria-label', t(1255));
+              delete btn.dataset.transcribing;
+              btn.title = t(1255);
+              btn.setAttribute('aria-label', t(1255));
             }
           };
           voiceRecorder.start();
-          voiceBtn.dataset.recording = 'true';
-          voiceBtn.title = t(1256);
-          voiceBtn.setAttribute('aria-label', t(1256));
+          targetBtn.dataset.recording = 'true';
+          targetBtn.title = t(1256);
+          targetBtn.setAttribute('aria-label', t(1256));
         } catch (error) {
           stopVoice();
           report(error);
@@ -534,7 +555,7 @@
         for (let i = event.resultIndex; i < event.results.length; i++) {
           if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || '';
         }
-        if (transcript) appendVoiceText(transcript);
+        if (transcript) appendVoiceText(transcript, targetInput);
       };
       rec.onerror = event => {
         if (event.error !== 'aborted' && event.error !== 'no-speech') report(new Error(event.error || t(1257)));
@@ -542,9 +563,9 @@
       };
       rec.onend = () => stopVoice();
       voiceRecognition = rec;
-      voiceBtn.dataset.recording = 'true';
-      voiceBtn.title = t(1256);
-      voiceBtn.setAttribute('aria-label', t(1256));
+      targetBtn.dataset.recording = 'true';
+      targetBtn.title = t(1256);
+      targetBtn.setAttribute('aria-label', t(1256));
       try { rec.start(); } catch (error) { stopVoice(); report(error); }
     }
 
@@ -1303,71 +1324,149 @@
     }
 
     function syncScheduleModelOptions(preferredModel, preferredEffort) {
-      if (!scheduleModelWrap || !scheduleModelSelect || !scheduleEffortSelect) return;
+      if (!scheduleModelBtn || !scheduleModelList || !scheduleModelItems) return;
       const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(current?.settings?.model?.values ?? []) : (current?.settings?.model?.values ?? []);
-      scheduleModelWrap.hidden = !models.length;
-      if (!models.length) {
-        scheduleModelSelect.replaceChildren();
-        scheduleEffortSelect.replaceChildren();
-        scheduleEffortSelect.disabled = true;
-        return;
-      }
-      const defModel = document.createElement('option');
-      defModel.value = '';
-      defModel.textContent = t(1279);
-      scheduleModelSelect.replaceChildren(defModel, ...models.map(item => {
-        const opt = document.createElement('option');
-        opt.value = item.id;
-        const raw = item.label || item.id;
-        opt.textContent = globalThis.UtaruModelLabel?.(raw) ?? raw;
-        return opt;
-      }));
-      scheduleModelSelect.value = preferredModel && models.some(item => item.id === preferredModel) ? preferredModel : '';
-      syncScheduleEffortOptions(preferredEffort);
-    }
-
-    function syncScheduleEffortOptions(preferredEffort) {
-      if (!scheduleModelSelect || !scheduleEffortSelect) return;
       const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(current?.settings?.effort?.values ?? []) : (current?.settings?.effort?.values ?? []);
-      const defOpt = document.createElement('option');
-      defOpt.value = '';
-      defOpt.textContent = t(1276);
-      if (!scheduleModelSelect.value || !efforts.length) {
-        scheduleEffortSelect.replaceChildren(defOpt);
-        scheduleEffortSelect.value = '';
-        scheduleEffortSelect.disabled = true;
+      if (preferredModel !== undefined) {
+        scheduleSelectedModel = preferredModel && models.some(item => item.id === preferredModel) ? preferredModel : '';
+      } else if (scheduleSelectedModel && !models.some(item => item.id === scheduleSelectedModel)) {
+        scheduleSelectedModel = '';
+      }
+      if (!scheduleSelectedModel) {
+        scheduleSelectedEffort = '';
+      } else if (preferredEffort !== undefined) {
+        scheduleSelectedEffort = preferredEffort && efforts.some(item => item.id === preferredEffort) ? preferredEffort : '';
+      } else if (scheduleSelectedEffort && !efforts.some(item => item.id === scheduleSelectedEffort)) {
+        scheduleSelectedEffort = '';
+      }
+
+      scheduleModelBtn.hidden = !models.length;
+      scheduleModelBtn.disabled = !models.length;
+      if (!models.length) {
+        scheduleModelItems.replaceChildren();
+        if (scheduleOrchestratorBtn) scheduleOrchestratorBtn.hidden = true;
+        if (scheduleEffortTrigger) scheduleEffortTrigger.hidden = true;
+        scheduleEffortList?.hidePopover();
+        scheduleModelList.hidePopover();
         return;
       }
-      scheduleEffortSelect.replaceChildren(defOpt, ...efforts.map(item => {
-        const opt = document.createElement('option');
-        opt.value = item.id;
-        opt.textContent = Object.hasOwn(effortLabels, item.id) ? t(effortLabels[item.id]) : (item.label || item.id);
-        return opt;
+
+      const labelForModel = item => {
+        const raw = item?.label || item?.id || '';
+        return globalThis.UtaruModelLabel?.(raw) ?? raw;
+      };
+      const labelForEffort = id => {
+        if (!id) return t(1276);
+        const found = efforts.find(item => item.id === id);
+        return Object.hasOwn(effortLabels, id) ? t(effortLabels[id]) : (found?.label || id);
+      };
+
+      const selectedModelObj = models.find(item => item.id === scheduleSelectedModel);
+      const btnText = !selectedModelObj
+        ? t(1279)
+        : (scheduleSelectedEffort ? `${labelForModel(selectedModelObj)} · ${labelForEffort(scheduleSelectedEffort)}` : labelForModel(selectedModelObj));
+      scheduleModelBtn.textContent = btnText;
+      scheduleModelBtn.title = `${t(308)}: ${btnText}`;
+      scheduleModelBtn.setAttribute('aria-label', scheduleModelBtn.title);
+
+      const defaultEntry = node('button', 'web-menu-option', t(1279));
+      defaultEntry.type = 'button';
+      if (!scheduleSelectedModel) defaultEntry.setAttribute('aria-current', 'true');
+      defaultEntry.onclick = () => {
+        scheduleSelectedModel = '';
+        scheduleSelectedEffort = '';
+        scheduleEffortList?.hidePopover();
+        scheduleModelList.hidePopover();
+        syncScheduleModelOptions('', '');
+      };
+
+      scheduleModelItems.replaceChildren(defaultEntry, ...models.map(item => {
+        const entry = node('button', 'web-menu-option', labelForModel(item));
+        entry.type = 'button';
+        if (item.id === scheduleSelectedModel) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          scheduleSelectedModel = item.id;
+          scheduleModelList.hidePopover();
+          syncScheduleModelOptions(scheduleSelectedModel, scheduleSelectedEffort);
+        };
+        return entry;
       }));
-      scheduleEffortSelect.disabled = false;
-      scheduleEffortSelect.value = preferredEffort && efforts.some(item => item.id === preferredEffort) ? preferredEffort : '';
+
+      if (scheduleOrchestratorBtn) {
+        scheduleOrchestratorBtn.hidden = provider !== 'antigravity' || !onOpenOrchestrator;
+      }
+
+      if (scheduleEffortTrigger && scheduleEffortList) {
+        const showEfforts = Boolean(scheduleSelectedModel) && efforts.length > 0;
+        scheduleEffortTrigger.hidden = !showEfforts;
+        if (!showEfforts) {
+          scheduleEffortList.hidePopover();
+        } else {
+          scheduleEffortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
+          scheduleEffortList.setAttribute('aria-label', t(309));
+          const defEffortBtn = node('button', 'web-menu-option', t(1276));
+          defEffortBtn.type = 'button';
+          if (!scheduleSelectedEffort) defEffortBtn.setAttribute('aria-current', 'true');
+          defEffortBtn.onclick = () => {
+            scheduleSelectedEffort = '';
+            scheduleEffortList.hidePopover();
+            scheduleModelList.hidePopover();
+            syncScheduleModelOptions(scheduleSelectedModel, '');
+          };
+          scheduleEffortList.replaceChildren(defEffortBtn, ...efforts.map(item => {
+            const entry = node('button', 'web-menu-option', labelForEffort(item.id));
+            entry.type = 'button';
+            if (item.id === scheduleSelectedEffort) entry.setAttribute('aria-current', 'true');
+            entry.onclick = () => {
+              scheduleSelectedEffort = item.id;
+              scheduleEffortList.hidePopover();
+              scheduleModelList.hidePopover();
+              syncScheduleModelOptions(scheduleSelectedModel, item.id);
+            };
+            return entry;
+          }));
+        }
+      }
     }
 
     function syncScheduleModeOptions(preferred) {
-      if (!scheduleModeWrap || !scheduleModeSelect || !scheduleModeIcon) return;
+      if (!scheduleModeBtn || !scheduleModeList) return;
       const values = current?.settings?.mode?.values ?? [];
-      scheduleModeWrap.hidden = !values.length;
+      scheduleModeBtn.hidden = !values.length;
+      scheduleModeBtn.disabled = !values.length;
       if (!values.length) {
-        scheduleModeSelect.replaceChildren();
-        scheduleModeIcon.replaceChildren();
+        scheduleSelectedMode = '';
+        scheduleModeBtn.replaceChildren();
+        scheduleModeList.replaceChildren();
+        scheduleModeList.hidePopover();
         return;
       }
-      scheduleModeSelect.replaceChildren(...values.map(option => {
-        const entry = document.createElement('option');
-        entry.value = option.id;
-        entry.textContent = modeText(option);
+      if (preferred !== undefined) {
+        scheduleSelectedMode = preferred && values.some(option => option.id === preferred)
+          ? preferred
+          : (current?.settings?.mode?.current || values[0].id);
+      } else if (!scheduleSelectedMode || !values.some(option => option.id === scheduleSelectedMode)) {
+        scheduleSelectedMode = current?.settings?.mode?.current || values[0].id;
+      }
+      const activeOption = values.find(option => option.id === scheduleSelectedMode);
+      const heading = t(320);
+      const label = activeOption ? `${heading}: ${modeText(activeOption)}` : heading;
+      scheduleModeBtn.title = label;
+      scheduleModeBtn.setAttribute('aria-label', label);
+      scheduleModeBtn.replaceChildren(shieldIcon(scheduleSelectedMode));
+      scheduleModeList.setAttribute('aria-label', heading);
+      scheduleModeList.replaceChildren(...values.map(option => {
+        const entry = node('button', 'web-menu-option');
+        entry.type = 'button';
+        if (option.id === scheduleSelectedMode) entry.setAttribute('aria-current', 'true');
+        entry.append(shieldIcon(option.id), node('span', '', modeText(option)));
+        entry.onclick = () => {
+          scheduleSelectedMode = option.id;
+          scheduleModeList.hidePopover();
+          syncScheduleModeOptions(option.id);
+        };
         return entry;
       }));
-      const selected = preferred && values.some(option => option.id === preferred)
-        ? preferred
-        : (current?.settings?.mode?.current || values[0].id);
-      scheduleModeSelect.value = selected;
-      scheduleModeIcon.replaceChildren(shieldIcon(selected));
     }
 
     function syncScheduleSubmit() {
@@ -1386,7 +1485,9 @@
         validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
       }
       scheduleSubmit.disabled = scheduleBusy || scheduleReads > 0 || !hasText || !validWhen;
-      scheduleSubmit.textContent = t(scheduleEditingId ? 723 : 722);
+      const submitLabel = t(scheduleEditingId ? 723 : 722);
+      scheduleSubmit.title = submitLabel;
+      scheduleSubmit.setAttribute('aria-label', submitLabel);
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
     }
 
@@ -1808,6 +1909,10 @@
         clearInterval(scheduleClockTimer);
         scheduleClockTimer = null;
         addList.hidePopover();
+        scheduleModeList?.hidePopover();
+        scheduleModelList?.hidePopover();
+        scheduleEffortList?.hidePopover();
+        if (voiceTargetInput === scheduleText) stopVoice();
         document.body.append(addList);
         scheduleDraft = { files: [], skills: [] };
         scheduleExpanded.clear();
@@ -1824,15 +1929,8 @@
     if (scheduleTabTime) scheduleTabTime.onclick = () => setScheduleKind('time');
     if (scheduleTabTimer) scheduleTabTimer.onclick = () => setScheduleKind('timer');
     if (scheduleCancelEdit) scheduleCancelEdit.onclick = () => resetScheduleForm(true);
-    if (scheduleModeSelect) {
-      scheduleModeSelect.onchange = () => {
-        scheduleModeIcon?.replaceChildren(shieldIcon(scheduleModeSelect.value));
-      };
-    }
-    if (scheduleModelSelect) {
-      scheduleModelSelect.onchange = () => syncScheduleEffortOptions('');
-    }
-    if (voiceBtn) voiceBtn.onclick = () => void toggleVoice();
+    if (voiceBtn) voiceBtn.onclick = () => void toggleVoice(voiceBtn, input);
+    if (scheduleVoiceBtn) scheduleVoiceBtn.onclick = () => void toggleVoice(scheduleVoiceBtn, scheduleText);
     if (orchestratorBtn) {
       orchestratorBtn.onclick = () => {
         modelList.hidePopover();
@@ -1840,6 +1938,17 @@
           onOpenOrchestrator?.(active.profile, current?.settings?.model?.values ?? [], current?.settings?.effort?.values ?? []);
         }
       };
+    }
+    if (scheduleOrchestratorBtn) {
+      scheduleOrchestratorBtn.onclick = () => {
+        scheduleModelList?.hidePopover();
+        if (active?.profile) {
+          onOpenOrchestrator?.(active.profile, current?.settings?.model?.values ?? [], current?.settings?.effort?.values ?? []);
+        }
+      };
+    }
+    if (scheduleModelList && scheduleEffortTrigger && scheduleEffortList) {
+      bindSubmenu(scheduleModelList, scheduleEffortTrigger, scheduleEffortList);
     }
     scheduleText?.addEventListener('input', () => {
       fitScheduleText();
@@ -1866,9 +1975,9 @@
           text: scheduleText.value.trim(),
           files: scheduleDraft.files,
           skills: scheduleDraft.skills.map(skill => skill.path),
-          mode: scheduleModeWrap?.hidden ? null : (scheduleModeSelect?.value || null),
-          model: scheduleModelWrap?.hidden ? null : (scheduleModelSelect?.value || null),
-          effort: scheduleModelWrap?.hidden || scheduleEffortSelect?.disabled ? null : (scheduleEffortSelect?.value || null),
+          mode: scheduleModeBtn?.hidden ? null : (scheduleSelectedMode || null),
+          model: scheduleModelBtn?.hidden ? null : (scheduleSelectedModel || null),
+          effort: scheduleModelBtn?.hidden || !scheduleSelectedModel ? null : (scheduleSelectedEffort || null),
           kind: scheduleKind,
           ...(scheduleKind === 'time'
             ? { hour: Number(scheduleHour.value.trim()), minute: Number(scheduleMinute.value.trim()) }
@@ -2158,7 +2267,8 @@
       renderApprovals();
       if (scheduleDialog?.open) {
         if (scheduleText) scheduleText.placeholder = t(727);
-        syncScheduleModeOptions(scheduleModeSelect?.value);
+        syncScheduleModeOptions(scheduleSelectedMode);
+        syncScheduleModelOptions(scheduleSelectedModel, scheduleSelectedEffort);
         syncScheduleSubmit();
         renderScheduleItems();
       }
