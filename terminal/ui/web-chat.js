@@ -339,6 +339,7 @@
     const summaryList = byId('summary-list');
     const orchestratorBtn = byId('orchestrator-btn');
     const contextPill = byId('context');
+    const overlay = byId('overlay');
     const phasePill = byId('phase');
     const stepsBox = byId('steps');
     const btwBox = byId('btw');
@@ -385,6 +386,10 @@
     const userEnterStart = new Map();
     let density = initialDensity;
     let showThinking = localStorage.getItem('utaru.showThinking') === 'true';
+    let pinnedBottom = true;
+    let autoExpandWorking = false;
+    let programmaticScroll = false;
+    let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
@@ -644,7 +649,8 @@
         const wasHidden = phasePill.hidden;
         phasePill.hidden = !running || !phase?.kind;
         if (phasePill.hidden) phasePill.textContent = '';
-        if (wasHidden !== phasePill.hidden) requestAnimationFrame(() => sizeDock(atBottom()));
+        positionPhasePill();
+        if (wasHidden !== phasePill.hidden) requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
       }
       if (elapsed.hidden && (!phasePill || phasePill.hidden)) {
         elapsed.textContent = '';
@@ -920,6 +926,28 @@
         group = node(tag, 'web-work-group');
         group.append(node(children.length ? 'summary' : 'header'));
         if (children.length) group.append(node('div', 'web-work-items'));
+        if (tag === 'details') {
+          group.addEventListener('toggle', () => {
+            if (!group.hasAttribute('data-working')) {
+              if (pinnedBottom) requestAnimationFrame(() => { if (pinnedBottom) followLatest(); });
+              return;
+            }
+            if (group.open) {
+              if (pinnedBottom || atBottom()) {
+                pinnedBottom = true;
+                autoExpandWorking = true;
+                followLatest();
+                requestAnimationFrame(() => {
+                  if (pinnedBottom) followLatest();
+                  positionPhasePill();
+                });
+              }
+            } else if (!group._programmaticToggle) {
+              autoExpandWorking = false;
+            }
+            positionPhasePill();
+          });
+        }
         groups.set(key, group);
       }
       const label = t(cooked ? 379 : 378);
@@ -939,8 +967,59 @@
           title.prepend(indicator);
         }
       }
-      if (children.length) reconcile(group.lastElementChild, children);
+      if (children.length) {
+        reconcile(group.lastElementChild, children);
+        if (!cooked && autoExpandWorking && pinnedBottom && !group.open) {
+          group._programmaticToggle = true;
+          group.open = true;
+          group._programmaticToggle = false;
+        }
+      }
       return group;
+    }
+
+    function undockPhasePill() {
+      if (!phasePill || !overlay) return;
+      if (phasePill.parentElement !== overlay) {
+        const wasAboveView = phasePill.parentElement === messages &&
+          phasePill.getBoundingClientRect().bottom < scroll.getBoundingClientRect().top;
+        const shift = wasAboveView ? Math.round(phasePill.getBoundingClientRect().height + 6) : 0;
+        delete phasePill.dataset.docked;
+        overlay.insertBefore(phasePill, cancel);
+        if (shift > 0 && !pinnedBottom) {
+          programmaticScroll = true;
+          scroll.scrollTop = Math.max(0, scroll.scrollTop - shift);
+          lastScrollTop = scroll.scrollTop;
+          requestAnimationFrame(() => { programmaticScroll = false; });
+        }
+      } else {
+        delete phasePill.dataset.docked;
+      }
+    }
+
+    function positionPhasePill() {
+      if (!phasePill || !overlay) return;
+      if (phasePill.hidden) {
+        undockPhasePill();
+        return;
+      }
+      const workingNodes = messages.querySelectorAll(':scope > [data-working]');
+      const activeWorking = workingNodes[workingNodes.length - 1] || null;
+      const shouldDock = Boolean(activeWorking && (pinnedBottom || atBottom()));
+      if (shouldDock) {
+        phasePill.dataset.docked = 'working';
+        if (phasePill.parentElement !== messages || phasePill.nextElementSibling !== activeWorking) {
+          activeWorking.before(phasePill);
+          if (pinnedBottom) followLatest();
+        }
+      } else {
+        undockPhasePill();
+      }
+      const nextOffset = (phasePill && !phasePill.hidden && phasePill.parentElement === overlay
+        ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
+      if (wrapper.style.getPropertyValue('--chat-phase-offset') !== nextOffset) {
+        wrapper.style.setProperty('--chat-phase-offset', nextOffset);
+      }
     }
 
     function renderTimeline() {
@@ -997,15 +1076,36 @@
         usedGroups.add(key);
         visible.push(workGroup(key, [], false, false, status));
       }
+      if (phasePill && !phasePill.hidden && (pinnedBottom || atBottom())) {
+        let workingIdx = -1;
+        for (let i = visible.length - 1; i >= 0; i--) {
+          if (visible[i]?.hasAttribute?.('data-working')) { workingIdx = i; break; }
+        }
+        if (workingIdx >= 0) {
+          phasePill.dataset.docked = 'working';
+          visible.splice(workingIdx, 0, phasePill);
+        } else {
+          undockPhasePill();
+        }
+      } else {
+        undockPhasePill();
+      }
       reconcile(messages, visible);
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
+      positionPhasePill();
     }
 
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
-    const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
+    const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3;
 
     function followLatest() {
-      if (!atBottom()) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+      const target = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+      if (Math.abs(scroll.scrollTop - target) >= 1) {
+        programmaticScroll = true;
+        scroll.scrollTop = target;
+        lastScrollTop = scroll.scrollTop;
+        requestAnimationFrame(() => { programmaticScroll = false; });
+      }
     }
 
     function updateJump() {
@@ -1013,10 +1113,11 @@
         messages.lastElementChild.getBoundingClientRect().top < dock.getBoundingClientRect().top;
     }
 
-    function sizeDock(follow = atBottom()) {
+    function sizeDock(follow = pinnedBottom || atBottom()) {
       if (!active || wrapper.hidden) return;
       const height = dock.offsetHeight + 'px';
-      const phaseOffset = (phasePill && !phasePill.hidden ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
+      const phaseOffset = (phasePill && !phasePill.hidden && phasePill.parentElement === overlay
+        ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
       const wrapperRect = wrapper.getBoundingClientRect();
@@ -1043,9 +1144,16 @@
     }
 
     function jumpToLatest(smooth = true) {
+      pinnedBottom = true;
+      programmaticScroll = true;
       scroll.scrollTo({
         top: scroll.scrollHeight,
         behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+      });
+      requestAnimationFrame(() => {
+        lastScrollTop = scroll.scrollTop;
+        programmaticScroll = false;
+        positionPhasePill();
       });
     }
 
@@ -1705,13 +1813,16 @@
       if (packet.steps !== undefined) renderSteps(packet.steps);
       if (packet.info || packet.phase !== undefined) {
         if (packet.info) onSoundEvent?.(packet.info);
+        if (packet.info && !isBusy(current?.info?.status)) autoExpandWorking = false;
         showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
       }
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
-      const follow = nearBottom();
+      const follow = pinnedBottom || atBottom();
       const reset = packet.full && !records.size;
+      if (reset) pinnedBottom = true;
       if (packet.full) {
+        undockPhasePill();
         records.clear();
         userEnterStart.clear();
         messages.replaceChildren();
@@ -1726,16 +1837,18 @@
       }
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
       if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
+      else positionPhasePill();
       updateControls();
       renderQueue();
       renderApprovals();
       sizeDock(false);
       const heightChange = scroll.scrollHeight - previousHeight;
-      if (reset || (follow && (packet.full || heightChange))) followLatest();
+      if (reset || (follow && (packet.full || heightChange || pinnedBottom))) followLatest();
       else if (packet.full && !follow) {
         const top = previousScroll + heightChange;
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
+      positionPhasePill();
       updateJump();
       if (before !== current?.info?.status && !localAction) serverChanged();
     }
@@ -1869,6 +1982,10 @@
       wrapper.hidden = !session;
       current = null;
       settingsKey = previousApprovals = previousQueued = '';
+      undockPhasePill();
+      pinnedBottom = true;
+      autoExpandWorking = false;
+      lastScrollTop = 0;
       records.clear();
       elements.clear();
       groups.clear();
@@ -2159,8 +2276,30 @@
       resizer.setAttribute('aria-valuemax', String(max));
       resizer.setAttribute('aria-valuenow', String(input.offsetHeight));
     }).observe(input);
-    scroll.addEventListener('scroll', updateJump, { passive: true });
-    const transcriptResize = new ResizeObserver(updateJump);
+    scroll.addEventListener('scroll', () => {
+      const currentTop = scroll.scrollTop;
+      if (!programmaticScroll) {
+        if (atBottom()) {
+          pinnedBottom = true;
+        } else if (currentTop < lastScrollTop - 2) {
+          pinnedBottom = false;
+        }
+      }
+      lastScrollTop = currentTop;
+      updateJump();
+      positionPhasePill();
+    }, { passive: true });
+    scroll.addEventListener('wheel', event => {
+      if (event.deltaY < 0) {
+        pinnedBottom = false;
+        positionPhasePill();
+      }
+    }, { passive: true });
+    const transcriptResize = new ResizeObserver(() => {
+      if (pinnedBottom) followLatest();
+      updateJump();
+      positionPhasePill();
+    });
     transcriptResize.observe(messages);
     const dockResize = new ResizeObserver(() => sizeDock());
     dockResize.observe(dock);

@@ -277,6 +277,20 @@ window.UtaruGitHubProjects = function ({
     }
   }
 
+  function countBadge(kind, items, ready, allItems = items) {
+    const badge = el('span', 'gh-count', ready ? String(items.length) : '…')
+    if (!ready) return badge
+    if (kind === 'actions') {
+      const latest = [...(allItems || [])].sort(
+        (a, b) => Date.parse(b.createdAt || b.updatedAt || 0) - Date.parse(a.createdAt || a.updatedAt || 0),
+      )[0]
+      if (latest?.status === 'failure') badge.dataset.tone = 'danger'
+    } else if ((kind === 'issues' || kind === 'pulls') && items.length > 0) {
+      badge.dataset.tone = 'warn'
+    }
+    return badge
+  }
+
   function buildOverviewCard(repo) {
     const card = el('article', 'gh-repo-card')
     card.dataset.repo = repo.fullName
@@ -307,9 +321,9 @@ window.UtaruGitHubProjects = function ({
         if (details.open) openSections.add(secKey)
         else openSections.delete(secKey)
       })
-      const countText = state === 'ready' ? String(items.length) : state === 'error' ? '!' : '…'
+      const badge = state === 'error' ? el('span', 'gh-count', '!') : countBadge(kind, items, state === 'ready')
       const summary = el('summary', 'gh-section-summary')
-      summary.append(el('span', '', heading), el('span', 'gh-count', countText))
+      summary.append(el('span', '', heading), badge)
       details.append(summary)
 
       const list = box('gh-section-list')
@@ -387,7 +401,7 @@ window.UtaruGitHubProjects = function ({
       const visible = filterAndSort(col.items, kind, col)
       const column = el('section', 'gh-column')
 
-      const colHead = box('gh-column-head', el('strong', '', heading), el('span', 'gh-count', col.loaded ? String(visible.length) : '…'))
+      const colHead = box('gh-column-head', el('strong', '', heading), countBadge(kind, visible, col.loaded, col.items))
       const filterSelect = el('select', 'gh-column-select')
       filterSelect.setAttribute('aria-label', `${heading} · ${t(1189)}`)
       for (const [val, labelId] of filterOptions) filterSelect.add(new Option(t(labelId), val))

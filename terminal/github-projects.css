@@ -125,6 +125,7 @@
 
 .gh-repo-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--border);
@@ -132,6 +133,7 @@
   background: var(--window-bg, var(--bar-bg));
   color: var(--window-fg, var(--bar-fg));
   min-width: 0;
+  overflow: hidden;
 }
 .gh-card-head {
   display: flex;
@@ -207,17 +209,31 @@
   background: var(--tab-bg);
   color: var(--window-muted, var(--subtle));
 }
+.gh-count[data-tone="warn"] {
+  background: var(--warn);
+  color: var(--warn-fg, #20283a);
+  font-weight: 700;
+}
+.gh-count[data-tone="danger"] {
+  background: var(--danger);
+  color: var(--danger-fg, #ffffff);
+  font-weight: 700;
+}
 .gh-section-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   margin-top: 6px;
+  min-width: 0;
 }
 .gh-item-row {
   display: flex;
   align-items: center;
   gap: 6px;
   width: 100%;
+  max-width: 100%;
   min-width: 0;
+  overflow: hidden;
   border: 1px solid transparent;
   border-radius: 6px;
   padding: 4px 6px;
@@ -232,7 +248,7 @@
   border-color: var(--border);
 }
 .gh-item-text {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -240,9 +256,16 @@
 }
 .gh-item-meta,
 .gh-item-time {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 11px;
   color: var(--window-muted, var(--subtle));
+}
+.gh-item-row .gh-item-meta {
+  max-width: 38%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .gh-item-time {
   margin-inline-start: auto;
@@ -309,9 +332,11 @@
 }
 .gh-col-item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 5px;
   width: 100%;
   min-width: 0;
+  overflow: hidden;
   padding: 9px 10px;
   border-radius: 8px;
   border: 1px solid var(--border);
@@ -348,6 +373,10 @@
   gap: 4px;
 }
 .gh-label-pill {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 10px;
   padding: 1px 6px;
   border-radius: 999px;

@@ -460,7 +460,7 @@ a { color: var(--link, var(--accent)); }
 button { cursor: pointer; }
 button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid var(--utaru-accent, var(--accent)); outline-offset: 2px; }
 button:disabled { opacity: .5; cursor: default; }
-input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea:not(#web-chat-input) {
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea:not(#web-chat-input, #schedule-text) {
   background: var(--utaru-input, var(--bar-bg)); color: var(--input-fg, var(--bar-fg));
   border: 1px solid var(--border); border-radius: 5px;
   padding: 5px 8px; font-size: 12px;

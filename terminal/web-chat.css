@@ -22,10 +22,10 @@
 #login-device-help { color: var(--link, var(--accent)); justify-self: start; }
 :root[data-web-chat-theme] #sidebar-resizer,
 #sidebar-resizer:has(+ #workspace #active-session-bar[data-chat]) { margin-inline-end: -3px; }
-#workspace:has(#web-chat:not([hidden])) > #session-controls {
+#workspace:has(#web-chat:not([hidden])):not(:has(> #projects-view:not([hidden]), > #login-view:not([hidden]), > #bot-view:not([hidden]))) > #session-controls {
   position: absolute; z-index: 2; inset: 0 0 auto; pointer-events: none;
 }
-#workspace:has(#web-chat:not([hidden])) :is(#active-session-identity, #active-session-tools) { pointer-events: auto; }
+#workspace:has(#web-chat:not([hidden])):not(:has(> #projects-view:not([hidden]), > #login-view:not([hidden]), > #bot-view:not([hidden]))) :is(#active-session-identity, #active-session-tools) { pointer-events: auto; }
 #chat-split-layout {
   flex: 1;
   min-height: 0;
@@ -456,12 +456,13 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   padding-bottom: 8px;
   background: var(--chat-input, var(--tab-bg)); color: var(--input-fg, var(--bar-fg)); overflow: hidden;
 }
-.schedule-composer textarea {
-  width: 100%; min-height: 76px; max-height: calc((52dvh) / var(--interface-scale)); resize: none; border: 0; outline: 0;
+#schedule-text {
+  width: 100%; min-height: 76px; max-height: calc((52dvh) / var(--interface-scale)); resize: none; border: 0; border-radius: 0; outline: 0;
   padding: 12px 14px 6px; background: transparent; color: var(--input-fg, var(--bar-fg)); overflow-y: auto;
   font-family: var(--chat-font-family, "JetBrains Mono", monospace); font-size: 13px; line-height: 1.45;
 }
-.schedule-composer textarea::placeholder { color: var(--input-muted, var(--subtle)); opacity: 1; }
+#schedule-text:focus, #schedule-text:focus-visible { outline: none; }
+#schedule-text::placeholder { color: var(--input-muted, var(--subtle)); opacity: 1; }
 .schedule-composer-bar {
   display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   padding: 2px 12px 0;
@@ -600,6 +601,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-message-fork { opacity: .65; font-size: 13px; }
 .web-message-fork:hover { opacity: 1; }
 .web-phase-pill {
+  grid-area: 1 / 1;
+  justify-self: start;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   padding: 3px 9px;
@@ -609,6 +612,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   color: var(--window-muted, var(--subtle));
   box-shadow: 0 2px 8px #0003;
   white-space: nowrap;
+}
+.web-phase-pill[data-docked="working"] {
+  align-self: flex-start;
+  margin-bottom: -6px;
+  box-shadow: none;
 }
 .web-steps-card:not([hidden]) { margin-bottom: 6px; }
 .web-steps-details {
