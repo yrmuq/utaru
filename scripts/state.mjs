@@ -36,7 +36,10 @@ export class State {
       CREATE TABLE IF NOT EXISTS profiles(
         id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
       );
-      CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER, note TEXT);
+      CREATE TABLE IF NOT EXISTS project_lists(
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER, note TEXT, list TEXT REFERENCES project_lists(id) ON DELETE SET NULL);
       CREATE TABLE IF NOT EXISTS plugin_settings(project TEXT PRIMARY KEY, config TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS operations(
         id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
@@ -94,6 +97,7 @@ export class State {
     const projectColumns = this.db.prepare('PRAGMA table_info(projects)').all().map(column => column.name)
     if (!projectColumns.includes('position')) this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
     if (!projectColumns.includes('note')) this.db.exec('ALTER TABLE projects ADD COLUMN note TEXT')
+    if (!projectColumns.includes('list')) this.db.exec('ALTER TABLE projects ADD COLUMN list TEXT REFERENCES project_lists(id) ON DELETE SET NULL')
     const chatModeColumns = this.db.prepare('PRAGMA table_info(web_chat_modes)').all().map(column => column.name)
     if (!chatModeColumns.includes('model')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN model TEXT')
     if (!chatModeColumns.includes('effort')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN effort TEXT')
@@ -290,7 +294,7 @@ export class State {
       await this.sandbox.deleteProfile(profile)
       this.db.exec('BEGIN')
       try {
-        this.db.prepare('UPDATE projects SET profile = NULL, position = NULL WHERE profile = ?').run(id)
+        this.db.prepare('UPDATE projects SET profile = NULL, list = NULL, position = NULL WHERE profile = ?').run(id)
         this.db.prepare('DELETE FROM webhook_chats WHERE profile = ?').run(id)
         this.db.prepare(`DELETE FROM webhook_jobs WHERE json_extract(result, '$.profile') = ?`).run(id)
         this.db.prepare('DELETE FROM profiles WHERE id = ?').run(id)
@@ -525,17 +529,73 @@ export class State {
     }
   }
 
-  async bind(name, profile) {
+  projectLists() {
+    return this.db.prepare('SELECT id, name, position FROM project_lists ORDER BY COALESCE(position, 9223372036854775807), name, id').all()
+  }
+
+  projectList(id) {
+    const list = typeof id === 'string' ? this.db.prepare('SELECT id, name, position FROM project_lists WHERE id = ?').get(id) : null
+    if (!list) throw new Fault('UTR-649', 'The project list could not be found.', 404)
+    return list
+  }
+
+  #validateListName(name, ignoreId = null) {
+    const clean = typeof name === 'string' ? name.trim() : ''
+    if (!clean || clean.length > 64 || /[\r\n]/.test(clean)) {
+      throw new Fault('UTR-650', 'Enter a list name of up to 64 characters.')
+    }
+    const existing = this.projectLists().find(item => item.id !== ignoreId && item.name.toLowerCase() === clean.toLowerCase())
+    if (existing) throw new Fault('UTR-651', 'That list name is already in use.', 409)
+    return clean
+  }
+
+  addProjectList(name) {
+    const clean = this.#validateListName(name)
+    const id = randomUUID()
+    const position = (this.db.prepare('SELECT MAX(position) AS max FROM project_lists').get()?.max ?? 0) + 1
+    this.db.prepare('INSERT INTO project_lists(id, name, position) VALUES (?, ?, ?)').run(id, clean, position)
+    return { id, name: clean, position }
+  }
+
+  renameProjectList(id, name) {
+    this.projectList(id)
+    const clean = this.#validateListName(name, id)
+    this.db.prepare('UPDATE project_lists SET name = ? WHERE id = ?').run(clean, id)
+    return this.projectList(id)
+  }
+
+  deleteProjectList(id) {
+    this.projectList(id)
+    this.db.exec('BEGIN')
+    try {
+      this.db.prepare('UPDATE projects SET list = NULL, position = NULL WHERE list = ?').run(id)
+      this.db.prepare('DELETE FROM project_lists WHERE id = ?').run(id)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  async bind(name, profile, list = null) {
     this.project(name)
     this.ensureAvailable(name)
     const next = profile === null ? null : this.profile(profile)
-    const current = this.binding(name)
-    if (current === profile) return
-    await this.#ensureFree(name, { closeIdleChats: true })
-    this.#applyBind(name, current, next, profile)
+    const targetList = profile === null && list ? this.projectList(list).id : null
+    const existing = this.db.prepare('SELECT profile, list FROM projects WHERE name = ?').get(name)
+    const current = existing?.profile ?? null
+    const currentList = current ? null : (existing?.list ?? null)
+    if (current === profile && currentList === targetList) return
+    if (current !== profile) {
+      await this.#ensureFree(name, { closeIdleChats: true })
+      this.#applyBind(name, current, next, profile, targetList)
+      return
+    }
+    this.db.prepare(`INSERT INTO projects(name, profile, list, position) VALUES (?, NULL, ?, NULL)
+      ON CONFLICT(name) DO UPDATE SET profile = NULL, list = excluded.list, position = NULL`).run(name, targetList)
   }
 
-  #applyBind(name, current, next, profile) {
+  #applyBind(name, current, next, profile, list = null) {
     const previous = current === null ? null : this.profile(current)
     const path = join(this.projects, name)
     try {
@@ -546,8 +606,8 @@ export class State {
       }
       throw error
     }
-    this.db.prepare(`INSERT INTO projects(name, profile) VALUES (?, ?)
-      ON CONFLICT(name) DO UPDATE SET profile = excluded.profile, position = NULL`).run(name, profile)
+    this.db.prepare(`INSERT INTO projects(name, profile, list, position) VALUES (?, ?, ?, NULL)
+      ON CONFLICT(name) DO UPDATE SET profile = excluded.profile, list = excluded.list, position = NULL`).run(name, profile, list)
   }
 
   setProjectNote(name, note) {
@@ -564,18 +624,29 @@ export class State {
     return stored ?? ''
   }
 
-  reorderProject(name, profile, before) {
+  reorderProject(name, profile, before, list = null) {
     this.project(name)
     this.ensureAvailable(name)
     if (before !== null) {
       this.project(before)
       this.ensureAvailable(before)
     }
-    if (this.binding(name) !== profile || (before !== null && this.binding(before) !== profile)) {
+    const targetList = profile === null && list ? this.projectList(list).id : null
+    const containerOf = project => {
+      const row = this.db.prepare('SELECT profile, list FROM projects WHERE name = ?').get(project)
+      const owner = row?.profile ?? null
+      return { profile: owner, list: owner ? null : (row?.list ?? null) }
+    }
+    const first = containerOf(name)
+    const second = before === null ? null : containerOf(before)
+    if (first.profile !== profile || first.list !== targetList ||
+      (second !== null && (second.profile !== profile || second.list !== targetList))) {
       throw new Fault('UTR-119', 'The projects are no longer in the same account.', 409)
     }
     if (profile !== null) this.profile(profile)
-    const order = this.#workspaceProjects(this.#operations()).filter(project => project.profile === profile).map(project => project.name)
+    const order = this.#workspaceProjects(this.#operations())
+      .filter(project => project.profile === profile && project.list === targetList)
+      .map(project => project.name)
     const from = order.indexOf(name)
     const to = before === null ? order.length : order.indexOf(before)
     if (from < 0 || to < 0) throw new Fault('UTR-014', 'The project folder could not be found.', 404)
@@ -583,11 +654,11 @@ export class State {
     order.splice(from, 1)
     order.splice(to > from ? to - 1 : to, 0, name)
 
-    const save = this.db.prepare(`INSERT INTO projects(name, profile, position) VALUES (?, ?, ?)
+    const save = this.db.prepare(`INSERT INTO projects(name, profile, list, position) VALUES (?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET position = excluded.position`)
     this.db.exec('BEGIN')
     try {
-      order.forEach((project, index) => save.run(project, profile, index + 1))
+      order.forEach((project, index) => save.run(project, profile, targetList, index + 1))
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')
@@ -595,17 +666,23 @@ export class State {
     }
   }
 
-  create(name, profile) {
+  create(name, profile, list = null) {
     if (!validProject(name)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
     this.ensureAvailable(name)
     if (profile !== null) this.profile(profile)
+    const targetList = profile === null && list ? this.projectList(list).id : null
     const target = join(this.projects, name)
     if (exists(target)) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
     mkdirSync(target, { mode: 0o755 })
     if (process.getuid() === 0) chownSync(target, 1000, 1000)
     try {
-      if (profile === null) this.sandbox.assignAccess?.(target, null, null)
-      else this.#applyBind(name, null, this.profile(profile), profile)
+      if (profile === null) {
+        this.sandbox.assignAccess?.(target, null, null)
+        if (targetList) {
+          this.db.prepare(`INSERT INTO projects(name, profile, list) VALUES (?, NULL, ?)
+            ON CONFLICT(name) DO UPDATE SET profile = NULL, list = excluded.list, position = NULL`).run(name, targetList)
+        }
+      } else this.#applyBind(name, null, this.profile(profile), profile, null)
     } catch (error) {
       rmdirSync(target)
       throw error
@@ -647,12 +724,16 @@ export class State {
   }
 
   #workspaceProjects(operations) {
-    const rows = this.db.prepare('SELECT name, profile, position, note FROM projects').all()
+    const rows = this.db.prepare('SELECT name, profile, position, note, list FROM projects').all()
     const bindings = new Map(rows.map(row => [row.name, row]))
     const pending = new Set(operations.flatMap(operation => [operation.oldName, operation.newName]))
     return readdirSync(this.projects, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && validProject(entry.name) && !pending.has(entry.name))
-      .map(({ name }) => ({ name, profile: bindings.get(name)?.profile ?? null, note: bindings.get(name)?.note ?? '' }))
+      .map(({ name }) => {
+        const row = bindings.get(name)
+        const profile = row?.profile ?? null
+        return { name, profile, note: row?.note ?? '', list: profile ? null : (row?.list ?? null) }
+      })
       .sort((a, b) => (bindings.get(a.name)?.position ?? Number.MAX_SAFE_INTEGER) -
         (bindings.get(b.name)?.position ?? Number.MAX_SAFE_INTEGER) ||
         a.name.localeCompare(b.name))
@@ -853,7 +934,7 @@ export class State {
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)
     const jobs = this.db.prepare(`SELECT project, json_extract(result, '$.profile') AS profile FROM webhook_jobs WHERE status = 'running'`).all()
-    return { profiles, projects, pending: operations, unavailable, recovery: this.recovery,
+    return { profiles, projects, projectLists: this.projectLists(), pending: operations, unavailable, recovery: this.recovery,
       sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
   }
@@ -899,9 +980,9 @@ export class State {
       this.db.exec('BEGIN')
       try {
         if (newName) {
-          const previous = this.db.prepare('SELECT profile, position, note FROM projects WHERE name = ?').get(oldName)
-          this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position, note) VALUES (?, ?, ?, ?)')
-            .run(newName, previous?.profile ?? null, previous?.position ?? null, previous?.note ?? null)
+          const previous = this.db.prepare('SELECT profile, position, note, list FROM projects WHERE name = ?').get(oldName)
+          this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position, note, list) VALUES (?, ?, ?, ?, ?)')
+            .run(newName, previous?.profile ?? null, previous?.position ?? null, previous?.note ?? null, previous?.list ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE plugin_settings SET project=? WHERE project=?').run(newName,oldName)
           if (this.policy) this.db.prepare('UPDATE project_policy SET project=? WHERE project=?').run(newName,oldName)

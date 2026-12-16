@@ -44,6 +44,7 @@ const githubRepoFilterMenu = byId('github-repo-filter-menu')
 const addButton = byId('new-account')
 const addMenu = byId('add-menu')
 const accountMenu = byId('account-menu')
+const listMenu = byId('list-menu')
 const projectMenu = byId('project-menu')
 const projectRemoteToggle = byId('project-remote-toggle')
 const projectRemoteLink = byId('project-remote-link')
@@ -97,7 +98,7 @@ let sessionToolsExpanded = false
 let sessionToolsSessionId = null
 let expandedChatActions = null
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
-let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
+let snapshot = { profiles: [], projects: [], projectLists: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
 let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let socketPingTimer, socketPongTimer, socketSyncTimer
@@ -120,6 +121,7 @@ let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontS
 let fontFace, fontRequest = 0, fontSelection = 0, appliedFont = '', previewFontName = null, availableFonts = []
 const fontFaces = new Map()
 let selectedAccount
+let selectedList
 let selectedProject
 const remoteRequests = new Set()
 let accountDrag
@@ -503,6 +505,23 @@ function badge(account) {
   return node
 }
 
+function listBadge() {
+  const node = element('span', 'badge list-badge')
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 12 12')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M2 3h8M2 6h8M2 9h6')
+  path.setAttribute('fill', 'none')
+  path.setAttribute('stroke', 'currentColor')
+  path.setAttribute('stroke-width', '1.4')
+  path.setAttribute('stroke-linecap', 'round')
+  svg.append(path)
+  node.append(svg)
+  node.setAttribute('aria-hidden', 'true')
+  return node
+}
+
 function avatar(account) {
   if (!account?.avatar) return badge(account)
   const image = element('img', 'avatar')
@@ -861,10 +880,19 @@ function field(name, label, options = {}) {
   input.name = name
   input.required = Boolean(options.required)
   if (options.values) {
-    for (const [value, text] of options.values) {
+    const appendOption = (parent, [value, text]) => {
       const option = element('option', '', text)
       option.value = value
-      input.append(option)
+      parent.append(option)
+    }
+    for (const entry of options.values) {
+      if (Array.isArray(entry)) appendOption(input, entry)
+      else if (entry?.items?.length) {
+        const group = element('optgroup')
+        group.label = entry.group
+        for (const item of entry.items) appendOption(group, item)
+        input.append(group)
+      }
     }
   } else {
     input.type = 'text'
@@ -951,6 +979,7 @@ function accountForm(account) {
 
 function showAccountMenu(account, button) {
   projectMenu.hidePopover()
+  listMenu.hidePopover()
   if (accountMenu.matches(':popover-open')) {
     accountMenu.hidePopover()
     if (selectedAccount === account.id) return
@@ -971,6 +1000,56 @@ function showAccountMenu(account, button) {
   accountMenu.style.left = `${left / scale}px`
   accountMenu.style.top = `${top / scale}px`
   accountMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function showListMenu(list, button) {
+  projectMenu.hidePopover()
+  accountMenu.hidePopover()
+  if (listMenu.matches(':popover-open')) {
+    listMenu.hidePopover()
+    if (selectedList === list.id) return
+  }
+  selectedList = list.id
+  const anchor = button.getBoundingClientRect()
+  listMenu.showPopover()
+  const { width, height } = listMenu.getBoundingClientRect()
+  const scale = interfaceScale()
+  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
+  const below = anchor.bottom + 5
+  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
+  listMenu.style.left = `${left / scale}px`
+  listMenu.style.top = `${top / scale}px`
+  listMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function listForm(list = null) {
+  ask(t(list ? 1214 : 1212), [
+    field('name', t(1213), { required: true, limit: 64, value: list?.name || '' }),
+  ], async form => {
+    const name = form.get('name')
+    if (list) await api('/project-lists/rename', { id: list.id, name })
+    else await api('/project-lists', { name })
+    await refresh()
+  }, { main: t(list ? 14 : 299) })
+}
+
+function deleteList(list) {
+  const count = snapshot.projects.filter(project => !project.profile && project.list === list.id).length
+  ask(t(21, { name: list.name }), [
+    element('p', '', count ? t(1216, { count }) : t(1217)),
+  ], async () => {
+    await api('/project-lists/delete', { id: list.id })
+    localStorage.removeItem('utaru.listCollapsed.' + list.id)
+    await refresh()
+  }, { main: t(29), danger: true })
+}
+
+function listAction(action) {
+  const list = (snapshot.projectLists || []).find(item => item.id === selectedList)
+  listMenu.hidePopover()
+  if (!list) return
+  if (action === 'edit') listForm(list)
+  else deleteList(list)
 }
 
 function currentProject() {
@@ -1019,6 +1098,7 @@ function showProjectMenu(project, button) {
     if (selectedProject === project.name) return
   }
   accountMenu.hidePopover()
+  listMenu.hidePopover()
   selectedProject = project.name
   updateProjectMenu(project)
   projectMenu.showPopover()
@@ -1114,8 +1194,26 @@ function accountDrop(before) {
   return slot
 }
 
+function projectDestinationValue(profile, list) {
+  if (profile) return profile
+  if (list) return 'list:' + list
+  return ''
+}
+
+function parseProjectDestination(value) {
+  if (!value) return { profile: null, list: null }
+  if (value.startsWith('list:')) return { profile: null, list: value.slice(5) }
+  return { profile: value, list: null }
+}
+
 function projectAccounts() {
-  return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+  const lists = snapshot.projectLists || []
+  if (!lists.length) return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+  return [
+    ['', t(17)],
+    { group: t(1219), items: snapshot.profiles.map(account => [account.id, account.label]) },
+    { group: t(1218), items: lists.map(list => ['list:' + list.id, list.name]) },
+  ]
 }
 
 function terminalProjects() {
@@ -1147,34 +1245,43 @@ function connectTerminal() {
   choices.firstElementChild.focus()
 }
 
-async function newProject(account) {
+async function newProject(account, list = null) {
   let editor
   try { editor = await policyUi.editor() } catch (error) { report(error); return }
-  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true }), editor.root],
+  ask(t(279, { name: account?.label ?? list?.name ?? t(17) }), [field('name', t(18), { required: true }), editor.root],
     async form => {
-      await api('/projects', { name: form.get('name'), profile: account?.id ?? null, policy:editor.value() })
+      await api('/projects', {
+        name: form.get('name'),
+        profile: account?.id ?? null,
+        list: account ? null : (list?.id ?? null),
+        policy: editor.value(),
+      })
       expanded.add(form.get('name'))
       saveExpanded()
       await refresh()
     })
 }
 
-async function bind(name, assignedProfile) {
-  await api('/projects/bind', { name, profile: assignedProfile || null })
+async function bind(name, assignedProfile, assignedList = null) {
+  await api('/projects/bind', {
+    name,
+    profile: assignedProfile || null,
+    list: assignedProfile ? null : (assignedList || null),
+  })
   await refresh()
 }
 
-async function projectOptions({ name, profile, note }) {
-  const current = { name, profile, note: note || '' }
+async function projectOptions({ name, profile, note, list }) {
+  const current = { name, profile, note: note || '', list: profile ? null : (list || null) }
   const editor = await policyUi.editor(current, [
     field('name', t(1168), { required: true, value: name }),
     field('note', t(1210), { value: current.note, limit: 160 }),
-    field('profile', t(19), { values: projectAccounts(), value: profile || '' }),
+    field('profile', t(19), { values: projectAccounts(), value: projectDestinationValue(current.profile, current.list) }),
   ])
   ask(t(961), [editor.root], async form => {
     const name = form.get('name')
     const nextNote = String(form.get('note') || '').replace(/[\r\n]+/g, ' ').trim()
-    const owner = form.get('profile') || null
+    const { profile: owner, list: nextList } = parseProjectDestination(form.get('profile'))
     const policy = editor.changed() ? editor.value() : null
     try {
       if (name !== current.name) {
@@ -1187,9 +1294,10 @@ async function projectOptions({ name, profile, note }) {
         await api('/projects/note', { name, note: nextNote })
         current.note = nextNote
       }
-      if (owner !== current.profile) {
-        await api('/projects/bind', { name, profile: owner })
+      if (owner !== current.profile || nextList !== current.list) {
+        await api('/projects/bind', { name, profile: owner, list: nextList })
         current.profile = owner
+        current.list = nextList
       }
       if (policy) await api('/policy', { project: name, policy })
     } finally {
@@ -1376,6 +1484,7 @@ function renderProject(project) {
   row.addEventListener('dragstart', event => {
     drag = project
     projectMenu.hidePopover()
+    listMenu.hidePopover()
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('application/x-utaru-project', project.name)
   })
@@ -1431,6 +1540,79 @@ function renderProject(project) {
   return block
 }
 
+function wireProjectDrop(group, projects, assignedProfile, assignedList = null) {
+  const sameContainer = item => item.profile === assignedProfile && (item.profile ? null : (item.list ?? null)) === assignedList
+  group.addEventListener('dragover', event => {
+    if (!drag) return
+    if (sameContainer(drag)) {
+      const position = projectDrop(event, projects)
+      markProjectDrop(position?.block, position?.after)
+      if (!position) return
+    } else {
+      markProjectDrop(null)
+      group.dataset.dragOver = 'true'
+    }
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+  })
+  group.addEventListener('dragleave', event => {
+    if (!group.contains(event.relatedTarget)) {
+      delete group.dataset.dragOver
+      if (group.contains(projectDropTarget)) markProjectDrop(null)
+    }
+  })
+  group.addEventListener('drop', async event => {
+    if (!drag) return
+    event.preventDefault()
+    const item = drag
+    const position = sameContainer(item) ? projectDrop(event, projects) : null
+    clearProjectDrag()
+    try {
+      if (position) {
+        await api('/projects/reorder', {
+          name: item.name,
+          profile: assignedProfile,
+          list: assignedList,
+          before: position.before,
+        })
+        await refresh()
+      } else if (!sameContainer(item)) await bind(item.name, assignedProfile, assignedList)
+    } catch (error) { report(error) }
+  })
+}
+
+function renderList(list, projects) {
+  const group = element('section', 'account account-list')
+  const header = element('div', 'account-header')
+  const children = element('div', 'account-children')
+  const collapsedKey = 'utaru.listCollapsed.' + list.id
+  children.id = 'list-projects-' + list.id
+  children.hidden = localStorage.getItem(collapsedKey) === 'true'
+  header.append(treeToggle(t(385, { name: list.name }), children, !children.hidden, event => {
+    children.hidden = !children.hidden
+    event.currentTarget.setAttribute('aria-expanded', String(!children.hidden))
+    if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+    else localStorage.removeItem(collapsedKey)
+    syncProjectMenu()
+  }))
+  if (projects.length) group.dataset.hasProjects = ''
+  const identity = control('', list.name, event => showListMenu(list, event.currentTarget), 'account-identity list-identity')
+  identity.dataset.list = list.id
+  identity.setAttribute('aria-controls', 'list-menu')
+  identity.setAttribute('aria-expanded', String(selectedList === list.id && listMenu.matches(':popover-open')))
+  identity.append(listBadge(), element('span', 'account-name', list.name))
+  header.append(identity)
+  const add = control('+', t(279, { name: list.name }), () => newProject(null, list), 'icon-btn account-add-project')
+  add.setAttribute('aria-haspopup', 'dialog')
+  header.append(add)
+  group.append(header)
+  if (!projects.length) children.append(element('p', 'account-empty', t(38)))
+  for (const project of projects) children.append(renderProject(project))
+  group.append(children)
+  wireProjectDrop(group, projects, null, list.id)
+  return group
+}
+
 function renderAccount(account, projects) {
   const group = element('section', 'account')
   const header = element('div', 'account-header')
@@ -1458,6 +1640,7 @@ function renderAccount(account, projects) {
       header.addEventListener('dragstart', event => {
         accountDrag = account.id
         accountMenu.hidePopover()
+        listMenu.hidePopover()
         projectMenu.hidePopover()
         group.classList.add('account-dragging')
         event.dataTransfer.effectAllowed = 'move'
@@ -1501,39 +1684,7 @@ function renderAccount(account, projects) {
   if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
   for (const project of projects) children.append(renderProject(project))
   group.append(children)
-  const assigned = account?.id ?? null
-  group.addEventListener('dragover', event => {
-    if (!drag) return
-    if (drag.profile === assigned) {
-      const position = projectDrop(event, projects)
-      markProjectDrop(position?.block, position?.after)
-      if (!position) return
-    } else {
-      markProjectDrop(null)
-      group.dataset.dragOver = 'true'
-    }
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-  })
-  group.addEventListener('dragleave', event => {
-    if (!group.contains(event.relatedTarget)) {
-      delete group.dataset.dragOver
-      if (group.contains(projectDropTarget)) markProjectDrop(null)
-    }
-  })
-  group.addEventListener('drop', async event => {
-    if (!drag) return
-    event.preventDefault()
-    const { name, profile: current } = drag
-    const position = current === assigned ? projectDrop(event, projects) : null
-    clearProjectDrag()
-    try {
-      if (position) {
-        await api('/projects/reorder', { name, profile: assigned, before: position.before })
-        await refresh()
-      } else if (current !== assigned) await bind(name, assigned)
-    } catch (error) { report(error) }
-  })
+  wireProjectDrop(group, projects, account?.id ?? null, null)
   return group
 }
 
@@ -1641,7 +1792,13 @@ function render() {
       actions.push(renderAccount(account, snapshot.projects.filter(project => project.profile === account.id)))
     }
     if (reorderable) actions.push(accountDrop(null))
-    actions.push(renderAccount(null, snapshot.projects.filter(project => !project.profile)))
+    const lists = snapshot.projectLists || []
+    const validListIds = new Set(lists.map(item => item.id))
+    for (const list of lists) {
+      actions.push(renderList(list, snapshot.projects.filter(project => !project.profile && project.list === list.id)))
+    }
+    const purgatory = snapshot.projects.filter(project => !project.profile && (!project.list || !validListIds.has(project.list)))
+    if (purgatory.length) actions.push(renderAccount(null, purgatory))
     for (const operation of snapshot.pending) {
       actions.push(control(t(40, { name: operation.oldName }), t(40, { name: operation.oldName }), async () => {
         try {
@@ -2566,11 +2723,17 @@ byId('add-bot-item').onclick = () => {
   addMenu.hidePopover()
   void botUi.create().catch(report)
 }
+byId('add-list-item').onclick = () => {
+  addMenu.hidePopover()
+  listForm()
+}
 byId('connect-terminal').onclick = connectTerminal
 byId('edit-account').onclick = () => accountAction('edit')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')
+byId('edit-list').onclick = () => listAction('edit')
+byId('delete-list').onclick = () => listAction('delete')
 byId('oauth-callback').onsubmit = async event => {
   event.preventDefault()
   const submit = event.currentTarget.querySelector('button')
@@ -2911,7 +3074,8 @@ byId('sidebar-resizer').onpointerdown = event => {
 }
 setSidebarWidth(sidebarWidth)
 for (const [menu, selector, key, selection] of [
-  [accountMenu, '.account-identity', 'account', () => selectedAccount],
+  [accountMenu, '.account-identity:not(.list-identity)', 'account', () => selectedAccount],
+  [listMenu, '.list-identity', 'list', () => selectedList],
   [projectMenu, '.project-name', 'project', () => selectedProject],
 ]) {
   menu.addEventListener('toggle', event => {

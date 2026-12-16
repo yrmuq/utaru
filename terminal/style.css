@@ -387,6 +387,7 @@ input[type="range"]::-moz-range-thumb {
 .account-children { padding: 0 var(--tree-step) 3px; }
 .account-empty { margin: 0 8px 8px; font-size: 11px; color: var(--sidebar-muted, var(--subtle)); }
 .badge { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); font-size: 10px; font-weight: 700; flex-shrink: 0; }
+.list-badge svg { width: 11px; height: 11px; display: block; }
 .badge[data-provider="antigravity"] { color: var(--utaru-accent-fg, var(--accent-fg, #e4e6ed)); background: var(--utaru-accent, var(--accent)); }
 .badge[data-provider="codex"] { color: var(--ok-fg, #20283a); background: var(--ok); }
 .project-name { border: 0; background: transparent; color: inherit; text-align: left; padding: 4px 0; min-width: 0; }

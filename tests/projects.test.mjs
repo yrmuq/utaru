@@ -458,6 +458,78 @@ test('persists project notes through migration, bind, reorder, rename, clear and
   assert.equal((await state.list()).projects.find(p => p.name === 'alpha-next').note, '')
 })
 
+test('manages project lists, unassigned list moves, ordering, rename and deletion to Purgatory', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-project-lists-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec('CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER, note TEXT)')
+  legacy.close()
+  const sandbox = { metadata: async () => [] }
+  const sessions = { forProject: () => false, list: () => [] }
+  let state = new State(root, projects, sandbox, sessions)
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const acc = state.addProfile('codex', 'Codex').id
+
+  // Create, validate and rename lists.
+  const firstList = state.addProjectList('Архив')
+  const secondList = state.addProjectList('Личное')
+  assert.throws(() => state.addProjectList('  архив  '), { code: 'UTR-651' })
+  assert.throws(() => state.addProjectList('   '), { code: 'UTR-650' })
+  assert.throws(() => state.addProjectList('a'.repeat(65)), { code: 'UTR-650' })
+  assert.throws(() => state.renameProjectList('missing', 'New'), { code: 'UTR-649' })
+  assert.equal(state.renameProjectList(firstList.id, 'На паузе').name, 'На паузе')
+
+  // Create directly in list, bind from account to list, reorder inside list, rename project.
+  state.create('alpha', null, firstList.id)
+  state.create('beta', acc)
+  state.setProjectNote('beta', 'staging')
+  await state.bind('beta', null, firstList.id)
+  let listed = await state.list()
+  assert.deepEqual(listed.projectLists.map(item => item.name), ['На паузе', 'Личное'])
+  assert.equal(listed.projects.find(p => p.name === 'alpha').profile, null)
+  assert.equal(listed.projects.find(p => p.name === 'alpha').list, firstList.id)
+  assert.equal(listed.projects.find(p => p.name === 'beta').profile, null)
+  assert.equal(listed.projects.find(p => p.name === 'beta').list, firstList.id)
+  assert.equal(listed.projects.find(p => p.name === 'beta').note, 'staging')
+
+  state.reorderProject('beta', null, 'alpha', firstList.id)
+  assert.deepEqual(
+    (await state.list()).projects.filter(p => p.list === firstList.id).map(p => p.name),
+    ['beta', 'alpha'],
+  )
+  assert.throws(() => state.reorderProject('beta', null, 'alpha', secondList.id), { code: 'UTR-119' })
+
+  await state.mutate('rename', 'alpha', 'alpha-2')
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-2').list, firstList.id)
+
+  // Move to another list and then back to account clears list.
+  await state.bind('alpha-2', null, secondList.id)
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-2').list, secondList.id)
+  await state.bind('alpha-2', acc)
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-2').profile, acc)
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-2').list, null)
+
+  // Persistence across restart.
+  state.db.close()
+  state = new State(root, projects, sandbox, sessions)
+  assert.deepEqual((await state.list()).projectLists.map(item => item.name), ['На паузе', 'Личное'])
+  assert.equal((await state.list()).projects.find(p => p.name === 'beta').list, firstList.id)
+
+  // Deleting a non-empty list moves projects to Purgatory (profile=null, list=null) without removing folders or notes.
+  state.deleteProjectList(firstList.id)
+  listed = await state.list()
+  assert.deepEqual(listed.projectLists.map(item => item.name), ['Личное'])
+  const moved = listed.projects.find(p => p.name === 'beta')
+  assert.equal(moved.profile, null)
+  assert.equal(moved.list, null)
+  assert.equal(moved.note, 'staging')
+  assert.deepEqual(readdirSync(projects).sort(), ['alpha-2', 'beta'])
+})
+
 test('every script and stylesheet in terminal/index.html is registered in scripts/server.mjs', () => {
   const html = readFileSync(new URL('../terminal/index.html', import.meta.url), 'utf8')
   const server = readFileSync(new URL('../scripts/server.mjs', import.meta.url), 'utf8')
