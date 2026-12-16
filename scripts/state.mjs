@@ -36,7 +36,7 @@ export class State {
       CREATE TABLE IF NOT EXISTS profiles(
         id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
       );
-      CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER);
+      CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER, note TEXT);
       CREATE TABLE IF NOT EXISTS plugin_settings(project TEXT PRIMARY KEY, config TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS operations(
         id TEXT PRIMARY KEY, action TEXT NOT NULL, oldName TEXT NOT NULL, newName TEXT
@@ -91,9 +91,9 @@ export class State {
       this.db.exec("ALTER TABLE scheduled_messages ADD COLUMN assets TEXT NOT NULL DEFAULT '{}'")
     }
     this.#migrateProfiles()
-    if (!this.db.prepare('PRAGMA table_info(projects)').all().some(column => column.name === 'position')) {
-      this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
-    }
+    const projectColumns = this.db.prepare('PRAGMA table_info(projects)').all().map(column => column.name)
+    if (!projectColumns.includes('position')) this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
+    if (!projectColumns.includes('note')) this.db.exec('ALTER TABLE projects ADD COLUMN note TEXT')
     const chatModeColumns = this.db.prepare('PRAGMA table_info(web_chat_modes)').all().map(column => column.name)
     if (!chatModeColumns.includes('model')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN model TEXT')
     if (!chatModeColumns.includes('effort')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN effort TEXT')
@@ -550,6 +550,20 @@ export class State {
       ON CONFLICT(name) DO UPDATE SET profile = excluded.profile, position = NULL`).run(name, profile)
   }
 
+  setProjectNote(name, note) {
+    this.project(name)
+    this.ensureAvailable(name)
+    if (note !== null && note !== undefined && typeof note !== 'string') {
+      throw new Fault('UTR-648', 'Enter a project note of up to 160 characters.')
+    }
+    const cleaned = typeof note === 'string' ? note.replace(/[\r\n]+/g, ' ').trim() : ''
+    if (cleaned.length > 160) throw new Fault('UTR-648', 'Enter a project note of up to 160 characters.')
+    const stored = cleaned || null
+    this.db.prepare(`INSERT INTO projects(name, profile, note) VALUES (?, NULL, ?)
+      ON CONFLICT(name) DO UPDATE SET note = excluded.note`).run(name, stored)
+    return stored ?? ''
+  }
+
   reorderProject(name, profile, before) {
     this.project(name)
     this.ensureAvailable(name)
@@ -633,12 +647,12 @@ export class State {
   }
 
   #workspaceProjects(operations) {
-    const rows = this.db.prepare('SELECT name, profile, position FROM projects').all()
+    const rows = this.db.prepare('SELECT name, profile, position, note FROM projects').all()
     const bindings = new Map(rows.map(row => [row.name, row]))
     const pending = new Set(operations.flatMap(operation => [operation.oldName, operation.newName]))
     return readdirSync(this.projects, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && validProject(entry.name) && !pending.has(entry.name))
-      .map(({ name }) => ({ name, profile: bindings.get(name)?.profile ?? null }))
+      .map(({ name }) => ({ name, profile: bindings.get(name)?.profile ?? null, note: bindings.get(name)?.note ?? '' }))
       .sort((a, b) => (bindings.get(a.name)?.position ?? Number.MAX_SAFE_INTEGER) -
         (bindings.get(b.name)?.position ?? Number.MAX_SAFE_INTEGER) ||
         a.name.localeCompare(b.name))
@@ -885,9 +899,9 @@ export class State {
       this.db.exec('BEGIN')
       try {
         if (newName) {
-          const previous = this.db.prepare('SELECT profile, position FROM projects WHERE name = ?').get(oldName)
-          this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position) VALUES (?, ?, ?)')
-            .run(newName, previous?.profile ?? null, previous?.position ?? null)
+          const previous = this.db.prepare('SELECT profile, position, note FROM projects WHERE name = ?').get(oldName)
+          this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position, note) VALUES (?, ?, ?, ?)')
+            .run(newName, previous?.profile ?? null, previous?.position ?? null, previous?.note ?? null)
           this.db.prepare('UPDATE webhook_chats SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE plugin_settings SET project=? WHERE project=?').run(newName,oldName)
           if (this.policy) this.db.prepare('UPDATE project_policy SET project=? WHERE project=?').run(newName,oldName)

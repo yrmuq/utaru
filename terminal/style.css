@@ -113,8 +113,10 @@
     }
     .project-row:hover { background: var(--utaru-input, var(--bar-bg)); color: var(--input-fg, var(--bar-fg)); }
     .project-row:hover .tree-toggle { color: var(--input-muted, var(--subtle)); }
+    .project-row:hover .project-note { color: var(--input-muted, var(--subtle)); }
     .project-row.has-active { font-weight: 600; }
     .project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .project-note { font-weight: 400; color: var(--sidebar-muted, var(--subtle)); }
     .project-add-chat {
       opacity: 0; pointer-events: none; transition: opacity 0.12s;
     }

@@ -1164,14 +1164,16 @@ async function bind(name, assignedProfile) {
   await refresh()
 }
 
-async function projectOptions({ name, profile }) {
-  const current = { name, profile }
+async function projectOptions({ name, profile, note }) {
+  const current = { name, profile, note: note || '' }
   const editor = await policyUi.editor(current, [
     field('name', t(1168), { required: true, value: name }),
+    field('note', t(1210), { value: current.note, limit: 160 }),
     field('profile', t(19), { values: projectAccounts(), value: profile || '' }),
   ])
   ask(t(961), [editor.root], async form => {
     const name = form.get('name')
+    const nextNote = String(form.get('note') || '').replace(/[\r\n]+/g, ' ').trim()
     const owner = form.get('profile') || null
     const policy = editor.changed() ? editor.value() : null
     try {
@@ -1180,6 +1182,10 @@ async function projectOptions({ name, profile }) {
         if (expanded.delete(current.name)) expanded.add(name)
         current.name = name
         saveExpanded()
+      }
+      if (nextNote !== current.note) {
+        await api('/projects/note', { name, note: nextNote })
+        current.note = nextNote
       }
       if (owner !== current.profile) {
         await api('/projects/bind', { name, profile: owner })
@@ -1380,7 +1386,10 @@ function renderProject(project) {
     saveExpanded()
     render()
   })
-  const identity = control(project.name, project.name, event => showProjectMenu(project, event.currentTarget), 'project-name')
+  const displayName = project.note ? `${project.name} (${project.note})` : project.name
+  const identity = control('', displayName, event => showProjectMenu(project, event.currentTarget), 'project-name')
+  identity.append(project.name)
+  if (project.note) identity.append(' ', element('span', 'project-note', `(${project.note})`))
   identity.dataset.project = project.name
   identity.setAttribute('aria-controls', 'project-menu')
   identity.setAttribute('aria-expanded', String(selectedProject === project.name && projectMenu.matches(':popover-open')))

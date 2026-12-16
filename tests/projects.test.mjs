@@ -413,3 +413,64 @@ test('closes idle open chats automatically on bind and rename unless work is run
   await assert.rejects(state.mutate('delete', 'beta', 'beta'), { code: 'UTR-015' })
   assert.deepEqual(stopped, [])
 })
+
+test('persists project notes through migration, bind, reorder, rename, clear and restart', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-project-note-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const legacy = new DatabaseSync(join(root, 'utaru.sqlite'))
+  legacy.exec('CREATE TABLE projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER)')
+  legacy.close()
+  const sandbox = { metadata: async () => [] }
+  const sessions = { forProject: () => false, list: () => [] }
+  let state = new State(root, projects, sandbox, sessions)
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  const first = state.addProfile('codex', 'Codex').id
+  const second = state.addProfile('antigravity', 'Antigravity').id
+  state.create('alpha', null)
+  state.create('beta', first)
+
+  // Works on unbound projects and trims/normalizes newlines.
+  assert.equal(state.setProjectNote('alpha', '  staging\nbackend  '), 'staging backend')
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha').note, 'staging backend')
+  assert.deepEqual(readdirSync(projects).sort(), ['alpha', 'beta'])
+
+  // Preserved across bind, reorder, rename and restart.
+  await state.bind('alpha', first)
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha').note, 'staging backend')
+  state.reorderProject('beta', first, 'alpha')
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha').note, 'staging backend')
+  await state.mutate('rename', 'alpha', 'alpha-next')
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-next').note, 'staging backend')
+  await state.bind('alpha-next', second)
+
+  state.db.close()
+  state = new State(root, projects, sandbox, sessions)
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-next').note, 'staging backend')
+
+  // Validation and clearing.
+  assert.throws(() => state.setProjectNote('alpha-next', 'x'.repeat(161)), { code: 'UTR-648' })
+  assert.throws(() => state.setProjectNote('alpha-next', 123), { code: 'UTR-648' })
+  assert.equal(state.setProjectNote('alpha-next', '   '), '')
+  assert.equal((await state.list()).projects.find(p => p.name === 'alpha-next').note, '')
+})
+
+test('every script and stylesheet in terminal/index.html is registered in scripts/server.mjs', () => {
+  const html = readFileSync(new URL('../terminal/index.html', import.meta.url), 'utf8')
+  const server = readFileSync(new URL('../scripts/server.mjs', import.meta.url), 'utf8')
+  const registered = new Set()
+  for (const match of server.matchAll(/\[\s*'(\/[^']+)'\s*,/g)) registered.add(match[1])
+  for (const match of server.matchAll(/assets\.set\(\s*'(\/[^']+)'\s*,/g)) registered.add(match[1])
+  const uiLoop = /for\s*\(\s*const name of \[([^\]]+)\]\s*\)\s*assets\.set\(`\/ui\/\$\{name\}\.js`/.exec(server)
+  assert.ok(uiLoop, 'Expected /ui/*.js registration loop in scripts/server.mjs')
+  for (const match of uiLoop[1].matchAll(/'([^']+)'/g)) registered.add(`/ui/${match[1]}.js`)
+
+  const scripts = [...html.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
+  const styles = [...html.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
+  for (const asset of [...scripts, ...styles]) {
+    assert.ok(registered.has(asset), `Missing static asset registration in scripts/server.mjs: ${asset}`)
+  }
+})
