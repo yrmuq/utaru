@@ -115,6 +115,21 @@ const codexApprovalModes = {
   never: { label: 'No confirmations', approvalPolicy: 'never', approvalsReviewer: 'user' },
 }
 const codexModeOptions = Object.entries(codexApprovalModes).map(([id, options]) => selector(id, options.label))
+const codexSummaryValues = ['auto', 'concise', 'detailed', 'none']
+const codexSummaryOptions = codexSummaryValues.map(id => selector(id))
+
+function computeContextUsage(used, limit) {
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit <= 0) return null
+  return { used: Math.round(used), limit: Math.round(limit), percent: Math.min(100, Math.round((used / limit) * 100)) }
+}
+
+function parseAgyUsageText(text) {
+  if (typeof text !== 'string' || !text) return null
+  const pct = /\bctx\s+(\d{1,3})%/i.exec(text) || /context(?:\s+window)?[^\n%]{0,40}?(\d{1,3})%/i.exec(text)
+  if (!pct) return null
+  const percent = Math.max(0, Math.min(100, Number(pct[1])))
+  return { used: null, limit: null, percent }
+}
 const reportedWarning = item => (item?.warning === true || typeof item?.warning === 'string' && Boolean(item.warning.trim()) ||
   Array.isArray(item?.warnings) && item.warnings.length > 0) || undefined
 
@@ -126,6 +141,7 @@ function noSearchMatches(item) {
 
 export class CodexChat {
   approvalMode = 'ask'
+  summary = 'auto'
   reportedError = null
   idleGraceTimer = null
 
@@ -149,6 +165,9 @@ export class CodexChat {
     } else if (defaultNewMode) {
       this.approvalMode = 'auto-review'
     }
+    if (savedSettings.summary && codexSummaryValues.includes(savedSettings.summary)) {
+      this.summary = savedSettings.summary
+    }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
@@ -157,7 +176,12 @@ export class CodexChat {
     this.paginated = result.thread.historyMode === 'paginated'
     this.context.identify(this.thread)
     if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
-    this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
+    this.context.options({
+      ...this.nextOptions({}),
+      attachments: { image: true, text: true },
+      commands: ['compact', 'goal', 'persistent'],
+      canFork: true,
+    })
     if (chat) {
       try { await this.history() }
       catch (error) {
@@ -216,13 +240,14 @@ export class CodexChat {
 
   nextOptions(pending) {
     const mode = withDefault(codexModeOptions, pending.mode ?? this.approvalMode)
-    if (!this.modelsById) return { mode }
+    const summary = withDefault(codexSummaryOptions, pending.summary ?? this.summary)
+    if (!this.modelsById) return { mode, summary }
     const modelId = pending.model ?? this.model
     const model = this.modelsById.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
     const effort = modelId === this.model ? this.effort || model?.defaultReasoningEffort : model?.defaultReasoningEffort
     return {
-      mode, model: withDefault(Array.from(this.modelsById.values(), item => selector(item.model, item.displayName)), modelId),
+      mode, summary, model: withDefault(Array.from(this.modelsById.values(), item => selector(item.model, item.displayName)), modelId),
       effort: withDefault(efforts, pending.effort ?? effort),
     }
   }
@@ -233,10 +258,27 @@ export class CodexChat {
       this.effort = this.modelsById.get(value).defaultReasoningEffort
     } else if (kind === 'effort' && this.modelsById?.get(this.model)?.supportedReasoningEfforts?.some(row => row.reasoningEffort === value)) {
       this.effort = value
+    } else if (kind === 'summary' && codexSummaryValues.includes(value)) {
+      this.summary = value
     } else if (kind === 'mode' && Object.hasOwn(codexApprovalModes, value)) {
       this.approvalMode = value
     } else throw new Fault('UTR-241', 'This chat option is unavailable.')
     this.updateOptions()
+  }
+
+  async fork(lastTurnId = null) {
+    const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
+    const result = await this.rpc.request('thread/fork', {
+      threadId: this.thread,
+      cwd: this.context.cwd,
+      ...(this.model && { model: this.model }),
+      approvalPolicy,
+      approvalsReviewer,
+      ...(lastTurnId ? { lastTurnId } : {}),
+    }, 45_000)
+    const id = result?.thread?.id
+    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    return id
   }
 
   async revert(beforeTurnId) {
@@ -388,10 +430,15 @@ export class CodexChat {
         this.firstUserId ??= params.item.id
         if (params.item.id === this.firstUserId) item.editTurn = this.turn
       }
+      if (method === 'item/started' && item?.role === 'tool') {
+        this.context.setPhase?.('tool', item.title || item.kind || '')
+      }
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
+      this.context.setPhase?.('responding')
       this.context.append(params.itemId, 'agent', params.delta)
     } else if (method === 'item/reasoning/summaryTextDelta') {
+      this.context.setPhase?.('thinking')
       this.context.append(params.itemId, 'thought', params.delta)
     } else if (method === 'item/reasoning/summaryPartAdded' && params.summaryIndex > 0) {
       this.context.append(params.itemId, 'thought', '\n\n')
@@ -400,9 +447,25 @@ export class CodexChat {
     } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
       this.context.append(params.itemId, 'tool', params.delta)
     } else if (method === 'turn/plan/updated') {
+      const planSteps = (params.plan ?? []).map(entry => ({
+        title: entry.step,
+        status: entry.status === 'completed' ? 'done' : entry.status === 'inProgress' ? 'in_progress' : 'pending',
+      }))
+      this.context.setSteps?.(planSteps)
       this.context.item(params.turnId + ':plan', {
         role: 'plan', text: (params.plan ?? []).map(entry => (entry.status === 'completed' ? '✓ ' : '• ') + entry.step).join('\n'),
       })
+    } else if (method === 'thread/tokenUsage/updated') {
+      const used = params.tokenUsage?.last?.totalTokens ?? params.tokenUsage?.total?.totalTokens
+      const limit = params.tokenUsage?.modelContextWindow
+      const usage = computeContextUsage(used, limit)
+      if (usage) this.context.options({ contextUsage: usage })
+    } else if (method === 'thread/goal/updated') {
+      const goal = params.goal ?? params
+      const label = [goal?.status, goal?.objective].filter(Boolean).join(': ')
+      if (label) this.context.item('goal:status', { role: 'plan', text: `Goal (${label})` })
+    } else if (method === 'thread/goal/cleared') {
+      this.context.item('goal:status', { role: 'plan', text: 'Goal cleared' })
     } else if (method === 'serverRequest/resolved') {
       this.context.resolved(params.requestId)
     }
@@ -447,7 +510,7 @@ export class CodexChat {
     const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
-    for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const file of files.filter(file => file.data && imageMimes.has(file.mime))) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
     for (const { name, path } of skills) input.push({ type: 'skill', name, path })
     return input
   }
@@ -466,6 +529,7 @@ export class CodexChat {
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
+      ...(this.summary && { summary: this.summary }),
       approvalPolicy, approvalsReviewer,
     }, 45_000)
     const status = result?.turn?.status
@@ -477,7 +541,7 @@ export class CodexChat {
     if (this.turn && this.cancelRequested) await this.cancel()
   }
 
-  async command(name) {
+  async command(name, text = '') {
     if (name === 'compact') {
       this.turn = null
       this.reportedError = null
@@ -485,6 +549,35 @@ export class CodexChat {
       this.compacting = true
       try { await this.rpc.request('thread/compact/start', { threadId: this.thread }) }
       catch (error) { this.compacting = false; throw error }
+    } else if (name === 'goal') {
+      const objective = String(text || '').trim()
+      if (!objective) {
+        const res = await this.rpc.request('thread/goal/get', { threadId: this.thread })
+        const g = res?.goal ?? res
+        const info = g?.objective ? `Goal (${g.status || 'active'}): ${g.objective}` : 'No active goal.'
+        this.context.item(this.context.id(), { role: 'plan', text: info })
+        this.context.finish(true)
+      } else if (/^(?:clear|off|stop|cancel)$/i.test(objective)) {
+        await this.rpc.request('thread/goal/clear', { threadId: this.thread })
+        this.context.item(this.context.id(), { role: 'plan', text: 'Goal cleared.' })
+        this.context.finish(true)
+      } else {
+        await this.rpc.request('thread/goal/set', { threadId: this.thread, objective, status: 'active', origin: 'user' })
+        this.context.item(this.context.id(), { role: 'plan', text: `Goal (active): ${objective}` })
+        this.context.finish(true)
+      }
+    } else if (name === 'persistent') {
+      const current = await this.rpc.request('thread/goal/get', { threadId: this.thread }).catch(() => null)
+      const g = current?.goal ?? current
+      const nextStatus = g?.status === 'active' ? 'paused' : 'active'
+      await this.rpc.request('thread/goal/set', {
+        threadId: this.thread,
+        ...(g?.objective ? { objective: g.objective } : {}),
+        status: nextStatus,
+        origin: 'user',
+      })
+      this.context.item(this.context.id(), { role: 'plan', text: `Persistent mode: ${nextStatus}` })
+      this.context.finish(true)
     } else throw new Fault('UTR-242', 'This command needs the native CLI.')
   }
 
@@ -628,8 +721,19 @@ export class AntigravityChat {
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
     const capabilities = result.agentCapabilities ?? {}
     this.canLoadSession = Boolean(capabilities.loadSession)
-    this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
+    this.canAudio = capabilities.promptCapabilities?.audio === true
     this.embedded = capabilities.promptCapabilities?.embeddedContext === true
+    this.canFork = Boolean(capabilities.sessionCapabilities?.fork || capabilities.session_capabilities?.fork)
+    this.context.options({
+      attachments: {
+        image: capabilities.promptCapabilities?.image === true,
+        audio: this.canAudio,
+        video: this.embedded,
+        pdf: this.embedded,
+        text: true,
+      },
+      canFork: this.canFork,
+    })
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
     const base = { cwd: this.context.cwd, mcpServers: [] }
     this.session = chat
@@ -753,7 +857,18 @@ export class AntigravityChat {
 
   variant(model, effort) {
     const entries = this.variants?.get(model) ?? []
-    return entries.find(entry => entry.variant === effort) ?? entries.find(entry => entry.variant === 'medium') ?? entries[0]
+    if (effort) return entries.find(entry => entry.variant === effort) ?? entries[0]
+    return entries[0]
+  }
+
+  async fork(messageId = null) {
+    if (!this.canFork) throw new Fault('UTR-241', 'This chat option is unavailable.')
+    const params = { sessionId: this.session, cwd: this.context.cwd, mcpServers: [] }
+    if (messageId) params._meta = { jetbrains: { air: { fork: { messageId } } } }
+    const result = await this.rpc.request('session/fork', params, 45_000)
+    const id = result?.sessionId
+    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    return id
   }
 
   nextOptions(pending) {
@@ -795,8 +910,16 @@ export class AntigravityChat {
         if (role === 'user') {
           const entry = this.#replayEntry(id)
           entry.text += update.content.text || ''
-          this.context.item(id, userPresentation(this.context.info.project, entry.text, entry.images))
-        } else this.context.append(id, role, update.content.text)
+          this.context.item(id, { ...userPresentation(this.context.info.project, entry.text, entry.images), ...(update.messageId && { acpMessageId: update.messageId }) })
+        } else {
+          if (!this.replaying) this.context.setPhase?.(role === 'thought' ? 'thinking' : 'responding')
+          this.context.append(id, role, update.content.text, update.messageId ? { acpMessageId: update.messageId } : undefined)
+          if (this.pendingUsageCommand && role === 'agent') {
+            this.usageCommandBuffer = (this.usageCommandBuffer || '') + update.content.text
+            const parsed = parseAgyUsageText(this.usageCommandBuffer)
+            if (parsed) this.context.options({ contextUsage: parsed })
+          }
+        }
       } else if (update.content?.type === 'image') {
         const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
         const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
@@ -820,14 +943,36 @@ export class AntigravityChat {
           title: update.title ?? prev?.title,
         })
         if (this.toolCalls.size > 200) this.toolCalls.delete(this.toolCalls.keys().next().value)
+        if (!this.replaying && ['pending', 'in_progress'].includes(update.status)) {
+          this.context.setPhase?.('tool', update.title ?? prev?.title ?? update.kind ?? '')
+        }
+        const autoReview = update.autoReview ?? update._meta?.antigravity?.autoReview
+        if (autoReview && !this.replaying) {
+          this.context.recordAutoReview?.({
+            title: update.title ?? prev?.title ?? update.kind,
+            decision: autoReview.decision ?? (autoReview.escalated ? 'escalated' : 'approved'),
+            reason: autoReview.reason ?? autoReview.trigger ?? '',
+          })
+        }
         this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
-          ...(text && { text }), status: update.status, warning: reportedWarning(update) })
+          ...(text && { text }), status: update.status, warning: reportedWarning(update),
+          ...(autoReview ? { autoReview: { decision: autoReview.decision ?? (autoReview.escalated ? 'escalated' : 'approved'), reason: autoReview.reason ?? autoReview.trigger ?? '' } } : {}) })
       }
     } else if (type === 'plan') {
       if (this.suppressReplay) return
+      const entries = (update.entries ?? []).map(row => ({
+        title: row.content,
+        status: row.status === 'completed' ? 'done' : row.status === 'in_progress' ? 'in_progress' : row.status === 'skipped' ? 'skipped' : row.status === 'failed' ? 'failed' : 'pending',
+      }))
+      this.context.setSteps?.(entries)
       this.planId ??= this.context.id()
       this.context.item(this.planId, { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
+    } else if (type === 'usage_update') {
+      const used = update.used ?? update.usedTokens ?? update.contextUsed ?? update.usage?.inputTokens
+      const limit = update.size ?? update.limit ?? update.contextWindow ?? update.usage?.contextWindow
+      const usage = computeContextUsage(used, limit)
+      if (usage) this.context.options({ contextUsage: usage })
     } else if (type === 'available_commands_update') {
       this.commands = commandNames(update.availableCommands)
       this.context.options({ commands: this.commands })
@@ -864,8 +1009,17 @@ export class AntigravityChat {
       const onceIndex = options.findIndex(option => option.kind === 'allow_once')
       options.splice(onceIndex + 1, 0, { id: alwaysOptionId, label: 'Always allow', kind: 'allow_always' })
     }
+    const autoReview = params.autoReview ?? params._meta?.antigravity?.autoReview
+    if (autoReview) {
+      this.context.recordAutoReview?.({
+        title: params.toolCall?.title || meta?.title,
+        decision: 'escalated',
+        reason: autoReview.reason ?? autoReview.trigger ?? '',
+      })
+    }
     this.context.approve(id, {
       title: params.toolCall?.title || meta?.title,
+      ...(autoReview?.reason || autoReview?.trigger ? { text: String(autoReview.reason || autoReview.trigger) } : {}),
       options,
     }, optionId => {
       if (allowOnce && (optionId === alwaysOptionId || rawOptions.find(option => option.optionId === optionId)?.kind === 'allow_always')) {
@@ -888,8 +1042,15 @@ export class AntigravityChat {
     this.context.item(this.context.id(), user)
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
-      if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
-      else if (file.text === undefined) continue
+      if (file.data && file.kind === 'audio' && this.canAudio) {
+        prompt.push({ type: 'audio', data: file.data, mimeType: file.mime })
+      } else if (file.data && (file.kind === 'video' || file.mime === 'application/pdf') && this.embedded) {
+        prompt.push({ type: 'resource', resource: {
+          uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), blob: file.data, mimeType: file.mime,
+        } })
+      } else if (file.data && imageMimes.has(file.mime)) {
+        prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
+      } else if (file.text === undefined) continue
       else if (this.embedded) prompt.push({ type: 'resource', resource: {
         uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), text: file.text, mimeType: 'text/plain',
       } })
@@ -899,15 +1060,25 @@ export class AntigravityChat {
     try {
       result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
     } catch (error) {
+      this.pendingUsageCommand = false
       if (seq !== this.promptSeq) return
       throw error
     }
+    this.pendingUsageCommand = false
     if (seq !== this.promptSeq) return
+    const turnUsage = result?.usage ?? result?._meta?.antigravity?.turnUsage
+    const ctxUsage = computeContextUsage(
+      turnUsage?.contextUsed ?? turnUsage?.inputTokens ?? turnUsage?.promptTokens,
+      turnUsage?.contextWindow ?? turnUsage?.contextLimit,
+    )
+    if (ctxUsage) this.context.options({ contextUsage: ctxUsage })
     this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
   }
 
   async command(name, text) {
     if (!this.commands?.includes(name)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    this.pendingUsageCommand = name === 'usage' || name === 'context'
+    this.usageCommandBuffer = ''
     await this.prompt('/' + name + (text ? ' ' + text : ''), [])
   }
 

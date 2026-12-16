@@ -94,6 +94,19 @@ export class AccountAuth {
       if (keyring && !afterLogin) return true
       const quota = await this.usage.read(profile, { checkingSignIn, force })
       if (quota.signedIn === true) return true
+      if (!force && !afterLogin && quota.unavailable && !['setup', 'auth', 'no-quota'].includes(quota.issue)) {
+        return quota.signedIn
+      }
+      try {
+        await this.sandbox.runCli(profile, ['login', '--status'])
+        return true
+      } catch (statusError) {
+        const msg = [statusError?.stderr, statusError?.stdout, statusError?.message].filter(Boolean).join('\n')
+        const unsupportedFlag = /unknown|unrecognized|invalid flag|flag provided|unexpected argument/i.test(msg)
+        if (!unsupportedFlag && (statusError?.code === 1 || explicitlySignedOut(statusError)) && explicitlySignedOut(statusError)) {
+          return false
+        }
+      }
       if (['setup', 'auth'].includes(quota.issue)) return false
       if (keyring) return true
       if (token?.present) {

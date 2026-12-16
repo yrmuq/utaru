@@ -20,6 +20,8 @@ import { AppRelease, Releases } from './releases.mjs'
 import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { projectFile } from './project-files.mjs'
+import { parseAgyConversations, readProjectDiff, readSwarmSnapshot } from './project-diff.mjs'
+import { runHeadless } from './headless.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { proxyRequest, watchProxy } from './proxy-client.mjs'
@@ -507,6 +509,7 @@ assets.set('/ui/bots.js', 'terminal/ui/bots.js')
 assets.set('/bots.css', 'terminal/bots.css')
 assets.set('/ui/github-projects.js', 'terminal/ui/github-projects.js')
 assets.set('/github-projects.css', 'terminal/github-projects.css')
+assets.set('/ui/split-chat.js', 'terminal/ui/split-chat.js')
 for (let i=0; i<10; i++) assets.set('/avatars/bots/'+i+'.webp', 'terminal/avatars/bots/'+i+'.webp')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
@@ -796,6 +799,52 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/fonts') return json(response, 200, listChatFonts(shared.fonts, packagedFonts))
     if (method === 'GET' && path === '/api/projects/permissions') return json(response, 200, { projects: state.listPermissionProjects() })
+    if (method === 'GET' && path === '/api/voice/config') return json(response, 200, state.voiceConfig())
+    if (method === 'GET' && path === '/api/chat/status') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const id = params.get('id') || ''
+      const chat = webChats.get(id)
+      const session = chat?.info ?? sessions.list().find(item => item.id === id)
+      if (!session) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+      const owner = state.profile(session.profile)
+      const summary = chat?.statusSummary?.() ?? { info: session, settings: {}, steps: [], phase: null, autoReview: [] }
+      const permissions = session.project ? state.listProjectPermissions(session.project) : []
+      const quota = await usage.read(owner, { force: false, checkingSignIn: false }).catch(() => null)
+      return json(response, 200, {
+        ...summary,
+        account: { id: owner.id, label: owner.label, provider: owner.provider },
+        permissions,
+        quota,
+      })
+    }
+    if (method === 'GET' && path === '/api/chat/agents') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const profileId = params.get('profile') || ''
+      const projectName = params.get('project') || ''
+      const chatId = params.get('chat') || ''
+      if (!UUID.test(profileId) || !validProject(projectName)) throw new Fault('UTR-036', 'The chat ID is invalid.')
+      const owner = state.profile(profileId)
+      const listed = await state.list()
+      const proj = listed.projects.find(item => item.name === projectName)
+      const subagents = (proj?.chats ?? [])
+        .filter(item => item.subagent && item.profile === profileId)
+        .slice(0, 30)
+        .map(item => {
+          const live = listed.sessions.find(s => s.chat === item.id && s.profile === item.profile && s.project === projectName)
+          return {
+            id: item.id,
+            title: item.title || item.id.slice(0, 8),
+            updated: item.updated || 0,
+            archived: Boolean(item.archived),
+            status: live?.status || 'idle',
+            sessionId: live?.id || null,
+          }
+        })
+      const swarm = owner.provider === 'antigravity' && UUID.test(chatId)
+        ? readSwarmSnapshot(data, owner.folder, chatId)
+        : null
+      return json(response, 200, { subagents, swarm })
+    }
     if (method === 'GET' && path === '/api/recovery') return json(response, 200, await state.scanRecovery())
     if (method === 'GET' && path === '/api/schedule') {
       const params = new URL(request.url, 'http://localhost').searchParams
@@ -848,10 +897,11 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      ['/api/bots', '/api/plugins','/api/policy','/api/projects'].includes(path) ? 512 * 1024 : (path === '/api/chat/prompt' || path === '/api/chat/edit') ? promptLimit
+      ['/api/bots', '/api/plugins','/api/policy','/api/projects'].includes(path) ? 512 * 1024
+        : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/voice/transcribe') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
-      ['/api/chat/prompt', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
+      ['/api/chat/prompt', '/api/chat/btw', '/api/voice/transcribe', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
     )
     if (path === '/api/security/settings') return json(response,200,policy.configure(payload))
     if (path === '/api/security/log') return json(response,200,policy.journal(payload))
@@ -887,10 +937,105 @@ const server = createServer(async (request, response) => {
       if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
     }
-    else if (/^\/api\/chat\/(prompt|edit|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
+    else if (/^\/api\/chat\/(prompt|edit|fork|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
-      await chat.act(path.split('/').at(-1), payload)
+      const outcome = await chat.act(path.split('/').at(-1), payload)
+      if (outcome && typeof outcome === 'object') result = outcome
+    }
+    else if (path === '/api/chat/btw') {
+      const chat = webChats.get(payload.id)
+      if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+      const question = typeof payload.question === 'string' ? payload.question.trim() : ''
+      if (!question || question.length > 8_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+      const owner = state.profile(chat.info.profile)
+      const contextSummary = chat.recentTranscriptSummary?.(4) || ''
+      const prompt = [
+        'Answer this quick side question concisely based on the workspace and recent conversation context. Do not modify any files or run destructive commands.',
+        contextSummary ? `Recent conversation:\n${contextSummary}` : '',
+        `Side question: ${question}`,
+      ].filter(Boolean).join('\n\n')
+      const summary = chat.statusSummary?.()
+      const activeModel = summary?.settings?.model?.current || null
+      const controller = new AbortController()
+      const res = await runHeadless(sandbox, owner, {
+        project: chat.info.project,
+        writable: false,
+        message: prompt,
+        mode: 'read-only',
+        model: activeModel,
+      }, { onConversation: () => {}, signal: controller.signal, timeout: 60_000 })
+      if (res.error && !res.response) throw new Fault('UTR-009', res.error, 502)
+      result = { question, answer: res.response || '' }
+    }
+    else if (path === '/api/voice/config') {
+      result = state.saveVoiceConfig(payload)
+    }
+    else if (path === '/api/voice/transcribe') {
+      const cfg = state.voiceConfig({ includeSecret: true })
+      if (cfg.engine !== 'custom' || !cfg.url) throw new Fault('UTR-653', 'Configure an external voice engine URL in Settings first.')
+      const audioB64 = typeof payload.audio === 'string' ? payload.audio : ''
+      if (!audioB64 || audioB64.length > 12_000_000) throw new Fault('UTR-245', 'Invalid audio payload.')
+      const bytes = Buffer.from(audioB64, 'base64')
+      const mime = typeof payload.mime === 'string' && /^audio\/[\w.+-]+$/i.test(payload.mime.split(';')[0].trim())
+        ? payload.mime.split(';')[0].trim().toLowerCase()
+        : 'audio/webm'
+      const ext = mime.includes('wav') ? 'wav' : mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : mime.includes('mpeg') ? 'mp3' : 'webm'
+      const form = new FormData()
+      form.append('file', new Blob([bytes], { type: mime }), `voice.${ext}`)
+      form.append('model', cfg.model || 'whisper-1')
+      const lang = (typeof payload.language === 'string' && payload.language.trim()) || cfg.language
+      if (lang) form.append('language', lang)
+      const headers = {}
+      if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`
+      const resp = await fetch(cfg.url, { method: 'POST', headers, body: form, signal: AbortSignal.timeout(45_000) })
+      if (!resp.ok) throw new Fault('UTR-654', `Transcription service failed (${resp.status}).`, 502)
+      const ct = resp.headers.get('content-type') || ''
+      const parsed = ct.includes('json') ? await resp.json() : { text: await resp.text() }
+      result = { text: typeof parsed?.text === 'string' ? parsed.text.trim() : '' }
+    }
+    else if (path === '/api/profiles/orchestrator') {
+      const owner = state.profile(payload.profile)
+      if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
+      const value = payload.action === 'write' ? (payload.orchestrator ?? {}) : undefined
+      result = await sandbox.orchestrator(owner, value)
+    }
+    else if (path === '/api/projects/diff') {
+      state.project(payload.project)
+      result = await readProjectDiff(join(projects, payload.project))
+    }
+    else if (path === '/api/profiles/conversations') {
+      const owner = state.profile(payload.profile)
+      if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
+      const action = payload.action || 'list'
+      const allowed = {
+        list: ['conversations', 'list', '--limit', '0', '--sort', 'size'],
+        compact: ['conversations', 'compact', '--yes'],
+        undo: ['conversations', 'compact', '--undo', '--yes'],
+        'delete-backups': ['conversations', 'compact', '--delete-backups', '--yes'],
+      }
+      if (!Object.hasOwn(allowed, action)) throw new Fault('UTR-241', 'This chat option is unavailable.')
+      if (action !== 'list' && sessions.list().some(s => s.profile === owner.id && s.status !== 'idle')) {
+        throw new Fault('UTR-074', 'Wait for this account’s tasks before running storage maintenance.', 409)
+      }
+      const out = await sandbox.runCli(owner, allowed[action])
+      if (action === 'list') result = parseAgyConversations(out.stdout)
+      else {
+        const refreshed = await sandbox.runCli(owner, allowed.list).catch(() => ({ stdout: '' }))
+        result = { ...parseAgyConversations(refreshed.stdout), actionOutput: (out.stdout || out.stderr || '').trim() }
+      }
+    }
+    else if (path === '/api/profiles/logout') {
+      const owner = state.profile(payload.profile)
+      if (sessions.list().some(s => s.profile === owner.id && s.status !== 'idle')) {
+        throw new Fault('UTR-074', 'Wait for this account’s tasks before signing out.', 409)
+      }
+      await sandbox.bus(owner).catch(() => {})
+      await sandbox.runCli(owner, ['logout'])
+      accountAuth.forget(owner.id)
+      usage.forget(owner.id)
+      logins.delete(owner.id)
+      result = { ok: true }
     }
     else if (path === '/api/schedule') {
       const runAt = resolveScheduledRunAt(payload)
@@ -901,6 +1046,8 @@ const server = createServer(async (request, response) => {
         chat: payload.chat,
         text: payload.text,
         mode: payload.mode ?? null,
+        model: payload.model ?? null,
+        effort: payload.effort ?? null,
         runAt,
       })
       scheduler.notifyChat(created.profile, created.project, created.chat)
@@ -913,6 +1060,8 @@ const server = createServer(async (request, response) => {
         id: payload.id,
         text: payload.text,
         mode: payload.mode ?? null,
+        model: payload.model ?? null,
+        effort: payload.effort ?? null,
         runAt,
       })
       scheduler.notifyChat(updated.profile, updated.project, updated.chat)

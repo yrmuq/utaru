@@ -2,7 +2,7 @@
 
 (function () {
   const nativeCommands = {
-    codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'skills', 'mcp', 'permissions', 'compact'],
+    codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'persistent', 'skills', 'mcp', 'permissions', 'compact'],
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
   };
   const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
@@ -24,6 +24,7 @@
   };
   const permissionKinds = { allow_once: 396, allow_always: 397, allow_all: 714, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
+  const summaryLabels = { auto: 1221, concise: 1222, detailed: 1223, none: 1224 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
     ['delete', 361], ['move', 362], ['fetch', 363], ['contextCompaction', 364], ['imageView', 365], ['imageGeneration', 365],
@@ -104,12 +105,26 @@
     return '';
   }
 
+  const audioExtMime = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', webm: 'audio/webm', flac: 'audio/flac', aac: 'audio/aac' };
+  const videoExtMime = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+
+  function detectMediaMime(file, table, prefix) {
+    const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+    if (raw.startsWith(prefix)) return raw === 'audio/mp3' ? 'audio/mpeg' : raw;
+    const ext = /\.([a-z0-9]+)$/i.exec(file.name || '')?.[1]?.toLowerCase();
+    return ext && Object.hasOwn(table, ext) ? table[ext] : '';
+  }
+
   function readFile(file, attachments) {
     const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
-    const text = !imageMime && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
+    const audioMime = !imageMime && attachments?.audio && file.size <= 8_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
+    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 8_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
+    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 8_000_000 &&
+      ((file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
+    const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
       /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    const binary = file.size <= 5_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(file.name);
-    if (!imageMime && !text && !binary) return Promise.reject();
+    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 5_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(file.name);
+    if (!imageMime && !audioMime && !videoMime && !isPdf && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
@@ -122,7 +137,11 @@
           const ext = imageMimeExt[imageMime];
           name = !rawName ? `image.${ext}` : /\.(?:png|jpe?g|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
         }
-        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: text ? 'text' : 'file' }), data });
+        if (imageMime) return resolve({ name, mime: imageMime, data });
+        if (audioMime) return resolve({ name, kind: 'audio', mime: audioMime, data });
+        if (videoMime) return resolve({ name, kind: 'video', mime: videoMime, data });
+        if (isPdf) return resolve({ name, kind: 'pdf', mime: 'application/pdf', data });
+        resolve({ name, kind: text ? 'text' : 'file', data });
       };
       reader.readAsDataURL(file);
     });
@@ -174,8 +193,9 @@
       }
     });
   }
-  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, change, prefix = '' }) {
+  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList, change, prefix = '' }) {
     bindSubmenu(modelList, effortTrigger, effortList);
+    if (summaryTrigger && summaryList) bindSubmenu(modelList, summaryTrigger, summaryList);
     function modelText(value) {
       const raw = value?.label || value?.id || '';
       return globalThis.UtaruModelLabel?.(raw) ?? raw;
@@ -186,7 +206,12 @@
       return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
     }
 
-    return function render(modelOption, effortOption) {
+    function summaryText(value) {
+      if (!value) return '';
+      return Object.hasOwn(summaryLabels, value.id) ? t(summaryLabels[value.id]) : value.label;
+    }
+
+    return function render(modelOption, effortOption, summaryOption) {
       const rawModels = modelOption?.values ?? [];
       const models = [...(modelOption?.pinned ?? []), ...globalThis.UtaruSortModels(rawModels)];
       const currentModelId = modelOption?.current || '';
@@ -234,12 +259,32 @@
         return entry;
       }));
 
+      if (summaryTrigger && summaryList) {
+        const summaries = summaryOption?.values ?? [];
+        const currentSummaryId = summaryOption?.current || '';
+        summaryTrigger.hidden = !summaries.length;
+        summaryTrigger.replaceChildren(node('span', '', t(1220)), node('span', 'web-submenu-arrow', '▸'));
+        summaryList.setAttribute('aria-label', t(1220));
+        summaryList.replaceChildren(...summaries.map(value => {
+          const entry = node('button', 'web-menu-option', summaryText(value));
+          entry.type = 'button';
+          if (value.id === currentSummaryId) entry.setAttribute('aria-current', 'true');
+          entry.onclick = () => {
+            summaryList.hidePopover();
+            modelList.hidePopover();
+            if (value.id !== currentSummaryId) change('summary', value.id);
+          };
+          return entry;
+        }));
+        if (!summaries.length) summaryList.hidePopover();
+      }
+
       if (!efforts.length) effortList.hidePopover();
       if (!models.length) modelList.hidePopover();
     };
   };
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent, onOpenDiff, onOpenFork, onOpenOrchestrator, getVoiceConfig }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const cards = window.UtaruChatFiles(t);
@@ -268,7 +313,8 @@
         if (submit.disabled || !field.value.trim() || active?.id !== session) return;
         submit.disabled = true;
         edit.close();
-        await action('edit', { itemId: item.id, text: field.value, latest }, session);
+        const res = await action('edit', { itemId: item.id, text: field.value, latest }, session);
+        if (res && typeof res === 'object' && res.forked) onOpenFork?.(res);
       };
       edit.showModal();
       field.focus();
@@ -289,6 +335,15 @@
     const modelItems = byId('model-items');
     const effortTrigger = byId('effort-trigger');
     const effortList = byId('effort-list');
+    const summaryTrigger = byId('summary-trigger');
+    const summaryList = byId('summary-list');
+    const orchestratorBtn = byId('orchestrator-btn');
+    const contextPill = byId('context');
+    const phasePill = byId('phase');
+    const stepsBox = byId('steps');
+    const btwBox = byId('btw');
+    const agentsBar = byId('agents');
+    const voiceBtn = byId('voice');
     const attach = byId('attach');
     const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
     const scheduleButton = byId('schedule');
@@ -309,6 +364,9 @@
     const scheduleModeWrap = document.getElementById('schedule-mode-wrap');
     const scheduleModeIcon = document.getElementById('schedule-mode-icon');
     const scheduleModeSelect = document.getElementById('schedule-mode');
+    const scheduleModelWrap = document.getElementById('schedule-model-wrap');
+    const scheduleModelSelect = document.getElementById('schedule-model');
+    const scheduleEffortSelect = document.getElementById('schedule-effort');
     const scheduleCancelEdit = document.getElementById('schedule-cancel-edit');
     const scheduleSubmit = document.getElementById('schedule-submit');
     const scheduleError = document.getElementById('schedule-error');
@@ -327,6 +385,7 @@
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
+    const scheduleExpanded = new Set();
 
     function isEditor(element) {
       if (element?.dataset?.utaruCopyHelper === 'true') return false;
@@ -350,24 +409,228 @@
       input.toggleAttribute('data-caret-visible', visible);
     }
 
-    function showElapsed(status, milliseconds) {
+    let voiceRecorder = null;
+    let voiceRecognition = null;
+    let voiceStream = null;
+    let voiceChunks = [];
+    let btwState = null;
+
+    function stopVoice() {
+      if (voiceRecognition) {
+        try { voiceRecognition.stop(); } catch {}
+        voiceRecognition = null;
+      }
+      if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+        try { voiceRecorder.stop(); } catch {}
+      }
+      voiceRecorder = null;
+      if (voiceStream) {
+        for (const track of voiceStream.getTracks()) track.stop();
+        voiceStream = null;
+      }
+      if (voiceBtn) {
+        delete voiceBtn.dataset.recording;
+        voiceBtn.title = t(1255);
+        voiceBtn.setAttribute('aria-label', t(1255));
+      }
+    }
+
+    function appendVoiceText(text) {
+      const clean = String(text || '').trim();
+      if (!clean) return;
+      const prefix = input.value && !/\s$/.test(input.value) ? ' ' : '';
+      input.value = input.value + prefix + clean;
+      inputChanged();
+      focusComposer();
+    }
+
+    async function toggleVoice() {
+      if (!voiceBtn || voiceBtn.dataset.transcribing === 'true') return;
+      if (voiceBtn.dataset.recording === 'true') {
+        if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+          voiceRecorder.stop();
+          return;
+        }
+        stopVoice();
+        return;
+      }
+      const cfg = getVoiceConfig?.() || { engine: 'browser' };
+      if (cfg.engine === 'custom') {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+          report(new Error(t(1257)));
+          return;
+        }
+        try {
+          voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+          voiceChunks = [];
+          voiceRecorder = new MediaRecorder(voiceStream, mime ? { mimeType: mime } : undefined);
+          voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
+          voiceRecorder.onstop = async () => {
+            const chunks = voiceChunks;
+            const recMime = voiceRecorder?.mimeType || 'audio/webm';
+            stopVoice();
+            if (!chunks.length) return;
+            voiceBtn.dataset.transcribing = 'true';
+            voiceBtn.title = t(1280);
+            try {
+              const blob = new Blob(chunks, { type: recMime });
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onerror = reject;
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.readAsDataURL(blob);
+              });
+              const audio = dataUrl.split(',')[1] || '';
+              const res = await api('/voice/transcribe', { audio, mime: recMime, language: cfg.language || '' });
+              appendVoiceText(res?.text || '');
+            } catch (error) {
+              report(error);
+            } finally {
+              delete voiceBtn.dataset.transcribing;
+              voiceBtn.title = t(1255);
+              voiceBtn.setAttribute('aria-label', t(1255));
+            }
+          };
+          voiceRecorder.start();
+          voiceBtn.dataset.recording = 'true';
+          voiceBtn.title = t(1256);
+          voiceBtn.setAttribute('aria-label', t(1256));
+        } catch (error) {
+          stopVoice();
+          report(error);
+        }
+        return;
+      }
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        report(new Error(t(1257)));
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US';
+      rec.onresult = event => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || '';
+        }
+        if (transcript) appendVoiceText(transcript);
+      };
+      rec.onerror = event => {
+        if (event.error !== 'aborted' && event.error !== 'no-speech') report(new Error(event.error || t(1257)));
+        stopVoice();
+      };
+      rec.onend = () => stopVoice();
+      voiceRecognition = rec;
+      voiceBtn.dataset.recording = 'true';
+      voiceBtn.title = t(1256);
+      voiceBtn.setAttribute('aria-label', t(1256));
+      try { rec.start(); } catch (error) { stopVoice(); report(error); }
+    }
+
+    function renderSteps(steps) {
+      if (!stepsBox) return;
+      const list = Array.isArray(steps) ? steps : [];
+      if (!list.length) {
+        stepsBox.hidden = true;
+        stepsBox.replaceChildren();
+        return;
+      }
+      const done = list.filter(s => s.status === 'done').length;
+      const details = node('details', 'web-steps-details');
+      details.open = true;
+      const summary = node('summary', 'web-steps-summary', t(1248, { done, total: list.length }));
+      const ul = node('ul', 'web-steps-list');
+      const icons = { done: '✓', in_progress: '●', pending: '○', skipped: '↷', failed: '✕' };
+      for (const step of list.slice(0, 7)) {
+        const li = node('li', 'web-step-row');
+        li.dataset.status = step.status;
+        li.append(node('span', 'web-step-mark', icons[step.status] || '○'), node('span', 'web-step-title', step.title));
+        ul.append(li);
+      }
+      if (list.length > 7) {
+        ul.append(node('li', 'web-step-more', `+${list.length - 7}`));
+      }
+      details.append(summary, ul);
+      stepsBox.replaceChildren(details);
+      stepsBox.hidden = false;
+    }
+
+    function renderBtw() {
+      if (!btwBox) return;
+      if (!btwState) {
+        btwBox.hidden = true;
+        btwBox.replaceChildren();
+        return;
+      }
+      const header = node('div', 'web-btw-header');
+      header.append(node('strong', '', `${t(1254)}: ${btwState.question}`));
+      const closeBtn = button('×', () => { btwState = null; renderBtw(); sizeDock(false); }, 'icon-btn');
+      closeBtn.title = t(27);
+      closeBtn.setAttribute('aria-label', t(27));
+      header.append(closeBtn);
+      const body = node('div', 'web-btw-body');
+      if (btwState.loading) body.textContent = t(1206);
+      else if (btwState.error) body.append(node('p', 'web-btw-error', btwState.error));
+      else body.append(window.UtaruChatMarkup(btwState.answer || '', copy, active?.project));
+      btwBox.replaceChildren(header, body);
+      btwBox.hidden = false;
+      sizeDock(false);
+    }
+
+    async function askBtw(question) {
+      if (!active?.id || !question.trim()) return;
+      const id = active.id;
+      btwState = { question: question.trim(), loading: true, answer: '', error: '' };
+      renderBtw();
+      try {
+        const res = await api('/chat/btw', { id, question: btwState.question });
+        if (active?.id !== id) return;
+        btwState = { question: res.question || btwState.question, loading: false, answer: res.answer || '', error: '' };
+      } catch (error) {
+        if (active?.id !== id) return;
+        btwState = { question: btwState.question, loading: false, answer: '', error: error.message || String(error) };
+      }
+      renderBtw();
+    }
+
+    function showElapsed(status, milliseconds, phase) {
       clearInterval(taskTimer);
       const running = isBusy(status);
       cancel.hidden = !running;
       elapsed.hidden = !running || !Number.isFinite(milliseconds);
-      if (elapsed.hidden) {
+      if (phasePill) {
+        phasePill.hidden = !running || !phase?.kind;
+        if (phasePill.hidden) phasePill.textContent = '';
+      }
+      if (elapsed.hidden && (!phasePill || phasePill.hidden)) {
         elapsed.textContent = '';
         elapsed.removeAttribute('datetime');
         return;
       }
       const receivedAt = performance.now();
+      const phaseStarted = phase?.startedAt ? Math.max(0, Date.now() - phase.startedAt) : 0;
+      const phaseBaseLabel = phase?.kind === 'thinking' ? t(1249)
+        : phase?.kind === 'tool' ? (phase.title ? `${t(1250)} ${phase.title.slice(0, 36)}` : t(1250))
+        : phase?.kind === 'responding' ? t(1251) : '';
       const render = () => {
-        const total = taskSeconds(milliseconds + performance.now() - receivedAt);
-        const { hours, minutes, seconds } = durationParts(total);
-        const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
-        if (elapsed.textContent === duration) return;
-        elapsed.textContent = duration;
-        elapsed.dateTime = `PT${total}S`;
+        const delta = performance.now() - receivedAt;
+        if (!elapsed.hidden) {
+          const total = taskSeconds(milliseconds + delta);
+          const { hours, minutes, seconds } = durationParts(total);
+          const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
+          if (elapsed.textContent !== duration) {
+            elapsed.textContent = duration;
+            elapsed.dateTime = `PT${total}S`;
+          }
+        }
+        if (phasePill && !phasePill.hidden && phaseBaseLabel) {
+          const sec = taskSeconds(phaseStarted + delta);
+          phasePill.textContent = `${phaseBaseLabel} ${sec}s`;
+        }
       };
       render();
       taskTimer = setInterval(render, 250);
@@ -510,6 +773,13 @@
         const name = node('span', 'web-tool-name', titleText.length > 72 ? titleText.slice(0, 71) + '…' : titleText);
         if (originalTitle.length <= 160) name.title = originalTitle;
         title.append(name);
+        if (item.autoReview) {
+          const escalated = item.autoReview.decision === 'escalated';
+          const reviewBadge = node('span', 'web-autoreview-badge', t(escalated ? 1253 : 1252));
+          reviewBadge.dataset.decision = escalated ? 'escalated' : 'approved';
+          if (item.autoReview.reason) reviewBadge.title = item.autoReview.reason;
+          title.append(reviewBadge);
+        }
       }
       if (item.role === 'native') title.append(cliBadge());
       if (speaker) result.setAttribute('aria-label', t(speaker));
@@ -534,7 +804,7 @@
         if (copyAction) {
           bubble.dataset.role = 'user';
           bubble.append(result, copyAction);
-          if (item.editTurn) {
+          if (item.editTurn || (provider === 'antigravity' && current?.settings?.canFork)) {
             const pencil = button('✎', () => editMessage(item), 'icon-btn web-message-edit');
             pencil.title = t(749);
             pencil.setAttribute('aria-label', pencil.title);
@@ -564,10 +834,26 @@
         return element;
       }
       if (item.role === 'agent') {
-        if (!copyAction && !time) return result;
+        const canForkHere = current?.settings?.canFork && Boolean(item.turnId || item.acpMessageId);
+        if (!copyAction && !time && !canForkHere) return result;
         const row = node('div', 'web-message-row');
         const footer = node('div', 'web-message-footer');
         if (copyAction) footer.append(copyAction);
+        if (canForkHere) {
+          const forkBtn = button('⑂', async () => {
+            if (current?.info?.status !== 'idle') return;
+            forkBtn.disabled = true;
+            try {
+              const res = await action('fork', { itemId: item.id });
+              if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
+            } finally {
+              forkBtn.disabled = false;
+            }
+          }, 'icon-btn web-message-fork');
+          forkBtn.title = t(1226);
+          forkBtn.setAttribute('aria-label', forkBtn.title);
+          footer.append(forkBtn);
+        }
         if (time) footer.append(time);
         row.append(result, footer);
         return row;
@@ -747,7 +1033,7 @@
     }
 
     function addCommands() {
-      const supported = current?.settings?.commands ?? [];
+      const supported = [...new Set([...(current?.settings?.commands ?? []), 'btw', ...(onOpenDiff ? ['diff'] : [])])];
       const names = [...new Set([...supported, ...(nativeCommands[provider] ?? [])])];
       commandList.replaceChildren(...names.map(name => {
         const row = node('div', 'web-command');
@@ -755,6 +1041,10 @@
         if (supported.includes(name)) {
           row.append(button(command, () => {
             commandList.hidePopover();
+            if (name === 'diff' && onOpenDiff && active?.project) {
+              onOpenDiff(active.project);
+              return;
+            }
             input.value = command + ' ';
             inputChanged();
             focusComposer();
@@ -799,11 +1089,31 @@
     }
 
     const drawModels = window.UtaruModelMenu({
-      t, modelButton, modelList, modelItems, effortTrigger, effortList,
+      t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList,
       change: (kind, id) => applySetting(kind, id, renderModelMenu),
     });
     function renderModelMenu() {
-      drawModels(current?.settings?.model, current?.settings?.effort);
+      drawModels(current?.settings?.model, current?.settings?.effort, current?.settings?.summary);
+      if (orchestratorBtn) {
+        const hasModels = Boolean(current?.settings?.model?.values?.length);
+        orchestratorBtn.hidden = provider !== 'antigravity' || !hasModels || !onOpenOrchestrator;
+      }
+    }
+
+    function renderContextUsage() {
+      if (!contextPill) return;
+      const usage = current?.settings?.contextUsage;
+      if (!usage || !Number.isFinite(usage.percent)) {
+        contextPill.hidden = true;
+        return;
+      }
+      contextPill.hidden = false;
+      contextPill.textContent = `ctx ${usage.percent}%`;
+      contextPill.dataset.level = usage.percent >= 90 ? 'danger' : usage.percent >= 75 ? 'warn' : 'ok';
+      contextPill.title = usage.used != null && usage.limit != null
+        ? t(1233, { used: usage.used.toLocaleString(), limit: usage.limit.toLocaleString(), percent: usage.percent })
+        : t(1232, { percent: usage.percent });
+      contextPill.setAttribute('aria-label', contextPill.title);
     }
 
     function updateControls() {
@@ -815,6 +1125,7 @@
         settingsKey = key;
         renderModelMenu();
         renderModeMenu();
+        renderContextUsage();
         addCommands();
       }
       modelButton.disabled = !settings?.model?.values?.length;
@@ -826,7 +1137,7 @@
       const chatId = current?.info?.chat || active?.chat;
       if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
       const native = slash(input.value);
-      const needsCli = native && !settings?.commands?.includes(native);
+      const needsCli = native && native !== 'btw' && !(native === 'diff' && onOpenDiff) && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
       if (needsCli && draftCommand.dataset.command !== native) {
         draftCommand.dataset.command = native;
@@ -966,6 +1277,52 @@
       syncScheduleSubmit();
     }
 
+    function syncScheduleModelOptions(preferredModel, preferredEffort) {
+      if (!scheduleModelWrap || !scheduleModelSelect || !scheduleEffortSelect) return;
+      const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(current?.settings?.model?.values ?? []) : (current?.settings?.model?.values ?? []);
+      scheduleModelWrap.hidden = !models.length;
+      if (!models.length) {
+        scheduleModelSelect.replaceChildren();
+        scheduleEffortSelect.replaceChildren();
+        scheduleEffortSelect.disabled = true;
+        return;
+      }
+      const defModel = document.createElement('option');
+      defModel.value = '';
+      defModel.textContent = t(1279);
+      scheduleModelSelect.replaceChildren(defModel, ...models.map(item => {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        const raw = item.label || item.id;
+        opt.textContent = globalThis.UtaruModelLabel?.(raw) ?? raw;
+        return opt;
+      }));
+      scheduleModelSelect.value = preferredModel && models.some(item => item.id === preferredModel) ? preferredModel : '';
+      syncScheduleEffortOptions(preferredEffort);
+    }
+
+    function syncScheduleEffortOptions(preferredEffort) {
+      if (!scheduleModelSelect || !scheduleEffortSelect) return;
+      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(current?.settings?.effort?.values ?? []) : (current?.settings?.effort?.values ?? []);
+      const defOpt = document.createElement('option');
+      defOpt.value = '';
+      defOpt.textContent = t(1276);
+      if (!scheduleModelSelect.value || !efforts.length) {
+        scheduleEffortSelect.replaceChildren(defOpt);
+        scheduleEffortSelect.value = '';
+        scheduleEffortSelect.disabled = true;
+        return;
+      }
+      scheduleEffortSelect.replaceChildren(defOpt, ...efforts.map(item => {
+        const opt = document.createElement('option');
+        opt.value = item.id;
+        opt.textContent = Object.hasOwn(effortLabels, item.id) ? t(effortLabels[item.id]) : (item.label || item.id);
+        return opt;
+      }));
+      scheduleEffortSelect.disabled = false;
+      scheduleEffortSelect.value = preferredEffort && efforts.some(item => item.id === preferredEffort) ? preferredEffort : '';
+    }
+
     function syncScheduleModeOptions(preferred) {
       if (!scheduleModeWrap || !scheduleModeSelect || !scheduleModeIcon) return;
       const values = current?.settings?.mode?.values ?? [];
@@ -1008,17 +1365,48 @@
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
     }
 
+    function fitScheduleText() {
+      if (!scheduleText) return;
+      scheduleText.style.height = 'auto';
+      const style = getComputedStyle(scheduleText);
+      const min = parseFloat(style.minHeight) || 76;
+      const max = parseFloat(style.maxHeight) || 420;
+      const next = Math.min(max, Math.max(min, scheduleText.scrollHeight));
+      scheduleText.style.height = next + 'px';
+    }
+
+    function expandChevronIcon() {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('width', '14');
+      svg.setAttribute('height', '14');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M4 6l4 4 4-4');
+      svg.append(path);
+      return svg;
+    }
+
     function resetScheduleForm(preserveKind = false) {
       scheduleEditingId = null;
       scheduleDraft = { files: [], skills: [] };
       renderScheduledFiles();
-      if (scheduleText) scheduleText.value = '';
+      if (scheduleText) {
+        scheduleText.value = '';
+        fitScheduleText();
+      }
       if (scheduleHour) scheduleHour.value = '';
       if (scheduleMinute) scheduleMinute.value = '';
       if (scheduleTimerHours) scheduleTimerHours.value = '0';
       if (scheduleTimerMinutes) scheduleTimerMinutes.value = '0';
       if (!preserveKind) setScheduleKind('time');
       syncScheduleModeOptions(current?.settings?.mode?.current);
+      syncScheduleModelOptions('', '');
       syncScheduleSubmit();
     }
 
@@ -1059,6 +1447,8 @@
       scheduleList.replaceChildren(...scheduleItems.map(item => {
         const row = node('div', 'schedule-item');
         row.dataset.status = item.status;
+        const isExpanded = scheduleExpanded.has(item.id);
+        if (isExpanded) row.dataset.expanded = 'true';
         const main = node('div', 'schedule-item-main');
         const meta = node('div', 'schedule-item-meta');
         const timeStr = item.wall?.time || '';
@@ -1072,6 +1462,13 @@
           const badge = node('span', 'schedule-item-badge');
           badge.append(shieldIcon(modeObj.id), node('span', '', modeText(modeObj)));
           meta.append(badge);
+        }
+        if (item.model) {
+          const modelObj = (current?.settings?.model?.values ?? []).find(opt => opt.id === item.model);
+          const rawLabel = modelObj?.label || item.model;
+          const mLabel = globalThis.UtaruModelLabel?.(rawLabel) ?? rawLabel;
+          const eLabel = item.effort ? (Object.hasOwn(effortLabels, item.effort) ? t(effortLabels[item.effort]) : item.effort) : '';
+          meta.append(node('span', 'schedule-item-badge', eLabel ? `${mLabel} · ${eLabel}` : mLabel));
         }
         main.append(meta, node('div', 'schedule-item-text', item.text));
         const actions = node('div', 'schedule-item-actions');
@@ -1099,18 +1496,39 @@
           setScheduleKind('time');
           if (scheduleHour && Number.isInteger(item.wall?.hour)) scheduleHour.value = padTime(item.wall.hour);
           if (scheduleMinute && Number.isInteger(item.wall?.minute)) scheduleMinute.value = padTime(item.wall.minute);
-          if (scheduleText) scheduleText.value = item.text;
+          if (scheduleText) {
+            scheduleText.value = item.text;
+            fitScheduleText();
+          }
           syncScheduleModeOptions(item.mode || current?.settings?.mode?.current);
+          syncScheduleModelOptions(item.model || '', item.effort || '');
           syncScheduleSubmit();
           scheduleText?.focus();
         }, 'icon-btn');
         editBtn.title = t(726);
         editBtn.setAttribute('aria-label', t(726));
+        const expandBtn = button('', () => {
+          const next = !scheduleExpanded.has(item.id);
+          if (next) scheduleExpanded.add(item.id);
+          else scheduleExpanded.delete(item.id);
+          row.toggleAttribute('data-expanded', next);
+          if (next) row.dataset.expanded = 'true';
+          expandBtn.setAttribute('aria-expanded', String(next));
+          const label = t(next ? 1286 : 1285);
+          expandBtn.title = label;
+          expandBtn.setAttribute('aria-label', label);
+        }, 'icon-btn schedule-expand-btn');
+        expandBtn.append(expandChevronIcon());
+        expandBtn.setAttribute('aria-expanded', String(isExpanded));
+        const expandLabel = t(isExpanded ? 1286 : 1285);
+        expandBtn.title = expandLabel;
+        expandBtn.setAttribute('aria-label', expandLabel);
         const delBtn = button('×', async () => {
           delBtn.disabled = true;
           if (scheduleError) scheduleError.hidden = true;
           try {
             const next = await api('/schedule/delete', { id: item.id });
+            scheduleExpanded.delete(item.id);
             if (scheduleEditingId === item.id) resetScheduleForm(true);
             renderScheduleItems(next);
           } catch (error) {
@@ -1123,7 +1541,7 @@
         }, 'icon-btn danger');
         delBtn.title = t(29);
         delBtn.setAttribute('aria-label', t(29));
-        actions.append(editBtn, delBtn);
+        actions.append(editBtn, expandBtn, delBtn);
         row.append(main, actions);
         return row;
       }));
@@ -1138,6 +1556,7 @@
       addList.hidePopover();
       scheduleDialog.append(addList);
       if (!scheduleDialog.open) scheduleDialog.showModal();
+      fitScheduleText();
       clearInterval(scheduleClockTimer);
       scheduleClockTimer = setInterval(renderScheduleClock, 15_000);
       try {
@@ -1155,11 +1574,12 @@
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
-      if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled) current = { ...current, ...packet };
+      if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled || packet.steps || packet.phase !== undefined) current = { ...current, ...packet };
       if (packet.scheduled) updateScheduleBadge(packet.scheduled);
-      if (packet.info) {
-        onSoundEvent?.(packet.info);
-        showElapsed(packet.info.status, packet.taskElapsedMs);
+      if (packet.steps !== undefined) renderSteps(packet.steps);
+      if (packet.info || packet.phase !== undefined) {
+        if (packet.info) onSoundEvent?.(packet.info);
+        showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
       }
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
@@ -1198,8 +1618,7 @@
       if (!id) return false;
       try {
         if (runLocal) return runLocal(name, payload);
-        await api('/chat/' + name, { id, ...payload });
-        return true;
+        return await api('/chat/' + name, { id, ...payload });
       } catch (error) {
         report(error);
         return false;
@@ -1251,6 +1670,24 @@
       const saved = draft;
       const text = input.value;
       const name = slash(text);
+      if (name === 'diff' && onOpenDiff && active?.project) {
+        saved.text = '';
+        input.value = '';
+        fitDraft();
+        updateControls();
+        onOpenDiff(active.project);
+        return;
+      }
+      if (name === 'btw') {
+        const question = text.trimStart().slice(name.length + 1).trim();
+        if (!question) return;
+        saved.text = '';
+        input.value = '';
+        fitDraft();
+        updateControls();
+        void askBtw(question);
+        return;
+      }
       if (name && (draft.files.length || draft.skills.length)) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
@@ -1286,6 +1723,7 @@
       commandList.hidePopover();
       modeList.hidePopover();
       effortList.hidePopover();
+      summaryList?.hidePopover();
       modelList.hidePopover();
       addList.hidePopover();
       edit.close();
@@ -1303,6 +1741,11 @@
       userEnterStart.clear();
       messages.replaceChildren();
       jump.hidden = true;
+      stopVoice();
+      btwState = null;
+      renderBtw();
+      renderSteps([]);
+      if (agentsBar) { agentsBar.hidden = true; agentsBar.replaceChildren(); }
       showElapsed(session?.status);
       updateScheduleBadge(null);
       if (!session) return;
@@ -1333,6 +1776,7 @@
         addList.hidePopover();
         document.body.append(addList);
         scheduleDraft = { files: [], skills: [] };
+        scheduleExpanded.clear();
         scheduledFiles.replaceChildren();
       });
       scheduleDialog.addEventListener('click', event => {
@@ -1351,7 +1795,22 @@
         scheduleModeIcon?.replaceChildren(shieldIcon(scheduleModeSelect.value));
       };
     }
-    scheduleText?.addEventListener('input', syncScheduleSubmit);
+    if (scheduleModelSelect) {
+      scheduleModelSelect.onchange = () => syncScheduleEffortOptions('');
+    }
+    if (voiceBtn) voiceBtn.onclick = () => void toggleVoice();
+    if (orchestratorBtn) {
+      orchestratorBtn.onclick = () => {
+        modelList.hidePopover();
+        if (active?.profile) {
+          onOpenOrchestrator?.(active.profile, current?.settings?.model?.values ?? [], current?.settings?.effort?.values ?? []);
+        }
+      };
+    }
+    scheduleText?.addEventListener('input', () => {
+      fitScheduleText();
+      syncScheduleSubmit();
+    });
     for (const field of [scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
       field?.addEventListener('input', () => {
         const digits = field.value.replace(/\D+/g, '');
@@ -1374,6 +1833,8 @@
           files: scheduleDraft.files,
           skills: scheduleDraft.skills.map(skill => skill.path),
           mode: scheduleModeWrap?.hidden ? null : (scheduleModeSelect?.value || null),
+          model: scheduleModelWrap?.hidden ? null : (scheduleModelSelect?.value || null),
+          effort: scheduleModelWrap?.hidden || scheduleEffortSelect?.disabled ? null : (scheduleEffortSelect?.value || null),
           kind: scheduleKind,
           ...(scheduleKind === 'time'
             ? { hour: Number(scheduleHour.value.trim()), minute: Number(scheduleMinute.value.trim()) }
@@ -1401,6 +1862,7 @@
     window.addEventListener('resize', () => {
       syncEnterHint();
       fitDraft();
+      if (scheduleDialog?.open) fitScheduleText();
     });
     document.addEventListener('close', event => {
       if (event.target.matches('dialog')) requestAnimationFrame(() => focusComposer());
@@ -1583,8 +2045,48 @@
       });
     }
 
+    async function forkChat() {
+      if (!active || current?.info?.status !== 'idle' || !current?.settings?.canFork) return;
+      const res = await action('fork', {});
+      if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
+    }
+
+    function renderAgents(data, onOpenAgent) {
+      if (!agentsBar) return;
+      const subagents = Array.isArray(data?.subagents) ? data.subagents : [];
+      const swarm = data?.swarm && typeof data.swarm === 'object' ? data.swarm : null;
+      if (!subagents.length && !swarm) {
+        agentsBar.hidden = true;
+        agentsBar.replaceChildren();
+        return;
+      }
+      const details = node('details', 'web-agents-details');
+      const activeCount = subagents.filter(item => item.status !== 'idle').length;
+      const parts = [];
+      if (subagents.length) parts.push(t(1278, { count: subagents.length }) + (activeCount ? ` · ${activeCount}` : ''));
+      if (swarm) parts.push(t(1282) + (swarm.goal ? `: ${String(swarm.goal).slice(0, 60)}` : ''));
+      details.append(node('summary', 'web-agents-summary', parts.join(' · ') || t(1277)));
+      const list = node('div', 'web-agents-list');
+      if (swarm && Array.isArray(swarm.groups)) {
+        for (const group of swarm.groups.slice(0, 6)) {
+          const row = node('div', 'web-agent-chip');
+          row.append(node('span', 'web-agent-status', group.status || '•'), node('span', '', group.title || group.name || ''));
+          list.append(row);
+        }
+      }
+      for (const item of subagents.slice(0, 12)) {
+        const chip = button('', () => onOpenAgent?.(item), 'web-agent-chip');
+        chip.append(activityDot(item.status), node('span', 'web-agent-title', item.title));
+        chip.title = item.title;
+        list.append(chip);
+      }
+      details.append(list);
+      agentsBar.replaceChildren(details);
+      agentsBar.hidden = false;
+    }
+
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, fitDraft, renderAgents, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

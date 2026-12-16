@@ -39,8 +39,7 @@ export function commandFor(provider, { message, conversation, mode, model, effor
 
   const args = conversation ? ['exec', 'resume'] : ['exec']
   // Utaru applies the requested filesystem policy before launching the CLI.
-  args.push('--json', '--skip-git-repo-check', '-c', 'approval_policy="never"',
-    '-c', 'sandbox_mode="danger-full-access"')
+  args.push('--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox')
   if (model) args.push('--model', model)
   if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
   if (conversation) args.push(conversation)

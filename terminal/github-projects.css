@@ -71,7 +71,7 @@
 }
 .gh-sidebar-notice p { margin: 0; line-height: 1.5; }
 
-#workspace:has(> #projects-view:not([hidden])) > :is(#empty, #terminal-view, #web-chat, #bot-view) {
+#workspace:has(> #projects-view:not([hidden])) > :is(#empty, #terminal-view, #chat-split-layout, #web-chat, #bot-view) {
   display: none;
 }
 #projects-view:not([hidden]) {

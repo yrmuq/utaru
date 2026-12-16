@@ -20,7 +20,7 @@ fi
 if [[ $provider == antigravity ]]; then
     bin="$cli/agy"
     args=()
-    if [[ $mode == login && $5 == code ]]; then args=(acp --login); fi
+    if [[ $mode == login && $5 == code ]]; then args=(login --no-browser); fi
     if [[ $mode == resume ]]; then args=(--conversation "$chat"); fi
     if [[ $mode == remote ]]; then args=(--remote-control); fi
 else
@@ -33,8 +33,7 @@ else
     fi
     if [[ $mode == new || $mode == resume ]]; then
         # Utaru has already confined this session. Keep Codex's approvals enabled.
-        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request
-            -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4)
+        args=(--no-daemon --sandbox danger-full-access --ask-for-approval on-request)
         if [[ $mode == resume ]]; then args+=(resume "$chat"); fi
     fi
 fi

@@ -256,6 +256,14 @@ export class Sandbox {
     return JSON.parse(stdout)
   }
 
+  async orchestrator(profile, value) {
+    if (profile.provider !== 'antigravity') return { orchestrator: {} }
+    const args = value !== undefined ? [JSON.stringify(value)] : []
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'orchestrator', ...args]
+    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    return JSON.parse(stdout)
+  }
+
   antigravityToken(profile) {
     try {
       const info = statSync(join(this.accountsPath, profile.folder, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))

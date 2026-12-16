@@ -69,6 +69,37 @@ def prepare_skills(provider):
         ensure_vault_skill(provider)
 
 
+def account_orchestrator(values):
+    path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    lock_path = Path(os.environ["XDG_RUNTIME_DIR"]) / "agy-settings.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        settings = json.loads(path.read_text()) if path.exists() else {}
+        if values:
+            incoming = json.loads(values[0])
+            if incoming is None or incoming == {}:
+                settings.pop("orchestrator", None)
+            elif isinstance(incoming, dict):
+                clean = {}
+                for role in ("planner", "executor"):
+                    entry = incoming.get(role)
+                    if isinstance(entry, dict):
+                        role_obj = {}
+                        if isinstance(entry.get("model"), str) and entry["model"].strip():
+                            role_obj["model"] = entry["model"].strip()[:120]
+                        if isinstance(entry.get("effort"), str) and entry["effort"].strip():
+                            role_obj["effort"] = entry["effort"].strip()[:32]
+                        if role_obj:
+                            clean[role] = role_obj
+                if clean:
+                    settings["orchestrator"] = clean
+                else:
+                    settings.pop("orchestrator", None)
+            write_json(path, settings)
+        current = settings.get("orchestrator")
+    return current if isinstance(current, dict) else {}
+
+
 def account_theme(provider, values):
     if provider == "codex":
         path = Path(os.environ["CODEX_HOME"]) / "config.toml"
@@ -145,10 +176,24 @@ def prepare(provider):
             config = Path(os.environ["CODEX_HOME"]) / "config.toml"
             text = config.read_text() if config.exists() else ""
             settings = tomllib.loads(text)
+            updated = text
+            changed = False
+            if "check_for_update_on_startup" not in settings:
+                updated = "check_for_update_on_startup = false\n" + updated.lstrip("\n")
+                changed = True
+            if "mouse_scroll_speed" not in settings.get("tui", {}):
+                if "[tui]" in updated:
+                    updated = re.sub(r"(?m)^\[tui\]\s*$", "[tui]\nmouse_scroll_speed = 4", updated, count=1)
+                else:
+                    updated = updated.rstrip() + "\n\n[tui]\nmouse_scroll_speed = 4\n"
+                changed = True
             if "chrome-devtools" not in settings.get("mcp_servers", {}):
+                updated = updated.rstrip() + '\n\n[mcp_servers.chrome-devtools]\ncommand = "/usr/local/bin/utaru-chrome-mcp"\n'
+                changed = True
+            if changed:
                 config.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as pending:
-                    pending.write(text.rstrip() + '\n\n[mcp_servers.chrome-devtools]\ncommand = "/usr/local/bin/utaru-chrome-mcp"\n')
+                    pending.write(updated)
                 os.replace(pending.name, config)
 
 
@@ -237,6 +282,8 @@ try:
             sync_shared_mcp(Path.home() / ".gemini" / "config")
     elif sys.argv[1] == "theme":
         print(json.dumps({"theme": account_theme(sys.argv[2], sys.argv[3:])}))
+    elif sys.argv[1] == "orchestrator":
+        print(json.dumps({"orchestrator": account_orchestrator(sys.argv[2:])}))
     else:
         publish(sys.argv[2])
 except (KeyError, OSError, TypeError, ValueError):

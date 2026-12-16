@@ -43,6 +43,7 @@
   <script defer src="/ui/project-policy.js"></script>
   <script defer src="/ui/proxy.js"></script>
   <script defer src="/ui/github-projects.js"></script>
+  <script defer src="/ui/split-chat.js"></script>
   <script defer src="/ui/bots.js"></script>
   <script defer src="/app.js"></script>
 </head>
@@ -122,6 +123,12 @@
                 <circle cx="7" cy="12" r="1.4" fill="currentColor" stroke="none"/>
               </svg>
             </button>
+            <button type="button" class="icon-btn" id="chat-search-toggle" data-title="1234" data-label="1234" aria-pressed="false">
+              <svg class="filter-sliders-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <circle cx="7" cy="7" r="4.5"/>
+                <path d="M10.4 10.4 13.8 13.8"/>
+              </svg>
+            </button>
             <button type="button" class="icon-btn" id="github-repo-filter" popovertarget="github-repo-filter-menu" aria-haspopup="menu" data-title="1180" data-label="1180" aria-pressed="false" hidden>
               <svg class="filter-sliders-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
                 <path d="M2.5 4h11M2.5 8h11M2.5 12h11"/>
@@ -132,6 +139,10 @@
             </button>
           </div>
           <button type="button" class="action" id="new-account" data-text="1173" popovertarget="add-menu" aria-haspopup="menu"></button>
+        </div>
+        <div id="chat-search-bar" hidden>
+          <input id="chat-search-input" type="search" autocomplete="off" data-label="1234">
+          <button type="button" class="icon-btn" id="chat-search-clear" data-title="27" hidden>×</button>
         </div>
         <div id="sidebar-scroll"></div>
         <div id="projects-sidebar" hidden></div>
@@ -165,6 +176,13 @@
                 </svg>
               </button>
               <div id="active-session-bot-actions" hidden></div>
+              <button id="chat-status-info" class="icon-btn" type="button" data-title="1265" data-label="1265" hidden>
+                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9.5"/>
+                  <path d="M12 16v-4.5"/>
+                  <circle cx="12" cy="8" r="0.8" fill="currentColor" stroke="none"/>
+                </svg>
+              </button>
               <button id="security-log" class="icon-btn" type="button" data-title="1113" data-label="1113">
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
                   <path d="M12 2 3.5 5.5V11c0 5 4 9 8.5 11 4.5-2 8.5-6 8.5-11V5.5Z"/><path d="M12 7v6m0 2v2"/>
@@ -220,7 +238,9 @@
             </form>
           </div>
         </div>
+        <div id="chat-split-layout">
         <section id="web-chat" hidden>
+          <div id="web-chat-agents" class="web-agents-bar" hidden></div>
           <div id="web-chat-scroll" tabindex="0" data-label="316">
             <div id="web-chat-transcript">
               <button type="button" class="action" id="web-chat-history" data-text="317" hidden></button>
@@ -230,11 +250,14 @@
           <div id="web-chat-dock">
             <div id="web-chat-overlay">
               <button type="button" class="action" id="web-chat-jump" data-label="374" data-title="374" hidden>↓</button>
+              <span id="web-chat-phase" class="web-phase-pill" hidden></span>
               <button type="button" class="action" id="web-chat-interrupt" hidden>
                 <time id="web-chat-elapsed" data-label="355" hidden></time>
                 <span data-text="313"></span>
               </button>
             </div>
+            <div id="web-chat-steps" class="web-steps-card" hidden></div>
+            <div id="web-chat-btw" class="web-btw-card" hidden></div>
             <div id="web-chat-queue" hidden></div>
             <div id="web-chat-approvals" hidden></div>
             <div id="web-chat-controls">
@@ -258,11 +281,18 @@
                   </button>
                   <input id="web-chat-file-picker" type="file" multiple hidden>
                   <span id="web-chat-draft-command" hidden></span>
+                  <span id="web-chat-context" class="web-context-pill" hidden></span>
                   <div id="web-chat-send-controls">
                     <button type="button" class="icon-btn" id="web-chat-mode" popovertarget="web-chat-mode-list"
                       data-label="320" hidden></button>
                     <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
                       data-label="308" hidden></button>
+                    <button type="button" class="icon-btn web-voice-btn" id="web-chat-voice" data-title="1255" data-label="1255">
+                      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="9" y="2.5" width="6" height="11" rx="3"/>
+                        <path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7"/>
+                      </svg>
+                    </button>
                     <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
                   </div>
                 </div>
@@ -270,6 +300,9 @@
             </div>
           </div>
         </section>
+        <div id="split-resizer" hidden></div>
+        <section id="split-chat-pane" hidden></section>
+        </div>
         <div id="status" role="status" hidden>
           <span id="status-text"></span>
           <button type="button" class="icon-btn" id="copy-status" data-title="264" hidden>
@@ -305,6 +338,9 @@
     <div id="web-chat-model-items"></div>
     <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
     <div id="web-chat-effort-list" popover></div>
+    <button type="button" id="web-chat-summary-trigger" class="web-menu-option web-effort-trigger" hidden></button>
+    <div id="web-chat-summary-list" popover></div>
+    <button type="button" id="web-chat-orchestrator-btn" class="web-menu-option" data-text="1273" hidden></button>
   </div>
   <dialog id="settings-dialog" class="modal-dialog" aria-labelledby="settings-dialog-title">
     <header id="settings-dialog-handle">
@@ -432,6 +468,37 @@
               <span id="sound-error-volume-value">70%</span>
             </div>
           </label>
+        </div>
+        <div class="settings-section" id="voice-settings-section">
+          <label class="settings-row">
+            <span data-text="1258"></span>
+            <select id="voice-engine">
+              <option value="browser" data-text="1259"></option>
+              <option value="custom" data-text="1260"></option>
+            </select>
+          </label>
+          <div id="voice-custom-fields" class="voice-custom-fields" hidden>
+            <label class="settings-row">
+              <span data-text="1261"></span>
+              <input id="voice-url" type="url" autocomplete="off" placeholder="https://…/v1/audio/transcriptions">
+            </label>
+            <label class="settings-row">
+              <span data-text="1262"></span>
+              <input id="voice-model" type="text" autocomplete="off" value="whisper-1" maxlength="120">
+            </label>
+            <label class="settings-row">
+              <span data-text="1263"></span>
+              <input id="voice-language" type="text" autocomplete="off" placeholder="ru / en" maxlength="16">
+            </label>
+            <label class="settings-row">
+              <span data-text="1264"></span>
+              <input id="voice-api-key" type="password" autocomplete="off">
+            </label>
+            <div class="settings-row">
+              <span></span>
+              <button type="button" class="action primary" id="voice-save" data-text="14"></button>
+            </div>
+          </div>
         </div>
         <div class="settings-footer-actions">
           <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
@@ -841,10 +908,69 @@
   </div>
   <div id="account-menu" class="sidebar-menu" popover="manual">
     <button id="edit-account" type="button" data-text="275"></button>
+    <button id="account-storage" type="button" data-text="1237" hidden></button>
     <button id="move-account-up" type="button" data-text="257"></button>
     <button id="move-account-down" type="button" data-text="258"></button>
+    <button id="logout-account" type="button" data-text="1241" hidden></button>
     <button id="delete-account" class="danger" type="button" data-text="78"></button>
   </div>
+  <dialog id="project-diff-dialog" class="modal-dialog project-diff-dialog" aria-labelledby="project-diff-title">
+    <header>
+      <div class="project-diff-heading">
+        <h2 id="project-diff-title" data-text="1228"></h2>
+        <span id="project-diff-branch" class="project-diff-branch" hidden></span>
+      </div>
+      <div class="project-diff-controls">
+        <input id="project-diff-filter" type="search" autocomplete="off">
+        <button type="button" id="project-diff-refresh" class="action" data-text="1247"></button>
+        <button type="button" id="project-diff-close" class="icon-btn" data-title="27">×</button>
+      </div>
+    </header>
+    <div id="project-diff-body" class="project-diff-body">
+      <div id="project-diff-files" class="project-diff-files"></div>
+      <pre id="project-diff-view" class="project-diff-view"></pre>
+    </div>
+  </dialog>
+  <dialog id="agy-storage-dialog" class="modal-dialog agy-storage-dialog" aria-labelledby="agy-storage-title">
+    <header>
+      <h2 id="agy-storage-title" data-text="1237"></h2>
+      <button type="button" id="agy-storage-close" class="icon-btn" data-title="27">×</button>
+    </header>
+    <div id="agy-storage-body" class="agy-storage-body"></div>
+  </dialog>
+  <dialog id="chat-status-dialog" class="modal-dialog chat-status-dialog" aria-labelledby="chat-status-title">
+    <header>
+      <h2 id="chat-status-title" data-text="1265"></h2>
+      <button type="button" id="chat-status-close" class="icon-btn" data-title="27">×</button>
+    </header>
+    <div id="chat-status-body" class="chat-status-body"></div>
+  </dialog>
+  <dialog id="orchestrator-dialog" class="modal-dialog orchestrator-dialog" aria-labelledby="orchestrator-title">
+    <header>
+      <h2 id="orchestrator-title" data-text="1273"></h2>
+      <button type="button" id="orchestrator-close" class="icon-btn" data-title="27">×</button>
+    </header>
+    <form id="orchestrator-form" class="orchestrator-form">
+      <div class="orchestrator-role-block">
+        <strong data-text="1274"></strong>
+        <div class="orchestrator-role-fields">
+          <select id="orchestrator-planner-model" data-label="308"></select>
+          <select id="orchestrator-planner-effort" data-label="309"></select>
+        </div>
+      </div>
+      <div class="orchestrator-role-block">
+        <strong data-text="1275"></strong>
+        <div class="orchestrator-role-fields">
+          <select id="orchestrator-executor-model" data-label="308"></select>
+          <select id="orchestrator-executor-effort" data-label="309"></select>
+        </div>
+      </div>
+      <footer>
+        <button type="button" class="action" id="orchestrator-cancel" data-text="12"></button>
+        <button type="submit" class="action primary" id="orchestrator-save" data-text="14"></button>
+      </footer>
+    </form>
+  </dialog>
   <div id="list-menu" class="sidebar-menu" popover="manual">
     <button id="edit-list" type="button" data-text="1214"></button>
     <button id="delete-list" class="danger" type="button" data-text="1215"></button>
@@ -924,6 +1050,10 @@
             <div class="schedule-mode-wrap" id="schedule-mode-wrap" hidden>
               <span id="schedule-mode-icon" class="schedule-mode-icon"></span>
               <select id="schedule-mode" class="schedule-mode-select"></select>
+            </div>
+            <div class="schedule-model-wrap" id="schedule-model-wrap" hidden>
+              <select id="schedule-model" class="schedule-mode-select" data-label="308"></select>
+              <select id="schedule-effort" class="schedule-mode-select" data-label="309" disabled></select>
             </div>
             <div class="schedule-composer-actions">
               <button type="button" id="schedule-cancel-edit" class="action" data-text="27" hidden></button>

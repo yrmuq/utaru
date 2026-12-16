@@ -90,9 +90,13 @@ export class State {
       CREATE TABLE IF NOT EXISTS profile_deletions(profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE);
       CREATE TABLE IF NOT EXISTS profile_uid_sequence(slot INTEGER PRIMARY KEY CHECK(slot = 1), last_uid INTEGER NOT NULL);
     `)
-    if (!this.db.prepare('PRAGMA table_info(scheduled_messages)').all().some(col => col.name === 'assets')) {
+    const scheduledColumns = this.db.prepare('PRAGMA table_info(scheduled_messages)').all().map(col => col.name)
+    if (!scheduledColumns.includes('assets')) {
       this.db.exec("ALTER TABLE scheduled_messages ADD COLUMN assets TEXT NOT NULL DEFAULT '{}'")
     }
+    if (!scheduledColumns.includes('model')) this.db.exec('ALTER TABLE scheduled_messages ADD COLUMN model TEXT')
+    if (!scheduledColumns.includes('effort')) this.db.exec('ALTER TABLE scheduled_messages ADD COLUMN effort TEXT')
+    this.db.exec('CREATE TABLE IF NOT EXISTS private_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     this.#migrateProfiles()
     const projectColumns = this.db.prepare('PRAGMA table_info(projects)').all().map(column => column.name)
     if (!projectColumns.includes('position')) this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
@@ -101,6 +105,7 @@ export class State {
     const chatModeColumns = this.db.prepare('PRAGMA table_info(web_chat_modes)').all().map(column => column.name)
     if (!chatModeColumns.includes('model')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN model TEXT')
     if (!chatModeColumns.includes('effort')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN effort TEXT')
+    if (!chatModeColumns.includes('summary')) this.db.exec('ALTER TABLE web_chat_modes ADD COLUMN summary TEXT')
   }
 
   #migrateProfiles() {
@@ -383,28 +388,33 @@ export class State {
 
   chatSettings({ profile, chat }) {
     if (!profile || !chat) return null
-    const row = this.db.prepare('SELECT mode, model, effort FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)
+    const row = this.db.prepare('SELECT mode, model, effort, summary FROM web_chat_modes WHERE profile = ? AND conversation = ?').get(profile, chat)
     if (!row) return null
-    return { mode: row.mode || null, model: row.model || null, effort: row.effort || null }
+    return {
+      mode: row.mode || null,
+      model: row.model || null,
+      effort: row.effort || null,
+      ...(row.summary ? { summary: row.summary } : {}),
+    }
   }
 
   saveChatSettings({ profile, project, chat }, patch = {}) {
     if (!profile || !project || !chat || !patch || typeof patch !== 'object') return
-    const current = this.chatSettings({ profile, chat }) ?? { mode: null, model: null, effort: null }
+    const current = this.chatSettings({ profile, chat }) ?? { mode: null, model: null, effort: null, summary: null }
     const next = { ...current }
-    for (const key of ['mode', 'model', 'effort']) {
+    for (const key of ['mode', 'model', 'effort', 'summary']) {
       if (!Object.hasOwn(patch, key)) continue
       const value = patch[key]
       next[key] = typeof value === 'string' && value ? value : null
     }
-    if (!next.mode && !next.model && !next.effort) {
+    if (!next.mode && !next.model && !next.effort && !next.summary) {
       this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(profile, chat)
       return
     }
-    this.db.prepare(`INSERT INTO web_chat_modes(profile, project, conversation, mode, model, effort) VALUES (?, ?, ?, ?, ?, ?)
+    this.db.prepare(`INSERT INTO web_chat_modes(profile, project, conversation, mode, model, effort, summary) VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(profile, conversation) DO UPDATE SET
-      project = excluded.project, mode = excluded.mode, model = excluded.model, effort = excluded.effort`)
-      .run(profile, project, chat, next.mode ?? '', next.model ?? null, next.effort ?? null)
+      project = excluded.project, mode = excluded.mode, model = excluded.model, effort = excluded.effort, summary = excluded.summary`)
+      .run(profile, project, chat, next.mode ?? '', next.model ?? null, next.effort ?? null, next.summary ?? null)
   }
 
   chatMode(chat) {
@@ -430,6 +440,48 @@ export class State {
   listPermissionProjects() {
     return this.db.prepare('SELECT project, count(*) AS count FROM project_permissions GROUP BY project ORDER BY project').all()
       .map(row => ({ project: row.project, count: row.count }))
+  }
+
+  listProjectPermissions(project) {
+    if (!validProject(project)) return []
+    return this.db.prepare('SELECT kind, signature, title, createdAt FROM project_permissions WHERE project = ? ORDER BY createdAt DESC').all(project)
+  }
+
+  voiceConfig({ includeSecret = false } = {}) {
+    const prefs = this.preferences()
+    const keyRow = this.db.prepare("SELECT value FROM private_settings WHERE key = 'voiceApiKey'").get()
+    const apiKey = keyRow?.value || ''
+    return {
+      engine: prefs.voiceEngine === 'custom' ? 'custom' : 'browser',
+      url: typeof prefs.voiceUrl === 'string' ? prefs.voiceUrl : '',
+      model: typeof prefs.voiceModel === 'string' && prefs.voiceModel ? prefs.voiceModel : 'whisper-1',
+      language: typeof prefs.voiceLanguage === 'string' ? prefs.voiceLanguage : '',
+      hasApiKey: Boolean(apiKey),
+      ...(includeSecret ? { apiKey } : {}),
+    }
+  }
+
+  saveVoiceConfig({ engine, url, model, language, apiKey } = {}) {
+    const cleanEngine = engine === 'custom' ? 'custom' : 'browser'
+    const cleanUrl = typeof url === 'string' ? url.trim() : ''
+    if (cleanEngine === 'custom' && cleanUrl) {
+      let parsed
+      try { parsed = new URL(cleanUrl) } catch { throw new Fault('UTR-652', 'Enter a valid HTTP or HTTPS transcription URL.') }
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Fault('UTR-652', 'Enter a valid HTTP or HTTPS transcription URL.')
+    }
+    const cleanModel = typeof model === 'string' && model.trim() ? model.trim().slice(0, 120) : 'whisper-1'
+    const cleanLang = typeof language === 'string' ? language.trim().slice(0, 16) : ''
+    const save = this.db.prepare('INSERT OR REPLACE INTO preferences(key, value) VALUES (?, ?)')
+    save.run('voiceEngine', JSON.stringify(cleanEngine))
+    save.run('voiceUrl', JSON.stringify(cleanUrl))
+    save.run('voiceModel', JSON.stringify(cleanModel))
+    save.run('voiceLanguage', JSON.stringify(cleanLang))
+    if (typeof apiKey === 'string') {
+      const trimmedKey = apiKey.trim()
+      if (trimmedKey) this.db.prepare("INSERT OR REPLACE INTO private_settings(key, value) VALUES ('voiceApiKey', ?)").run(trimmedKey)
+      else if (apiKey === '') this.db.prepare("DELETE FROM private_settings WHERE key = 'voiceApiKey'").run()
+    }
+    return this.voiceConfig()
   }
 
   resetProjectPermissions(project) {
@@ -805,7 +857,7 @@ export class State {
   listScheduled({ profile, project, chat }) {
     if (!profile || !project || !chat) return []
     return this.db.prepare(`
-      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt,
+      SELECT id, profile, project, conversation AS chat, text, mode, model, effort, run_at AS runAt, status, created_at AS createdAt,
         json_extract(assets, '$.labels') AS labels
       FROM scheduled_messages
       WHERE profile = ? AND project = ? AND conversation = ? AND status IN ('pending', 'missed')
@@ -834,12 +886,12 @@ export class State {
   getScheduled(id) {
     if (typeof id !== 'string' || !UUID.test(id)) return null
     return this.db.prepare(`
-      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      SELECT id, profile, project, conversation AS chat, text, mode, model, effort, run_at AS runAt, status, created_at AS createdAt
       FROM scheduled_messages WHERE id = ?
     `).get(id) ?? null
   }
 
-  addScheduled({ profile, project, chat, text, mode, runAt, assets = {} }) {
+  addScheduled({ profile, project, chat, text, mode, model, effort, runAt, assets = {} }) {
     this.profile(profile)
     this.project(project)
     this.ensureAvailable(project)
@@ -847,6 +899,8 @@ export class State {
     const cleanText = typeof text === 'string' ? text.trim() : ''
     if ((!cleanText && !assets.files?.length && !assets.skills?.length) || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
     const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
+    const cleanModel = typeof model === 'string' && model.trim() && model.length <= 120 ? model.trim() : null
+    const cleanEffort = cleanModel && typeof effort === 'string' && effort.trim() && effort.length <= 32 ? effort.trim() : null
     if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
       throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
     }
@@ -857,25 +911,27 @@ export class State {
     const id = randomUUID()
     const createdAt = Date.now()
     this.db.prepare(`
-      INSERT INTO scheduled_messages(id, profile, project, conversation, text, mode, run_at, status, created_at, assets)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
-    `).run(id, profile, project, chat, cleanText, cleanMode, runAt, createdAt, JSON.stringify(assets))
+      INSERT INTO scheduled_messages(id, profile, project, conversation, text, mode, model, effort, run_at, status, created_at, assets)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+    `).run(id, profile, project, chat, cleanText, cleanMode, cleanModel, cleanEffort, runAt, createdAt, JSON.stringify(assets))
     return this.getScheduled(id)
   }
 
-  updateScheduled({ id, text, mode, runAt, assets }) {
+  updateScheduled({ id, text, mode, model, effort, runAt, assets }) {
     const existing = this.getScheduled(id)
     if (!existing || existing.status === 'dispatching') throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
     assets ??= this.scheduledAssets(id)
     const cleanText = typeof text === 'string' ? text.trim() : ''
     if ((!cleanText && !assets.files?.length && !assets.skills?.length) || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
     const cleanMode = typeof mode === 'string' && mode.trim() && mode.length <= 64 ? mode.trim() : null
+    const cleanModel = typeof model === 'string' && model.trim() && model.length <= 120 ? model.trim() : null
+    const cleanEffort = cleanModel && typeof effort === 'string' && effort.trim() && effort.length <= 32 ? effort.trim() : null
     if (!Number.isSafeInteger(runAt) || runAt <= Date.now()) {
       throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
     }
     this.db.prepare(`
-      UPDATE scheduled_messages SET text = ?, mode = ?, run_at = ?, assets = ?, status = 'pending' WHERE id = ?
-    `).run(cleanText, cleanMode, runAt, JSON.stringify(assets), id)
+      UPDATE scheduled_messages SET text = ?, mode = ?, model = ?, effort = ?, run_at = ?, assets = ?, status = 'pending' WHERE id = ?
+    `).run(cleanText, cleanMode, cleanModel, cleanEffort, runAt, JSON.stringify(assets), id)
     return this.getScheduled(id)
   }
 
@@ -888,7 +944,7 @@ export class State {
 
   claimDueScheduled(now = Date.now()) {
     const due = this.db.prepare(`
-      SELECT id, profile, project, conversation AS chat, text, mode, run_at AS runAt, status, created_at AS createdAt
+      SELECT id, profile, project, conversation AS chat, text, mode, model, effort, run_at AS runAt, status, created_at AS createdAt
       FROM scheduled_messages
       WHERE status = 'pending' AND run_at <= ?
       ORDER BY run_at ASC, created_at ASC
