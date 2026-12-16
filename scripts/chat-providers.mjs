@@ -253,9 +253,16 @@ export class CodexChat {
     const modelId = pending.model ?? this.model
     const model = this.modelsById.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
-    const effort = modelId === this.model ? this.effort || model?.defaultReasoningEffort : model?.defaultReasoningEffort
+    const effort = (modelId === this.model && !pending.model)
+      ? (this.effort || model?.defaultReasoningEffort)
+      : model?.defaultReasoningEffort
     return {
-      mode, summary, model: withDefault(Array.from(this.modelsById.values(), item => selector(item.model, item.displayName)), modelId),
+      mode, summary,
+      model: withDefault(Array.from(this.modelsById.values(), item => ({
+        ...selector(item.model, item.displayName),
+        efforts: (item.supportedReasoningEfforts ?? []).map(row => row.reasoningEffort),
+        ...(item.defaultReasoningEffort ? { defaultEffort: item.defaultReasoningEffort } : {}),
+      })), modelId),
       effort: withDefault(efforts, pending.effort ?? effort),
     }
   }
@@ -833,6 +840,16 @@ export class AntigravityChat {
       if (this.turbo) options.mode = { ...options.mode, current: 'turbo' }
     }
     this.variants = null
+    this.modelEfforts = new Map()
+    if (Array.isArray(this.models?.availableModels)) {
+      for (const row of this.models.availableModels) {
+        if (typeof row?.modelId !== 'string') continue
+        const { base, variant } = antigravityModelVariant(row.modelId)
+        const list = this.modelEfforts.get(base) ?? []
+        if (variant && !list.includes(variant)) list.push(variant)
+        this.modelEfforts.set(base, list)
+      }
+    }
     if (!this.categories.has('effort') && options.model.values.length) {
       const byBase = new Map()
       for (const option of options.model.values) {
@@ -848,6 +865,19 @@ export class AntigravityChat {
           entries[0].label.replace(/\s*\(?(?:low|medium|high|xhigh|max)\)?$/i, '').trim() || entries[0].label)), selected.base)
         options.effort = withDefault((byBase.get(selected.base) ?? []).filter(entry => entry.variant)
           .map(entry => selector(entry.variant)), selected.variant)
+        for (const [base, entries] of byBase) {
+          this.modelEfforts.set(base, entries.filter(entry => entry.variant).map(entry => entry.variant))
+        }
+      }
+    } else if (options.model.current) {
+      this.modelEfforts.set(options.model.current, options.effort.values.map(entry => entry.id))
+    }
+    if (this.modelEfforts.size && options.model.values.length) {
+      options.model = {
+        ...options.model,
+        values: options.model.values.map(item => this.modelEfforts.has(item.id)
+          ? { ...item, efforts: [...this.modelEfforts.get(item.id)] }
+          : item),
       }
     }
     this.options = options
@@ -926,15 +956,35 @@ export class AntigravityChat {
     return id
   }
 
+  #preferredEffortFor(levels, desired) {
+    if (!Array.isArray(levels) || !levels.length) return ''
+    if (desired && levels.includes(desired)) return desired
+    if (levels.includes('high')) return 'high'
+    if (levels.includes('medium')) return 'medium'
+    return levels[0]
+  }
+
   nextOptions(pending) {
     const options = { ...this.options }
     for (const [kind, value] of Object.entries(pending)) {
-      if (options[kind]?.values.some(option => option.id === value)) options[kind] = { ...options[kind], current: value }
+      if (kind !== 'effort' && options[kind]?.values.some(option => option.id === value)) {
+        options[kind] = { ...options[kind], current: value }
+      }
     }
-    if (pending.model && this.variants) {
-      const efforts = (this.variants.get(options.model.current) ?? []).filter(entry => entry.variant).map(entry => selector(entry.variant))
-      const desired = pending.effort ?? this.options.effort.current
-      options.effort = withDefault(efforts, this.variant(options.model.current, desired)?.variant)
+    if (pending.model) {
+      const targetModel = options.model?.current
+      if (this.variants) {
+        const efforts = (this.variants.get(targetModel) ?? []).filter(entry => entry.variant).map(entry => selector(entry.variant))
+        const desired = pending.effort ?? this.options.effort.current
+        options.effort = withDefault(efforts, this.variant(targetModel, desired)?.variant)
+      } else if (this.modelEfforts?.has(targetModel)) {
+        const levels = this.modelEfforts.get(targetModel) ?? []
+        const efforts = levels.map(level => selector(level))
+        const desired = this.#preferredEffortFor(levels, pending.effort ?? this.options.effort?.current)
+        options.effort = withDefault(efforts, desired)
+      }
+    } else if (pending.effort && options.effort?.values.some(option => option.id === pending.effort)) {
+      options.effort = { ...options.effort, current: pending.effort }
     }
     return options
   }

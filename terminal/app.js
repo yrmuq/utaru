@@ -1633,9 +1633,9 @@ async function openOrchestratorDialog(profileId, models = [], efforts = []) {
   const pEffort = byId('orchestrator-planner-effort')
   const eModel = byId('orchestrator-executor-model')
   const eEffort = byId('orchestrator-executor-effort')
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 }
   const sortedModels = (window.UtaruSortModels ? window.UtaruSortModels(models) : models)
-    .filter(item => !/^orchestrator$/i.test(item.id))
-  const sortedEfforts = window.UtaruSortEfforts ? window.UtaruSortEfforts(efforts) : efforts
+    .filter(item => !/orchestrator/i.test(item.id) && !/orchestrator/i.test(item.label || ''))
 
   const fillModels = (select, value) => {
     const def = element('option', '', t(1276))
@@ -1656,19 +1656,25 @@ async function openOrchestratorDialog(profileId, models = [], efforts = []) {
   const fillEfforts = (modelSelect, effortSelect, value) => {
     const def = element('option', '', t(1276))
     def.value = ''
-    if (!modelSelect.value || !sortedEfforts.length) {
+    const chosen = sortedModels.find(item => item.id === modelSelect.value)
+    const rawLevels = Array.isArray(chosen?.efforts)
+      ? chosen.efforts.map(id => ({ id, label: id }))
+      : efforts
+    const levels = window.UtaruSortEfforts ? window.UtaruSortEfforts(rawLevels) : rawLevels
+    if (!modelSelect.value || !levels.length) {
       effortSelect.replaceChildren(def)
       effortSelect.value = ''
       effortSelect.disabled = true
       return
     }
-    effortSelect.replaceChildren(def, ...sortedEfforts.map(item => {
-      const opt = element('option', '', item.label || item.id)
+    effortSelect.replaceChildren(def, ...levels.map(item => {
+      const text = Object.hasOwn(effortLabels, item.id) ? t(effortLabels[item.id]) : (item.label || item.id)
+      const opt = element('option', '', text)
       opt.value = item.id
       return opt
     }))
     effortSelect.disabled = false
-    effortSelect.value = value && sortedEfforts.some(item => item.id === value) ? value : ''
+    effortSelect.value = value && levels.some(item => item.id === value) ? value : ''
   }
 
   pModel.onchange = () => fillEfforts(pModel, pEffort, '')

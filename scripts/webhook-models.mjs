@@ -91,6 +91,7 @@ export async function resolveWebhookModel(sandbox, profile, { project, model, ef
       (effort === null || row.efforts.includes(effort)))
     matches.sort((a, b) => versionOrder.compare(b.version, a.version) ||
       Number(b.id === candidate) - Number(a.id === candidate) ||
+      Number(b.variant === 'high') - Number(a.variant === 'high') ||
       Number(b.variant === 'medium') - Number(a.variant === 'medium'))
     const selected = matches[0]
     if (selected) {

@@ -1434,12 +1434,16 @@
     function syncScheduleModelOptions(preferredModel, preferredEffort) {
       if (!scheduleModelBtn || !scheduleModelList || !scheduleModelItems) return;
       const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(current?.settings?.model?.values ?? []) : (current?.settings?.model?.values ?? []);
-      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(current?.settings?.effort?.values ?? []) : (current?.settings?.effort?.values ?? []);
       if (preferredModel !== undefined) {
         scheduleSelectedModel = preferredModel && models.some(item => item.id === preferredModel) ? preferredModel : '';
       } else if (scheduleSelectedModel && !models.some(item => item.id === scheduleSelectedModel)) {
         scheduleSelectedModel = '';
       }
+      const selectedModelObj = models.find(item => item.id === scheduleSelectedModel);
+      const rawEfforts = Array.isArray(selectedModelObj?.efforts)
+        ? selectedModelObj.efforts.map(id => ({ id, label: id }))
+        : (current?.settings?.effort?.values ?? []);
+      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(rawEfforts) : rawEfforts;
       if (!scheduleSelectedModel) {
         scheduleSelectedEffort = '';
       } else if (preferredEffort !== undefined) {
@@ -1469,7 +1473,6 @@
         return Object.hasOwn(effortLabels, id) ? t(effortLabels[id]) : (found?.label || id);
       };
 
-      const selectedModelObj = models.find(item => item.id === scheduleSelectedModel);
       const btnText = !selectedModelObj
         ? t(1279)
         : (scheduleSelectedEffort ? `${labelForModel(selectedModelObj)} · ${labelForEffort(scheduleSelectedEffort)}` : labelForModel(selectedModelObj));
@@ -2311,7 +2314,28 @@
     function applySetting(kind, value, revert) {
       const option = current?.settings?.[kind];
       const previous = option?.current;
+      const previousEffort = current?.settings?.effort ? {
+        ...current.settings.effort,
+        values: [...(current.settings.effort.values ?? [])],
+      } : null;
       if (option) option.current = value;
+      if (kind === 'model' && current?.settings?.effort) {
+        const picked = current.settings.model?.values?.find(item => item.id === value);
+        if (Array.isArray(picked?.efforts)) {
+          const levels = picked.efforts;
+          const prevEffortId = current.settings.effort.current;
+          const nextEffortId = !levels.length ? ''
+            : (picked.defaultEffort && levels.includes(picked.defaultEffort)) ? picked.defaultEffort
+            : levels.includes(prevEffortId) ? prevEffortId
+            : levels.includes('high') ? 'high'
+            : levels.includes('medium') ? 'medium'
+            : levels[0];
+          current.settings.effort = {
+            values: levels.map(id => ({ id, label: id })),
+            current: nextEffortId,
+          };
+        }
+      }
       settingsKey = '';
       updateControls();
       const id = active?.id;
@@ -2323,6 +2347,7 @@
         settingsWrite = undefined;
         if (!success) {
           if (option) option.current = previous;
+          if (kind === 'model' && previousEffort && current?.settings) current.settings.effort = previousEffort;
           settingsKey = '';
           revert();
         }

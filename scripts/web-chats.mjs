@@ -378,10 +378,14 @@ class WebChat {
       this.#nextSettings.mode = mode
       patch.mode = mode
     }
-    if (model && typeof model === 'string' && display.model?.values?.some(option => option.id === model)) {
+    const targetModel = model && typeof model === 'string'
+      ? display.model?.values?.find(option => option.id === model)
+      : null
+    if (targetModel) {
       this.#nextSettings.model = model
       patch.model = model
-      if (effort && typeof effort === 'string') {
+      const allowedEfforts = Array.isArray(targetModel.efforts) ? targetModel.efforts : null
+      if (effort && typeof effort === 'string' && (!allowedEfforts || allowedEfforts.includes(effort))) {
         this.#nextSettings.effort = effort
         patch.effort = effort
       } else {
@@ -682,6 +686,7 @@ class WebChat {
       if (!target) throw new Fault('UTR-338', 'This message can no longer be edited.', 409)
       boundary = this.provider === 'codex' ? (target.turnId ?? null) : (target.acpMessageId ?? null)
     }
+    await this.#flushPendingSettings()
     const chat = await this.agent.fork(boundary)
     return { chat, profile: this.info.profile, project: this.info.project }
   }
@@ -826,24 +831,40 @@ class WebChat {
     await this.#startTurn(action, payload, files)
   }
 
-  async #startTurn(action, payload, files) {
-    if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
-      throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
-    }
-    this.info.stopped = false
-    if (payload.skills?.length && this.state.policy &&
-        payload.skills.some(s => !this.state.policy.read(this.info.project).skills.includes(s.path)))
-      throw new Fault('UTR-339', 'Choose available shared skills.')
+  async #flushPendingSettings() {
+    const displayedEffort = this.#displaySettings().effort?.current || ''
     const pending = this.#applyingSettings = this.#nextSettings
+    const changedModel = Object.hasOwn(pending, 'model')
+    const hadExplicitEffort = Object.hasOwn(pending, 'effort')
     this.#nextSettings = {}
+    if (!Object.keys(pending).length) {
+      this.#applyingSettings = undefined
+      return
+    }
     this.setting = true
     try {
       for (const kind of chatOptions) {
         if (!Object.hasOwn(pending, kind)) continue
         const value = pending[kind]
         try {
-          if (value !== this.#settings[kind]?.current) await this.agent.setting(kind, value)
+          if (kind === 'model') {
+            if (value !== this.#settings.model?.current || (this.provider === 'codex' && !hadExplicitEffort)) {
+              await this.agent.setting(kind, value)
+            }
+          } else if (kind === 'effort') {
+            if (value !== this.#settings.effort?.current &&
+                this.#settings.effort?.values?.some(option => option.id === value)) {
+              await this.agent.setting(kind, value)
+            }
+          } else if (value !== this.#settings[kind]?.current) {
+            await this.agent.setting(kind, value)
+          }
         } finally { delete pending[kind] }
+      }
+      if (changedModel && !hadExplicitEffort && this.provider === 'antigravity' && !this.agent.variants &&
+          displayedEffort && this.#settings.effort?.current !== displayedEffort &&
+          this.#settings.effort?.values?.some(option => option.id === displayedEffort)) {
+        await this.agent.setting('effort', displayedEffort)
       }
     } catch (error) {
       this.#nextSettings = { ...pending, ...this.#nextSettings }
@@ -853,6 +874,17 @@ class WebChat {
       this.#applyingSettings = undefined
       this.setting = false
     }
+  }
+
+  async #startTurn(action, payload, files) {
+    if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
+      throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
+    }
+    this.info.stopped = false
+    if (payload.skills?.length && this.state.policy &&
+        payload.skills.some(s => !this.state.policy.read(this.info.project).skills.includes(s.path)))
+      throw new Fault('UTR-339', 'Choose available shared skills.')
+    await this.#flushPendingSettings()
     this.working()
     // A turn outlives the HTTP request and the browser tab that started it.
     const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files, payload.skills) : this.agent.command(payload.name, payload.text)

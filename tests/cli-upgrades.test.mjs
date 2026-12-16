@@ -536,3 +536,174 @@ test('AntigravityChat passes HTTP MCP servers and eagerMcpServers when advertise
   assert.equal(newCall.mcpServers[0].url, 'https://mcp.example.com/http')
   assert.deepEqual(newCall._meta, { antigravity: { eagerMcpServers: ['utaru-plugin-p1-docs'] } })
 })
+
+test('AntigravityChat modern configOptions keeps per-model efforts synced across switches, schedules, and forks', async () => {
+  const { PassThrough } = await import('node:stream')
+  const { EventEmitter } = await import('node:events')
+  const { WebChats } = await import('../scripts/web-chats.mjs')
+  const { resolveWebhookModel } = await import('../scripts/webhook-models.mjs')
+
+  const calls = []
+  let activeModel = 'gemini-4-neon'
+  let activeEffort = 'xhigh'
+  const availableModels = [
+    { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+    { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+    { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+    { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+    { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+    { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
+    { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+    { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+  ]
+  const effortsFor = model => model === 'gemini-4-neon'
+    ? ['low', 'medium', 'high', 'xhigh']
+    : model === 'claude-opus-5-5'
+      ? ['low', 'medium', 'high']
+      : []
+  const configOptionsFor = () => {
+    const levels = effortsFor(activeModel)
+    return [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: activeModel,
+        options: [
+          { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+          { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+        ],
+      },
+      ...(levels.length ? [{
+        id: 'thought_level', name: 'Thinking Level', category: 'thought_level', type: 'select',
+        currentValue: activeEffort,
+        options: levels.map(v => ({ value: v, name: v })),
+      }] : []),
+      {
+        id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+        options: [{ value: 'default', name: 'Default' }, { value: 'plan', name: 'Plan' }],
+      },
+    ]
+  }
+
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => {},
+  })
+  let buf = ''
+  child.stdin.on('data', chunk => {
+    buf += chunk.toString('utf8')
+    const lines = buf.split('\n')
+    buf = lines.pop()
+    for (const line of lines) {
+      if (!line.trim()) continue
+      const msg = JSON.parse(line)
+      calls.push(msg)
+      if (msg.method === 'initialize') {
+        child.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { fork: true } } },
+        }) + '\n')
+      } else if (msg.method === 'session/new') {
+        child.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: {
+            sessionId: '11111111-1111-4111-8111-111111111111',
+            configOptions: configOptionsFor(),
+            models: { availableModels, currentModelId: 'gemini-4-neon-xhigh' },
+          },
+        }) + '\n')
+      } else if (msg.method === 'session/set_config_option') {
+        if (msg.params.configId === 'model') {
+          activeModel = msg.params.value
+          const levels = effortsFor(activeModel)
+          // Simulate agy acp remembering 'medium' after switching back from orchestrator
+          if (!levels.length) activeEffort = ''
+          else if (!levels.includes(activeEffort)) activeEffort = levels.includes('medium') ? 'medium' : levels[0]
+        } else if (msg.params.configId === 'thought_level') {
+          activeEffort = msg.params.value
+        }
+        child.stdout.write(JSON.stringify({
+          jsonrpc: '2.0', id: msg.id,
+          result: { configOptions: configOptionsFor() },
+        }) + '\n')
+      } else if (msg.method === 'session/prompt') {
+        child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } }) + '\n')
+      } else if (msg.method === 'session/fork') {
+        child.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { sessionId: '22222222-2222-4222-8222-222222222222' } }) + '\n')
+      }
+    }
+  })
+
+  const sandbox = { shared: { projects: '/tmp', uploads: null, skillIndex: null }, spawnCli: () => child }
+  const state = {
+    saveChatSettings: () => {},
+    chatSettings: () => null,
+    scheduledSummary: () => ({ pending: 0, missed: 0 }),
+    onStatusChanged: () => {},
+    completeChat: () => {},
+    onChatNotification: () => {},
+  }
+  const chats = new WebChats(sandbox, state)
+  const info = await chats.start({ id: 'p1', provider: 'antigravity' }, { project: 'demo', writable: true, mode: 'new' })
+  const session = chats.get(info.id)
+
+  // Initial state: per-model efforts are attached to every model option
+  const initSummary = session.statusSummary()
+  assert.deepEqual(initSummary.settings.model.values.find(m => m.id === 'claude-opus-5-5').efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(initSummary.settings.model.values.find(m => m.id === 'gemini-pro-orchestrator-neon').efforts, [])
+
+  // 1. Switch from neon (xhigh) -> opus (no xhigh): effort clamps to high and xhigh is rejected
+  await session.act('settings', { kind: 'model', value: 'claude-opus-5-5' })
+  const afterOpus = session.statusSummary()
+  assert.equal(afterOpus.settings.model.current, 'claude-opus-5-5')
+  assert.equal(afterOpus.settings.effort.current, 'high')
+  assert.deepEqual(afterOpus.settings.effort.values.map(v => v.id), ['low', 'medium', 'high'])
+  await assert.rejects(session.act('settings', { kind: 'effort', value: 'xhigh' }), { code: 'UTR-241' })
+
+  // 2. Switch to orchestrator: effort list becomes empty, current effort cleared
+  await session.act('settings', { kind: 'model', value: 'gemini-pro-orchestrator-neon' })
+  const afterOrch = session.statusSummary()
+  assert.equal(afterOrch.settings.effort.current, '')
+  assert.deepEqual(afterOrch.settings.effort.values, [])
+
+  // Send prompt on orchestrator so ACP is now on orchestrator (activeEffort = '')
+  await session.act('prompt', { text: 'run orchestrator' })
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(activeModel, 'gemini-pro-orchestrator-neon')
+
+  // 3. Switch from orchestrator -> gemini-4-neon: efforts immediately reappear with 'high'
+  await session.act('settings', { kind: 'model', value: 'gemini-4-neon' })
+  const backNeon = session.statusSummary()
+  assert.equal(backNeon.settings.effort.current, 'high')
+  assert.deepEqual(backNeon.settings.effort.values.map(v => v.id), ['high', 'xhigh', 'medium', 'low'])
+
+  // Send prompt -> ACP returned 'medium' on switch, so WebChat must sync thought_level to 'high' (what UI showed!)
+  await session.act('prompt', { text: 'back to neon' })
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(activeModel, 'gemini-4-neon')
+  assert.equal(activeEffort, 'high')
+
+  // 4. Scheduled prompt with invalid effort for target model drops invalid effort instead of failing UTR-241
+  await session.enqueueScheduled({ text: 'scheduled opus', model: 'claude-opus-5-5', effort: 'xhigh' })
+  await new Promise(r => setTimeout(r, 30))
+  assert.equal(activeModel, 'claude-opus-5-5')
+  assert.equal(activeEffort, 'high')
+
+  // 5. Fork flushes pending model selection before calling session/fork
+  await session.act('settings', { kind: 'model', value: 'gemini-4-neon' })
+  const forked = await session.act('fork', {})
+  assert.equal(forked.chat, '22222222-2222-4222-8222-222222222222')
+  assert.equal(activeModel, 'gemini-4-neon')
+
+  // 6. resolveWebhookModel prefers 'high' over 'medium' when effort is null (default)
+  const resolved = await resolveWebhookModel({
+    runCli: async () => ({
+      stdout: [
+        'gemini-4-neon-medium   Gemini 4 Neon (Medium)',
+        'gemini-4-neon-high     Gemini 4 Neon (High)',
+        'gemini-4-neon-low      Gemini 4 Neon (Low)',
+      ].join('\n'),
+    }),
+  }, { provider: 'antigravity', label: 'Agy' }, { project: 'demo', model: 'gemini-4-neon', effort: null })
+  assert.equal(resolved.model, 'gemini-4-neon-high')
+
+  chats.close()
+})
