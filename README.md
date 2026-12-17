@@ -149,9 +149,13 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
 | `/shared` | Persistent file exchange for all projects and bots. Both Compose configurations use a named volume by default. Set `UTARU_SHARED_PATH` to a dedicated absolute host directory with POSIX ACL support to exchange files directly with the host. |
 
-Every project session can read `/shared`. Writable sessions can also edit or delete other accounts' files there. Keep secrets out of this directory. At startup Utaru grants group `1000` access to existing directories and regular files with a single link, and sets default ACLs for new files. Files moved in from elsewhere or created with restrictive permissions may need a group access adjustment on the host. Project and account deletion leave the exchange intact.
+Use the same `/shared` mount for both areas. The host can exchange files directly with each directory. The mount must support POSIX ACLs.
 
-In Utaru chat, use `[Report](/shared/report.pdf)` to open a shared file or `[Download](/shared/report.pdf?download)` to save it. Encode spaces as `%20`. Links require sign-in. The viewer blocks hidden paths, symlinks and hard-linked files.
+- `/shared/public` is readable by all projects and bots. Writable sessions can change and delete files here. In Utaru chat, use `[Report](/shared/public/report.pdf)` to open a file or `[Download](/shared/public/report.pdf?download)` to save it. Encode spaces as `%20`. Links require sign-in.
+- `/shared/private/<project>` is for private files such as keys, certificates and configuration. Each session gets its own project's directory with the same write restrictions as the project. Bots have no access by default. Enable **Access the task project’s private folder** under **Permissions** for a trusted bot. The grant applies to each task’s own project. Private files are never served through chat links. Agents with access can still copy their contents.
+- Renaming a project moves its private directory. Deleting the project archives it under `/shared/private/.archive/<deletion-id>/<project>` for recovery from the host. A new project with the same name starts with an empty directory.
+
+At the first upgrade, Utaru keeps existing `public` and `private` directories in place and moves other entries into `public`, adding a numeric suffix on collisions. Old file links still resolve inside `public` except for reserved paths. The viewer blocks hidden paths, symlinks and hard-linked files. Use the new paths for subsequent transfers. Utaru sets default ACLs for group `1000`. Moved files and keys created with restrictive permissions such as `0600` retain their private file modes and may require host-side permissions for another account.
 
 Renaming a project moves its uploads folder with it. When a project is deleted, Utaru preserves its attachments under `/uploads/.archive/<deletion-id>/<project>` for recovery from the host.
 

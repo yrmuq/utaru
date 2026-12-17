@@ -704,6 +704,7 @@ window.UtaruBots = function ({
       skills.map((s) => [s.path, s.name]),
     )
     let writable = bot.writable !== false
+    let privateFiles = bot.privateFiles === true
     permissions.append(
       check(951, writable, (value) => {
         writable = value
@@ -713,6 +714,7 @@ window.UtaruBots = function ({
         }
         policy.options[2].disabled = !value
       }),
+      check(1303, privateFiles, (value) => { privateFiles = value }),
     )
     policy.options[2].disabled = !writable
     const grants = []
@@ -760,6 +762,7 @@ window.UtaruBots = function ({
             grants: grants.flatMap((g) => g()),
             alerts: notices(),
             writable,
+            privateFiles,
           }
           const saved = await call(id ? 'save' : 'create', id, { project, config })
           dlg.close()

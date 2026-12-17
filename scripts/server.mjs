@@ -22,6 +22,7 @@ import { accountLoginMethod } from './login-output.mjs'
 import { projectFile } from './project-files.mjs'
 import { parseAgyConversations, readProjectDiff, readSwarmSnapshot } from './project-diff.mjs'
 import { runHeadless } from './headless.mjs'
+import { prepareExchange } from './exchange.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { proxyRequest, watchProxy } from './proxy-client.mjs'
@@ -52,7 +53,7 @@ delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 delete process.env.SAFE_MODE
 
-const shared = { projects: '/projects', exchange: '/shared', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+const shared = { projects: '/projects', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
 const packagedThemes = join(root, 'terminal/built-in-themes')
 const packagedFonts = join(root, 'terminal/fonts')
@@ -1255,7 +1256,7 @@ try {
   const setupCode = auth.initSetupCode()
   if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
-  await sandbox.prepareExchange()
+  Object.assign(shared, prepareExchange('/shared'))
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
   await state.initializeAccounts()
@@ -1265,7 +1266,7 @@ try {
   bots.start()
   healthy = true
 } catch (error) {
-  console.error('UTR-030: Account isolation could not start.', error.stderr || error.message)
+  console.error((error instanceof Fault ? error.code : 'UTR-030') + ': Account isolation could not start.', error.stderr || error.message)
   process.exit(1)
 }
 async function cleanupHistory() {

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
+import { migrateExchange, PrivateFiles } from '../scripts/exchange.mjs'
 import { ProjectUploads } from '../scripts/uploads.mjs'
 
 test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
@@ -144,7 +145,8 @@ test('assigns a project once and recovers a cross-account rename before deleting
   const chats = new Map()
   let locked = true
   let offlineOnce = true
-  const sandbox = { shared: { uploads }, async metadata(profile, action, { oldName, newName } = {}) {
+  const privateFiles = new PrivateFiles(join(root, 'private'))
+  const sandbox = { shared: { uploads, privateFiles }, async metadata(profile, action, { oldName, newName } = {}) {
     const rows = chats.get(profile.id)
     if (action === 'list') return rows
     if (action === 'rename' && profile.provider === 'codex' && offlineOnce) {
@@ -162,6 +164,7 @@ test('assigns a project once and recovers a cross-account rename before deleting
   chats.set(agy.id, [{ project: 'mako', id: 'agy', archived: true }])
   chats.set(codex.id, [{ project: 'mako', id: 'codex', archived: false }])
   mkdirSync(join(projects, 'mako'))
+  writeFileSync(join(privateFiles.ensure('mako'), 'private.key'), 'fixture')
   uploads.save('mako', [{ name: 'notes.txt', bytes: Buffer.from('keep') }])
 
   assert.equal((await state.list()).projects[0].profile, null)
@@ -179,6 +182,9 @@ test('assigns a project once and recovers a cross-account rename before deleting
   assert.equal(pending.length, 1)
   assert.deepEqual(readdirSync(projects), ['new name'])
   assert.equal(readFileSync(join(uploads.path('new name'), 'notes.txt'), 'utf8'), 'keep')
+  assert.equal(readFileSync(join(privateFiles.path('new name'), 'private.key'), 'utf8'), 'fixture')
+  await state.initializeAccounts()
+  assert.equal(privateFiles.exists('mako'), false)
   await state.retry(pending[0].id)
   const renamed = (await state.list()).projects
   assert.deepEqual(renamed[0].chats.map(chat => chat.project), ['new name', 'new name'])
@@ -191,6 +197,10 @@ test('assigns a project once and recovers a cross-account rename before deleting
   const archive = join(uploads.root, '.archive')
   assert.equal(readFileSync(join(archive, readdirSync(archive)[0], 'new name', 'notes.txt'), 'utf8'), 'keep')
   assert.deepEqual(readdirSync(uploads.ensure('new name')), [])
+  const privateArchive = join(privateFiles.root, '.archive')
+  assert.equal(readFileSync(join(privateArchive, readdirSync(privateArchive)[0], 'new name', 'private.key'), 'utf8'), 'fixture')
+  state.create('new name', codex.id)
+  assert.deepEqual(readdirSync(privateFiles.path('new name')), [])
 })
 
 test('stores original attachment bytes without overwriting existing names or following links', t => {
@@ -221,8 +231,45 @@ test('stores original attachment bytes without overwriting existing names or fol
   assert.equal(store.readImage('demo', '../pic.png'), null)
 })
 
+test('exchange migration retains private folders, avoids collisions and runs once', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-migrate-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  mkdirSync(join(root, 'public'))
+  mkdirSync(join(root, 'private'))
+  writeFileSync(join(root, 'private', 'key'), 'hidden')
+  writeFileSync(join(root, 'public', 'report'), 'current')
+  writeFileSync(join(root, 'report'), 'legacy')
+  mkdirSync(join(root, 'nested'))
+  writeFileSync(join(root, 'nested', 'данные.txt'), 'data')
+  const { publicDir, privateDir } = migrateExchange(root)
+  assert.equal(readFileSync(join(publicDir, 'report'), 'utf8'), 'current')
+  assert.equal(readFileSync(join(publicDir, 'report (1)'), 'utf8'), 'legacy')
+  assert.equal(readFileSync(join(publicDir, 'nested', 'данные.txt'), 'utf8'), 'data')
+  writeFileSync(join(root, 'late'), 'keep')
+  migrateExchange(root)
+  assert.equal(readFileSync(join(root, 'late'), 'utf8'), 'keep')
+  assert.equal(readFileSync(join(privateDir, 'key'), 'utf8'), 'hidden')
+  assert.deepEqual(readdirSync(publicDir).sort(), ['nested', 'report', 'report (1)'])
+})
+
+test('migration and private grants reject directory symlinks and can retry', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-retry-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  writeFileSync(join(root, 'report'), 'untouched')
+  symlinkSync(root, join(root, 'public'))
+  assert.throws(() => migrateExchange(root))
+  assert.equal(readFileSync(join(root, 'report'), 'utf8'), 'untouched')
+  rmSync(join(root, 'public'))
+  const { privateDir, publicDir } = migrateExchange(root)
+  assert.equal(readFileSync(join(publicDir, 'report'), 'utf8'), 'untouched')
+  const store = new PrivateFiles(privateDir)
+  symlinkSync(publicDir, join(privateDir, 'one'))
+  assert.throws(() => store.ensure('one'), { code: 'UTR-656' })
+  assert.throws(() => store.ensure('../out'), { code: 'UTR-656' })
+})
+
 test('only the assigned current project has a writable Landlock rule', () => {
-  const shared = { exchange: '/shared', projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
+  const shared = { exchange: '/shared/public', privateFiles: { ensure: project => '/shared/private/' + project }, projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
@@ -235,12 +282,22 @@ test('only the assigned current project has a writable Landlock rule', () => {
   assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
   assert.ok(!owned.includes('/source'))
-  assert.equal(readOnly[readOnly.indexOf('/shared') - 1], '--read')
+  assert.equal(readOnly[readOnly.indexOf('/shared/public') - 1], '--read')
   for (const session of [owned, filesystemArgs({ ...args, writable: true, bot: true })]) {
-    assert.equal(session[session.indexOf('/shared') - 1], '--write')
+    assert.equal(session[session.indexOf('/shared/public') - 1], '--write')
   }
-  assert.ok(!filesystemArgs({ ...args, project: null }).includes('/shared'))
-  assert.ok(!filesystemArgs({ ...args, installer: true }).includes('/shared'))
+  const own = '/shared/private/my project'
+  const allowedBot = filesystemArgs({ ...args, writable: true, bot: true, privateFiles: true })
+  for (const session of [owned, readOnly, allowedBot]) {
+    assert.equal(session[session.indexOf(own) - 1], session === readOnly ? '--read' : '--write')
+    assert.ok(!session.includes('/shared') && !session.includes('/shared/private'))
+  }
+  for (const privateFiles of [undefined, false, 'true']) {
+    assert.ok(!filesystemArgs({ ...args, writable: true, bot: true, privateFiles }).includes(own))
+  }
+  for (const extra of [{ project: null }, { installer: true }]) {
+    assert.ok(!filesystemArgs({ ...args, ...extra }).some(path => path.startsWith('/shared')))
+  }
   const uploadArgs = filesystemArgs({ ...args, uploads: '/uploads/my project', writable: true })
   assert.deepEqual(uploadArgs.slice(uploadArgs.indexOf('/uploads/my project') - 1),
     ['--read', '/uploads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])

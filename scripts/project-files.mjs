@@ -35,7 +35,12 @@ function openFile(root, parts) {
 
 function resolveFile(path, state, shared) {
   const [, kind, ...parts] = path.split('/')
-  if (kind === 'shared') return openFile(shared.exchange, parts)
+  if (kind === 'shared') {
+    // Old links resolve only inside public, never against the mount root.
+    if (parts[0] === 'private') throw missing()
+    if (parts[0] === 'public') parts.shift()
+    return openFile(shared.exchange, parts)
+  }
   let project = parts.shift()
   if (!validProject(project) || !parts.length) throw missing()
   try { state.project(project) }

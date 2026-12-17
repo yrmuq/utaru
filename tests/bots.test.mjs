@@ -55,6 +55,17 @@ async function until(fn) {
   assert.fail('timeout')
 }
 
+test('private file access requires an explicit bot grant and does not carry over to copies', async t => {
+  const { bots, id } = fixture(t)
+  const task = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  assert.equal(bots.effective(id, task).privateFiles, false)
+  assert.equal(botConfig({ ...config, privateFiles: 'true' }).privateFiles, false)
+  bots.save({ ...config, privateFiles: true }, id)
+  assert.equal(bots.effective(id, task).privateFiles, true)
+  const copy = await bots.api({ action: 'duplicate', id, config: { name: 'Copy', alias: 'copy' } })
+  assert.equal(bots.get(copy.id).privateFiles, false)
+})
+
 test('bot thresholds include exact boundaries and ignore stale usage', () => {
   const settings = botConfig(config)
   assert.equal(settings.memory, 60)

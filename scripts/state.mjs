@@ -728,6 +728,7 @@ export class State {
     mkdirSync(target, { mode: 0o755 })
     if (process.getuid() === 0) chownSync(target, 1000, 1000)
     try {
+      this.sandbox.shared?.privateFiles?.ensure(name)
       if (profile === null) {
         this.sandbox.assignAccess?.(target, null, null)
         if (targetList) {
@@ -742,6 +743,10 @@ export class State {
   }
 
   async initializeAccounts() {
+    const privateFiles = this.sandbox.shared?.privateFiles
+    if (privateFiles) {
+      for (const { name } of this.#workspaceProjects(this.#operations())) privateFiles.ensure(name)
+    }
     for (const profile of this.profiles()) {
       if (!profile.deleting) this.sandbox.createProfile?.(profile)
       else {
@@ -1003,7 +1008,8 @@ export class State {
       if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
       if (newName === oldName) return
       this.ensureAvailable(newName)
-      if (exists(join(this.projects, newName)) || this.sandbox.shared?.uploads?.exists(newName)) {
+      if (exists(join(this.projects, newName)) || this.sandbox.shared?.uploads?.exists(newName) ||
+          this.sandbox.shared?.privateFiles?.exists(newName)) {
         throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
       }
     } else {
@@ -1029,6 +1035,7 @@ export class State {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
       this.sandbox.shared?.uploads?.move(operation)
+      this.sandbox.shared?.privateFiles?.move(operation)
       for (const profile of this.profiles().filter(profile => !profile.deleting)) {
         await this.sandbox.metadata(profile, action, { oldName, newName })
       }

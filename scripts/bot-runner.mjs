@@ -106,6 +106,7 @@ export async function runBot(service, bot, job, profile, signal, { model, effort
     const options = {
       project,
       bot: true,
+      privateFiles: bot.privateFiles === true,
       pluginOverrides: bot.plugins,
       home,
       runtime: home,

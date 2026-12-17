@@ -60,6 +60,7 @@ export function botConfig(input) {
     grants: list(input.grants),
     ...botModels(input, invalid),
     writable: input.writable !== false,
+    privateFiles: input.privateFiles === true,
     alerts: list(input.alerts ?? ['completed', 'failed', 'approval', 'quota']),
   }
   if (!config.writable && config.policy === 'worktree') invalid()
@@ -190,6 +191,7 @@ export class Bots {
     const options = task.overrides || {}
     return { ...bot, ...options, task: taskId, taskName: task.name, project: task.project,
       instructions: [bot.instructions, options.instructions].filter(Boolean).join('\n\n'),
+      privateFiles: bot.privateFiles === true,
       grants: bot.grants.filter(key => !options.grants || options.grants.includes(key)),
       restrictions: options.grants, suspended: task.suspended || task.archived || !task.project }
   }
@@ -336,7 +338,7 @@ export class Bots {
     }
     if (action === 'duplicate')
       return this.transaction(() => {
-        const copy = this.save({ ...bot, ...config, grants: [] })
+        const copy = this.save({ ...bot, ...config, grants: [], privateFiles: false })
         this.db.prepare('UPDATE bots SET paused=1 WHERE id=?').run(copy)
         for (const t of this.tasks(id).filter(t => !t.archived && t.project))
           this.addTask(copy, { ...t, enabled: false, webhook: false, latest: false })

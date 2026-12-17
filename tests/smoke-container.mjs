@@ -366,14 +366,28 @@ try {
     'UTARU_UPLOADS_OK')
 
   await terminal(operator.id, 'one', 'shell', null,
-    "umask 077; mkdir /shared/sub && echo first > /shared/sub/result.txt && printf '\\nUTARU_SHARE_%s\\n' OK",
+    "umask 077; mkdir /shared/public/sub && echo first > /shared/public/sub/result.txt && printf '\\nUTARU_SHARE_%s\\n' OK",
     'UTARU_SHARE_OK')
   await terminal(reviewer.id, 'two', 'shell', null,
-    "grep -qx first /shared/sub/result.txt && echo second >> /shared/sub/result.txt && mv /shared/sub/result.txt /shared/result.txt && rmdir /shared/sub && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
+    "grep -qx first /shared/public/sub/result.txt && echo second >> /shared/public/sub/result.txt && mv /shared/public/sub/result.txt /shared/public/result.txt && rmdir /shared/public/sub && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
     'UTARU_EXCHANGE_OK')
-  assert.equal((await fetch(origin + '/shared/result.txt')).status, 401)
-  const exchangeFile = await fetch(origin + '/shared/result.txt', { headers: { Cookie: sessionCookie } })
+  assert.equal((await fetch(origin + '/shared/public/result.txt')).status, 401)
+  const exchangeFile = await fetch(origin + '/shared/public/result.txt', { headers: { Cookie: sessionCookie } })
   assert.equal(await exchangeFile.text(), 'first\nsecond\n')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    "umask 077; echo fixture > /shared/private/one/key && ! mkdir /shared/private/foreign 2>/dev/null && printf '\\nUTARU_PRIVATE_%s\\n' OK",
+    'UTARU_PRIVATE_OK')
+  for (const profile of [operator, reviewer]) {
+    await terminal(profile.id, 'two', 'shell', null,
+      "! cat /shared/private/one/key 2>/dev/null && ! rm /shared/private/one/key 2>/dev/null && ! ls /shared/private 2>/dev/null && printf '\\nUTARU_ISOLATED_%s\\n' OK",
+      'UTARU_ISOLATED_OK')
+  }
+  docker('exec', name, 'ln', '-s', '/shared/private/one/key', '/shared/public/alias')
+  for (const path of ['/shared/private/one/key', '/shared/public/alias', '/shared/alias']) {
+    assert.equal((await fetch(origin + path, { headers: { Cookie: sessionCookie } })).status, 404, path)
+  }
+  console.log('Verified public exchange, private file isolation and authenticated viewer restrictions.')
 
   const toolChecks = [
     'actionlint -version',
@@ -529,6 +543,13 @@ try {
       '  test -S "$UTARU_SHARED_AUTH_SOCK"',
       '  cat | grep -q "Current task: bot test"',
       '  ! cat /core/${codex.folder}/.codex/state_5.sqlite >/dev/null 2>&1 || exit 1',
+      '  if test -f ./bot-check; then',
+      '    grep -qx fixture "/shared/private/one moved/key"',
+      '    echo approved > "/shared/private/one moved/result"',
+      '  else',
+      '    ! cat "/shared/private/one moved/key" 2>/dev/null || exit 1',
+      '    ! touch "/shared/private/one moved/result" 2>/dev/null || exit 1',
+      '  fi',
       '  echo bot > ./bot-check',
       emit({ type: 'item.completed', item: { type: 'agent_message', text: 'bot reply' } }),
       emit({ type: 'turn.completed' }),
@@ -657,6 +678,7 @@ try {
   assert.equal(after.chats.length, 2)
   assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
+  assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/key'), 'fixture')
   const agyUsage = await api('/api/usage/' + reviewer.id)
   assert.equal(agyUsage.windows[0].remaining, 62)
   assert.equal(agyUsage.availableResets, undefined)
@@ -774,9 +796,19 @@ try {
   docker('exec',name,'test','!','-e','/run/utaru/bot-'+request.jobId)
   assert.equal(docker('exec',name,'cat','/projects/one moved/bot-check'),'bot')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await api('/api/bots', { action: 'save', id: bot.id, config: { ...saved.bot, privateFiles: true } })
+  const granted = await webhook('', { ...botPayload, idempotencyKey: 'approved' }, 202, saved.tasks[0].token)
+  const grantedReply = await until(async () => {
+    const job = await webhook('/jobs/' + granted.jobId, undefined, 200, saved.tasks[0].token)
+    return ['failed', 'succeeded'].includes(job.status) && job
+  }, 'bot private grant')
+  assert.equal(grantedReply.status, 'succeeded', grantedReply.error)
+  assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/result'), 'approved')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
+  docker('exec', name, 'test', '!', '-e', '/shared/private/one moved')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'cat /shared/private/.archive/*/"one moved/key"'), 'fixture')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
-  docker('exec', name, 'test', '-f', '/shared/result.txt')
+  docker('exec', name, 'test', '-f', '/shared/public/result.txt')
   for (const database of [
     `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
     `/core/${codex.folder}/.codex/state_5.sqlite`,

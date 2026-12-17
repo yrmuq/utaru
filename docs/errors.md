@@ -215,3 +215,5 @@
 | `UTR-646` | Invalid project access list or security settings. Reload the catalog and check the limits. |
 | `UTR-647` | Project or task policy denied a Vault integration request. |
 | `UTR-655` | Utaru could not apply group permissions to the file exchange. Check that `/shared` is writable and supports POSIX ACLs. |
+| `UTR-656` | Utaru could not open the project's private directory. Check for links, conflicting files and directory permissions. |
+| `UTR-657` | The shared folder migration could not finish. Check that `public` and `private` are real directories on the writable mount, then restart to resume. |

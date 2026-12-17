@@ -10,7 +10,12 @@
   };
 
   function webUrl(value) {
-    try { return value ? new URL(value, location.href) : null; }
+    try {
+      if (!value) return null;
+      const url = new URL(value, location.href);
+      if (url.origin === location.origin && /^\/shared\/private(?:\/|$)/.test(decodeURIComponent(url.pathname))) return null;
+      return url;
+    }
     catch { return null; }
   }
 

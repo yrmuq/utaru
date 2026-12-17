@@ -24,7 +24,7 @@ function localImage(project, path) {
   if (typeof path !== 'string' || !imageExt.test(path)) return null
   const upload = uploadImageUrl(project, path)
   if (upload) return upload
-  if (path.startsWith('/shared/') || (project && path.startsWith(`/projects/${project}/`))) {
+  if (path.startsWith('/shared/public/') || (project && path.startsWith(`/projects/${project}/`))) {
     if (!path.split('/').slice(1).every(validUploadName)) return null
     return path.split('/').map(encodeURIComponent).join('/')
   }

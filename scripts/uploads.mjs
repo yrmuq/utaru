@@ -26,7 +26,7 @@ function pathExists(path) {
   }
 }
 
-function ensureDirectory(path, mode = 0o755) {
+export function ensureDirectory(path, mode = 0o755) {
   const created = mkdirSync(path, { mode, recursive: true })
   const fd = openSync(path, directoryFlags)
   try { if (created) fchmodSync(fd, mode) }
@@ -49,7 +49,7 @@ function collisionName(name, index) {
 
 const writeFault = () => new Fault('UTR-376', 'Could not save the attachment. Check the uploads directory and available disk space.', 503)
 
-export class ProjectUploads {
+export class ProjectDirectories {
   constructor(root) {
     this.root = ensureDirectory(root)
   }
@@ -63,6 +63,23 @@ export class ProjectUploads {
     return pathExists(this.path(project))
   }
 
+  move({ action, id, oldName, newName }) {
+    const source = this.path(oldName)
+    if (!pathExists(source)) return
+    const fd = openSync(source, directoryFlags)
+    closeSync(fd)
+    let target
+    if (action === 'rename') target = this.path(newName)
+    else {
+      const archive = ensureDirectory(join(this.root, '.archive'), 0o700)
+      target = join(ensureDirectory(join(archive, id), 0o700), oldName)
+    }
+    if (pathExists(target)) throw new Error('The project directory destination already exists.')
+    renameSync(source, target)
+  }
+}
+
+export class ProjectUploads extends ProjectDirectories {
   ensure(project) {
     try { return ensureDirectory(this.path(project)) }
     catch (error) {
@@ -110,21 +127,6 @@ export class ProjectUploads {
       console.error('UTR-376', error.code)
       throw writeFault()
     } finally { if (fd !== undefined) closeSync(fd) }
-  }
-
-  move({ action, id, oldName, newName }) {
-    const source = this.path(oldName)
-    if (!pathExists(source)) return
-    const fd = openSync(source, directoryFlags)
-    closeSync(fd)
-    let target
-    if (action === 'rename') target = this.path(newName)
-    else {
-      const archive = ensureDirectory(join(this.root, '.archive'), 0o700)
-      target = join(ensureDirectory(join(archive, id), 0o700), oldName)
-    }
-    if (pathExists(target)) throw new Error('The project uploads destination already exists.')
-    renameSync(source, target)
   }
 
   readImage(project, filename) {

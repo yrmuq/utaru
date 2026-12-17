@@ -28,7 +28,10 @@ static void fail(const char *action, const char *path)
 static void allow_path(int ruleset, const char *path, unsigned long long rights)
 {
     struct stat status;
-    int fd = open(path, O_PATH | O_CLOEXEC);
+    int flags = O_PATH | O_CLOEXEC;
+    if (strncmp(path, "/shared/", 8) == 0)
+        flags |= O_NOFOLLOW | O_DIRECTORY;
+    int fd = open(path, flags);
     if (fd < 0 || fstat(fd, &status) < 0)
         fail("could not open isolation path", path);
     if (!S_ISDIR(status.st_mode))

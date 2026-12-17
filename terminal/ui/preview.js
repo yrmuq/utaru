@@ -3,7 +3,8 @@
 // Keep the authenticated loader outside the opaque, script-enabled frame.
 ;(async () => {
   const frame = document.querySelector('iframe')
-  const root = location.pathname.startsWith('/shared/') ? '/shared/' : location.pathname.split('/').slice(0, 3).join('/') + '/'
+  const legacy = location.pathname.startsWith('/shared/') && !location.pathname.startsWith('/shared/public/')
+  const root = legacy ? '/shared/' : location.pathname.split('/').slice(0, 3).join('/') + '/'
   document.title = decodeURIComponent(location.pathname.split('/').pop())
   const policy = "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
   const cache = new Map()

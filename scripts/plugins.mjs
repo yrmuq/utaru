@@ -105,10 +105,10 @@ export class Plugins {
     return this.resolve(project, overrides).filter(p => p.active && (!allowed || allowed.includes(p.id)))
   }
 
-  snapshotBundle(project, overrides) {
+  snapshotBundle(project, overrides, session) {
     const active = this.activePlugins(project, overrides)
     const policy = this.state.policy
-    const content = [...active.map(p => p.rules), policy?.instructions(project)].filter(Boolean).join('\n\n')
+    const content = [...active.map(p => p.rules), policy?.instructions(project, session)].filter(Boolean).join('\n\n')
     const hooks = {}
     const mcp = {}
     for (const p of active) {
@@ -149,7 +149,7 @@ export class Plugins {
 
 // A concurrent session on the same account may have different project or bot rules.
 export function withPluginRules(sandbox, options, start) {
-  const bundle = options.project && sandbox.shared?.pluginIndex?.snapshotBundle(options.project, options.pluginOverrides)
+  const bundle = options.project && sandbox.shared?.pluginIndex?.snapshotBundle(options.project, options.pluginOverrides, options)
   if (!bundle) return start(options)
   const clean = () => {
     if (bundle.rulesPath) rmSync(bundle.rulesPath, { force: true })

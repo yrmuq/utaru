@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { withPluginRules } from './plugins.mjs'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
+import { privateAccess } from './exchange.mjs'
 import { assignAccess } from './project-access.mjs'
 
 const run = promisify(execFile)
@@ -25,7 +26,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, worktree, pluginRules, pluginExtensions }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, privateFiles, worktree, pluginRules, pluginExtensions }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -51,6 +52,9 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
   if (project && shared.exchange) args.push(writable ? '--write' : '--read', shared.exchange)
+  if (project && shared.privateFiles && privateAccess({ bot, privateFiles })) {
+    args.push(writable ? '--write' : '--read', shared.privateFiles.ensure(project))
+  }
   if (project && uploads) args.push('--read', uploads)
   if (project && writable) args.push('--write', worktree ? join(shared.projects,project,'.git') : join(shared.projects, project))
   args.push('--cwd', worktree || (project ? join(shared.projects, project) : shared.projects))
@@ -220,18 +224,6 @@ export class Sandbox {
   runCli(profile, args, options = {}) {
     return run('/usr/bin/setpriv', this.terminalArguments(profile, options, [this.binary(profile.provider), ...args]),
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
-  }
-
-  async prepareExchange() {
-    // Apply inherited permissions before sessions start. Skip links and nested filesystems.
-    const acl = ['/usr/bin/setfacl', '-P', '-m']
-    try {
-      await run('/usr/bin/find', [this.shared.exchange, '-xdev',
-        '-type', 'd', '-exec', ...acl, `g:${installerUid}:rwx,d:g:${installerUid}:rwx`, '--', '{}', '+',
-        '-o', '-type', 'f', '-links', '1', '-exec', ...acl, `g:${installerUid}:rw`, '--', '{}', '+'])
-    } catch (error) {
-      console.warn('UTR-655: Could not set shared file permissions:', error.stderr || error.message)
-    }
   }
 
   refreshSkillsAccess() {

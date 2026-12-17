@@ -64,7 +64,10 @@ test('project files support encoded paths and reject links, hidden files and dir
 })
 
 test('shared files use the exchange root and keep the authenticated file viewer restrictions', async t => {
-  const base = new URL('/shared/', await fixture(t))
+  const base = new URL('/shared/public/', await fixture(t))
+  assert.equal((await fetch(new URL('/shared/private/sub/отчёт%201.txt', base))).status, 404)
+  assert.equal((await fetch(new URL('/shared/%70rivate/sub/отчёт%201.txt', base))).status, 404)
+  assert.equal(await (await fetch(new URL('/shared/file.zip', base))).text(), 'archive')
   for (const path of ['link', 'alias', 'dir/concept.html', '.env', '%2eenv', '%2e%2e%2fother', 'sub', '']) {
     assert.equal((await fetch(new URL(path, base))).status, 404, path)
   }
@@ -83,7 +86,7 @@ test('interactive HTML can load local CSS, JS and images without inheriting the 
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(4000)
-  for (const path of [base + 'concept.html', new URL('/shared/concept.html', base).href]) {
+  for (const path of [base + 'concept.html', new URL('/shared/concept.html', base).href, new URL('/shared/public/concept.html', base).href]) {
     await page.goto(path)
     const preview = page.frameLocator('iframe')
     const button = preview.locator('button')

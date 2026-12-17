@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { dirname, join, relative } from 'node:path'
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { Fault } from './fault.mjs'
+import { privateAccess } from './exchange.mjs'
 import { validProject } from './paths.mjs'
 
 const defaults = { retention: 90, notify: false, stop: false, attempts: 3, minutes: 10 }
@@ -119,12 +120,15 @@ export class ProjectPolicy {
     return result
   }
 
-  instructions(project) {
+  instructions(project, session = {}) {
     const policy = this.read(project)
     const blocked = this.integrations.keys().filter(key => !policy.tools.includes(key))
     const skills = this.skills.current().filter(s => policy.skills.includes(s.path))
     return [
-      'Use /shared for files exchanged with the user outside the project. All projects and bots can read them and writable sessions can change or delete them. Keep secrets out. Link results in chat as [filename](/shared/filename) with URL-encoded paths.',
+      'Use /shared/public for non-sensitive files shared with all projects and bots. Link results as [filename](/shared/public/filename) with URL-encoded paths.',
+      privateAccess(session)
+        ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files.'
+        : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
     ].filter(Boolean).join('\n')
