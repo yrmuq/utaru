@@ -124,6 +124,7 @@ export class ProjectPolicy {
     const blocked = this.integrations.keys().filter(key => !policy.tools.includes(key))
     const skills = this.skills.current().filter(s => policy.skills.includes(s.path))
     return [
+      'Use /shared for files exchanged with the user outside the project. All projects and bots can read them and writable sessions can change or delete them. Keep secrets out. Link results in chat as [filename](/shared/filename) with URL-encoded paths.',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
     ].filter(Boolean).join('\n')

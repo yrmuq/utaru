@@ -214,3 +214,4 @@
 | `UTR-645` | Project security stopped the current operation after repeated denied calls. Check the security journal before resuming the task. |
 | `UTR-646` | Invalid project access list or security settings. Reload the catalog and check the limits. |
 | `UTR-647` | Project or task policy denied a Vault integration request. |
+| `UTR-655` | Utaru could not apply group permissions to the file exchange. Check that `/shared` is writable and supports POSIX ACLs. |

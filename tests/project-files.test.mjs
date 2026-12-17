@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -29,6 +29,9 @@ async function fixture(t) {
   writeFileSync(join(folder, '.env'), 'private')
   symlinkSync(join(folder, '.env'), join(folder, 'link'))
   symlinkSync(folder, join(folder, 'dir'))
+  linkSync(join(folder, '.env'), join(folder, 'alias'))
+  mkdirSync(join(folder, 'sub'))
+  writeFileSync(join(folder, 'sub', 'отчёт 1.txt'), 'result')
   const state = { projects, project(name) {
     if (!existsSync(join(projects, name))) throw Object.assign(Error(), { code: 'UTR-014' })
   } }
@@ -38,7 +41,7 @@ async function fixture(t) {
       response.setHeader('Content-Type', 'text/javascript')
       return response.end(readFileSync('terminal' + path))
     }
-    try { projectFile(request, response, path, state) }
+    try { projectFile(request, response, path, state, { exchange: folder, uploads: { root: projects } }) }
     catch (error) { response.writeHead(404).end(error.code) }
   })
   server.listen(0, '127.0.0.1')
@@ -60,17 +63,33 @@ test('project files support encoded paths and reject links, hidden files and dir
   }
 })
 
+test('shared files use the exchange root and keep the authenticated file viewer restrictions', async t => {
+  const base = new URL('/shared/', await fixture(t))
+  for (const path of ['link', 'alias', 'dir/concept.html', '.env', '%2eenv', '%2e%2e%2fother', 'sub', '']) {
+    assert.equal((await fetch(new URL(path, base))).status, 404, path)
+  }
+  const file = await fetch(new URL('sub/отчёт 1.txt', base))
+  assert.equal(await file.text(), 'result')
+  assert.match(file.headers.get('content-disposition'), /^inline/)
+  for (const name of ['file.zip', 'concept.html?download', 'sub/отчёт 1.txt?download']) {
+    assert.match((await fetch(new URL(name, base))).headers.get('content-disposition'), /^attachment/)
+  }
+  assert.equal(await (await fetch(new URL('/uploads/ArchiveScout/review/file.zip', base))).text(), 'archive')
+})
+
 test('interactive HTML can load local CSS, JS and images without inheriting the Utaru origin', { skip: !executablePath }, async t => {
   const base = await fixture(t)
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(4000)
-  await page.goto(base + 'concept.html')
-  const preview = page.frameLocator('iframe')
-  const button = preview.locator('button')
-  await button.click()
-  assert.equal(await button.textContent(), '3')
-  assert.equal(await button.evaluate(el => getComputedStyle(el).color), 'rgb(100, 50, 23)')
-  assert.equal(await preview.locator('img').evaluate(el => el.naturalWidth), 1)
+  for (const path of [base + 'concept.html', new URL('/shared/concept.html', base).href]) {
+    await page.goto(path)
+    const preview = page.frameLocator('iframe')
+    const button = preview.locator('button')
+    await button.click()
+    assert.equal(await button.textContent(), '3')
+    assert.equal(await button.evaluate(el => getComputedStyle(el).color), 'rgb(100, 50, 23)')
+    assert.equal(await preview.locator('img').evaluate(el => el.naturalWidth), 1)
+  }
 })

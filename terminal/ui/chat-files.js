@@ -134,7 +134,7 @@ window.UtaruChatFiles = function (t) {
       const name = typeof file === 'string' ? file : file.name || t(365)
       const url = file.data && file.mime ? `data:${file.mime};base64,${file.data}` : file.url
       const tile = node('span', 'attachment-tile')
-      const local = /^\/(?:api\/uploads|uploads|projects)\/[^/]+\/[^/]/.test(url)
+      const local = /^\/(?:shared|(?:api\/uploads|uploads|projects)\/[^/]+)\/[^/]/.test(url)
       if ((file.type === 'image' || file.mime) && (local || /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(url))) {
         const img = node('img', 'web-message-preview')
         img.src = url

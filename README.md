@@ -147,6 +147,11 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
+| `/shared` | Persistent file exchange for all projects and bots. Both Compose configurations use a named volume by default. Set `UTARU_SHARED_PATH` to a dedicated absolute host directory with POSIX ACL support to exchange files directly with the host. |
+
+Every project session can read `/shared`. Writable sessions can also edit or delete other accounts' files there. Keep secrets out of this directory. At startup Utaru grants group `1000` access to existing directories and regular files with a single link, and sets default ACLs for new files. Files moved in from elsewhere or created with restrictive permissions may need a group access adjustment on the host. Project and account deletion leave the exchange intact.
+
+In Utaru chat, use `[Report](/shared/report.pdf)` to open a shared file or `[Download](/shared/report.pdf?download)` to save it. Encode spaces as `%20`. Links require sign-in. The viewer blocks hidden paths, symlinks and hard-linked files.
 
 Renaming a project moves its uploads folder with it. When a project is deleted, Utaru preserves its attachments under `/uploads/.archive/<deletion-id>/<project>` for recovery from the host.
 

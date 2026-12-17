@@ -13,13 +13,13 @@ const types = new Map(Object.entries({
 const text = /^(txt|md|mdx|csv|tsv|json|jsonl|xml|ya?ml|toml|ini|log|sql|[cm]?[jt]sx?|css|scss|py|rb|sh|rs|go|java|kt|c|h|cpp|hpp|php|vue|svelte|svg|jsx|diff|patch)$/i
 
 // Resolve each component relative to a pinned directory, even during concurrent renames.
-export function openProjectFile(root, project, parts) {
-  if (!validProject(project) || !parts.length || parts.some(p => !validUploadName(p) || p.startsWith('.'))) throw missing()
+function openFile(root, parts) {
+  if (!parts.length || parts.some(p => !validUploadName(p) || p.startsWith('.'))) throw missing()
   let fd
   try {
     fd = openSync(root, dirFlags)
-    for (const [i, part] of [project, ...parts].entries()) {
-      const flags = i === parts.length ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK : dirFlags
+    for (const [i, part] of parts.entries()) {
+      const flags = i === parts.length - 1 ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK : dirFlags
       const next = openSync(`/proc/self/fd/${fd}/${part}`, flags)
       closeSync(fd)
       fd = next
@@ -33,19 +33,25 @@ export function openProjectFile(root, project, parts) {
   }
 }
 
-export function projectFile(request, response, path, state, uploads) {
-  const url = new URL(request.url, 'http://localhost')
-  if (/%2f|%5c/i.test(url.pathname)) throw missing()
-  const [, kind, rawName, ...parts] = path.split('/')
-  let project = rawName
+function resolveFile(path, state, shared) {
+  const [, kind, ...parts] = path.split('/')
+  if (kind === 'shared') return openFile(shared.exchange, parts)
+  let project = parts.shift()
+  if (!validProject(project) || !parts.length) throw missing()
   try { state.project(project) }
   catch (error) {
     if (error.code !== 'UTR-014' || !project.trimEnd() || project === project.trimEnd()) throw missing()
     project = project.trimEnd()
     state.project(project)
   }
-  const { fd, size } = openProjectFile(kind === 'projects' ? state.projects : uploads.root, project, parts)
-  const name = parts.at(-1)
+  return openFile(kind === 'projects' ? state.projects : shared.uploads.root, [project, ...parts])
+}
+
+export function projectFile(request, response, path, state, shared) {
+  const url = new URL(request.url, 'http://localhost')
+  if (/%2f|%5c/i.test(url.pathname)) throw missing()
+  const { fd, size } = resolveFile(path, state, shared)
+  const name = path.split('/').at(-1)
   const ext = extname(name).slice(1).toLowerCase()
   response.setHeader('Cache-Control', 'private, no-store')
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')

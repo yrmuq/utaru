@@ -24,6 +24,7 @@ services:
       - "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
       - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
+      - "${UTARU_SHARED_PATH:-shared}:/shared"
     restart: unless-stopped
 
 volumes:
@@ -33,3 +34,4 @@ volumes:
   skills:
   plugins:
   uploads:
+  shared:

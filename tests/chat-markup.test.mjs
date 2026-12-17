@@ -58,4 +58,13 @@ test('renders rich chat markup and sanitizes HTML before inserting it', { skip: 
   assert.match(await page.locator('dialog a').getAttribute('href'), /second\.jpg$/)
   await page.keyboard.press('Escape')
   await page.locator('dialog').waitFor({ state: 'hidden' })
+
+  await page.evaluate(() => {
+    document.querySelector('main').replaceChildren(window.UtaruChatMarkup(
+      '[archive](/shared/file.zip) [report](sandbox:/shared/sub/a%20b.pdf?download) ![photo](file:///shared/photo.png)', null, 'A B'))
+  })
+  assert.deepEqual(await page.locator('main a').evaluateAll(links => links.map(a => a.href)), [
+    'http://utaru-markup.test/shared/file.zip', 'http://utaru-markup.test/shared/sub/a%20b.pdf?download',
+  ])
+  assert.equal(await page.locator('main img').getAttribute('src'), 'http://utaru-markup.test/shared/photo.png')
 })

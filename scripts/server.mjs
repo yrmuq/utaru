@@ -52,7 +52,7 @@ delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 delete process.env.SAFE_MODE
 
-const shared = { projects: '/projects', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
+const shared = { projects: '/projects', exchange: '/shared', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
 const packagedThemes = join(root, 'terminal/built-in-themes')
 const packagedFonts = join(root, 'terminal/fonts')
@@ -782,8 +782,8 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: true })
     }
-    if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/'))) {
-      return projectFile(request, response, path, state, shared.uploads)
+    if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/') || path.startsWith('/shared/'))) {
+      return projectFile(request, response, path, state, shared)
     }
     if (method === 'GET' && path.startsWith('/api/uploads/')) {
       const parts = path.slice('/api/uploads/'.length).split('/')
@@ -1255,6 +1255,7 @@ try {
   const setupCode = auth.initSetupCode()
   if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
+  await sandbox.prepareExchange()
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
   await state.initializeAccounts()

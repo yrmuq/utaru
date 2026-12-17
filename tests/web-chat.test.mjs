@@ -1164,9 +1164,10 @@ test('Codex keeps every answer image and renders attachment metadata separately 
   const message = item({ type: 'agentMessage', content: [
     { type: 'text', text: 'Result' }, { type: 'image', url: 'data:image/png;base64,AAAA' },
     { type: 'localImage', path: '/projects/alpha/a b.png' },
+    { type: 'localImage', path: '/shared/a b.png' },
   ] })
   assert.equal(message.text, 'Result')
-  assert.deepEqual(message.files.map(file => file.url), ['data:image/png;base64,AAAA', '/projects/alpha/a%20b.png'])
+  assert.deepEqual(message.files.map(file => file.url), ['data:image/png;base64,AAAA', '/projects/alpha/a%20b.png', '/shared/a%20b.png'])
   const manifest = '"debug.txt" → "/uploads/alpha/debug (1).txt"\n\n' + 'debug.txt:\n' + 'long contents\n'.repeat(7000)
   const user = item({ type: 'userMessage', content: [
     { type: 'text', text: '$review\nRead\n\n' + manifest }, { type: 'skill', name: 'review', path: '/skills/review/SKILL.md' },

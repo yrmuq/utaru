@@ -222,7 +222,7 @@ test('stores original attachment bytes without overwriting existing names or fol
 })
 
 test('only the assigned current project has a writable Landlock rule', () => {
-  const shared = { projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
+  const shared = { exchange: '/shared', projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
@@ -235,6 +235,12 @@ test('only the assigned current project has a writable Landlock rule', () => {
   assert.deepEqual(readOnly.slice(-2), ['--cwd', '/source/projects/my project'])
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
   assert.ok(!owned.includes('/source'))
+  assert.equal(readOnly[readOnly.indexOf('/shared') - 1], '--read')
+  for (const session of [owned, filesystemArgs({ ...args, writable: true, bot: true })]) {
+    assert.equal(session[session.indexOf('/shared') - 1], '--write')
+  }
+  assert.ok(!filesystemArgs({ ...args, project: null }).includes('/shared'))
+  assert.ok(!filesystemArgs({ ...args, installer: true }).includes('/shared'))
   const uploadArgs = filesystemArgs({ ...args, uploads: '/uploads/my project', writable: true })
   assert.deepEqual(uploadArgs.slice(uploadArgs.indexOf('/uploads/my project') - 1),
     ['--read', '/uploads/my project', '--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])

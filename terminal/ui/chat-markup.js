@@ -30,7 +30,7 @@
 
   function projectUrl(value, project) {
     if (!value) return value;
-    const path = value.replace(/^(?:sandbox:|file:\/\/)(?=\/(?:projects|uploads)\/)/, '');
+    const path = value.replace(/^(?:sandbox:|file:\/\/)(?=\/(?:projects|uploads|shared)\/)/, '');
     if (path.startsWith('/') || !project || /^(?:[a-z]+:|#|\?)/i.test(path)) return path;
     return '/projects/' + encodeURIComponent(project) + '/' + path.replace(/^\.\//, '');
   }
@@ -119,7 +119,7 @@
       const raster = /^data:image\/(?:avif|gif|jpe?g|png|webp);base64,[a-z0-9+/=\s]+$/i.test(source);
       const web = ['http:', 'https:'].includes(url?.protocol) &&
         (url.origin !== location.origin || /^\/(?:assets|avatars)\//.test(url.pathname) ||
-          /^\/(?:projects|uploads|api\/uploads)\/.+\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname));
+          /^\/(?:projects|uploads|shared|api\/uploads)\/.+\.(?:avif|gif|jpe?g|png|webp)$/i.test(url.pathname));
       if (!raster && !web) image.removeAttribute('src');
       if (web) image.src = url.href;
       image.loading = 'lazy';

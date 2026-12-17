@@ -365,6 +365,16 @@ try {
     'test "$(cat "$UTARU_UPLOADS_DIR/seed")" = one && ! touch "$UTARU_UPLOADS_DIR/write" 2>/dev/null && ! cat /uploads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_UPLOADS_%s\\n" OK',
     'UTARU_UPLOADS_OK')
 
+  await terminal(operator.id, 'one', 'shell', null,
+    "umask 077; mkdir /shared/sub && echo first > /shared/sub/result.txt && printf '\\nUTARU_SHARE_%s\\n' OK",
+    'UTARU_SHARE_OK')
+  await terminal(reviewer.id, 'two', 'shell', null,
+    "grep -qx first /shared/sub/result.txt && echo second >> /shared/sub/result.txt && mv /shared/sub/result.txt /shared/result.txt && rmdir /shared/sub && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
+    'UTARU_EXCHANGE_OK')
+  assert.equal((await fetch(origin + '/shared/result.txt')).status, 401)
+  const exchangeFile = await fetch(origin + '/shared/result.txt', { headers: { Cookie: sessionCookie } })
+  assert.equal(await exchangeFile.text(), 'first\nsecond\n')
+
   const toolChecks = [
     'actionlint -version',
     "test \"$(printf 'tool: utaru\\n' | yq -r '.tool')\" = utaru",
@@ -766,6 +776,7 @@ try {
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
+  docker('exec', name, 'test', '-f', '/shared/result.txt')
   for (const database of [
     `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
     `/core/${codex.folder}/.codex/state_5.sqlite`,
