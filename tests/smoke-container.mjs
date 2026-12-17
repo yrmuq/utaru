@@ -378,6 +378,12 @@ try {
   await terminal(operator.id, 'one', 'shell', null,
     "umask 077; echo fixture > /shared/private/one/key && ! mkdir /shared/private/foreign 2>/dev/null && printf '\\nUTARU_PRIVATE_%s\\n' OK",
     'UTARU_PRIVATE_OK')
+  const hostListing = docker('exec', '--user', '1000:1000', name, 'ls', '/shared/private').split('\n')
+  assert.ok(hostListing.includes('one') && hostListing.includes('two'))
+  docker('exec', '--user', '1000:1000', name, 'sh', '-ec',
+    'grep -qx fixture /shared/private/one/key && echo imported > /shared/private/one/host')
+  await terminal(operator.id, 'one', 'shell', null,
+    "grep -qx imported /shared/private/one/host && printf '\\nUTARU_IMPORT_%s\\n' OK", 'UTARU_IMPORT_OK')
   for (const profile of [operator, reviewer]) {
     await terminal(profile.id, 'two', 'shell', null,
       "! cat /shared/private/one/key 2>/dev/null && ! rm /shared/private/one/key 2>/dev/null && ! ls /shared/private 2>/dev/null && printf '\\nUTARU_ISOLATED_%s\\n' OK",

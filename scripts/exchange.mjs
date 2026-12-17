@@ -45,9 +45,9 @@ export function prepareExchange(root) {
   const { publicDir, privateDir } = layout
   const acl = ['/usr/bin/setfacl', '-P', '-m']
   try {
-    // The parent allows traversal only. Landlock grants individual project directories.
-    execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:x', '--', root])
-    execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:x,o::---,d:g:1000:rwx,d:o::---', '--', privateDir])
+    // Host users can browse both parents. Landlock grants sessions only the allowed subdirectories.
+    execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:rx', '--', root])
+    execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:rx,o::---,d:g:1000:rwx,d:o::---', '--', privateDir])
     execFileSync('/usr/bin/find', [privateDir, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '!', '-name', '.*',
       '-exec', ...acl, 'g:1000:rwx,o::---,d:g:1000:rwx,d:o::---', '--', '{}', '+'])
     execFileSync('/usr/bin/find', [publicDir, '-xdev',
