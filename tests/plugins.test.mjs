@@ -136,3 +136,49 @@ test('Codex and Antigravity hooks receive rules without a terminal, with no repe
   assert.match(agy().injectSteps[0].systemMessage.systemMessage, /disabled/)
   assert.deepEqual(agy(), {})
 })
+
+test('portable hooks use project snapshots, separate arguments and provider-specific lifecycle outputs', async t => {
+  const { root, index, state, add } = fixture(t)
+  const plugin = add('portable', 'Project instructions')
+  const schema = 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json'
+  const handler = { command: '/usr/bin/python3', args: ['check.py', 'two words'] }
+  const hooks = Object.fromEntries(['SessionStart', 'PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop']
+    .map(event => [event, [handler]]))
+  writeFileSync(join(plugin, 'hooks.json'), JSON.stringify({ $schema: schema, hooks }))
+  writeFileSync(join(plugin, 'check.py'), [
+    'import json, sys, os',
+    'event = json.load(sys.stdin)',
+    'assert os.getcwd() == os.environ["PLUGIN_ROOT"] and sys.argv[1:] == ["two words"]',
+    'name = event["hook_event_name"]',
+    'if name == "PreToolUse": print(json.dumps({"decision":"deny","reason":event["tool_name"]}))',
+    'elif name == "Stop": print(json.dumps({"decision":"continue","reason":"more work"}))',
+    'else: print(json.dumps({"additional_context":event.get("prompt") or name}))',
+  ].join('\n'))
+  await index.refresh()
+  state.policy = { instructions: () => '', read: project => ({ plugins: project === 'one' ? ['portable'] : [] }) }
+  const bundle = index.snapshotBundle('one')
+  assert.equal(index.snapshotBundle('other'), null)
+  assert.equal(index.snapshotBundle('one', { portable: false }), null)
+  assert.deepEqual(JSON.parse(readFileSync(bundle.extPath)).hooks, {})
+  const env = { XDG_RUNTIME_DIR: root, HOME: root, UTARU_PLUGIN_EXTENSIONS: bundle.extPath, UTARU_PLUGIN_RULES: bundle.rulesPath }
+  const event = (type, input) => JSON.parse(execFileSync('/usr/bin/python3', ['scripts/session-hook.py', 'event', type],
+    { env, input: JSON.stringify(input), encoding: 'utf8' }) || '{}')
+  const codex = { session_id: randomUUID(), cwd: '/projects/one' }
+  const agy = { conversationId: randomUUID(), cwd: '/projects/one', hookEventName: 'PreInvocation' }
+  const output = event('SessionStart', codex).hookSpecificOutput.additionalContext
+  assert.match(output, /Project instructions/)
+  assert.match(output, /SessionStart/)
+  assert.equal(event('UserPromptSubmit', { ...codex, prompt: 'hello' }).hookSpecificOutput.additionalContext, 'hello')
+  assert.equal(event('PreToolUse', { ...codex, tool_name: 'exec' }).hookSpecificOutput.permissionDecision, 'deny')
+  assert.equal(event('PreInvocation', { ...agy, lastUserInput: 'test' }).injectSteps.at(-1).systemMessage.systemMessage, 'test')
+  assert.deepEqual(event('PreInvocation', { ...agy, invocationNum: 2 }), {})
+  assert.deepEqual(event('PreToolUse', { ...agy, toolCall: { name: 'shell' } }), { decision: 'deny', reason: 'shell' })
+  assert.equal(event('PostToolUse', { ...agy, result: 'ok' }).overwriteResult, 'ok\nPostToolUse')
+  assert.equal(event('Stop', agy).decision, 'continue')
+  assert.deepEqual(event('Stop', { ...agy, continuationActive: true }), {})
+  assert.deepEqual(event('Stop', { ...agy, terminationReason: 'USER_CANCELED' }), {})
+  writeFileSync(join(plugin, 'hooks.json'), JSON.stringify({ $schema: schema, hooks: { Stop: [{ command: 'cmd', args: 'invalid' }] } }))
+  await index.refresh()
+  assert.equal(index.entries[0].error, 'UTR-661')
+  assert.equal(index.snapshotBundle('one'), null)
+})

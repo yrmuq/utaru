@@ -494,6 +494,8 @@ try {
     }
     const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
     fixture('antigravity', 'agy', [
+      'if test "$1" = --help; then echo "  --no-server   Standalone session"; exit 0; fi',
+      'if test "$1" = --no-server; then shift; fi',
       'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
       'if test "$1" = --output-format; then',
       '  set -e',
@@ -531,7 +533,7 @@ try {
       '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
       '  echo \'{"hookEventName":"PreInvocation","conversationId":"${chats.antigravity}"}\' | python3 /opt/utaru/scripts/session-hook.py event PreInvocation | grep -q SHARED_POLICY || exit 1',
-      '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
+      '  test "$1" = --conversation && test "$3" = --no-server && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
     ])
     fixture('codex', 'codex', [

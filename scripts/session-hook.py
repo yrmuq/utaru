@@ -3,6 +3,8 @@ import hashlib
 import json
 import os
 import re
+import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -156,6 +158,7 @@ def load_plugin_extensions():
         data = json.loads(Path(source).read_text())
         if isinstance(data, dict):
             return {
+                "portable": data.get("portable") if isinstance(data.get("portable"), list) else [],
                 "hooks": data.get("hooks") if isinstance(data.get("hooks"), dict) else {},
                 "mcp": data.get("mcp") if isinstance(data.get("mcp"), dict) else {},
             }
@@ -232,7 +235,7 @@ def prepare(provider):
             hooks = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
             status_hooks = {
                 event: [{"command": f"/usr/bin/python3 {SCRIPT} event {event}", "timeout": 3}]
-                for event in ("SessionStart", "PreInvocation", "PostToolUse", "Stop")
+                for event in ("SessionStart", "PreInvocation", "PreToolUse", "PostToolUse", "Stop")
             }
             next_hooks = {k: v for k, v in hooks.items() if not k.startswith("utaru-plugin:")}
             next_hooks["utaru-session-status"] = status_hooks
@@ -337,6 +340,109 @@ def plugin_context(event, payload, identifier, runtime):
     return {"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}
 
 
+def portable_input(event, payload, identifier):
+    if event == "PreInvocation":
+        if payload.get("invocationNum", 0) != 0:
+            return
+        event = "UserPromptSubmit"
+    if event not in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"):
+        return
+    data = {"hook_event_name": event, "session_id": identifier, "cwd": payload.get("cwd") or os.getcwd()}
+    if event == "UserPromptSubmit":
+        data["prompt"] = payload.get("prompt", payload.get("lastUserInput", ""))
+    elif event in ("PreToolUse", "PostToolUse"):
+        tool = payload.get("toolCall") or {}
+        data.update(tool_use_id=payload.get("tool_use_id") or tool.get("id"),
+                    tool_name=payload.get("tool_name") or tool.get("name"),
+                    tool_input=payload.get("tool_input", tool.get("args", {})))
+        if event == "PostToolUse":
+            data["tool_result"] = payload.get("tool_response", payload.get("result"))
+    elif event == "Stop":
+        data["continuation_active"] = bool(payload.get("stop_hook_active", payload.get("continuationActive")))
+    return data
+
+
+def portable_output(event, payload, identifier, output):
+    if not identifier or not os.environ.get("UTARU_PLUGIN_EXTENSIONS"):
+        return output
+    data = portable_input(event, payload, identifier)
+    if not data:
+        return output
+    agy = event == "PreInvocation" or "hookEventName" in payload
+    name = data["hook_event_name"]
+    deadline = time.monotonic() + 2.2
+    for plugin in load_plugin_extensions().get("portable", []):
+        root = Path(plugin["root"])
+        if not root.is_absolute() or root.is_symlink() or not root.is_dir():
+            continue
+        for handler in plugin["hooks"].get(name, []):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return output
+            # This process runs as the sandboxed account. Never evaluate command strings in a shell.
+            try:
+                with tempfile.TemporaryFile() as result:
+                    subprocess.run([handler["command"], *handler.get("args", [])],
+                                   cwd=root, env={**os.environ, "PLUGIN_ROOT": str(root)},
+                                   input=json.dumps(data).encode(), stdout=result, stderr=subprocess.DEVNULL,
+                                   timeout=remaining, check=True)
+                    if result.tell() > 65536:
+                        continue
+                    result.seek(0)
+                    response = json.load(result)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                continue
+            if not isinstance(response, dict):
+                continue
+            reason = response.get("reason")
+            decision = response.get("decision")
+            context = response.get("additional_context")
+            if decision == "deny" and isinstance(reason, str) and reason:
+                if name == "PreToolUse":
+                    if agy:
+                        return {"decision": "deny", "reason": reason}
+                    return {"hookSpecificOutput": {"hookEventName": event, "permissionDecision": "deny",
+                                                   "permissionDecisionReason": reason}}
+                if name == "UserPromptSubmit":
+                    if agy:
+                        return {"terminationBehavior": "terminate", "injectSteps": [{"errorMessage": {"userMessage": reason}}]}
+                    return {"decision": "block", "reason": reason}
+            if name == "Stop" and decision == "continue" and isinstance(reason, str) and reason:
+                if not data["continuation_active"] and payload.get("terminationReason") not in ("USER_CANCELED", "ERROR"):
+                    return {"decision": "continue" if agy else "block", "reason": reason}
+            # "allow" only means the plugin has no objection. Provider approvals still apply.
+            if name not in ("SessionStart", "UserPromptSubmit", "PostToolUse") or not isinstance(context, str) or not context:
+                continue
+            if not agy:
+                detail = output.setdefault("hookSpecificOutput", {"hookEventName": event})
+                detail["additionalContext"] = (detail.get("additionalContext", "") + "\n" + context).strip()
+            elif name == "PostToolUse":
+                output["overwriteResult"] = output.get("overwriteResult", payload.get("result", "")) + "\n" + context
+            else:
+                output.setdefault("injectSteps", []).append({"systemMessage": {"systemMessage": context}})
+    return output
+
+
+def report_child(event, payload, identifier):
+    parent = payload.get("rootConversationId")
+    if not parent or parent == identifier or not identifier:
+        return False
+    target = os.environ.get("UTARU_SHARED_AUTH_SOCK")
+    if target and os.environ.get("UTARU_SHARED_AUTH_CHAT") and event in ("SessionStart", "PreInvocation", "Stop"):
+        status = "working"
+        if event == "Stop" and payload.get("fullyIdle") is not False:
+            status = {"ERROR": "failed", "USER_CANCELED": "stopped"}.get(payload.get("terminationReason"), "completed")
+        data = {"parent": parent, "id": identifier, "status": status}
+        try:
+            with socket.socket(socket.AF_UNIX) as channel:
+                channel.settimeout(0.25)
+                channel.connect(target)
+                channel.sendall(("agent-status " + json.dumps(data) + "\n").encode())
+        except OSError:
+            pass
+    return True
+
+
 def publish(event):
     session = os.environ.get("UTARU_SESSION_ID", "")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
@@ -346,8 +452,11 @@ def publish(event):
         payload = json.load(sys.stdin)
     identifier = payload.get("conversationId") or payload.get("session_id")
     output = plugin_context(event, payload, identifier, runtime)
+    output = portable_output(event, payload, identifier, output)
     if output or "hookEventName" in payload:
         print(json.dumps(output, ensure_ascii=False))
+    if report_child(event, payload, identifier):
+        return
     if not runtime or not SESSION.fullmatch(session):
         return
     path = Path(runtime) / f"{session}.status"

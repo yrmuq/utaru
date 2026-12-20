@@ -30,7 +30,7 @@
 - Remember the resolved theme of the last chat in the browser so the inactive interface can restore it before fetching account data.
 - Restrict the composer picker to shared skills under `/skills` and resolve selections against the server catalog before sending native Codex skill inputs. Personal skills belong to the account.
 - Only offer message editing for the first user input of a turn with provider-side history revert. Reverting changes conversation context, so leave project files intact.
-- Apply only Markdown rules from shared plugin folders, in global order within project access limits, with project, bot and task overrides. Snapshot rules at session launch to isolate simultaneous projects without changing user instruction files. Keep the plugin mount read-only for agents.
+- Load shared Markdown rules, hooks and MCP definitions in global order within project access limits, with project, bot and task overrides. Snapshot rules at session launch to isolate simultaneous projects without changing user instruction files. Keep the plugin mount read-only for agents.
 - Index shared skills in `/skills` on the server. Supply the selected paths in session context and grant access only to their files, excluding nested skills. Grant the account group read access to imported skills with a POSIX ACL on writable mounts only. Read-only mounts use host permissions. Keep personal skill directories and custom manifest entries.
 - Serve both providers through `/api/webhook`. New jobs follow the current project assignment. Resumed UUID chats use their original account and workspace access. Prevent workspace mutations while a job is queued or running. Antigravity webhook jobs support `mode: "turbo"` (`--dangerously-skip-permissions`), always allow reading shared skills (`read_file(/skills)`, `read_file(/opt/utaru/scripts/agent-skills)`) in non-turbo runs, and accept per-request `allowMcp` (`allow_mcp`) and `allowCommands` (`allow_commands`, including `"read-only"` preset) via one-shot `--settings` `permissions.allow` without modifying persistent `settings.json`.
 - Resolve webhook model fallbacks against the selected account's catalog before sending a prompt. Keep model selection inside that account and preserve the requested reasoning level across candidates.
@@ -55,6 +55,9 @@
 - Check Android signatures against the original release certificate to allow upgrades without reinstalling or losing local data.
 - `AntigravityChat` exposes an instant `turbo` shield mode (answering `allow_once`) and intercepts/provides project-scoped "Always allow" rules persisted in SQLite (`project_permissions`) with per-project reset in Settings.
 - Resolve clock times using the container time zone, rolling past times to tomorrow. Relative timers must keep their duration across a date boundary.
+- Run Agent Plugins 1.1.0 command hooks only inside the selected session with its own extension snapshot. Portable hooks cannot grant approvals or overwrite another project's handlers.
+- Store pending prompts and their attachments per account, project and conversation. Recheck skill access at dispatch. Pause after stop, failure or restart so a reconnect cannot replay pending work.
+- Scope the subagent panel to the current parent thread. A terminal status update from a child must never complete the parent. Display connection loss independently for each chat pane.
 - Queue scheduled messages in their original chat, reopening it if necessary, so a timer never steers the active turn. Retain attachments with the schedule until dispatch so editing or cancelling a timer leaves no uploaded copies.
 - Mark messages missed during downtime and show the clock warning instead of replaying overdue instructions.
 

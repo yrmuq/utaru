@@ -132,7 +132,7 @@ window.UtaruChatFiles = function (t) {
     })
     files.forEach((file, i) => {
       const name = typeof file === 'string' ? file : file.name || t(365)
-      const url = file.data && file.mime ? `data:${file.mime};base64,${file.data}` : file.url
+      const url = file.data && file.mime?.startsWith('image/') ? `data:${file.mime};base64,${file.data}` : file.url
       const tile = node('span', 'attachment-tile')
       const local = /^\/(?:shared|(?:api\/uploads|uploads|projects)\/[^/]+)\/[^/]/.test(url)
       if ((file.type === 'image' || file.mime) && (local || /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(url))) {
@@ -146,6 +146,25 @@ window.UtaruChatFiles = function (t) {
         card.title = name
         card.append(icon(name), node('span', '', name))
         tile.append(card)
+        const media = ['audio', 'video'].includes(file.kind)
+        const cells = /\.(?:xlsx?|ods|csv|tsv)$/i.test(name)
+        if (file.data) {
+          const size = Math.floor(file.data.length * 3 / 4) - (file.data.match(/=*$/)?.[0].length || 0)
+          tile.append(node('small', 'file-size', size >= 1e6 ? (size / 1e6).toFixed(1) + ' MB' : Math.ceil(size / 1000) + ' KB'))
+        }
+        if (remove && (media || cells || /\.(?:pdf|docx?|odt|pptx?|odp)$/i.test(name))) {
+          const select = node('button', 'file-range', file.range || t(1312))
+          select.type = 'button'
+          select.title = t(media ? 1315 : cells ? 1314 : 1313)
+          select.onclick = () => {
+            const value = window.prompt(select.title, file.range || '')
+            if (value === null) return
+            if (value.length > 120 || /\p{Cc}/u.test(value)) return window.alert(t(1660))
+            file.range = value.trim()
+            select.textContent = file.range || t(1312)
+          }
+          tile.append(select)
+        } else if (file.range) tile.append(node('small', 'file-range', file.range))
       }
       add('files', i, name, tile)
     })

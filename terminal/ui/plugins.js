@@ -20,7 +20,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
   function extWarnings(entry) {
     if (!entry?.hasHooks && !entry?.hasMcp) return null
     const box = el('div', 'plugin-ext-warnings')
-    if (entry.hasHooks) box.append(el('span', 'plugin-ext-warn', t(1290)))
+    if (entry.hasHooks) box.append(el('span', 'plugin-ext-warn', t(entry.portableHooks ? 1336 : 1290)))
     if (entry.hasMcp) {
       const suffix = entry.mcpNames?.length ? ` (${entry.mcpNames.join(', ')})` : ''
       box.append(el('span', 'plugin-ext-warn', t(1291) + suffix))

@@ -73,6 +73,11 @@ export class State {
         title TEXT NOT NULL, createdAt INTEGER NOT NULL,
         PRIMARY KEY (project, kind, signature)
       );
+      CREATE TABLE IF NOT EXISTS chat_queue(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, items TEXT NOT NULL,
+        PRIMARY KEY (profile, project, conversation)
+      );
       CREATE TABLE IF NOT EXISTS scheduled_messages(
         id TEXT PRIMARY KEY,
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -484,6 +489,21 @@ export class State {
     return this.voiceConfig()
   }
 
+  readQueue({ profile, project, chat }) {
+    const row = this.db.prepare('SELECT items FROM chat_queue WHERE profile=? AND project=? AND conversation=?').get(profile,project,chat)
+    return row ? JSON.parse(row.items) : []
+  }
+
+  saveQueue({ profile, project, chat }, items) {
+    if (!items.length) {
+      this.db.prepare('DELETE FROM chat_queue WHERE profile=? AND project=? AND conversation=?').run(profile,project,chat)
+      return
+    }
+    const data = JSON.stringify(items)
+    if (Buffer.byteLength(data) > 64 * 1024 * 1024) throw new Fault('UTR-658', 'The chat queue exceeds 64 MiB.', 413)
+    this.db.prepare('INSERT OR REPLACE INTO chat_queue VALUES(?,?,?,?)').run(profile,project,chat,data)
+  }
+
   resetProjectPermissions(project) {
     if (!validProject(project)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
     this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(project)
@@ -501,6 +521,7 @@ export class State {
         if (this.sessions.list().some(item => item.project === chat.project &&
             (item.chat === chat.id || item.status !== 'idle' || item.mode === 'shell')) ||
             this.bots?.running(chat.project) || this.remote?.forProject(chat.project)) continue
+        if (this.db.prepare('SELECT 1 FROM chat_queue WHERE profile = ? AND conversation = ?').get(chat.profile, chat.id)) continue
         if (this.db.prepare('SELECT 1 FROM scheduled_messages WHERE profile = ? AND conversation = ?')
           .get(chat.profile, chat.id)) continue
         try {
@@ -537,6 +558,7 @@ export class State {
       this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -852,6 +874,7 @@ export class State {
     this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
     return this.scanRecovery()
   }
 
@@ -1054,6 +1077,7 @@ export class State {
           this.db.prepare('UPDATE web_chat_modes SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE scheduled_messages SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE chat_queue SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
@@ -1065,6 +1089,7 @@ export class State {
           this.db.prepare('DELETE FROM web_chat_modes WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM scheduled_messages WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM chat_queue WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

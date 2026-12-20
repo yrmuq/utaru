@@ -1,6 +1,19 @@
 'use strict';
 
 (function () {
+  const phaseLabels = { thinking: 1249, tool: 1250, responding: 1251, command: 1316, retry: 1317, agents: 1318,
+    offline: 1319, reconnecting: 1320, recovering: 1321, silent: 1322, stopping: 1323, error: 1324,
+    quota: 1325, waiting: 1326, connecting: 1327, sending: 1334 };
+  window.UtaruChatStatus = function (t, current, connection) {
+    const status = current?.info?.status;
+    const phase = current?.phase;
+    const kind = navigator.onLine === false ? 'offline' : connection ||
+      (status === 'waiting' ? 'waiting' : phase?.kind || (status === 'working' ? 'thinking' : ''));
+    if (!phaseLabels[kind]) return '';
+    const label = t(phaseLabels[kind]);
+    return ['tool', 'quota'].includes(kind) && phase?.title ? label + ' ' + phase.title.slice(0, 40) : label;
+  };
+
   const nativeCommands = {
     codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'persistent', 'skills', 'mcp', 'permissions', 'compact'],
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
@@ -110,6 +123,7 @@
 
   function detectMediaMime(file, table, prefix) {
     const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+    if (/^(audio|video)\//.test(raw) && !raw.startsWith(prefix)) return '';
     if (raw.startsWith(prefix)) return raw === 'audio/mp3' ? 'audio/mpeg' : raw;
     const ext = /\.([a-z0-9]+)$/i.exec(file.name || '')?.[1]?.toLowerCase();
     return ext && Object.hasOwn(table, ext) ? table[ext] : '';
@@ -117,13 +131,13 @@
 
   function readFile(file, attachments) {
     const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
-    const audioMime = !imageMime && attachments?.audio && file.size <= 8_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
-    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 8_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
-    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 8_000_000 &&
+    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= 16_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
+    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 16_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
+    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 16_000_000 &&
       ((file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
     const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
-      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 5_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(file.name);
+      /\.(md|txt|json|yaml|yml|xml|csv|tsv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
+    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 16_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
     if (!imageMime && !audioMime && !videoMime && !isPdf && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -284,6 +298,75 @@
     };
   };
 
+  window.UtaruChatApprovals = function (confirmation, approvals, t, action) {
+    confirmation.hidden = !approvals.length;
+    confirmation.replaceChildren(...approvals.map(approval => {
+      const box = node('form', 'web-approval');
+      if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
+      box.append(node('strong', '', approval.title || t(45)));
+      if (approval.text) box.append(node('p', '', approval.text));
+      const actions = node('div', 'web-approval-actions');
+      for (const option of approval.options ?? []) {
+        const decision = option.label?.toLowerCase();
+        const label = Object.hasOwn(permissionKinds, option.kind) ? t(permissionKinds[option.kind]) :
+          Object.hasOwn(decisions, decision) ? t(decisions[decision]) : option.label;
+        const choice = button(label, () => {
+          choice.disabled = true;
+          void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
+        });
+        actions.append(choice);
+      }
+      if (approval.questions) {
+        const answers = new Map();
+        for (const [index, question] of approval.questions.entries()) {
+          const group = node('fieldset');
+          group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
+          const field = node('input');
+          field.type = question.secret ? 'password' : 'text';
+          field.maxLength = 4096;
+          field.required = true;
+          field.setAttribute('aria-label', question.text || t(747));
+          const options = question.secret ? [] : question.options || [];
+          if (options.length) {
+            field.disabled = field.hidden = true;
+            for (const option of [...options, null]) {
+              const label = node('label', 'web-answer');
+              const radio = node('input');
+              radio.type = 'radio';
+              radio.name = 'question-' + index;
+              radio.required = true;
+              radio.onchange = () => {
+                field.disabled = field.hidden = Boolean(option);
+                if (!option) field.focus();
+              };
+              const text = node('span', '', option?.label || t(747));
+              if (option?.description) text.append(node('small', '', option.description));
+              label.append(radio, text);
+              group.append(label);
+            }
+          }
+          group.append(field);
+          answers.set(question.id, () => {
+            const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
+            return options[selected]?.label ?? field.value;
+          });
+          box.append(group);
+        }
+        const submit = node('button', 'action', t(312));
+        submit.type = 'submit';
+        actions.append(submit);
+        box.onsubmit = event => {
+          event.preventDefault();
+          submit.disabled = true;
+          void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
+            .finally(() => { submit.disabled = false; });
+        };
+      }
+      box.append(actions);
+      return box;
+    }));
+  };
+
   window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent, onOpenDiff, onOpenFork, onOpenOrchestrator, getVoiceConfig }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
@@ -377,6 +460,13 @@
     const scheduleList = document.getElementById('schedule-list');
     const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
+    const enqueue = button('', () => void submit(true), 'action web-enqueue');
+    enqueue.hidden = true;
+    send.before(enqueue);
+    let queueEdit = null;
+    const editingBar = node('div', 'web-queue-item');
+    editingBar.hidden = true;
+    byId('input-panel').prepend(editingBar);
     const cancel = byId('interrupt');
     const files = byId('files');
     const drafts = new Map();
@@ -640,14 +730,24 @@
       renderBtw();
     }
 
+    let link = '';
+    function connection(kind) {
+      if (!active || localAction) return;
+      link = kind;
+      showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
+      renderTimeline();
+    }
+
     function showElapsed(status, milliseconds, phase) {
+      const phaseBaseLabel = active ? window.UtaruChatStatus(t, current, link) : '';
       clearInterval(taskTimer);
       const running = isBusy(status);
       cancel.hidden = !running;
       elapsed.hidden = !running || !Number.isFinite(milliseconds);
       if (phasePill) {
         const wasHidden = phasePill.hidden;
-        phasePill.hidden = !running || !phase?.kind;
+        phasePill.hidden = !phaseBaseLabel;
+        phasePill.title = phaseBaseLabel;
         if (phasePill.hidden) phasePill.textContent = '';
         positionPhasePill();
         if (wasHidden !== phasePill.hidden) requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
@@ -659,11 +759,9 @@
       }
       const receivedAt = performance.now();
       const phaseStarted = phase?.startedAt ? Math.max(0, Date.now() - phase.startedAt) : 0;
-      const phaseBaseLabel = phase?.kind === 'thinking' ? t(1249)
-        : phase?.kind === 'tool' ? (phase.title ? `${t(1250)} ${phase.title.slice(0, 36)}` : t(1250))
-        : phase?.kind === 'responding' ? t(1251) : '';
       const render = () => {
         const delta = performance.now() - receivedAt;
+        if (agentsBar?.firstElementChild?.open) updateAgentTimes();
         if (!elapsed.hidden) {
           const total = taskSeconds(milliseconds + delta);
           const { hours, minutes, seconds } = durationParts(total);
@@ -675,11 +773,11 @@
         }
         if (phasePill && !phasePill.hidden && phaseBaseLabel) {
           const sec = taskSeconds(phaseStarted + delta);
-          phasePill.textContent = `${phaseBaseLabel} ${sec}s`;
+          phasePill.textContent = !link && phase?.startedAt ? phaseBaseLabel + ' · ' + t(1328, { seconds: sec }) : phaseBaseLabel;
         }
       };
       render();
-      taskTimer = setInterval(render, 250);
+      if (running) taskTimer = setInterval(render, 250);
     }
 
     function cliBadge(title = t(306)) {
@@ -950,7 +1048,7 @@
         }
         groups.set(key, group);
       }
-      const label = t(cooked ? 379 : 378);
+      const label = cooked ? t(379) : window.UtaruChatStatus(t, current, link) || t(378);
       const state = cooked ? (problem ? 'warning' : 'completed') : '';
       const title = group.firstElementChild;
       group.toggleAttribute('data-working', !cooked);
@@ -1288,38 +1386,93 @@
       modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
+      attach.title = t(1335);
       const chatId = current?.info?.chat || active?.chat;
       if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
-      const native = slash(input.value);
+      const native = !queueEdit && slash(input.value);
       const needsCli = native && native !== 'btw' && native !== 'thinking' && !(native === 'diff' && onOpenDiff) && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
       if (needsCli && draftCommand.dataset.command !== native) {
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
+      enqueue.hidden = Boolean(queueEdit || provider !== 'codex' || !current?.info || current.info.status === 'idle' || native);
+      enqueue.title = t(1304);
+      enqueue.setAttribute('aria-label', enqueue.title);
+      enqueue.textContent = t(1304);
+      send.title = t(queueEdit ? 1305 : 312);
+      send.setAttribute('aria-label', send.title);
+      send.firstElementChild.textContent = queueEdit ? '✓' : '↑';
       send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length && !draft?.skills.length);
+      enqueue.disabled = send.disabled;
+    }
+
+    function finishQueueEdit() {
+      if (!queueEdit) return;
+      draft = queueEdit.original;
+      queueEdit = null;
+      editingBar.hidden = true;
+      input.value = draft.text;
+      renderFiles();
+      fitDraft();
+      updateControls();
+      renderQueue();
+    }
+
+    async function editQueued(item) {
+      const session = active;
+      const data = await action('get-queued', { itemId: item.id });
+      if (!data || active !== session || queueEdit) return;
+      queueEdit = { original: draft, itemId: item.id, resume: data.resume };
+      draft = { text: data.text, files: data.files, skills: data.skills };
+      input.value = draft.text;
+      editingBar.hidden = false;
+      editingBar.replaceChildren(node('strong', 'web-queue-text', t(1306)), button(t(1307), () => {
+        if (queueEdit?.resume) void action('resume-queue', { itemId: queueEdit.itemId });
+        finishQueueEdit();
+      }));
+      renderFiles();
+      renderQueue();
+      fitDraft();
+      updateControls();
+      focusComposer();
     }
 
     function renderQueue() {
       const queued = current?.queued ?? [];
-      const key = JSON.stringify([queued, document.documentElement.lang]);
+      const key = JSON.stringify([queued, current?.queuePaused, current?.turnId, queueEdit?.itemId, document.documentElement.lang]);
       if (key === previousQueued) return;
       previousQueued = key;
       queueBox.hidden = !queued.length;
-      queueBox.replaceChildren(...queued.map(item => {
+      queueBox.replaceChildren();
+      if (queued.length && current.queuePaused && !queueEdit) {
+        const resume = button(t(1308), () => void action('resume-queue'));
+        queueBox.append(resume);
+      }
+      for (const item of queued) {
         const row = node('div', 'web-queue-item');
         const preview = [item.text?.trim(), ...(item.files ?? [])].filter(Boolean).join(' · ');
         const text = node('span', 'web-queue-text', preview);
         text.title = preview;
-        const remove = button('×', () => {
-          remove.disabled = true;
-          void action('cancel-queued', { itemId: item.id }).finally(() => { remove.disabled = false; });
-        }, 'icon-btn danger');
-        remove.title = t(27);
-        remove.setAttribute('aria-label', t(27));
-        row.append(node('span', 'web-queue-badge', t(692)), text, remove);
-        return row;
-      }));
+        row.append(node('span', 'web-queue-badge', t(692)), text);
+        function control(symbol, label, fn) {
+          const btn = button(symbol, async () => {
+            btn.disabled = true;
+            try { await fn(); } finally { btn.disabled = false; }
+          }, 'icon-btn');
+          btn.title = t(label);
+          btn.setAttribute('aria-label', btn.title);
+          btn.disabled = Boolean(item.locked || queueEdit);
+          row.append(btn);
+        }
+        if (item.editable) control('✎', 1306, () => editQueued(item));
+        control('↑', item.interrupt ? 1310 : 1309, () => {
+          if (item.interrupt && !confirm(t(1311))) return;
+          return action('send-queued', { itemId: item.id, interrupt: item.interrupt, turnId: current.turnId });
+        });
+        control('×', 27, () => action('cancel-queued', { itemId: item.id }));
+        queueBox.append(row);
+      }
     }
 
     function renderApprovals() {
@@ -1327,72 +1480,7 @@
       const key = JSON.stringify([approvals, document.documentElement.lang]);
       if (key === previousApprovals) return;
       previousApprovals = key;
-      confirmation.hidden = !approvals.length;
-      confirmation.replaceChildren(...approvals.map(approval => {
-        const box = node('form', 'web-approval');
-        if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
-        box.append(node('strong', '', approval.title || t(45)));
-        if (approval.text) box.append(node('p', '', approval.text));
-        const actions = node('div', 'web-approval-actions');
-        for (const option of approval.options ?? []) {
-          const decision = option.label?.toLowerCase();
-          const label = Object.hasOwn(permissionKinds, option.kind) ? t(permissionKinds[option.kind]) :
-            Object.hasOwn(decisions, decision) ? t(decisions[decision]) : option.label;
-          const choice = button(label, () => {
-            choice.disabled = true;
-            void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
-          });
-          actions.append(choice);
-        }
-        if (approval.questions) {
-          const answers = new Map();
-          for (const [index, question] of approval.questions.entries()) {
-            const group = node('fieldset');
-            group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
-            const field = node('input');
-            field.type = question.secret ? 'password' : 'text';
-            field.maxLength = 4096;
-            field.required = true;
-            field.setAttribute('aria-label', question.text || t(747));
-            const options = question.secret ? [] : question.options || [];
-            if (options.length) {
-              field.disabled = field.hidden = true;
-              for (const option of [...options, null]) {
-                const label = node('label', 'web-answer');
-                const radio = node('input');
-                radio.type = 'radio';
-                radio.name = 'question-' + index;
-                radio.required = true;
-                radio.onchange = () => {
-                  field.disabled = field.hidden = Boolean(option);
-                  if (!option) field.focus();
-                };
-                const text = node('span', '', option?.label || t(747));
-                if (option?.description) text.append(node('small', '', option.description));
-                label.append(radio, text);
-                group.append(label);
-              }
-            }
-            group.append(field);
-            answers.set(question.id, () => {
-              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
-              return options[selected]?.label ?? field.value;
-            });
-            box.append(group);
-          }
-          const submit = node('button', 'action', t(312));
-          submit.type = 'submit';
-          actions.append(submit);
-          box.onsubmit = event => {
-            event.preventDefault();
-            submit.disabled = true;
-            void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
-              .finally(() => { submit.disabled = false; });
-          };
-        }
-        box.append(actions);
-        return box;
-      }));
+      window.UtaruChatApprovals(confirmation, approvals, t, action);
     }
 
     function updateScheduleBadge(summary) {
@@ -1811,7 +1899,11 @@
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
+      const beforePhase = current?.phase;
+      const previousLink = link;
+      if (packet.info || packet.full) link = '';
       if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled || packet.steps || packet.phase !== undefined) current = { ...current, ...packet };
+      if (packet.agents) renderAgents();
       if (packet.scheduled) updateScheduleBadge(packet.scheduled);
       if (packet.steps !== undefined) renderSteps(packet.steps);
       if (packet.info || packet.phase !== undefined) {
@@ -1839,7 +1931,8 @@
         if (item.role !== 'boundary') elements.set(item.id, message(item));
       }
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
-      if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
+      if (packet.full || packet.items?.length || before !== current?.info?.status || previousLink !== link ||
+          beforePhase?.kind !== current?.phase?.kind || beforePhase?.title !== current?.phase?.title) renderTimeline();
       else positionPhasePill();
       updateControls();
       renderQueue();
@@ -1886,10 +1979,18 @@
     async function addFiles(list, destination = draft) {
       if (!destination) return;
       const count = 8 - destination.files.length;
+      if (list.length > count) report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       const result = await Promise.allSettled([...list].slice(0, count).map(file => readFile(file, current?.settings?.attachments)));
       for (const outcome of result) {
         if (destination.files.length >= 8) break;
-        if (outcome.status === 'fulfilled') destination.files.push(outcome.value);
+        if (outcome.status === 'fulfilled') {
+          const bytes = destination.files.reduce((sum, f) => sum + (f.data?.length || 0), 0);
+          if (bytes + outcome.value.data.length > 32 * 1024 * 1024 - 4096) {
+            report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
+            continue;
+          }
+          destination.files.push(outcome.value);
+        }
         else report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       }
       if (destination === scheduleDraft) renderScheduledFiles();
@@ -1906,11 +2007,21 @@
       updateControls();
     }
 
-    async function submit() {
+    async function submit(queue = false) {
       if (send.disabled) return;
       const id = active.id;
       const saved = draft;
       const text = input.value;
+      if (queueEdit) {
+        sending = true;
+        updateControls();
+        const ok = await action('edit-queued', { itemId: queueEdit.itemId, resume: queueEdit.resume,
+          text, files: saved.files, skills: saved.skills.map(skill => skill.path) }, id);
+        sending = false;
+        if (active?.id === id && ok && draft === saved) finishQueueEdit();
+        updateControls();
+        return;
+      }
       const name = slash(text);
       if (name === 'diff' && onOpenDiff && active?.project) {
         saved.text = '';
@@ -1948,7 +2059,7 @@
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text, files: saved.files, skills }, id));
+        action('prompt', { text, files: saved.files, skills, queue }, id));
       sending = false;
       if (accepted && saved.text === text) {
         saved.text = '';
@@ -1979,7 +2090,12 @@
       edit.close();
       if (scheduleDialog.open) scheduleDialog.close();
       showCaret(false);
+      queueEdit = null;
+      editingBar.hidden = true;
       active = session;
+      link = session && !action ? 'connecting' : '';
+      agentData = openAgent = null;
+      agentKey = '';
       localAction = action;
       settingsWrite = undefined;
       wrapper.hidden = !session;
@@ -2360,19 +2476,32 @@
       if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
     }
 
+    let agentData, openAgent, agentKey;
     function renderAgents(data, onOpenAgent) {
       if (!agentsBar) return;
-      const subagents = Array.isArray(data?.subagents) ? data.subagents : [];
-      const swarm = data?.swarm && typeof data.swarm === 'object' ? data.swarm : null;
+      if (data) { agentData = data; openAgent = onOpenAgent; }
+      const agents = new Map((agentData?.subagents || []).map(item => [item.id, { ...item, saved: true }]));
+      for (const live of current?.agents || []) {
+        const saved = agents.get(live.id);
+        const status = saved && isBusy(saved.status) ? saved.status : live.status;
+        agents.set(live.id, { ...saved, ...live, status });
+      }
+      const subagents = [...agents.values()].sort((a, b) => Number(isBusy(b.status)) - Number(isBusy(a.status)));
+      const swarm = agentData?.swarm;
+      const key = JSON.stringify([subagents, swarm, document.documentElement.lang]);
+      if (agentKey === key) return;
+      agentKey = key;
       if (!subagents.length && !swarm) {
         agentsBar.hidden = true;
         agentsBar.replaceChildren();
         return;
       }
       const details = node('details', 'web-agents-details');
-      const activeCount = subagents.filter(item => item.status !== 'idle').length;
+      details.open = Boolean(agentsBar.firstElementChild?.open);
+      const activeCount = subagents.filter(item => isBusy(item.status)).length;
       const parts = [];
-      if (subagents.length) parts.push(t(1278, { count: subagents.length }) + (activeCount ? ` · ${activeCount}` : ''));
+      if (subagents.length) parts.push(t(1329, { active: activeCount, total: subagents.length }));
+      if (subagents.some(item => item.status === 'waiting')) parts.push(t(1326));
       if (swarm) parts.push(t(1282) + (swarm.goal ? `: ${String(swarm.goal).slice(0, 60)}` : ''));
       details.append(node('summary', 'web-agents-summary', parts.join(' · ') || t(1277)));
       const list = node('div', 'web-agents-list');
@@ -2383,15 +2512,35 @@
           list.append(row);
         }
       }
-      for (const item of subagents.slice(0, 12)) {
-        const chip = button('', () => onOpenAgent?.(item), 'web-agent-chip');
-        chip.append(activityDot(item.status), node('span', 'web-agent-title', item.title));
-        chip.title = item.title;
-        list.append(chip);
+      const states = { idle: 1330, working: 378, waiting: 1326, completed: 1331, failed: 1324, stopped: 1332 };
+      for (const item of subagents) {
+        const row = node('div', 'web-agent-row');
+        const label = item.title || item.role || item.id.slice(0, 8);
+        const chip = item.saved ? button('', () => openAgent?.(item), 'web-agent-chip') : node('span', 'web-agent-chip');
+        chip.append(activityDot(isBusy(item.status) ? item.status : 'idle'), node('span', 'web-agent-title', label));
+        chip.title = item.saved ? t(1333) : label;
+        row.append(chip, node('span', 'web-agent-status', [item.title && item.role, t(states[item.status] || 1330)].filter(Boolean).join(' · ')));
+        if (item.startedAt) {
+          const time = node('time');
+          time.dataset.start = item.startedAt;
+          if (item.finishedAt) time.dataset.end = item.finishedAt;
+          row.append(time);
+        }
+        for (const value of [item.task, item.result]) if (value) row.append(node('p', '', value));
+        list.append(row);
       }
       details.append(list);
       agentsBar.replaceChildren(details);
       agentsBar.hidden = false;
+      updateAgentTimes();
+    }
+
+    function updateAgentTimes() {
+      for (const time of agentsBar?.querySelectorAll('time') || []) {
+        const seconds = taskSeconds((Number(time.dataset.end) || Date.now()) - Number(time.dataset.start));
+        const text = t(1328, { seconds });
+        if (text !== time.textContent) time.textContent = text;
+      }
     }
 
     function toggleThinking(next) {
@@ -2411,7 +2560,7 @@
     }
 
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, fitDraft, renderAgents, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, connection, fitDraft, renderAgents, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;
@@ -2421,7 +2570,11 @@
     }, language: () => {
       input.placeholder = t(307);
       delete draftCommand.dataset.command;
-      if (active) renderFiles();
+      if (active) {
+        renderFiles();
+        showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
+        renderAgents();
+      }
       for (const [id, item] of records) {
         if (item.role !== 'boundary') elements.set(id, message(item));
       }

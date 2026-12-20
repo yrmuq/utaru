@@ -1495,7 +1495,11 @@ async function refreshChatAgents(session, force = false) {
     lastAgentsKey = ''
     return
   }
-  const key = `${session.profile}/${session.project}/${session.chat || ''}/${snapshotKey.length}`
+  const children = snapshot.projects.find(project => project.name === session.project)?.chats
+    ?.filter(item => item.profile === session.profile && item.parentChat === session.chat && item.subagent)
+  const key = JSON.stringify([session.id, session.chat, session.status, children,
+    snapshot.sessions.filter(other => children?.some(child => child.id === other.chat)).map(other => other.status),
+    session.status !== 'idle' && Math.floor(Date.now() / 15000)])
   if (!force && key === lastAgentsKey) return
   lastAgentsKey = key
   const seq = ++agentsLoadSeq
@@ -1505,7 +1509,7 @@ async function refreshChatAgents(session, force = false) {
     const data = await api('/chat/agents?' + params.toString())
     if (seq !== agentsLoadSeq || active !== session.id) return
     webChat.renderAgents(data, item => void openAgentChat(item, session))
-  } catch { /* Ignore background subagent fetch errors. */ }
+  } catch { if (seq === agentsLoadSeq) lastAgentsKey = '' }
 }
 
 async function openChatStatus() {
@@ -2655,10 +2659,16 @@ function syncActiveWebChat(state) {
 
 function connect(id) {
   clearSocketTimers()
+  if (webChat.status()) webChat.connection('reconnecting')
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const connection = new WebSocket(`${scheme}//${location.host}/ws/${id}`)
   socket = connection
   connection.binaryType = 'arraybuffer'
+  if (snapshot.sessions.find(item => item.id === id)?.view === 'utaru') {
+    socketSyncTimer = setTimeout(() => {
+      if (active === id && socket === connection) reconnectActiveSocket(id)
+    }, 12000)
+  }
   connection.onopen = () => {
     if (socket !== connection) return
     terminal?.reset()
@@ -2699,6 +2709,7 @@ function connect(id) {
   connection.onclose = () => {
     if (active !== id || socket !== connection) return
     clearSocketTimers()
+    webChat.connection('reconnecting')
     void refresh()
     reconnect = setTimeout(() => {
       if (active === id && socket === connection) connect(id)
@@ -4276,7 +4287,11 @@ document.addEventListener('visibilitychange', sendChatViewing)
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') resyncActiveSocket()
 })
-window.addEventListener('online', () => resyncActiveSocket())
+window.addEventListener('offline', () => webChat.connection('offline'))
+window.addEventListener('online', () => {
+  webChat.connection('reconnecting')
+  resyncActiveSocket()
+})
 window.addEventListener('focus', sendChatViewing)
 window.addEventListener('blur', sendChatViewing)
 window.addEventListener('resize', () => {

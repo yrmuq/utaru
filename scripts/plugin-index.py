@@ -51,6 +51,31 @@ def read_optional_json(directory, candidates, limit=262144):
     return None, None
 
 
+PORTABLE_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json"
+PORTABLE_EVENTS = {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop"}
+
+
+def valid_portable(config):
+    if set(config) != {"$schema", "hooks"} or not isinstance(config["hooks"], dict):
+        return False
+    for event, commands in config["hooks"].items():
+        if event not in PORTABLE_EVENTS or not isinstance(commands, list) or not commands:
+            return False
+        for item in commands:
+            if not isinstance(item, dict) or set(item) - {"command", "args", "extensions"}:
+                return False
+            cmd = item.get("command")
+            args = item.get("args", [])
+            ext = item.get("extensions", {})
+            if not isinstance(cmd, str) or not cmd.strip() or "\0" in cmd:
+                return False
+            if not isinstance(args, list) or not all(isinstance(a, str) and "\0" not in a for a in args):
+                return False
+            if not isinstance(ext, dict) or not all(isinstance(v, dict) for v in ext.values()):
+                return False
+    return True
+
+
 def extract_hooks(raw):
     if not isinstance(raw, dict):
         return {}
@@ -109,6 +134,10 @@ def scan(directory, entry):
 
     hooks_file, hooks_raw = read_optional_json(directory, ["hooks.json", "hooks/hooks.json", ".claude-plugin/hooks.json"])
     mcp_file, mcp_raw = read_optional_json(directory, ["mcp.json", ".mcp.json", ".claude-plugin/mcp.json"])
+    if hooks_raw and str(hooks_raw.get("$schema", "")).startswith("https://agent-plugins.org/"):
+        if hooks_raw["$schema"] != PORTABLE_SCHEMA or not valid_portable(hooks_raw):
+            return "UTR-661"
+        entry["portableHooks"] = True
     hooks_data = extract_hooks(hooks_raw) if hooks_raw is not None else extract_hooks(manifest.get("hooks"))
     mcp_data = extract_mcp(mcp_raw) if mcp_raw is not None else extract_mcp(manifest.get("mcpServers"))
 

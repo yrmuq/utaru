@@ -120,7 +120,14 @@ function array(value) {
 function agyChild(dir, id) {
   const path = join(dir, 'conversations', id + '.db')
   try {
-    return withDatabase(path, 'list', db => Boolean(db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()))
+    return withDatabase(path, 'list', db => {
+      const row = db.prepare('SELECT * FROM parent_references LIMIT 1').get()
+      if (!row) return false
+      const value = row.parent_conversation_id || row.parent_id || row.data
+      const text = value instanceof Uint8Array ? Buffer.from(value).toString() : String(value || '')
+      const parent = text.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i)?.[0]
+      return parent && UUID.test(parent) && parent !== id ? parent : true
+    })
   } catch { return false }
 }
 
@@ -164,6 +171,7 @@ function agyHistory(home, action, oldRoot, newRoot, chat) {
         const subagent = projects.size && agyChild(dir, row.conversation_id)
         return Array.from(projects, project => ({
           ...(subagent && { subagent: true }),
+          ...(typeof subagent === 'string' && { parentChat: subagent }),
           id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
           project, archived: archived.has(row.conversation_id),
         }))
@@ -282,10 +290,19 @@ function moveCodexRollout(dir, path, archived) {
 
 function spawnEdges(db) {
   const columns = db?.prepare('PRAGMA table_info(thread_spawn_edges)').all().map(row => row.name) || []
-  if (!columns.includes('child_thread_id') || !columns.includes('parent_thread_id')) return new Set()
-  return new Set(db.prepare('SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges').all()
+  if (!columns.includes('child_thread_id') || !columns.includes('parent_thread_id')) return new Map()
+  return new Map(db.prepare('SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges').all()
     .filter(edge => UUID.test(edge.parent_thread_id) && edge.parent_thread_id !== edge.child_thread_id)
-    .map(edge => edge.child_thread_id))
+    .map(edge => [edge.child_thread_id, edge.parent_thread_id]))
+}
+
+function parentThread(source) {
+  try {
+    const data = typeof source === 'string' ? JSON.parse(source) : source
+    const spawn = data?.subagent?.thread_spawn ?? data?.subAgent?.threadSpawn
+    const id = spawn?.parent_thread_id ?? spawn?.parentThreadId
+    if (UUID.test(id)) return { parentChat: id }
+  } catch { /* Older providers only store a source label. */ }
 }
 
 function codexChild(source) {
@@ -324,7 +341,7 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
   const apply = db => {
     const fields = db ? new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name)) : new Set()
     if (db && (!fields.has('id') || !fields.has('cwd'))) throw new Error('Unsupported Codex thread schema')
-    const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived', 'source']
+    const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived', 'source', 'agent_nickname', 'agent_role']
       .filter(field => fields.has(field))
     const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
     const byId = new Map(rows.filter(row => UUID.test(row.id)).map(row => [row.id, row]))
@@ -352,6 +369,9 @@ function codexHistory(home, action, oldRoot, newRoot, chat) {
     }
     if (action === 'list') return Array.from(byId.values()).filter(row => projectOf(row.cwd)).map(row => ({
       ...((children.has(row.id) || codexChild(row.source)) && { subagent: true }),
+      ...(children.has(row.id) ? { parentChat: children.get(row.id) } : parentThread(row.source)),
+      ...(row.agent_nickname && { nickname: row.agent_nickname }),
+      ...(row.agent_role && { agentRole: row.agent_role }),
       id: row.id, project: projectOf(row.cwd), title: names.get(row.id) || row.name || row.title || '',
       archived: Boolean(row.archived), updated: timestamp(row.updated_at_ms || row.updated_at),
     }))

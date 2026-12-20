@@ -308,6 +308,7 @@ test('subagent retention skips parent, running, open and scheduled chats and sup
   state.create('test', profile)
   const chats = (await state.list()).projects.find(p => p.name === 'test').chats
   assert.equal(chats.find(c => c.id === target).subagent, true)
+  assert.equal(chats.find(c => c.id === target).parentChat, neighbor)
   assert.ok(!chats.find(c => c.id === neighbor).subagent)
   const later = Date.now() + 3 * 86400_000
   await state.pruneSubagents(later)

@@ -25,6 +25,9 @@
     let socket = null;
     let reconnectTimer = null;
     let pingTimer = null;
+    let deadline = null;
+    let link = '';
+    const cards = window.UtaruChatFiles(t);
     let records = new Map();
     let current = null;
     let sending = false;
@@ -70,7 +73,47 @@
     composerActions.append(cancelBtn, sendBtn);
     form.append(input, composerActions);
 
-    pane.replaceChildren(header, scroll, stepsBox, approvalsBox, form);
+    const statusBar = node('div', 'split-chat-status');
+    statusBar.setAttribute('role', 'status');
+    pane.replaceChildren(header, statusBar, scroll, stepsBox, approvalsBox, form);
+
+    function showStatus() {
+      const agents = current?.agents || [];
+      const count = agents.filter(item => ['waiting', 'working'].includes(item.status)).length;
+      const label = window.UtaruChatStatus(t, current, link);
+      const text = [label, agents.length && t(1329, { active: count, total: agents.length })].filter(Boolean).join(' · ');
+      statusBar.textContent = text;
+      statusBar.hidden = !text;
+    }
+
+    function syncSocket() {
+      if (!active) return;
+      if (navigator.onLine === false) {
+        link = 'offline';
+        return showStatus();
+      }
+      if (!socket || socket.readyState !== WebSocket.OPEN) return connect(active.id);
+      if (link === 'offline') link = 'reconnecting';
+      showStatus();
+      probe(socket, { sync: true }, 3500);
+    }
+
+    function probe(ws, message, timeout) {
+      if (deadline) return;
+      deadline = setTimeout(() => {
+        if (socket === ws && active) connect(active.id);
+      }, timeout);
+      try { ws.send(JSON.stringify(message)); } catch { ws.close(); }
+    }
+
+    window.addEventListener('offline', syncSocket);
+    window.addEventListener('online', syncSocket);
+    document.addEventListener('visibilitychange', () => {
+      if (!active) return;
+      const viewing = document.visibilityState === 'visible';
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ viewing }));
+      if (viewing) syncSocket();
+    });
 
     function nearBottom() {
       return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 64;
@@ -81,6 +124,8 @@
     }
 
     function clearSocket() {
+      clearTimeout(deadline);
+      deadline = null;
       clearTimeout(reconnectTimer);
       clearInterval(pingTimer);
       reconnectTimer = pingTimer = null;
@@ -122,12 +167,17 @@
       const hasText = Boolean(item.text?.trim());
       const titleText = item.title || '';
       if (item.role === 'user' || item.role === 'agent') {
-        if (!hasText && !item.files?.length) return null;
+        if (!hasText && !item.files?.length && !item.skills?.length) return null;
         const article = node('article', 'web-message split-chat-message');
         article.dataset.role = item.role;
         const body = node('div', 'web-message-body');
         if (hasText) {
           body.append(window.UtaruChatMarkup ? window.UtaruChatMarkup(item.text, copyBlock, active?.project) : node('p', '', item.text));
+        }
+        if (item.files?.length || item.skills?.length) {
+          const strip = node('div', 'attachment-strip');
+          cards.render(strip, item.files, item.skills);
+          body.append(strip);
         }
         article.append(body);
         return article;
@@ -185,29 +235,15 @@
       stepsBox.hidden = false;
     }
 
+    let approvalsKey = '';
     function renderApprovals() {
-      const list = Array.isArray(current?.approvals) ? current.approvals : [];
-      if (!list.length) {
-        approvalsBox.hidden = true;
-        approvalsBox.replaceChildren();
-        return;
-      }
-      approvalsBox.replaceChildren(...list.map(entry => {
-        const card = node('div', 'split-approval-card');
-        card.append(node('strong', '', entry.title || ''));
-        if (entry.text) card.append(node('pre', 'split-approval-text', entry.text));
-        const row = node('div', 'split-approval-options');
-        for (const opt of entry.options ?? []) {
-          row.append(btn(opt.label || opt.id, '', async () => {
-            try {
-              await api('/chat/answer', { id: active.id, requestId: entry.id, optionId: opt.id });
-            } catch (error) { report(error); }
-          }, 'action'));
-        }
-        card.append(row);
-        return card;
-      }));
-      approvalsBox.hidden = false;
+      const list = current?.approvals ?? [];
+      const id = active?.id;
+      const key = JSON.stringify([id, list, document.documentElement.lang]);
+      if (key === approvalsKey) return;
+      approvalsKey = key;
+      window.UtaruChatApprovals(approvalsBox, list, t, (name, payload) =>
+        api('/chat/' + name, { id, ...payload }).catch(report));
     }
 
     function updateControls() {
@@ -222,6 +258,8 @@
       if (packet.info || packet.approvals || packet.steps || packet.phase !== undefined) {
         current = { ...current, ...packet };
       }
+      if (packet.info || packet.full) link = '';
+      showStatus();
       if (packet.full) records.clear();
       for (const item of packet.items ?? []) records.set(item.id, item);
       renderHeader();
@@ -232,16 +270,20 @@
     }
 
     function connect(id) {
+      const reconnect = Boolean(socket);
       clearSocket();
+      link = reconnect ? 'reconnecting' : 'connecting';
+      showStatus();
       const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${scheme}//${location.host}/ws/${id}`);
       socket = ws;
+      deadline = setTimeout(() => { if (socket === ws) connect(id); }, 12000);
       ws.onopen = () => {
         if (socket !== ws || active?.id !== id) return;
         ws.send(JSON.stringify({ viewing: document.visibilityState === 'visible' }));
         pingTimer = setInterval(() => {
           if (socket === ws && ws.readyState === WebSocket.OPEN) {
-            try { ws.send(JSON.stringify({ ping: true })); } catch {}
+            probe(ws, { ping: true }, 8000);
           }
         }, 25_000);
       };
@@ -249,6 +291,10 @@
         if (socket !== ws || active?.id !== id || typeof event.data !== 'string') return;
         try {
           const msg = JSON.parse(event.data);
+          if (msg.type === 'pong' || msg.type === 'web-chat') {
+            clearTimeout(deadline);
+            deadline = null;
+          }
           if (msg.type === 'web-chat') receive(msg);
           else if (msg.type === 'web-chat-closed') close();
         } catch {}
@@ -256,7 +302,10 @@
       ws.onclose = () => {
         if (socket !== ws || active?.id !== id) return;
         clearInterval(pingTimer);
-        pingTimer = null;
+        clearTimeout(deadline);
+        deadline = pingTimer = null;
+        link = 'reconnecting';
+        showStatus();
         reconnectTimer = setTimeout(() => {
           if (active?.id === id) connect(id);
         }, 1800);
@@ -330,6 +379,7 @@
       itemsBox.replaceChildren();
       stepsBox.hidden = true;
       approvalsBox.hidden = true;
+      approvalsKey = '';
       input.value = '';
       pane.hidden = false;
       if (resizer) resizer.hidden = false;
@@ -358,6 +408,7 @@
       const live = sessions?.find(item => item.id === active.id);
       if (!live) return close();
       active = live;
+      if (live.status !== current?.info?.status && !deadline) syncSocket();
       renderHeader();
     }
 

@@ -93,6 +93,7 @@ const githubProjects = new GitHubProjects(integrations.github)
 const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
+integrations.onAgentStatus = (sessionId, event) => webChats.get(sessionId)?.childStatus(event)
 const policy = shared.policy = new ProjectPolicy(state, integrations, skills, plugins, notifications)
 function scopeOf(request) {
   if (!request) return null
@@ -204,7 +205,7 @@ const scheduler = new MessageScheduler({
 })
 
 async function scheduleAssets({ project, files = [], skills: paths = [] }) {
-  promptInput({ text: 'schedule', files }, { text: true, image: true })
+  promptInput({ text: 'schedule', files }, { text: true, image: true, pdf: true, audio: true, video: true })
   if (!Array.isArray(paths)) throw new Fault('UTR-339', 'Choose available shared skills.')
   const selected = [...new Set(paths)]
   if (selected.some(path => !policy.read(project).skills.includes(path))) throw new Fault('UTR-339', 'Choose available shared skills.')
@@ -828,20 +829,23 @@ const server = createServer(async (request, response) => {
       const listed = await state.list()
       const proj = listed.projects.find(item => item.name === projectName)
       const subagents = (proj?.chats ?? [])
-        .filter(item => item.subagent && item.profile === profileId)
+        .filter(item => item.subagent && item.profile === profileId && item.parentChat === chatId)
         .slice(0, 30)
         .map(item => {
           const live = listed.sessions.find(s => s.chat === item.id && s.profile === item.profile && s.project === projectName)
           return {
             id: item.id,
-            title: item.title || item.id.slice(0, 8),
+            title: item.nickname || item.title || item.id.slice(0, 8),
+            ...(item.agentRole && { role: item.agentRole }),
             updated: item.updated || 0,
             archived: Boolean(item.archived),
             status: live?.status || 'idle',
             sessionId: live?.id || null,
           }
         })
-      const swarm = owner.provider === 'antigravity' && UUID.test(chatId)
+      const parent = proj?.chats.some(item => item.id === chatId && item.profile === profileId) ||
+        webChats.findByChat(profileId, projectName, chatId)
+      const swarm = owner.provider === 'antigravity' && parent && UUID.test(chatId)
         ? readSwarmSnapshot(data, owner.folder, chatId)
         : null
       return json(response, 200, { subagents, swarm })
@@ -899,10 +903,10 @@ const server = createServer(async (request, response) => {
       request,
       false,
       ['/api/bots', '/api/plugins','/api/policy','/api/projects'].includes(path) ? 512 * 1024
-        : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/voice/transcribe') ? promptLimit
+        : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/chat/edit-queued' || path === '/api/voice/transcribe') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
-      ['/api/chat/prompt', '/api/chat/btw', '/api/voice/transcribe', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
+      ['/api/chat/prompt', '/api/chat/edit-queued', '/api/chat/btw', '/api/voice/transcribe', '/api/schedule', '/api/schedule/update', '/api/appearance/themes'].includes(path) ? 60_000 : 15_000,
     )
     if (path === '/api/security/settings') return json(response,200,policy.configure(payload))
     if (path === '/api/security/log') return json(response,200,policy.journal(payload))
@@ -938,7 +942,7 @@ const server = createServer(async (request, response) => {
       if (!source) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       result = await sessions.switchChat(source.id, state.profile(source.profile), payload.view)
     }
-    else if (/^\/api\/chat\/(prompt|edit|fork|cancel|cancel-queued|command|settings|answer|history)$/.test(path)) {
+    else if (/^\/api\/chat\/(prompt|edit|fork|cancel|cancel-queued|edit-queued|get-queued|send-queued|resume-queue|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       const outcome = await chat.act(path.split('/').at(-1), payload)

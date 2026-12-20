@@ -31,7 +31,7 @@ export class Plugins {
     mkdirSync(this.runtime, { recursive: true })
     chmodSync(this.runtime, 0o711)
     for (const name of readdirSync(this.runtime)) {
-      if (UUID.test(name)) rmSync(join(this.runtime, name), { force: true })
+      if (UUID.test(name.replace(/\.json$/, ''))) rmSync(join(this.runtime, name), { force: true })
     }
   }
 
@@ -80,7 +80,7 @@ export class Plugins {
       const extra = []
       if (entry.hooks) extra.push({ path: entry.hooksFile || 'hooks.json', text: JSON.stringify(entry.hooks, null, 2), kind: 'hooks' })
       if (entry.mcp) extra.push({ path: entry.mcpFile || 'mcp.json', text: JSON.stringify(entry.mcp, null, 2), kind: 'mcp' })
-      return { files: [...entry.files, ...extra], hasHooks: Boolean(entry.hasHooks), hasMcp: Boolean(entry.hasMcp), mcpNames: entry.mcpNames || [] }
+      return { files: [...entry.files, ...extra], portableHooks: entry.portableHooks, hasHooks: Boolean(entry.hasHooks), hasMcp: Boolean(entry.hasMcp), mcpNames: entry.mcpNames || [] }
     }
     if (action !== 'list') {
       const ids = new Set(this.entries.map(p => p.id))
@@ -109,17 +109,19 @@ export class Plugins {
     const active = this.activePlugins(project, overrides)
     const policy = this.state.policy
     const content = [...active.map(p => p.rules), policy?.instructions(project, session)].filter(Boolean).join('\n\n')
-    const hooks = {}
+    const hooks = Object.create(null)
+    const portable = []
     const mcp = {}
     for (const p of active) {
-      if (p.hooks && Object.keys(p.hooks).length) hooks[p.id] = p.hooks
+      if (p.portableHooks && p.hooks) portable.push({ root: join(this.directory, p.id), hooks: p.hooks })
+      else if (p.hooks && Object.keys(p.hooks).length) hooks[p.id] = p.hooks
       if (p.mcp && Object.keys(p.mcp).length) {
         for (const [name, cfg] of Object.entries(p.mcp)) {
           mcp[`utaru-plugin-${p.id}-${name}`] = { plugin: p.id, name, ...cfg }
         }
       }
     }
-    const hasExt = Object.keys(hooks).length > 0 || Object.keys(mcp).length > 0
+    const hasExt = portable.length > 0 || Object.keys(hooks).length > 0 || Object.keys(mcp).length > 0
     if (!content && !hasExt) return null
     let rulesPath = null
     let extPath = null
@@ -131,7 +133,7 @@ export class Plugins {
       }
       if (hasExt) {
         extPath = join(this.runtime, randomUUID() + '.json')
-        writeFileSync(extPath, JSON.stringify({ hooks, mcp }), { flag: 'wx' })
+        writeFileSync(extPath, JSON.stringify({ hooks, mcp, portable }), { flag: 'wx' })
         chmodSync(extPath, 0o444)
       }
       return { rulesPath, extPath }

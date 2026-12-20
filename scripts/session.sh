@@ -23,6 +23,12 @@ if [[ $provider == antigravity ]]; then
     if [[ $mode == login && $5 == code ]]; then args=(login --no-browser); fi
     if [[ $mode == resume ]]; then args=(--conversation "$chat"); fi
     if [[ $mode == remote ]]; then args=(--remote-control); fi
+    if [[ $mode == new || $mode == resume ]]; then
+        # Older installations reject this option. Never start a second interactive server when supported.
+        if timeout 4 "$bin" --help 2>&1 | grep -E -- '(^|[[:space:]])--no-server([[:space:]]|$)' >/dev/null; then
+            args+=(--no-server)
+        fi
+    fi
 else
     bin="$cli/codex"
     mkdir -p "$CODEX_HOME" "$HOME/.agents"

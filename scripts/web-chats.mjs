@@ -12,7 +12,7 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'
 const audioTypes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/webm', 'audio/flac', 'audio/aac'])
 const videoTypes = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
 const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
-export const promptLimit = 16 * 1024 * 1024
+export const promptLimit = 32 * 1024 * 1024
 
 export function promptInput(payload, attachments) {
   const { text = '', files = [] } = payload
@@ -23,22 +23,30 @@ export function promptInput(payload, attachments) {
     if (!validUploadName(file?.name) || file.name.length > 240) throw invalid()
     const { name, mime, data, kind, text } = file
     if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
-    if (typeof data !== 'string' || data.length > 11_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
+    if (typeof data !== 'string' || data.length > 22_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
     const bytes = Buffer.from(data, 'base64')
-    if (attachments?.audio && (kind === 'audio' || audioTypes.has(mime)) && audioTypes.has(mime) && bytes.length > 0 && bytes.length <= 8_000_000) {
+    if (attachments?.audio && (kind === 'audio' || audioTypes.has(mime)) && audioTypes.has(mime) && bytes.length > 0 && bytes.length <= 16_000_000) {
       return { name, kind: 'audio', mime: mime === 'audio/mp3' ? 'audio/mpeg' : mime, data, bytes }
     }
-    if (attachments?.video && (kind === 'video' || videoTypes.has(mime)) && videoTypes.has(mime) && bytes.length > 0 && bytes.length <= 8_000_000) {
+    if (attachments?.video && (kind === 'video' || videoTypes.has(mime)) && videoTypes.has(mime) && bytes.length > 0 && bytes.length <= 16_000_000) {
       return { name, kind: 'video', mime, data, bytes }
     }
-    if (attachments?.pdf && mime === 'application/pdf' && /\.pdf$/i.test(name) && bytes.length > 0 && bytes.length <= 8_000_000) {
+    if (attachments?.pdf && mime === 'application/pdf' && /\.pdf$/i.test(name) && bytes.length > 0 && bytes.length <= 16_000_000) {
       return { name, kind: 'pdf', mime: 'application/pdf', data, bytes }
     }
-    if (kind === 'file' && attachments?.text && bytes.length && bytes.length <= 5_000_000 &&
-        /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?)$/i.test(name)) return { name, bytes }
+    if (kind === 'file' && attachments?.text && bytes.length && bytes.length <= 16_000_000 &&
+        /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(name)) return { name, bytes }
     if (kind === 'text' && attachments?.text && bytes.length <= 200_000) return { name, text: new TextDecoder().decode(bytes), bytes }
     if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 5_000_000) return { name, mime, data, bytes }
     throw invalid()
+  }).map((file, i) => {
+    const range = files[i].range
+    if (range === undefined || range === '') return file
+    if (typeof range !== 'string' || range.length > 120 || /[\p{Cc}]/u.test(range) ||
+        !(/\.(?:pdf|xlsx?|ods|csv|tsv|docx?|odt|pptx?|odp)$/i.test(file.name) || ['audio', 'video'].includes(file.kind))) {
+      throw new Fault('UTR-660', 'Invalid attachment range.')
+    }
+    return { ...file, range: range.trim() }
   })
 }
 
@@ -67,11 +75,19 @@ class WebChat {
   #cancelled = false
   #soundSeq = 0
   #queue = []
+  // Only an editor that paused dispatch may resume it. A later stop replaces its ID with true.
+  #queuePaused = false
+  #dispatching = null
+  #urgent = null
   #steps = []
   #phase = null
+  #silent = false
+  #failure = false
+  #agents = new Map()
   #autoReview = []
   #editing = false
   #turnActivityAt = 0
+  #healthAt = 0
   #cancelTimer
   #watchdogTimer
   #healthChecking = false
@@ -110,9 +126,15 @@ class WebChat {
     })
   }
 
+  providerAlive() { this.#healthAt = Date.now() }
+
   touch() {
     const now = Date.now()
     this.lastActivity = now
+    if (this.#silent) {
+      this.#silent = false
+      this.#publish()
+    }
     this.#turnActivityAt = now
   }
 
@@ -197,6 +219,7 @@ class WebChat {
   refreshIfIdle() {
     if (!this.refreshPolicy || this.#editing || this.#closed || !this.loaded || this.#recovering || this.info.status !== 'idle' || this.setting) return
     this.refreshPolicy = false
+    this.#publish()
     this.#recovering = (async () => {
       this.agent.restarting = true
       await this.agent.close()
@@ -212,6 +235,7 @@ class WebChat {
       this.#publish()
     })().catch(() => this.close()).finally(() => {
       this.#recovering = null
+      this.#publish()
       this.refreshIfIdle()
       this.#drainQueue()
     })
@@ -295,14 +319,20 @@ class WebChat {
     const checkPeriod = Math.min(15_000, Math.max(25, Math.floor(Math.min(this.#healthCheckIntervalMs, this.#turnStallTimeoutMs) / 2)))
     this.#watchdogTimer = setInterval(() => {
       if (this.#closed || this.info.status !== 'working') return
-      const silentMs = Date.now() - this.#turnActivityAt
-      if (silentMs >= this.#turnStallTimeoutMs) {
+      const now = Date.now()
+      const silentMs = now - this.#turnActivityAt
+      const unresponsiveMs = now - Math.max(this.#turnActivityAt, this.#healthAt)
+      if (unresponsiveMs >= this.#turnStallTimeoutMs) {
         this.#clearWatchdog()
         this.error('The provider stopped responding.')
         this.#finishAndRecover(false)
         return
       }
-      if (typeof this.agent.checkTurnHealth === 'function' && silentMs >= this.#healthCheckIntervalMs && !this.#healthChecking) {
+      if (!this.#silent && silentMs >= this.#healthCheckIntervalMs) {
+        this.#silent = true
+        this.#publish()
+      }
+      if (typeof this.agent.checkTurnHealth === 'function' && unresponsiveMs >= this.#healthCheckIntervalMs && !this.#healthChecking) {
         this.#healthChecking = true
         void Promise.resolve().then(() => this.agent.checkTurnHealth()).catch(() => {}).finally(() => {
           this.#healthChecking = false
@@ -325,7 +355,7 @@ class WebChat {
   }
 
   setPhase(kind, title = '') {
-    const cleanKind = ['thinking', 'tool', 'responding'].includes(kind) ? kind : null
+    const cleanKind = ['sending', 'thinking', 'tool', 'responding', 'command', 'retry', 'agents'].includes(kind) ? kind : null
     if (!cleanKind) {
       if (this.#phase) {
         this.#phase = null
@@ -337,6 +367,46 @@ class WebChat {
     if (this.#phase?.kind === cleanKind && this.#phase?.title === cleanTitle) return
     this.#phase = { kind: cleanKind, title: cleanTitle, startedAt: Date.now() }
     this.#publish(true)
+  }
+
+  childStatus(event) {
+    if (this.provider !== 'antigravity' || !this.info.chat || event?.parent !== this.info.chat ||
+        !UUID.test(event.id) || !['working', 'completed', 'stopped', 'failed'].includes(event.status)) return
+    this.trackAgent(event.id, { status: event.status })
+  }
+
+  hasAgent(id) { return this.#agents.has(id) }
+
+  trackAgent(id, update) {
+    if (typeof id !== 'string' || !id || id.length > 200 || id === this.info.chat) return
+    const previous = this.#agents.get(id)
+    const agent = { id, status: 'idle', ...previous }
+    for (const key of ['title', 'role', 'task', 'result']) {
+      const value = update[key]
+      if (typeof value === 'string' && value.trim()) agent[key] = value.trim().slice(0, key === 'result' ? 2000 : 360)
+    }
+    if (update.status) agent.status = update.status
+    if (['working', 'waiting'].includes(agent.status)) {
+      if (!previous?.startedAt || previous.finishedAt) agent.startedAt = Date.now()
+      delete agent.finishedAt
+    } else if (agent.startedAt) agent.finishedAt ??= Date.now()
+    this.#agents.set(id, agent)
+    if (this.#agents.size > 64) this.#agents.delete(this.#agents.keys().next().value)
+    this.#publish()
+  }
+
+  #displayPhase() {
+    if (this.#recovering) return { kind: 'recovering' }
+    if (this.#cancelled) return { kind: 'stopping' }
+    if (this.info.status === 'waiting') return { kind: 'waiting' }
+    if (this.#limitFailure) return { kind: 'quota', title: this.#limitFailure.label }
+    if (this.#failure) return { kind: 'error' }
+    if (this.info.status === 'idle') return null
+    if (this.#silent) return { kind: 'silent', startedAt: this.#turnActivityAt }
+    if (this.#phase?.kind === 'thinking' && [...this.#agents.values()].some(agent => agent.status === 'working')) {
+      return { kind: 'agents', startedAt: this.#phase.startedAt }
+    }
+    return this.#phase
   }
 
   recordAutoReview(entry) {
@@ -356,7 +426,7 @@ class WebChat {
       info: this.info,
       settings: this.#displaySettings(),
       steps: this.#steps,
-      phase: this.#phase,
+      phase: this.#displayPhase(), agents: [...this.#agents.values()],
       autoReview: this.#autoReview.slice(-20),
     }
   }
@@ -396,17 +466,96 @@ class WebChat {
     if (Object.keys(patch).length) this.saveSettings(patch)
   }
 
-  #drainQueue() {
-    if (this.#closed || this.#recovering || this.setting || this.info.status !== 'idle') return
-    const queued = this.#queue.shift()
-    if (!queued) return
-    this.#applyScheduledSettings(queued)
+  #replaceQueue(next) {
+    if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    if (next.length > 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    this.state.saveQueue?.(this.info, next)
+    this.#queue = next
+    if (!next.length) this.#queuePaused = false
     this.#publish()
-    void this.#startTurn(queued.action, queued, queued.files).catch(error => {
-      if (this.#closed) return
-      this.error(error.message, error.rpcData)
-      this.finish(false)
+  }
+
+  #queuedPrompt(raw, payload) {
+    const files = (raw.files ?? []).map(
+      ({ name, kind, mime, data, text, range }) => typeof text === 'string'
+        ? { name, text, range } : { name, kind, mime: typeof mime === 'string' ? mime : undefined, data, range })
+    return { id: this.id(), action: 'prompt', text: raw.text ?? '', files, skills: payload.skills ?? [] }
+  }
+
+  #canSteer(item) {
+    return item.action === 'prompt' && !item.scheduled && this.info.status !== 'idle' && this.agent.turn &&
+      typeof this.agent.steer === 'function' && !this.refreshPolicy && !this.agent.compacting &&
+      !this.#cancelled && !this.setting && !this.#recovering
+  }
+
+  #drainQueue() {
+    if (this.#closed || this.#dispatching || this.#recovering || this.setting || this.#editing || this.info.status !== 'idle') return
+    const next = this.#urgent || (!this.#queuePaused && this.#queue[0])
+    if (next) void this.#dispatch(next, false).catch(error => {
+      if (!this.#closed) this.error(error.message, error.rpcData)
     })
+  }
+
+  async #dispatch(item, steer) {
+    this.#dispatching = item
+    this.#urgent = null
+    this.#publish()
+    try {
+      const prepared = item.action === 'prompt'
+        ? await this.#preparePrompt({ ...item, skills: item.skills.map(skill => skill.path) })
+        : { payload: item, files: [] }
+      const remove = () => this.#replaceQueue(this.#queue.filter(row => row !== item))
+      if (this.#closed || this.#cancelled) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+      if (steer && this.#canSteer(item)) {
+        this.#upload(prepared.files)
+        await this.agent.steer(prepared.payload.text, prepared.files, prepared.payload.skills)
+        remove()
+      } else {
+        if (this.info.status !== 'idle' || this.#recovering) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+        this.#applyScheduledSettings(item)
+        await this.#startTurn(item.action, prepared.payload, prepared.files, remove)
+      }
+    } catch (error) {
+      this.#queuePaused = true
+      throw error
+    } finally {
+      this.#dispatching = null
+      this.#publish()
+      this.#drainQueue()
+    }
+  }
+
+  async #queueAction(action, payload) {
+    if (this.#dispatching || this.#urgent || this.#cancelled) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    if (action === 'resume-queue') {
+      if (payload.itemId && this.#queuePaused !== payload.itemId) return
+      this.#queuePaused = false
+      this.#publish()
+      return this.#drainQueue()
+    }
+    const item = this.#queue.find(row => row.id === payload.itemId)
+    const stale = () => new Fault('UTR-659', 'This queued message changed or was already sent.', 409)
+    if (!item) throw stale()
+    if (action === 'cancel-queued') return this.#replaceQueue(this.#queue.filter(row => row !== item))
+    if (action === 'get-queued' && item.action === 'prompt') {
+      const resume = !this.#queuePaused
+      if (resume) this.#queuePaused = item.id
+      this.#publish()
+      return { text: item.text, files: item.files, skills: item.skills, resume }
+    }
+    if (action === 'edit-queued' && item.action === 'prompt') {
+      const prepared = await this.#preparePrompt(payload)
+      if (!this.#queue.includes(item) || this.#dispatching || this.#urgent) throw stale()
+      const replacement = { ...item, ...this.#queuedPrompt(payload, prepared.payload) }
+      this.#replaceQueue(this.#queue.map(row => row === item ? replacement : row))
+      if (this.#queuePaused === item.id) this.#queuePaused = payload.resume !== true
+      return this.#drainQueue()
+    }
+    if (action !== 'send-queued' || this.setting || this.#recovering) throw stale()
+    if (this.info.status === 'idle' || this.#canSteer(item)) return this.#dispatch(item, this.info.status !== 'idle')
+    if (payload.interrupt !== true || payload.turnId !== this.#taskId) throw stale()
+    this.#urgent = item
+    return this.act('cancel', {})
   }
 
   #finishAndRecover(completed) {
@@ -421,6 +570,7 @@ class WebChat {
         })
         .finally(() => {
           this.#recovering = null
+          this.#publish()
           this.#drainQueue()
         })
     }
@@ -431,6 +581,7 @@ class WebChat {
   working() {
     const now = Date.now()
     if (this.info.status === 'idle') {
+      this.#failure = this.#silent = false
       this.#limitFailure = undefined
       this.#taskStartedAt = now
       this.#taskFinishedAt = undefined
@@ -443,6 +594,7 @@ class WebChat {
     this.info.status = [...this.#approvals.values()].some(entry => !entry.public.nonBlocking) ? 'waiting' : 'working'
     this.lastActivity = now
     this.#turnActivityAt = now
+    this.#silent = false
     if (this.info.status === 'working') this.#armWatchdog()
     else this.#clearWatchdog()
     if (this.info.status !== prev) this.state.onStatusChanged?.()
@@ -456,6 +608,16 @@ class WebChat {
     const active = this.info.status !== 'idle'
     this.info.status = 'idle'
     this.#phase = null
+    if (active) {
+      this.#failure = !completed && !this.#cancelled
+      if (completed || this.#cancelled) this.#limitFailure = undefined
+      for (const agent of this.#agents.values()) {
+        if (['working', 'waiting'].includes(agent.status)) {
+          agent.status = 'idle'
+          agent.finishedAt = Date.now()
+        }
+      }
+    }
     if (this.#steps.length && this.#steps.every(step => step.status === 'done' || step.status === 'skipped')) {
       this.#steps = []
     }
@@ -478,7 +640,7 @@ class WebChat {
     }
     const wasCancelled = this.#cancelled
     this.#turnEdited = this.#cancelled = false
-    if (wasCancelled) this.#queue.length = 0
+    if ((wasCancelled || !completed) && !this.#urgent && this.#queue.length) this.#queuePaused = true
     if (active && completed) this.state.completeChat?.(this.info)
     if (active && !wasCancelled) {
       this.state.onChatNotification?.({
@@ -494,16 +656,8 @@ class WebChat {
       this.state.onStatusChanged?.()
     }
     this.refreshIfIdle()
-    const queued = !wasCancelled && !this.#closed && !this.#recovering ? this.#queue.shift() : null
-    if (queued) this.#applyScheduledSettings(queued)
     this.#publish()
-    if (queued) {
-      void this.#startTurn(queued.action, queued, queued.files).catch(error => {
-        if (this.#closed) return
-        this.error(error.message, error.rpcData)
-        this.finish(false)
-      })
-    }
+    this.#drainQueue()
   }
 
   #emitSound(kind) {
@@ -548,6 +702,8 @@ class WebChat {
   }
 
   error(message, details) {
+    this.#failure = true
+    this.#publish()
     const reason = [message, details].filter(Boolean).join(' ')
     if (/\busage[_ -]?limit[_ -]?exceeded\b|quota[_-](?:exhausted|exceeded)|(?:usage|weekly|5[- ]?hour|model|account) limit (?:reached|exceeded|exhausted)|(?:hit|reached|exceeded) (?:your |the )?(?:\w+ ){0,3}(?:usage limit|quota)|quota (?:has been )?(?:exceeded|exhausted)|insufficient_quota|(?:закончился|исчерпан) (?:\S+ )?лимит/i.test(reason)) {
       this.#limitFailure = { label: /week|недел/i.test(reason) ? '1w' : /5[- ]?(?:h|ч)|пятичас/i.test(reason) ? '5h' : null }
@@ -562,6 +718,7 @@ class WebChat {
   approve(id, details, respond, cancel, onDisconnect = null) {
     const key = String(id)
     const fresh = !this.#approvals.has(key)
+    if (details.agentId && this.hasAgent(details.agentId)) this.trackAgent(details.agentId, { status: 'waiting' })
     this.#approvals.set(key, { public: { id: key, ...details }, respond, cancel, onDisconnect })
     if (fresh) {
       this.#emitSound('waiting')
@@ -578,7 +735,9 @@ class WebChat {
   }
 
   resolved(id) {
+    const agentId = this.#approvals.get(String(id))?.public.agentId
     if (!this.#approvals.delete(String(id))) return
+    if (this.#agents.get(agentId)?.status === 'waiting') this.trackAgent(agentId, { status: 'working' })
     if (this.info.status === 'idle') this.#publish()
     else this.working()
   }
@@ -618,14 +777,16 @@ class WebChat {
     return JSON.stringify({ type: 'web-chat', full,
       items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
         info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
-        queued: this.#queue.map(item => {
-          const preview = userPresentation(this.info.project, item.text || '', [], item.skills)
-          return { id: item.id, text: preview.text || (item.name ? '/' + item.name : ''),
-            files: [...(preview.skills ?? []).map(name => 'skill: ' + name), ...(item.files ?? []).map(f => f.name)] }
-        }),
+        queuePaused: Boolean(this.#queuePaused), turnId: this.#taskId,
+        queued: this.#queue.map(item => ({
+          id: item.id, text: item.text?.slice(0, 500) || (item.name ? '/' + item.name : ''), editable: item.action === 'prompt',
+          interrupt: this.info.status !== 'idle' && !this.#canSteer(item),
+          locked: Boolean(this.#dispatching || this.#urgent || this.#cancelled || this.#recovering),
+          files: [...(item.skills ?? []).map(skill => 'skill: ' + skill.name), ...(item.files ?? []).map(f => f.name)],
+        })),
         scheduled: this.state.scheduledSummary?.(this.info) ?? { pending: 0, missed: 0 },
         steps: this.#steps,
-        phase: this.#phase,
+        phase: this.#displayPhase(), agents: [...this.#agents.values()],
         taskElapsedMs: this.#taskStartedAt === undefined ? null :
           Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
       }) })
@@ -673,6 +834,10 @@ class WebChat {
       ? (this.state.chatSettings?.(this.info) ?? (this.state.chatMode ? { mode: this.state.chatMode(this.info) } : null))
       : null
     await this.agent.open(this.info.chat, saved)
+    if (!this.loaded) {
+      this.#queue = this.state.readQueue?.(this.info) ?? []
+      this.#queuePaused = this.#queue.length > 0
+    }
     this.loaded = true
     this.refreshIfIdle()
   }
@@ -751,14 +916,9 @@ class WebChat {
     if (action === 'edit') return this.#edit(payload)
     if (action === 'fork') return this.#fork(payload)
     if (action === 'answer') return this.answer(payload)
-    if (action === 'cancel-queued') {
-      const before = this.#queue.length
-      this.#queue = this.#queue.filter(item => item.id !== payload.itemId)
-      if (this.#queue.length !== before) this.#publish()
-      return
-    }
+    if (action.endsWith('-queued') || action === 'resume-queue') return this.#queueAction(action, payload)
     if (action === 'cancel') {
-      this.#queue.length = 0
+      if (this.#queue.length && !this.#urgent) this.#queuePaused = true
       if (this.info.status === 'idle') {
         this.#publish()
         return
@@ -802,6 +962,7 @@ class WebChat {
       this.#publish()
       return
     }
+    const raw = payload
     let files = []
     if (action === 'prompt') {
       const prepared = await this.#preparePrompt(payload)
@@ -810,23 +971,21 @@ class WebChat {
     }
     if (action === 'command' && (!this.#settings.commands?.includes(payload.name) ||
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
-    if (this.info.status !== 'idle' || this.setting || this.#recovering) {
-      if (action === 'prompt' && typeof this.agent.steer === 'function' && this.agent.turn &&
-          !this.refreshPolicy && !this.agent.compacting && !this.setting && !this.#recovering) {
-        try {
-          await this.agent.steer(payload.text ?? '', files, payload.skills)
-          this.touch()
-          return
-        } catch {
-          // Fall through to queuing or starting directly if turn just completed.
-        }
-      }
-      if (this.info.status !== 'idle' || this.setting || this.#recovering) {
-        if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-        this.#queue.push({ id: this.id(), action, name: payload.name, text: payload.text ?? '', files, skills: payload.skills })
-        this.#publish()
+    const entry = action === 'prompt' ? this.#queuedPrompt(raw, payload) :
+      { id: this.id(), action, name: payload.name, text: payload.text }
+    if (!this.#dispatching && !this.#queue.length && this.#canSteer(entry) && !raw.queue) {
+      this.#upload(files)
+      try {
+        await this.agent.steer(payload.text ?? '', files, payload.skills)
+        this.touch()
         return
+      } catch (error) {
+        if (this.agent.turn) throw error
       }
+    }
+    if (this.info.status !== 'idle' || this.setting || this.#recovering || this.#dispatching || this.#queue.length) {
+      this.#replaceQueue([...this.#queue, entry])
+      return
     }
     await this.#startTurn(action, payload, files)
   }
@@ -876,7 +1035,7 @@ class WebChat {
     }
   }
 
-  async #startTurn(action, payload, files) {
+  async #startTurn(action, payload, files, dequeue) {
     if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
       throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
     }
@@ -885,7 +1044,11 @@ class WebChat {
         payload.skills.some(s => !this.state.policy.read(this.info.project).skills.includes(s.path)))
       throw new Fault('UTR-339', 'Choose available shared skills.')
     await this.#flushPendingSettings()
+    if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    this.#upload(files)
+    dequeue?.()
     this.working()
+    this.setPhase(action === 'command' ? 'command' : 'sending')
     // A turn outlives the HTTP request and the browser tab that started it.
     const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files, payload.skills) : this.agent.command(payload.name, payload.text)
     void Promise.resolve().then(start).catch(error => {
@@ -927,31 +1090,22 @@ class WebChat {
       }
     }
     const files = promptInput(payload, this.#settings.attachments)
-    if (files.length && this.uploads) {
-      const paths = this.uploads.save(this.info.project, files)
-      files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
-    }
     return { payload, files }
+  }
+
+  #upload(files) {
+    if (!files.length || !this.uploads || files[0].path) return
+    const paths = this.uploads.save(this.info.project, files)
+    files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
   }
 
   async enqueueScheduled({ text, mode, model, effort, files: attachments = [], skills = [] }) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-    const cleanText = typeof text === 'string' ? text.trim() : ''
-    const { payload, files } = await this.#preparePrompt({ text: cleanText, files: attachments, skills })
-    if (this.#editing || this.info.status !== 'idle' || this.setting || this.#recovering) {
-      if (this.#queue.length >= 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-      this.#queue.push({
-        id: this.id(),
-        action: 'prompt',
-        text: payload.text,
-        files,
-        skills: payload.skills,
-        mode: mode || null,
-        model: model || null,
-        effort: effort || null,
-      })
-      this.#publish()
+    const raw = { text: typeof text === 'string' ? text.trim() : '', files: attachments, skills }
+    const { payload, files } = await this.#preparePrompt(raw)
+    if (this.busy) {
+      this.#replaceQueue([...this.#queue, { ...this.#queuedPrompt(raw, payload), scheduled: true, mode, model, effort }])
       return
     }
     this.#applyScheduledSettings({ mode, model, effort })

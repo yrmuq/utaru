@@ -217,3 +217,7 @@
 | `UTR-655` | Utaru could not apply group permissions to the file exchange. Check that `/shared` is writable and supports POSIX ACLs. |
 | `UTR-656` | Utaru could not open the project's private directory. Check for links, conflicting files and directory permissions. |
 | `UTR-657` | The shared folder migration could not finish. Check that `public` and `private` are real directories on the writable mount, then restart to resume. |
+| `UTR-658` | The chat queue exceeds 64 MiB. |
+| `UTR-659` | This queued message changed or was already sent. |
+| `UTR-660` | Invalid attachment range. |
+| `UTR-661` | Invalid portable hook configuration. |

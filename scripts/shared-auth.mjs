@@ -553,6 +553,13 @@ export class SharedAuth {
             }
           }
           route = line
+          if (route.startsWith('agent-status ')) {
+            if (boundCtx && line.length <= 512) {
+              try { this.onAgentStatus?.(boundCtx.chat, JSON.parse(line.slice('agent-status '.length))) } catch {}
+            }
+            socket.end()
+            return
+          }
           if (route === 'github' || route.startsWith('github ')) {
             let detail = ''
             if (route.startsWith('github ')) {

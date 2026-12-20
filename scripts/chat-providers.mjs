@@ -6,7 +6,21 @@ import { antigravityModelVariant } from './webhook-models.mjs'
 
 const textContent = blocks => Array.isArray(blocks)
   ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
-const uploadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
+const rangeMarker = '\tRead only this range if supported (pages, sheet/cells or time): '
+const uploadedPaths = files => files.filter(file => file.path).map(file =>
+  JSON.stringify(file.name) + ' → ' + JSON.stringify(file.path) + (file.range ? rangeMarker + JSON.stringify(file.range) : '')
+).join('\n')
+function agentStatus(status) {
+  switch (status) {
+    case 'running': case 'pendingInit': case 'pending': case 'in_progress': return 'working'
+    case 'waiting': case 'awaiting_approval': return 'waiting'
+    case 'completed': case 'succeeded': return 'completed'
+    case 'failed': case 'errored': case 'notFound': return 'failed'
+    case 'interrupted': case 'shutdown': case 'cancelled': return 'stopped'
+    default: return undefined
+  }
+}
+
 const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const imageExt = /\.(?:png|jpe?g|webp|gif)$/i
 const dataImageUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
@@ -43,17 +57,21 @@ function images(project, blocks = []) {
   })
 }
 
-function uploadedFile(project, line) {
+function uploadedFile(project, manifest) {
+  const [line, selection, extra] = manifest.split(rangeMarker)
+  if (extra !== undefined) return null
   const sep = line.lastIndexOf('" → "')
   if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) return null
   try {
+    const range = selection && JSON.parse(selection)
+    if (selection !== undefined && (!range || typeof range !== 'string' || range.length > 120)) return null
     const name = JSON.parse(line.slice(0, sep + 1))
     const path = JSON.parse(line.slice(sep + 4))
     const prefix = `/uploads/${project}/`
     if (!validUploadName(name) || typeof path !== 'string' || !path.startsWith(prefix) ||
         !validUploadName(path.slice(prefix.length))) return null
     const url = uploadImageUrl(project, path)
-    return url ? { type: 'image', name, url } : { type: 'file', name, url: path.split('/').map(encodeURIComponent).join('/') }
+    return url ? { type: 'image', name, url } : { type: 'file', name, ...(range && { range }), url: path.split('/').map(encodeURIComponent).join('/') }
   } catch { return null }
 }
 
@@ -181,7 +199,7 @@ export class CodexChat {
     if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
     this.context.options({
       ...this.nextOptions({}),
-      attachments: { image: true, audio: true, text: true },
+      attachments: { image: true, audio: true, video: true, pdf: true, text: true },
       commands: ['compact', 'goal', 'persistent'],
       canFork: true,
     })
@@ -329,6 +347,7 @@ export class CodexChat {
         ? (turn.completedAt - turn.startedAt) * 1000 : undefined)
       let firstUser = true
       return source.flatMap(item => {
+        if (item.type === 'collabAgentToolCall') this.agents(item, true)
         const rendered = this.item(item)
         if (!rendered) return []
         if (rendered.role === 'user') {
@@ -397,6 +416,21 @@ export class CodexChat {
     return null
   }
 
+  agents(item, history = false) {
+    const states = item.agentsStates ?? {}
+    const ids = new Set([...(item.receiverThreadIds ?? []), ...Object.keys(states)])
+    for (const id of ids) {
+      const state = states[id]
+      const status = agentStatus(state?.status)
+      if (history && this.context.loaded && this.context.hasAgent?.(id)) continue
+      this.context.trackAgent?.(id, {
+        task: ['spawnAgent', 'followupTask'].includes(item.tool) ? item.prompt : undefined,
+        title: state?.agentNickname, role: state?.agentRole, result: state?.message,
+        status: history && status === 'working' ? 'idle' : status,
+      })
+    }
+  }
+
   #clearIdleGrace() {
     clearTimeout(this.idleGraceTimer)
     this.idleGraceTimer = null
@@ -418,7 +452,21 @@ export class CodexChat {
   }
 
   event(method, params) {
-    if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) return
+    if (method === 'thread/started' && this.thread && params?.thread?.parentThreadId === this.thread) {
+      const child = params.thread
+      this.context.trackAgent?.(child.id, { title: child.agentNickname, role: child.agentRole,
+        status: child.status?.type === 'active' ? 'working' : 'idle' })
+      return
+    }
+    if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) {
+      if (method === 'thread/status/changed' && this.context.hasAgent?.(params?.threadId)) {
+        const status = params.status
+        const waiting = status?.activeFlags?.some(flag => ['waitingOnApproval', 'waitingOnUserInput'].includes(flag))
+        this.context.trackAgent(params.threadId, { status: waiting ? 'waiting' :
+          status?.type === 'active' ? 'working' : status?.type === 'systemError' ? 'failed' : 'idle' })
+      }
+      return
+    }
     this.context.touch?.()
     if (method === 'turn/started') {
       this.#clearIdleGrace()
@@ -426,12 +474,14 @@ export class CodexChat {
       this.turn = params.turn?.id
       this.firstUserId = null
       this.context.working()
+      this.context.setPhase?.('thinking')
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
       this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message, params.turn?.error?.codexErrorInfo)
     } else if (method === 'thread/compacted' && this.compacting) {
       this.#finishTurn(true)
     } else if (method === 'error') {
+      if (params.willRetry === true) this.context.setPhase?.('retry')
       if (params.willRetry === false) {
         this.#finishTurn(false, params.error?.message || params.message, params.error?.codexErrorInfo)
       }
@@ -452,13 +502,17 @@ export class CodexChat {
         this.#clearIdleGrace()
       }
     } else if (method === 'item/started' || method === 'item/completed') {
+      if (params.item?.type === 'collabAgentToolCall') this.agents(params.item)
       const item = this.item(params.item)
       if (this.paginated && item?.role === 'user' && this.turn) {
         this.firstUserId ??= params.item.id
         if (params.item.id === this.firstUserId) item.editTurn = this.turn
       }
       if (method === 'item/started' && item?.role === 'tool') {
-        this.context.setPhase?.('tool', item.title || item.kind || '')
+        this.context.setPhase?.(item.kind === 'execute' ? 'command' :
+          item.kind === 'collabAgentToolCall' ? 'agents' : 'tool', item.title || item.kind || '')
+      } else if (method === 'item/completed' && item?.role === 'tool') {
+        this.context.setPhase?.('thinking')
       }
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
@@ -534,11 +588,11 @@ export class CodexChat {
 
   #buildInput(text, files, skills = []) {
     const input = []
-    const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
+    const plain = [text, uploadedPaths(files), ...files.filter(file => !file.range && file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
     for (const file of files.filter(file => file.data && imageMimes.has(file.mime))) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
-    for (const file of files.filter(file => file.data && file.kind === 'audio' && file.mime)) {
+    for (const file of files.filter(file => !file.range && file.data && file.kind === 'audio' && file.mime)) {
       input.push({ type: 'audio', url: `data:${file.mime};base64,${file.data}`, mimeType: file.mime })
     }
     for (const { name, path } of skills) input.push({ type: 'skill', name, path })
@@ -639,7 +693,7 @@ export class CodexChat {
         this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
         return
       }
-      this.context.touch?.()
+      this.context.providerAlive?.()
     } catch (error) {
       if (error?.code === 'ETIMEDOUT' && this.context.info.status === 'working') {
         this.#finishTurn(false, error.message)
@@ -781,9 +835,10 @@ export class AntigravityChat {
     this.context.options({
       attachments: {
         image: capabilities.promptCapabilities?.image === true,
-        audio: this.canAudio,
-        video: this.embedded,
-        pdf: this.embedded,
+        // Files are also available at the project upload path without inline ACP support.
+        audio: true,
+        video: true,
+        pdf: true,
         text: true,
       },
       canFork: this.canFork,
@@ -1046,13 +1101,32 @@ export class AntigravityChat {
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
         const prev = this.toolCalls.get(update.toolCallId)
+        const meta = update._meta?.antigravity
+        const child = meta?.subagent ?? update.subagent
+        const name = meta?.toolName ?? update.toolName ?? update.title ?? ''
+        const delegate = child || /^(?:(?:spawn|run|call|delegate(?:_to)?)[ _-]?(?:sub)?agent|subagent|task)(?:\b|:)/i.test(name)
+        const agentId = prev?.agentId ?? (delegate ? child?.id || meta?.subagentId || update.toolCallId : null)
+        if (agentId) {
+          const status = agentStatus(child?.status ?? update.status)
+          this.context.trackAgent?.(agentId, {
+            title: child?.name || update.rawInput?.name || update.title,
+            role: child?.role || update.rawInput?.subagent_type,
+            task: child?.task || update.rawInput?.prompt || update.rawInput?.description,
+            result: child?.result || update.rawOutput?.result || (status === 'completed' ? text : ''),
+            status: this.replaying && status === 'working' ? 'idle' : status,
+          })
+        }
         this.toolCalls.set(update.toolCallId, {
+          agentId,
           kind: update.kind ?? prev?.kind,
           title: update.title ?? prev?.title,
         })
         if (this.toolCalls.size > 200) this.toolCalls.delete(this.toolCalls.keys().next().value)
         if (!this.replaying && ['pending', 'in_progress'].includes(update.status)) {
-          this.context.setPhase?.('tool', update.title ?? prev?.title ?? update.kind ?? '')
+          this.context.setPhase?.(agentId ? 'agents' : (update.kind ?? prev?.kind) === 'execute' ? 'command' : 'tool',
+            update.title ?? prev?.title ?? update.kind ?? '')
+        } else if (!this.replaying && ['completed', 'failed'].includes(update.status)) {
+          this.context.setPhase?.('thinking')
         }
         const autoReview = update.autoReview ?? update._meta?.antigravity?.autoReview
         if (autoReview && !this.replaying) {
@@ -1126,6 +1200,7 @@ export class AntigravityChat {
       })
     }
     this.context.approve(id, {
+      ...(meta?.agentId && { agentId: meta.agentId }),
       title: params.toolCall?.title || meta?.title,
       ...(autoReview?.reason || autoReview?.trigger ? { text: String(autoReview.reason || autoReview.trigger) } : {}),
       options,
@@ -1150,6 +1225,7 @@ export class AntigravityChat {
     this.context.item(this.context.id(), user)
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
+      if (file.range && file.path) continue
       if (file.data && file.kind === 'audio' && this.canAudio) {
         prompt.push({ type: 'audio', data: file.data, mimeType: file.mime })
       } else if (file.data && (file.kind === 'video' || file.mime === 'application/pdf') && this.embedded) {

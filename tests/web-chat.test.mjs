@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
-import { WebChats } from '../scripts/web-chats.mjs'
-import { AntigravityChat, CodexChat, antigravityPermissionRule } from '../scripts/chat-providers.mjs'
+import { WebChats, promptInput } from '../scripts/web-chats.mjs'
+import { AntigravityChat, CodexChat, antigravityPermissionRule, userPresentation } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
 import { State } from '../scripts/state.mjs'
 import { ProjectUploads } from '../scripts/uploads.mjs'
@@ -1178,4 +1178,160 @@ test('Codex keeps every answer image and renders attachment metadata separately 
   assert.deepEqual(userPresentation('alpha', 'Use skill "review" from "/skills/review/SKILL.md"\nRead\n\n' + manifest), user)
   assert.equal(userPresentation('beta', manifest).text, manifest)
   assert.equal(userPresentation('alpha', 'debug.txt:\nDo not hide me').text, 'debug.txt:\nDo not hide me')
+})
+
+function packetsFor(chat) {
+  const packets = []
+  chat.attach(new class extends EventEmitter {
+    readyState = 1
+    send(value) { packets.push(JSON.parse(value)) }
+    close() { this.readyState = 3; this.emit('close') }
+  }())
+  return packets
+}
+
+test('editing a queued turn keeps its order, skills and range, and restart waits for manual resume', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-queue-'))
+  let rpc = fixture('codex')
+  const skill = { name: 'review', path: '/skills/review/SKILL.md' }
+  const saved = []
+  const sandbox = { shared: { projects: root, skillIndex: { list: async () => [skill] },
+    uploads: { save(project, files) {
+      saved.push(...files.map(f => f.name))
+      return files.map(f => '/uploads/' + project + '/' + f.name)
+    } } }, spawnCli: () => rpc.child }
+  const sessions = new Sessions(sandbox)
+  let state = new State(root, root, sandbox, sessions)
+  const owner = state.addProfile('codex', 'Test')
+  state.create('fixture', owner.id)
+  let chats = new WebChats(sandbox, state)
+  t.after(() => {
+    chats.close()
+    sessions.close()
+    state.db.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const open = async () => chats.get((await chats.start(owner, { project: 'fixture', mode: 'resume', chat: chatId })).id)
+  let chat = await open()
+  await chat.act('prompt', { text: 'first' })
+  await until(() => chat.info.status === 'waiting')
+  const file = { name: 'sample.ods', kind: 'file', range: 'Data!A1:C3', data: 'YWJj' }
+  await chat.act('prompt', { text: 'second', queue: true, files: [file], skills: [skill.path] })
+  await chat.act('prompt', { text: 'third', queue: true })
+  const [first, third] = state.readQueue(chat.info)
+  const draft = await chat.act('get-queued', { itemId: first.id })
+  assert.equal(draft.resume, true)
+  assert.equal(draft.skills[0].name, 'review')
+  await chat.act('answer', { request: 'approval', answer: 'accept' })
+  await until(() => chat.info.status === 'idle')
+  await chat.act('edit-queued', { itemId: first.id, files: draft.files, skills: [skill.path], text: 'changed' })
+  await assert.rejects(chat.act('send-queued', { itemId: first.id }), { code: 'UTR-659' })
+  assert.deepEqual(state.readQueue(chat.info).map(item => item.text), ['changed', 'third'])
+  assert.deepEqual(state.readQueue({ ...chat.info, project: 'other' }), [])
+  assert.deepEqual(saved, [])
+  chats.close()
+  state.db.close()
+  state = new State(root, root, sandbox, sessions)
+  chats = new WebChats(sandbox, state)
+  rpc = fixture('codex')
+  chat = await open()
+  assert.equal(packetsFor(chat)[0].queuePaused, true)
+  assert.deepEqual(saved, [])
+  await chat.act('resume-queue', {})
+  await until(() => chat.info.status === 'waiting')
+  assert.deepEqual(saved, [file.name])
+  const input = rpc.calls.find(c => c.method === 'turn/start').params.input
+  assert.ok(input.some(block => block.type === 'skill' && block.path === skill.path))
+  const presented = userPresentation('fixture', input[0].text, [], [skill])
+  assert.equal(presented.text, 'changed')
+  assert.equal(presented.files[0].range, file.range)
+  assert.equal(presented.files[0].url, '/uploads/fixture/sample.ods')
+  await chat.act('send-queued', { itemId: third.id })
+  assert.equal(rpc.calls.filter(c => c.method === 'turn/steer').length, 1)
+  assert.deepEqual(state.readQueue(chat.info), [])
+})
+
+test('AGY urgent sends require the current turn, skip the line and retain other messages on stop', async t => {
+  const rpc = fixture('antigravity')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'antigravity' }, { project: 'p', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const packets = packetsFor(chat)
+  await chat.act('prompt', { text: 'original' })
+  await until(() => info.status === 'waiting')
+  await chat.act('prompt', { text: 'later' })
+  await chat.act('prompt', { text: 'urgent' })
+  await until(() => packets.at(-1).queued?.length === 2)
+  const { turnId, queued } = packets.at(-1)
+  assert.equal(queued[1].interrupt, true)
+  const itemId = queued[1].id
+  await assert.rejects(chat.act('send-queued', { itemId, interrupt: true, turnId: 'stale' }), { code: 'UTR-659' })
+  await chat.act('send-queued', { itemId, interrupt: true, turnId })
+  await until(() => rpc.calls.filter(c => c.method === 'session/prompt').length === 2)
+  assert.equal(rpc.calls.findLast(c => c.method === 'session/prompt').params.prompt[0].text, 'urgent')
+  const editing = queued[0].id
+  const draft = await chat.act('get-queued', { itemId: editing })
+  assert.equal(draft.resume, true)
+  await chat.act('cancel', {})
+  await until(() => info.status === 'idle')
+  await chat.act('resume-queue', { itemId: editing })
+  await chat.act('edit-queued', { itemId: editing, text: draft.text, resume: true })
+  await until(() => packets.at(-1).queuePaused && packets.at(-1).queued[0]?.id !== editing)
+  assert.equal(info.status, 'idle')
+  assert.deepEqual(packets.at(-1).queued.map(item => item.text), ['later'])
+})
+
+test('live subagent events, provider silence, retries and quota remain distinct', async t => {
+  const rpc = fixture('codex')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'owner', provider: 'codex' },
+    { project: 'p', mode: 'resume', chat: chatId, healthCheckIntervalMs: 50 })
+  const chat = chats.get(info.id)
+  const event = (method, params) => chat.agent.event(method, { threadId: chatId, ...params })
+  event('turn/started', { turn: { id: 'turn1' } })
+  event('item/started', { item: { id: 'exec', type: 'commandExecution', command: 'pwd' } })
+  assert.equal(chat.statusSummary().phase.kind, 'command')
+  event('item/started', { item: { id: 'tool', type: 'collabAgentToolCall', tool: 'spawnAgent',
+    prompt: 'Check the tests', receiverThreadIds: ['child'], agentsStates: { child: { status: 'running' } } } })
+  assert.equal(chat.statusSummary().agents[0].task, 'Check the tests')
+  event('thread/status/changed', { threadId: 'child', status: { type: 'active', activeFlags: ['waitingOnApproval'] } })
+  assert.equal(chat.statusSummary().agents[0].status, 'waiting')
+  event('item/completed', { item: { id: 'wait', type: 'collabAgentToolCall', tool: 'wait',
+    agentsStates: { child: { status: 'completed', message: 'All passed' } } } })
+  assert.equal(chat.statusSummary().agents[0].result, 'All passed')
+  chat.agent.checkTurnHealth = () => chat.providerAlive()
+  await until(() => chat.statusSummary().phase?.kind === 'silent')
+  event('error', { willRetry: true })
+  assert.equal(chat.statusSummary().phase.kind, 'retry')
+  event('error', { willRetry: false, error: { message: 'quota_exhausted' } })
+  assert.equal(chat.statusSummary().phase.kind, 'quota')
+  assert.equal(info.status, 'idle')
+})
+
+test('attachment ranges reject control characters and unsupported types', () => {
+  for (const [name, range] of [['doc.pdf', '1\n2'], ['sample.zip', '3'], ['text.odt', 'a'.repeat(121)]]) {
+    assert.throws(() => promptInput({ files: [{ name, kind: 'file', data: 'YWJj', range }] }, { text: true }), { code: 'UTR-660' })
+  }
+})
+
+test('AGY child activity stays with its root and tool updates preserve subagent metadata', async t => {
+  const rpc = fixture('antigravity')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'antigravity' }, { project: 'p', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const id = '224ca936-cfed-4756-81fb-254024d2a713'
+  chat.childStatus({ parent: 'other', id, status: 'working' })
+  assert.equal(chat.statusSummary().agents.length, 0)
+  chat.childStatus({ parent: chatId, id, status: 'working' })
+  const update = value => chat.agent.event('session/update', { sessionId: chatId,
+    update: { toolCallId: 'call', ...value } })
+  update({ sessionUpdate: 'tool_call', title: 'delegate', status: 'in_progress',
+    _meta: { antigravity: { subagent: { id, name: 'Lin', role: 'reviewer', task: 'Review' } } } })
+  update({ sessionUpdate: 'tool_call_update', status: 'completed', rawOutput: { result: 'Done' } })
+  const { agents } = chat.statusSummary()
+  assert.equal(agents.length, 1)
+  assert.deepEqual([agents[0].title, agents[0].role, agents[0].result, agents[0].status], ['Lin', 'reviewer', 'Done', 'completed'])
 })
