@@ -131,16 +131,17 @@ function agyChild(dir, id) {
   } catch { return false }
 }
 
-function agyHistory(home, action, oldRoot, newRoot, chat) {
+function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
   const dir = join(home, '.gemini', 'antigravity-cli')
   const uiPath = join(dir, 'terminal-ui.json')
   let archive = {}
-  if (regular(uiPath)) {
+  if (!lookup && regular(uiPath)) {
     try { archive = JSON.parse(readFileSync(uiPath, 'utf8')) || {} } catch { archive = {} }
   }
   const archived = new Set(Array.isArray(archive.archivedChats) ? archive.archivedChats : [])
   return withDatabase(join(dir, 'conversation_summaries.db'), action, db => {
-    const rows = db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries').all()
+    const query = 'SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries'
+    const rows = (lookup ? db.prepare(query + ' WHERE conversation_id = ?').all(lookup) : db.prepare(query).all())
       .filter(row => UUID.test(row.conversation_id))
     if (action === 'list') {
       let ftsWorkspaces = null
@@ -150,7 +151,9 @@ function agyHistory(home, action, oldRoot, newRoot, chat) {
           const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()
           if (hasFts) {
             try {
-              for (const row of db.prepare("SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''").all()) {
+              const query = "SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''"
+              const workspaces = lookup ? db.prepare(query + ' AND conversation_id = ?').all(lookup) : db.prepare(query).all()
+              for (const row of workspaces) {
                 const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
                   ? projectOf(pathFromUri(row.workspace))
                   : (validProject(row.workspace) ? row.workspace : null)
@@ -168,6 +171,7 @@ function agyHistory(home, action, oldRoot, newRoot, chat) {
         if (!projects.size) {
           for (const fallback of lookupFtsWorkspace(row.conversation_id)) projects.add(fallback)
         }
+        if (lookup) return Array.from(projects, project => ({ id: lookup, project }))
         const subagent = projects.size && agyChild(dir, row.conversation_id)
         return Array.from(projects, project => ({
           ...(subagent && { subagent: true }),
@@ -330,17 +334,31 @@ function completedRollout(path, cutoff) {
   } finally { closeSync(fd) }
 }
 
-function codexHistory(home, action, oldRoot, newRoot, chat) {
+function codexHistory(home, action, oldRoot, newRoot, chat, lookup) {
   const dir = join(home, '.codex')
   const indexPath = join(dir, 'session_index.jsonl')
   const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
     .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
-  const index = readCodexIndex(indexPath)
+  const index = lookup ? [] : readCodexIndex(indexPath)
   const names = new Map(index.map(parseLine).filter(entry => entry && UUID.test(entry.id))
     .map(entry => [entry.id, entry.thread_name]))
   const apply = db => {
     const fields = db ? new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name)) : new Set()
     if (db && (!fields.has('id') || !fields.has('cwd'))) throw new Error('Unsupported Codex thread schema')
+    if (lookup) {
+      const row = db?.prepare('SELECT cwd FROM threads WHERE id = ?').get(lookup)
+      if (row?.cwd) return [{ id: lookup, project: projectOf(row.cwd) }]
+      for (const section of ['sessions', 'archived_sessions']) {
+        for (const path of codexRolloutPaths(join(dir, section))) {
+          if (basename(path).match(filename)[1] !== lookup) continue
+          const meta = parseLine(readFirstLine(path).line)
+          if (meta?.type === 'session_meta' && meta.payload?.id === lookup) {
+            return [{ id: lookup, project: projectOf(meta.payload.cwd) }]
+          }
+        }
+      }
+      return []
+    }
     const optional = ['rollout_path', 'title', 'name', 'updated_at_ms', 'updated_at', 'archived', 'source', 'agent_nickname', 'agent_role']
       .filter(field => fields.has(field))
     const rows = db ? db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all() : []
@@ -879,7 +897,10 @@ export function history(provider, action, payload = {}, home = process.env.HOME)
   }
   const oldRoot = action === 'list' ? null : join(PROJECTS, payload.oldName)
   const newRoot = action === 'rename' ? join(PROJECTS, payload.newName) : null
-  return provider === 'antigravity' ? agyHistory(home, action, oldRoot, newRoot, chat) : codexHistory(home, action, oldRoot, newRoot, chat)
+  const lookup = action === 'list' && payload?.id
+  if (lookup && !UUID.test(lookup)) throw new Error('Invalid chat request')
+  const read = provider === 'antigravity' ? agyHistory : codexHistory
+  return read(home, action, oldRoot, newRoot, chat, lookup)
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

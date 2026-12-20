@@ -390,10 +390,11 @@ async function startSession(payload, prepared, checkAttempt) {
     checkAttempt?.()
     const { writable } = verify()
     if (mode === 'resume') {
-      const rows = await sandbox.metadata(profile, 'list')
+      const rows = await sandbox.metadata(profile, 'list', { id: chat })
       if (!rows.some(row => row.project === project && row.id === chat)) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
     }
-    const options = { project, writable, mode, view, chat: mode === 'resume' ? chat : null, loginMethod }
+    const preview = mode === 'resume' && view === 'utaru' && payload.preview === true
+    const options = { project, writable, mode, view, chat: mode === 'resume' ? chat : null, loginMethod, preview }
     return { session: ['new', 'resume'].includes(mode) ? sessions.openChat(profile, options) : sessions.start(profile, options) }
   })
   return result.session

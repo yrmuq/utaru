@@ -73,6 +73,11 @@ export class State {
         title TEXT NOT NULL, createdAt INTEGER NOT NULL,
         PRIMARY KEY (project, kind, signature)
       );
+      CREATE TABLE IF NOT EXISTS chat_preview(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, items TEXT NOT NULL,
+        PRIMARY KEY (profile, project, conversation)
+      );
       CREATE TABLE IF NOT EXISTS chat_queue(
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
         project TEXT NOT NULL, conversation TEXT NOT NULL, items TEXT NOT NULL,
@@ -489,6 +494,30 @@ export class State {
     return this.voiceConfig()
   }
 
+  readPreview({ profile, project, chat }) {
+    try {
+      const row = this.db.prepare('SELECT items FROM chat_preview WHERE profile=? AND project=? AND conversation=?').get(profile,project,chat)
+      return row ? JSON.parse(row.items) : []
+    } catch {
+      console.warn('UTR-673: Could not read the chat preview.')
+      return []
+    }
+  }
+
+  savePreview({ profile, project, chat }, items) {
+    if (!chat || !project) return
+    try {
+      if (!items.length) {
+        this.db.prepare('DELETE FROM chat_preview WHERE profile=? AND project=? AND conversation=?').run(profile,project,chat)
+        return
+      }
+      this.db.prepare('INSERT OR REPLACE INTO chat_preview VALUES(?,?,?,?)').run(profile,project,chat,JSON.stringify(items))
+      this.db.exec('DELETE FROM chat_preview WHERE rowid IN (SELECT rowid FROM chat_preview ORDER BY rowid DESC LIMIT -1 OFFSET 128)')
+    } catch {
+      console.warn('UTR-674: Could not update the chat preview.')
+    }
+  }
+
   readQueue({ profile, project, chat }) {
     const row = this.db.prepare('SELECT items FROM chat_queue WHERE profile=? AND project=? AND conversation=?').get(profile,project,chat)
     return row ? JSON.parse(row.items) : []
@@ -559,6 +588,7 @@ export class State {
       this.db.prepare('DELETE FROM web_chat_modes WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM chat_preview WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -569,6 +599,7 @@ export class State {
   }
 
   completeChat({ profile, project, chat }) {
+    this.sandbox.invalidateHistory?.(profile)
     if (!project || typeof chat !== 'string' || !UUID.test(chat) || this.sessions.isViewingChat?.(profile, project, chat)) return
     this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
       SELECT id, ?, ? FROM profiles WHERE id = ?`).run(project, chat, profile)
@@ -875,6 +906,7 @@ export class State {
     this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM chat_preview WHERE profile = ? AND conversation = ?').run(owner.id, id)
     return this.scanRecovery()
   }
 
@@ -999,7 +1031,7 @@ export class State {
     const operations = this.#operations()
     const projects = this.#workspaceProjects(operations).map(project => ({ ...project, chats: [] }))
     const byName = new Map(projects.map(project => [project.name, project]))
-    const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list')))
+    const results = await Promise.allSettled(readable.map(profile => this.sandbox.metadata(profile, 'list', { sidebar: true })))
     const sessions = this.sessions.list()
     const unread = new Set(this.db.prepare('SELECT profile, project, conversation FROM unread_chats').all()
       .map(row => chatKey(row.profile, row.project, row.conversation)))
@@ -1078,6 +1110,7 @@ export class State {
           this.db.prepare('UPDATE project_permissions SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE scheduled_messages SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE chat_queue SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE chat_preview SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
@@ -1090,6 +1123,7 @@ export class State {
           this.db.prepare('DELETE FROM project_permissions WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM scheduled_messages WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM chat_queue WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM chat_preview WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

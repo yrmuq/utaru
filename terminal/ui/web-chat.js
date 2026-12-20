@@ -9,9 +9,10 @@
     const phase = current?.phase;
     const kind = navigator.onLine === false ? 'offline' : connection ||
       (status === 'waiting' ? 'waiting' : phase?.kind || (status === 'working' ? 'thinking' : ''));
+    if (kind === 'connecting' && current?.info?.connecting && !connection) return t(42);
     if (!phaseLabels[kind]) return '';
     const label = t(phaseLabels[kind]);
-    return ['tool', 'quota'].includes(kind) && phase?.title ? label + ' ' + phase.title.slice(0, 40) : label;
+    return ['tool', 'command', 'quota'].includes(kind) && phase?.title ? label + ' ' + phase.title.slice(0, 40) : label;
   };
 
   const nativeCommands = {
@@ -422,8 +423,10 @@
     const summaryList = byId('summary-list');
     const orchestratorBtn = byId('orchestrator-btn');
     const contextPill = byId('context');
-    const overlay = byId('overlay');
-    const phasePill = byId('phase');
+    const statusBar = byId('status');
+    const statusLabel = node('span', 'web-work-label');
+    statusLabel.setAttribute('role', 'status');
+    const phaseTime = node('time', 'web-work-time');
     const stepsBox = byId('steps');
     const btwBox = byId('btw');
     const agentsBar = byId('agents');
@@ -744,15 +747,10 @@
       const running = isBusy(status);
       cancel.hidden = !running;
       elapsed.hidden = !running || !Number.isFinite(milliseconds);
-      if (phasePill) {
-        const wasHidden = phasePill.hidden;
-        phasePill.hidden = !phaseBaseLabel;
-        phasePill.title = phaseBaseLabel;
-        if (phasePill.hidden) phasePill.textContent = '';
-        positionPhasePill();
-        if (wasHidden !== phasePill.hidden) requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
-      }
-      if (elapsed.hidden && (!phasePill || phasePill.hidden)) {
+      const label = phaseBaseLabel || (running ? t(378) : '');
+      if (statusLabel.textContent !== label) statusLabel.textContent = statusLabel.title = label;
+      phaseTime.hidden = !running || Boolean(link) || navigator.onLine === false || !phase?.startedAt;
+      if (elapsed.hidden && phaseTime.hidden) {
         elapsed.textContent = '';
         elapsed.removeAttribute('datetime');
         return;
@@ -771,9 +769,10 @@
             elapsed.dateTime = `PT${total}S`;
           }
         }
-        if (phasePill && !phasePill.hidden && phaseBaseLabel) {
+        if (!phaseTime.hidden) {
           const sec = taskSeconds(phaseStarted + delta);
-          phasePill.textContent = !link && phase?.startedAt ? phaseBaseLabel + ' · ' + t(1328, { seconds: sec }) : phaseBaseLabel;
+          const text = t(1328, { seconds: sec });
+          if (phaseTime.textContent !== text) phaseTime.textContent = text;
         }
       };
       render();
@@ -1037,27 +1036,26 @@
                 followLatest();
                 requestAnimationFrame(() => {
                   if (pinnedBottom) followLatest();
-                  positionPhasePill();
+                  positionWorkStatus();
                 });
               }
             } else if (!group._programmaticToggle) {
               autoExpandWorking = false;
             }
-            positionPhasePill();
+            positionWorkStatus();
           });
         }
         groups.set(key, group);
       }
-      const label = cooked ? t(379) : window.UtaruChatStatus(t, current, link) || t(378);
+      const label = cooked ? t(379) : '';
       const state = cooked ? (problem ? 'warning' : 'completed') : '';
       const title = group.firstElementChild;
       group.toggleAttribute('data-working', !cooked);
       const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
-        const text = node('span', '', label);
-        if (!cooked) text.title = label;
-        title.replaceChildren(text);
+        title.replaceChildren();
+        if (cooked) title.append(node('span', '', label));
         if (state) title.prepend(outcomeIcon(state));
         if (activity) {
           const indicator = activityDot(activity);
@@ -1076,47 +1074,18 @@
       return group;
     }
 
-    function undockPhasePill() {
-      if (!phasePill || !overlay) return;
-      if (phasePill.parentElement !== overlay) {
-        const wasAboveView = phasePill.parentElement === messages &&
-          phasePill.getBoundingClientRect().bottom < scroll.getBoundingClientRect().top;
-        const shift = wasAboveView ? Math.round(phasePill.getBoundingClientRect().height + 6) : 0;
-        delete phasePill.dataset.docked;
-        overlay.insertBefore(phasePill, cancel);
-        if (shift > 0 && !pinnedBottom) {
-          programmaticScroll = true;
-          scroll.scrollTop = Math.max(0, scroll.scrollTop - shift);
-          lastScrollTop = scroll.scrollTop;
-          requestAnimationFrame(() => { programmaticScroll = false; });
-        }
-      } else {
-        delete phasePill.dataset.docked;
-      }
-    }
-
-    function positionPhasePill() {
-      if (!phasePill || !overlay) return;
-      if (phasePill.hidden) {
-        undockPhasePill();
-        return;
-      }
-      const workingNodes = messages.querySelectorAll(':scope > [data-working]');
-      const activeWorking = workingNodes[workingNodes.length - 1] || null;
-      const shouldDock = Boolean(activeWorking && (pinnedBottom || atBottom()));
-      if (shouldDock) {
-        phasePill.dataset.docked = 'working';
-        if (phasePill.parentElement !== messages || phasePill.nextElementSibling !== activeWorking) {
-          activeWorking.before(phasePill);
-          if (pinnedBottom) followLatest();
-        }
-      } else {
-        undockPhasePill();
-      }
-      const nextOffset = (phasePill && !phasePill.hidden && phasePill.parentElement === overlay
-        ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
-      if (wrapper.style.getPropertyValue('--chat-phase-offset') !== nextOffset) {
-        wrapper.style.setProperty('--chat-phase-offset', nextOffset);
+    // Keep a single live label, including when the expandable group has scrolled out of view.
+    function positionWorkStatus() {
+      if (!statusBar) return;
+      const title = messages.querySelector('[data-working] > :is(header, summary)');
+      const rect = title?.getBoundingClientRect();
+      const visible = rect && rect.bottom > scroll.getBoundingClientRect().top && rect.top < dock.getBoundingClientRect().top;
+      const target = visible ? title : statusBar.firstElementChild;
+      if (statusLabel.parentElement !== target) target.append(statusLabel, phaseTime);
+      const hidden = Boolean(visible || !statusLabel.textContent);
+      if (statusBar.hidden !== hidden) {
+        statusBar.hidden = hidden;
+        requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
       }
     }
 
@@ -1174,23 +1143,9 @@
         usedGroups.add(key);
         visible.push(workGroup(key, [], false, false, status));
       }
-      if (phasePill && !phasePill.hidden && (pinnedBottom || atBottom())) {
-        let workingIdx = -1;
-        for (let i = visible.length - 1; i >= 0; i--) {
-          if (visible[i]?.hasAttribute?.('data-working')) { workingIdx = i; break; }
-        }
-        if (workingIdx >= 0) {
-          phasePill.dataset.docked = 'working';
-          visible.splice(workingIdx, 0, phasePill);
-        } else {
-          undockPhasePill();
-        }
-      } else {
-        undockPhasePill();
-      }
       reconcile(messages, visible);
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
-      positionPhasePill();
+      positionWorkStatus();
     }
 
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
@@ -1214,8 +1169,7 @@
     function sizeDock(follow = pinnedBottom || atBottom()) {
       if (!active || wrapper.hidden) return;
       const height = dock.offsetHeight + 'px';
-      const phaseOffset = (phasePill && !phasePill.hidden && phasePill.parentElement === overlay
-        ? Math.ceil(phasePill.getBoundingClientRect().height + 10) : 0) + 'px';
+      const phaseOffset = (statusBar && !statusBar.hidden ? Math.ceil(statusBar.getBoundingClientRect().height + 10) : 0) + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
       const wrapperRect = wrapper.getBoundingClientRect();
@@ -1251,7 +1205,7 @@
       requestAnimationFrame(() => {
         lastScrollTop = scroll.scrollTop;
         programmaticScroll = false;
-        positionPhasePill();
+        positionWorkStatus();
       });
     }
 
@@ -1370,7 +1324,7 @@
 
     function updateControls() {
       const settings = current?.settings;
-      const idle = current?.info?.status === 'idle';
+      const idle = current?.info?.status === 'idle' && !current?.info?.connecting;
       wrapper.toggleAttribute('data-allow-edit', idle && !current?.queued?.length && !current?.approvals?.length);
       const key = JSON.stringify([settings, document.documentElement.lang]);
       if (key !== settingsKey) {
@@ -1440,12 +1394,12 @@
 
     function renderQueue() {
       const queued = current?.queued ?? [];
-      const key = JSON.stringify([queued, current?.queuePaused, current?.turnId, queueEdit?.itemId, document.documentElement.lang]);
+      const key = JSON.stringify([queued, current?.info?.connecting, current?.queuePaused, current?.turnId, queueEdit?.itemId, document.documentElement.lang]);
       if (key === previousQueued) return;
       previousQueued = key;
       queueBox.hidden = !queued.length;
       queueBox.replaceChildren();
-      if (queued.length && current.queuePaused && !queueEdit) {
+      if (queued.length && current.queuePaused && !current.info?.connecting && !queueEdit) {
         const resume = button(t(1308), () => void action('resume-queue'));
         queueBox.append(resume);
       }
@@ -1466,7 +1420,7 @@
           row.append(btn);
         }
         if (item.editable) control('✎', 1306, () => editQueued(item));
-        control('↑', item.interrupt ? 1310 : 1309, () => {
+        if (!current.info?.connecting) control('↑', item.interrupt ? 1310 : 1309, () => {
           if (item.interrupt && !confirm(t(1311))) return;
           return action('send-queued', { itemId: item.id, interrupt: item.interrupt, turnId: current.turnId });
         });
@@ -1917,7 +1871,6 @@
       const reset = packet.full && !records.size;
       if (reset) pinnedBottom = true;
       if (packet.full) {
-        undockPhasePill();
         records.clear();
         userEnterStart.clear();
         messages.replaceChildren();
@@ -1933,7 +1886,6 @@
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
       if (packet.full || packet.items?.length || before !== current?.info?.status || previousLink !== link ||
           beforePhase?.kind !== current?.phase?.kind || beforePhase?.title !== current?.phase?.title) renderTimeline();
-      else positionPhasePill();
       updateControls();
       renderQueue();
       renderApprovals();
@@ -1944,7 +1896,7 @@
         const top = previousScroll + heightChange;
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
-      positionPhasePill();
+      positionWorkStatus();
       updateJump();
       if (before !== current?.info?.status && !localAction) serverChanged();
     }
@@ -2101,7 +2053,6 @@
       wrapper.hidden = !session;
       current = null;
       settingsKey = previousApprovals = previousQueued = '';
-      undockPhasePill();
       pinnedBottom = true;
       autoExpandWorking = false;
       lastScrollTop = 0;
@@ -2406,18 +2357,18 @@
       }
       lastScrollTop = currentTop;
       updateJump();
-      positionPhasePill();
+      positionWorkStatus();
     }, { passive: true });
     scroll.addEventListener('wheel', event => {
       if (event.deltaY < 0) {
         pinnedBottom = false;
-        positionPhasePill();
+        positionWorkStatus();
       }
     }, { passive: true });
     const transcriptResize = new ResizeObserver(() => {
       if (pinnedBottom) followLatest();
       updateJump();
-      positionPhasePill();
+      positionWorkStatus();
     });
     transcriptResize.observe(messages);
     const dockResize = new ResizeObserver(() => sizeDock());
@@ -2425,7 +2376,7 @@
     dockResize.observe(scroll);
     dockResize.observe(cancel);
     dockResize.observe(form);
-    if (phasePill) dockResize.observe(phasePill);
+    if (statusBar) dockResize.observe(statusBar);
     syncVoiceVisibility();
     function applySetting(kind, value, revert) {
       const option = current?.settings?.[kind];

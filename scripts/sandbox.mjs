@@ -76,6 +76,7 @@ export class Sandbox {
   #installing = new Map()
   #installProgress = new Map()
   #retired = new Set()
+  #sidebarHistory = new Map()
   #skillsAccess
 
   constructor(shared, accountsPath, runtimePath) {
@@ -110,6 +111,7 @@ export class Sandbox {
   }
 
   retireProfile(profile) {
+    this.invalidateHistory(profile.id)
     this.#retired.add(profile.id)
   }
 
@@ -309,7 +311,32 @@ export class Sandbox {
     return prepareChat ? withPluginRules(this, launchOptions, start) : start(launchOptions)
   }
 
+  invalidateHistory(id) {
+    this.#sidebarHistory.delete(id)
+  }
+
   async metadata(profile, action, payload = {}) {
+    if (action === 'list' && payload.sidebar && !payload.id) {
+      // Only the sidebar may use a recent result. Chat ownership checks always read provider storage.
+      const current = this.#sidebarHistory.get(profile.id)
+      if (current && (!current.until || Date.now() < current.until)) return current.rows
+      const entry = {}
+      entry.rows = this.#readHistory(profile, 'list', {}).then(rows => {
+        entry.until = Date.now() + (rows.length ? 10_000 : 1000)
+        return rows
+      }).catch(error => {
+        if (this.#sidebarHistory.get(profile.id) === entry) this.invalidateHistory(profile.id)
+        throw error
+      })
+      this.#sidebarHistory.set(profile.id, entry)
+      return entry.rows
+    }
+    const invalidate = !['list', 'chat-times', 'diagnose'].includes(action)
+    try { return await this.#readHistory(profile, action, payload) }
+    finally { if (invalidate) this.invalidateHistory(profile.id) }
+  }
+
+  async #readHistory(profile, action, payload) {
     const command = ['/usr/local/bin/node', '/opt/utaru/scripts/history.mjs', profile.provider, action, JSON.stringify(payload)]
     const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command),
       { maxBuffer: 16 * 1024 * 1024, timeout: 45_000 })

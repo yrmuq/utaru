@@ -68,7 +68,7 @@ test('grants only the requested Codex permission and honors the supported approv
   assert.deepEqual(reply.result, { permissions: {}, scope: 'turn' })
 })
 
-function fixture(provider, { resumeError, paginated = false } = {}) {
+function fixture(provider, { resumeError, paginated = false, initializeGate, previousTurns = 0 } = {}) {
   const calls = []
   const approvals = []
   const child = new EventEmitter()
@@ -94,6 +94,10 @@ function fixture(provider, { resumeError, paginated = false } = {}) {
       const result = result => receive({ id, result })
       switch (method) {
         case 'initialize':
+          if (initializeGate) {
+            initializeGate.then(() => result(provider === 'codex' ? {} : { protocolVersion: 1, agentCapabilities: { loadSession: true } }))
+            break
+          }
           result(provider === 'codex' ? {} : { protocolVersion: 1, agentCapabilities: {
             loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
           } })
@@ -156,6 +160,12 @@ function fixture(provider, { resumeError, paginated = false } = {}) {
           break
         case 'session/load':
           assert.equal(params.sessionId, chatId)
+          for (let i = 0; i < previousTurns; i++) {
+            for (const role of ['user', 'agent']) {
+              notify('session/update', { sessionId: chatId, update: { sessionUpdate: role + '_message_chunk',
+                messageId: String(i), content: { type: 'text', text: role + ' ' + i } } })
+            }
+          }
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'Previous question' } } })
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Previous reply' } } })
           result({ models: { availableModels: agyModels, currentModelId: 'gemini-neon-medium' },
@@ -1334,4 +1344,121 @@ test('AGY child activity stays with its root and tool updates preserve subagent 
   const { agents } = chat.statusSummary()
   assert.equal(agents.length, 1)
   assert.deepEqual([agents[0].title, agents[0].role, agents[0].result, agents[0].status], ['Lin', 'reviewer', 'Done', 'completed'])
+})
+
+function previewSocket() {
+  const socket = new EventEmitter()
+  socket.readyState = 1
+  socket.packets = []
+  socket.send = packet => socket.packets.push(JSON.parse(packet))
+  socket.close = () => { socket.readyState = 3; socket.emit('close') }
+  return socket
+}
+
+for (const provider of ['codex', 'antigravity']) {
+  test(provider + ' shows a scoped preview after reopening the database and dispatches new input once on readiness', async t => {
+    const root = mkdtempSync(join(tmpdir(), 'utaru-preview-'))
+    let connection = fixture(provider)
+    const sandbox = { shared: { projects: root }, spawnCli: () => connection.child }
+    const sessions = new Sessions(sandbox)
+    let state = new State(root, root, sandbox, sessions)
+    const profile = state.addProfile(provider, 'Preview account')
+    state.create('fixture', profile.id)
+    const options = { project: 'fixture', mode: 'resume', view: 'utaru', chat: chatId, writable: true }
+    t.after(() => {
+      sessions.close()
+      state.db.close()
+      rmSync(root, { force: true, recursive: true })
+    })
+    sessions.web = new WebChats(sandbox, state)
+    const first = await sessions.openChat(profile, options)
+    await sessions.stopAndWait(first.id)
+    state.db.close()
+    state = new State(root, root, sandbox, sessions)
+    const preview = state.readPreview(first)
+    assert.deepEqual(preview.map(item => item.text), ['Previous question', 'Previous reply'])
+    assert.deepEqual(state.readPreview({ ...first, project: 'another' }), [])
+    assert.deepEqual(state.readPreview({ ...first, profile: 'another' }), [])
+    assert.deepEqual(state.readPreview({ ...first, chat: 'another' }), [])
+    const gate = Promise.withResolvers()
+    connection = fixture(provider, { initializeGate: gate.promise })
+    sessions.web = new WebChats(sandbox, state)
+    const [info, otherTab] = await Promise.all([sessions.openChat(profile, { ...options, preview: true }),
+      sessions.openChat(profile, { ...options, preview: true })])
+    assert.equal(info.id, otherTab.id)
+    assert.equal(sessions.web.list().length, 1)
+    assert.equal(info.connecting, true)
+    const chat = sessions.web.get(info.id)
+    const socket = previewSocket()
+    chat.attach(socket)
+    const initial = socket.packets[0]
+    assert.equal(initial.phase.kind, 'connecting')
+    assert.deepEqual(initial.items, preview)
+    assert.equal((await sessions.openChat(profile, { ...options, preview: true })).id, info.id)
+    await chat.act('prompt', { text: 'while opening', skills: [] })
+    assert.equal(state.readQueue(info).length, 1)
+    const method = provider === 'codex' ? 'turn/start' : 'session/prompt'
+    assert.ok(!connection.calls.some(call => call.method === method))
+    gate.resolve()
+    await chat.ready
+    await until(() => socket.packets.some(packet => packet.full && !packet.info.connecting && packet.items.length))
+    assert.equal(connection.calls.filter(call => call.method === method).length, 1)
+    assert.deepEqual(state.readQueue(info), [])
+    assert.equal(socket.packets.at(-1).items.filter(item => item.text === 'Previous reply').length, 1)
+    assert.equal(chat.loaded, true)
+    await sessions.stopAndWait(info.id)
+  })
+}
+
+test('failed resume keeps the pending message paused across a new connection', async t => {
+  const gate = Promise.withResolvers()
+  let connection = fixture('codex', { initializeGate: gate.promise, resumeError: { code: -32600, message: 'private' } })
+  let saved = []
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => connection.child }, {
+    readQueue: () => saved, saveQueue: (_, items) => { saved = items },
+  })
+  t.after(() => chats.close())
+  t.mock.method(console, 'warn', () => {})
+  const profile = { id: 'one', provider: 'codex' }
+  const opts = { project: 'fixture', mode: 'resume', chat: chatId, preview: true }
+  const chat = chats.get((await chats.start(profile, opts)).id)
+  const socket = previewSocket()
+  chat.attach(socket)
+  await chat.act('prompt', { text: 'pending', files: [{ name: 'file.txt', text: 'attachment' }] })
+  gate.resolve()
+  await assert.rejects(chat.ready, { code: 'UTR-247' })
+  assert.equal(socket.packets.at(-1).error, 'UTR-247')
+  assert.equal(saved[0].files[0].text, 'attachment')
+  connection = fixture('codex')
+  const retry = chats.get((await chats.start(profile, opts)).id)
+  await retry.ready
+  const next = previewSocket()
+  retry.attach(next)
+  assert.equal(next.packets[0].queuePaused, true)
+  assert.equal(next.packets[0].queued[0].text, 'pending')
+  assert.ok(!connection.calls.some(call => call.method === 'turn/start'))
+  await retry.act('cancel-queued', { itemId: saved[0].id })
+  assert.equal(saved.length, 0)
+})
+
+test('Antigravity sends the latest 25 turns first and adds older turns on demand', async t => {
+  const { child } = fixture('antigravity', { previousTurns: 52 })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'one', provider: 'antigravity' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const socket = previewSocket()
+  chat.attach(socket)
+  const latest = () => socket.packets.at(-1)
+  assert.equal(latest().items.length, 50)
+  assert.equal(latest().items[0].text, 'user 28')
+  assert.ok(latest().settings.history)
+  await chat.act('history', {})
+  await until(() => latest().items.length === 100)
+  assert.equal(latest().items[0].text, 'user 3')
+  await chat.act('history', {})
+  await until(() => latest().items.length === 106)
+  assert.equal(latest().items[0].text, 'user 0')
+  assert.equal(latest().items.at(-1).text, 'Previous reply')
+  assert.equal(latest().settings.history, null)
 })

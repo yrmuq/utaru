@@ -359,6 +359,8 @@ test('requires the current account name, preserves projects and removes account 
   assert.equal(renamed.uid, agy.uid)
   assert.throws(() => state.renameProfile(agy.id, codex.label), { code: 'UTR-011' })
   state.create('keep', agy.id)
+  const preview = { profile: agy.id, project: 'keep', chat: 'test-chat' }
+  state.savePreview(preview, [{ text: 'reply' }])
   const projectFile = join(projects, 'keep', 'source')
   writeFileSync(projectFile, 'preserved')
   writeFileSync(join(root, codex.folder, 'other-chat'), 'unrelated')
@@ -373,6 +375,7 @@ test('requires the current account name, preserves projects and removes account 
   await assert.rejects(state.deleteProfile(agy.id, renamed.label), { code: 'UTR-074' })
   sessions[0].status = 'idle'
   await state.deleteProfile(agy.id, renamed.label)
+  assert.deepEqual(state.readPreview(preview), [])
   assert.deepEqual(sessions, [])
   assert.equal(state.binding('keep'), null)
   assert.equal(readFileSync(projectFile, 'utf8'), 'preserved')
@@ -465,7 +468,11 @@ test('closes idle open chats automatically on bind and rename unless work is run
 
   stopped.length = 0
   activeSessions = [{ id: 'c4', project: 'alpha', mode: 'resume', status: 'idle' }]
+  const preview = { profile: first, project: 'alpha', chat: 'test-chat' }
+  state.savePreview(preview, [{ text: 'reply' }])
   await state.mutate('rename', 'alpha', 'beta')
+  assert.deepEqual(state.readPreview(preview), [])
+  assert.deepEqual(state.readPreview({ ...preview, project: 'beta' }), [{ text: 'reply' }])
   assert.deepEqual(stopped, ['c4'])
   assert.equal(state.binding('beta'), second)
   assert.deepEqual(readdirSync(projects), ['beta'])

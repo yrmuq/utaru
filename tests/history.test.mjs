@@ -47,6 +47,8 @@ test('Antigravity moves workspace URIs and removes archived history from only th
   writeFileSync(join(dir, 'terminal-ui.json'), JSON.stringify({ archivedChats: [target] }))
   assert.equal(history('antigravity', 'rename', { oldName: 'name', newName: 'тест #1' }, home), 1)
   const renamed = history('antigravity', 'list', {}, home)
+  assert.deepEqual(history('antigravity', 'list', { id: target }, home),
+    renamed.filter(row => row.id === target).map(({ id, project }) => ({ id, project })))
   assert.ok(renamed.some(item => item.id === target && item.archived && item.project === 'тест #1'))
   assert.ok(renamed.some(item => item.id === target && item.project === 'other'))
   assert.ok(renamed.some(item => item.id === neighbor && item.project === 'name-suffix'))
@@ -82,6 +84,8 @@ test('Codex moves the SQLite cwd and rollout paths for archived chats without re
   writeFileSync(join(dir, 'session_index.jsonl'), JSON.stringify({ id: target, thread_name: 'Saved title' }) + '\n')
   assert.equal(history('codex', 'rename', { oldName: 'name', newName: 'new name' }, home), 1)
   const renamed = history('codex', 'list', {}, home)
+  assert.deepEqual(history('codex', 'list', { id: target }, home),
+    renamed.filter(row => row.id === target).map(({ id, project }) => ({ id, project })))
   assert.ok(renamed.some(item => item.id === target && item.archived && item.project === 'new name' && item.title === 'Saved title'))
   const lines = readFileSync(rollout, 'utf8').trim().split('\n').map(line => JSON.parse(line).payload)
   assert.deepEqual(lines, [
@@ -116,6 +120,7 @@ test('Codex discovers rollout chats missing from a newer state SQLite and Antigr
   codexDb.exec('CREATE TABLE threads(id TEXT, cwd TEXT, title TEXT, archived INTEGER)')
   codexDb.prepare('INSERT INTO threads VALUES (?, ?, ?, ?)').run(neighbor, '/projects/demo', 'Indexed', 0)
   codexDb.close()
+  assert.deepEqual(history('codex', 'list', { id: target }, codexHome), [{ id: target, project: 'demo' }])
   const codexChats = history('codex', 'list', {}, codexHome)
   assert.deepEqual(new Set(codexChats.map(item => item.id)), new Set([target, neighbor]))
 
@@ -130,6 +135,7 @@ test('Codex discovers rollout chats missing from a newer state SQLite and Antigr
   agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run(neighbor, 'Fallback FTS', '[]', '2026-12-09T10:01:00Z')
   agyDb.prepare('INSERT INTO conversations_fts VALUES (?, ?)').run(neighbor, 'demo')
   agyDb.close()
+  assert.deepEqual(history('antigravity', 'list', { id: neighbor }, agyHome), [{ id: neighbor, project: 'demo' }])
   const agyChats = history('antigravity', 'list', {}, agyHome)
   assert.deepEqual(new Set(agyChats.map(item => item.id)), new Set([target, neighbor]))
   assert.ok(agyChats.every(item => item.project === 'demo'))

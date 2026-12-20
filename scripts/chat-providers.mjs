@@ -203,7 +203,8 @@ export class CodexChat {
       commands: ['compact', 'goal', 'persistent'],
       canFork: true,
     })
-    if (chat) {
+    const history = async () => {
+      if (!chat) return
       try { await this.history() }
       catch (error) {
         if (error.code !== -32601) throw error
@@ -219,8 +220,11 @@ export class CodexChat {
         }
       }
     }
-    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
-      { ...savedSettings, staleMode })
+    await Promise.all([
+      history(),
+      this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
+        { ...savedSettings, staleMode }),
+    ])
   }
 
   async models(model, effort, saved = {}) {
@@ -851,6 +855,7 @@ export class AntigravityChat {
       ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
     }
     this.session = chat
+    const times = chat && this.promptTimes(chat)
     this.replaying = Boolean(chat)
     this.replayMessages.clear()
     const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
@@ -861,7 +866,7 @@ export class AntigravityChat {
     this.replayMessages.clear()
     this.lastMessage = null
     this.context.identify(this.session)
-    if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
+    if (chat) this.context.restoreAntigravityHistory(await times)
     this.configure(opened)
     if (!chat && !savedSettings.mode && this.options?.mode?.values?.some(option => option.id === 'auto')) {
       if (this.options.mode.current !== 'auto') {

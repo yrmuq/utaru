@@ -232,3 +232,5 @@
 | `UTR-670` | This folder contains other skills. Manage each skill separately. |
 | `UTR-671` | The GitHub repository archive exceeds 48 MiB. |
 | `UTR-672` | Could not clean the package trash. |
+| `UTR-673` | Could not read the chat preview. |
+| `UTR-674` | Could not update the chat preview. |

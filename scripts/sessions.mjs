@@ -132,9 +132,11 @@ export class Sessions {
         await this.sandbox.install(profile.provider)
       }
     }
-    if (!['shell', 'login'].includes(mode)) await this.sandbox.shared?.pluginIndex?.refresh()
-    await this.sandbox.prepareSkills(profile)
-    await this.sandbox.bus(profile)
+    await Promise.all([
+      !['shell', 'login'].includes(mode) && this.sandbox.shared?.pluginIndex?.refresh(),
+      this.sandbox.prepareSkills(profile),
+      this.sandbox.bus(profile),
+    ])
   }
 
   start(profile, { project, writable, mode, chat, view, loginMethod: requestedMethod }) {
@@ -231,6 +233,7 @@ export class Sessions {
           }
         }
         this.#running.delete(id)
+        this.sandbox.invalidateHistory?.(info.profile)
         this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
         this.onStatusChanged?.()
         try { rmSync(session.statusPath, { force: true }) } catch {}
@@ -408,7 +411,7 @@ export class Sessions {
     const { project, chat } = options
     if (chat) {
       const current = this.list().find(item => item.profile === profile.id && item.project === project && item.chat === chat)
-      if (current) return this.web?.get(current.id)?.ready ?? current
+      if (current) return options.preview ? current : this.web?.get(current.id)?.ready ?? current
     }
     return options.view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options)
   }
@@ -422,7 +425,7 @@ export class Sessions {
       throw new Fault('UTR-250', 'Open a saved chat before switching views.', 409)
     }
     if ((info.view ?? 'cli') === view) return info
-    if (info.status !== 'idle' || current.switching || current.setting) {
+    if (info.connecting || info.status !== 'idle' || current.switching || current.setting) {
       throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     }
     current.switching = true

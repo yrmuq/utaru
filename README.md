@@ -75,9 +75,10 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
 | **Send** while busy | **Send** can steer a running Codex turn. **Queue** waits for the next turn. Antigravity queues follow-ups while busy. |
+| Reopen a chat | Utaru verifies the account and project before showing a saved preview while the CLI reconnects. You can type and send immediately. New messages wait for the provider. A failed connection or a previous paused queue requires manual resumption. Use the history button to load earlier turns in batches of 25. |
 | Queued messages | Edit text, files, ranges and skills in place. The editor pauses dispatch and restores the previous draft when closed. Send a selected message now to steer Codex or confirm interruption when steering is unavailable. The remaining items keep their order. |
 | **Resume queue** | Unsent messages survive a restart, stop or failed turn. Resume them explicitly after reopening the chat. Each chat can hold 20 messages with up to 64 MiB of serialized data. |
-| Chat status | Each pane shows its own connection and provider state. A long silence reports the time since the last update. A retry appears only when the provider reports it. |
+| Chat status | The main status bar combines connection state, current activity and time spent on it. Expand a grouped action to inspect the details. Each pane tracks its own connection and provider state. A long silence reports the time since the last update. A retry appears only when the provider reports it. |
 | Subagents | Expand the activity summary to view names, tasks, elapsed times, approval waits and results when reported. Select an indexed child to open it in Split View on desktop or in the main pane on mobile. |
 | **Stop** above the Utaru composer | Interrupt the current turn. The button displays its elapsed time. |
 | Message formatting in Utaru | Render Markdown with GitHub-style tables, task lists, and strikethrough, alongside sanitized HTML. |
@@ -249,6 +250,10 @@ Choose access when creating a project or edit it later from the project menu. Ne
 - These controls cover Utaru Vault. They do not restrict unrelated network connections, credentials supplied independently or built-in provider tools.
 
 Open the shield in the header to filter denied attempts by account, project or integration, inspect repeat times and return to the chat. The journal stores the tool and operation without arguments or credential values. **Settings → Security** controls retention (90 days by default) and optional automatic stopping (three denied requests in ten minutes per chat by default). A stop cancels the current operation. On a bot it also suspends that task until you resume it. **Settings → Notifications** can send phone alerts with five-minute suppression of identical repeats. Both alerts and automatic stopping start off.
+
+### Chat previews
+
+The server keeps text from up to 24 recent user messages and final replies per chat in its SQLite database, up to 256 KiB for each of the 128 most recently saved previews. Previews survive a container restart with the same data volume. They exclude tool output, reasoning and attachment files. Opening a chat for the first time after upgrading builds its preview. The provider's history replaces the preview once connected. Deleting the chat, project or account in Utaru also removes its previews.
 
 ### Manage skills and plugins
 

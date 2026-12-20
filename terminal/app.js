@@ -1476,7 +1476,7 @@ async function openInSplit(project, chat) {
   try {
     const target = existing?.view === 'utaru'
       ? existing
-      : await api('/sessions/start', { profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'utaru' })
+      : await api('/sessions/start', { profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'utaru', preview: true })
     if (!snapshot.sessions.some(item => item.id === target.id)) {
       snapshot.sessions = snapshot.sessions.concat(target)
     }
@@ -2748,15 +2748,24 @@ function connect(id) {
       const notice = JSON.parse(event.data)
       if (notice.type === 'pong') return
       if (notice.type === 'web-chat') return webChat.receive(notice)
-      if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
+      if (notice.type === 'web-chat-closed' && notice.error) {
+        const session = activeSession()
+        if (session?.chat) chatNativeFallback.add(session.profile + '/' + session.chat)
+        report({ code: notice.error })
+      } else if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
       const exit = notice.exit
       if (exit && !notice.coordinated) report({ code: 'UTR-033' })
       void refresh()
     }
   }
-  connection.onclose = () => {
+  connection.onclose = event => {
     if (active !== id || socket !== connection) return
     clearSocketTimers()
+    if (event.code === 1008 && activeSession()?.connecting) {
+      const session = activeSession()
+      chatNativeFallback.add(session.profile + '/' + session.chat)
+      report({ code: 'UTR-247' })
+    }
     webChat.connection('reconnecting')
     void refresh()
     reconnect = setTimeout(() => {
@@ -2841,6 +2850,7 @@ async function start(payload) {
     if (['new', 'resume'].includes(payload.mode)) {
       payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewValue
     }
+    if (payload.view === 'utaru' && payload.mode === 'resume') payload.preview = true
     const result = await api('/sessions/start', payload)
     if (payload.chat) chatNativeFallback.delete(payload.profile + '/' + payload.chat)
     showSession(result)

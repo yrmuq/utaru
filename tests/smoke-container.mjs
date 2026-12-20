@@ -776,6 +776,11 @@ try {
     assert.equal(reopened.project, project)
     assert.equal(reopened.writable, saved.writable)
     await api('/api/sessions/stop', { id: reopened.id })
+    const fast = await api('/api/sessions/start', { mode: 'resume', view: 'utaru', profile: owner.id, project, chat, preview: true })
+    assert.equal(fast.chat, chat)
+    assert.equal(fast.writable, saved.writable)
+    await until(async () => (await api('/api/state')).sessions.some(s => s.id === fast.id && !s.connecting), 'background chat resume')
+    await api('/api/sessions/stop', { id: fast.id })
   }
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }

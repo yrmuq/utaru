@@ -58,6 +58,8 @@
 - `AntigravityChat` exposes an instant `turbo` shield mode (answering `allow_once`) and intercepts/provides project-scoped "Always allow" rules persisted in SQLite (`project_permissions`) with per-project reset in Settings.
 - Resolve clock times using the container time zone, rolling past times to tomorrow. Relative timers must keep their duration across a date boundary.
 - Run Agent Plugins 1.1.0 command hooks only inside the selected session with its own extension snapshot. Portable hooks cannot grant approvals or overwrite another project's handlers.
+- Validate the original account, project and chat against provider storage before serving a preview. Sidebar caches can be stale and cannot authorize a session.
+- Show a single live status in each chat pane so scrolling and changes in transcript detail keep connection failures visible without repeating the current action.
 - Store pending prompts and their attachments per account, project and conversation. Recheck skill access at dispatch. Pause after stop, failure or restart so a reconnect cannot replay pending work.
 - Scope the subagent panel to the current parent thread. A terminal status update from a child must never complete the parent. Display connection loss independently for each chat pane.
 - Queue scheduled messages in their original chat, reopening it if necessary, so a timer never steers the active turn. Retain attachments with the schedule until dispatch so editing or cancelling a timer leaves no uploaded copies.

@@ -50,7 +50,15 @@
 
     const scroll = node('div', 'split-chat-scroll');
     const itemsBox = node('div', 'split-chat-items');
-    scroll.append(itemsBox);
+    const history = btn('', '', async () => {
+      if (!active || history.disabled) return;
+      history.disabled = true;
+      try { await api('/chat/history', { id: active.id }); }
+      catch (error) { report(error); }
+      finally { history.disabled = false; }
+    }, 'action');
+    history.hidden = true;
+    scroll.append(history, itemsBox);
 
     const stepsBox = node('div', 'split-chat-steps');
     stepsBox.hidden = true;
@@ -140,6 +148,7 @@
     }
 
     function renderHeader() {
+      history.textContent = t(317);
       promoteBtn.title = t(1271);
       promoteBtn.setAttribute('aria-label', t(1271));
       closeBtn.title = t(1272);
@@ -201,8 +210,11 @@
       return details;
     }
 
-    function renderTranscript() {
+    function renderTranscript(prepending = false) {
       const follow = nearBottom();
+      const height = scroll.scrollHeight;
+      const top = scroll.scrollTop;
+      history.hidden = !current?.settings?.history;
       const rendered = [];
       for (const item of records.values()) {
         const el = renderItem(item);
@@ -210,6 +222,7 @@
       }
       itemsBox.replaceChildren(...rendered);
       if (follow) scrollToBottom();
+      else if (prepending) scroll.scrollTop = top + scroll.scrollHeight - height;
     }
 
     function renderSteps() {
@@ -260,10 +273,11 @@
       }
       if (packet.info || packet.full) link = '';
       showStatus();
+      const prepending = packet.full && records.size && packet.items?.length > records.size;
       if (packet.full) records.clear();
       for (const item of packet.items ?? []) records.set(item.id, item);
       renderHeader();
-      if (packet.full || packet.items?.length) renderTranscript();
+      if (packet.full || packet.items?.length) renderTranscript(prepending);
       renderSteps();
       renderApprovals();
       updateControls();
@@ -296,7 +310,10 @@
             deadline = null;
           }
           if (msg.type === 'web-chat') receive(msg);
-          else if (msg.type === 'web-chat-closed') close();
+          else if (msg.type === 'web-chat-closed') {
+            if (msg.error) report({ code: msg.error });
+            close();
+          }
         } catch {}
       };
       ws.onclose = () => {

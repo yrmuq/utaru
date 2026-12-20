@@ -52,6 +52,9 @@ export function promptInput(payload, attachments) {
 
 class WebChat {
   #items = new Map()
+  #preview = []
+  #older = []
+  #openError
   #changes = new Map()
   #approvals = new Map()
   #settings = {}
@@ -110,6 +113,11 @@ class WebChat {
     this.uploads = sandbox.shared.uploads
     this.skillIndex = sandbox.shared.skillIndex
     this.lastActivity = Date.now()
+    if (options.preview && options.chat) {
+      this.info.connecting = true
+      this.#preview = state.readPreview?.(this.info) ?? []
+      this.#settings.attachments = { image: true, audio: true, video: true, pdf: true, text: true }
+    }
     this.#cancelTimeoutMs = options.cancelTimeoutMs ?? 5_000
     this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? 45_000
     this.#turnStallTimeoutMs = options.turnStallTimeoutMs ?? 15 * 60_000
@@ -244,6 +252,7 @@ class WebChat {
   identify(chat) {
     if (typeof chat !== 'string' || !UUID.test(chat)) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
     if (this.info.chat && this.info.chat !== chat) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
+    if (!this.info.chat) this.sandbox.invalidateHistory?.(this.info.profile)
     this.info.chat = chat
     const pending = {}
     for (const kind of chatOptions) {
@@ -396,6 +405,7 @@ class WebChat {
   }
 
   #displayPhase() {
+    if (this.info.connecting) return { kind: 'connecting' }
     if (this.#recovering) return { kind: 'recovering' }
     if (this.#cancelled) return { kind: 'stopping' }
     if (this.info.status === 'waiting') return { kind: 'waiting' }
@@ -489,7 +499,7 @@ class WebChat {
   }
 
   #drainQueue() {
-    if (this.#closed || this.#dispatching || this.#recovering || this.setting || this.#editing || this.info.status !== 'idle') return
+    if (!this.loaded || this.#closed || this.#dispatching || this.#recovering || this.setting || this.#editing || this.info.status !== 'idle') return
     const next = this.#urgent || (!this.#queuePaused && this.#queue[0])
     if (next) void this.#dispatch(next, false).catch(error => {
       if (!this.#closed) this.error(error.message, error.rpcData)
@@ -641,6 +651,7 @@ class WebChat {
     const wasCancelled = this.#cancelled
     this.#turnEdited = this.#cancelled = false
     if ((wasCancelled || !completed) && !this.#urgent && this.#queue.length) this.#queuePaused = true
+    if (active && this.loaded && !this.#closed) this.#cacheHistory()
     if (active && completed) this.state.completeChat?.(this.info)
     if (active && !wasCancelled) {
       this.state.onChatNotification?.({
@@ -755,8 +766,27 @@ class WebChat {
     this.resolved(request)
   }
 
+  #cacheHistory() {
+    if (!this.info.chat || !this.state.savePreview) return
+    // Keep only visible conversation text. Commands, thoughts, file contents and pending input stay out.
+    const recent = []
+    let remaining = 256 * 1024
+    for (const item of [...this.#items.values()].reverse()) {
+      if (item.role !== 'user' && !(item.role === 'agent' && item.final)) continue
+      const { id, role, text, sentAt, durationMs, turnId, final } = item
+      if (!text) continue
+      const message = { id, role, text, sentAt, durationMs, turnId, final }
+      remaining -= Buffer.byteLength(JSON.stringify(message)) + 1
+      if (remaining < 0) break
+      recent.push(message)
+      if (recent.length === 24) break
+    }
+    this.state.savePreview(this.info, recent.reverse())
+  }
+
   #publish(meta = true) {
     this.#meta ||= meta
+    if (this.info.connecting && !meta) return
     if (this.#closed || this.#timer || !this.#clients.size) return
     this.#timer = setTimeout(() => {
       this.#timer = undefined
@@ -775,8 +805,8 @@ class WebChat {
 
   #packet(full, meta = true) {
     return JSON.stringify({ type: 'web-chat', full,
-      items: [...(full ? this.#items : this.#changes).values()], ...(meta && {
-        info: this.info, settings: this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
+      items: this.info.connecting ? (full ? this.#preview : []) : [...(full ? this.#items : this.#changes).values()], ...(meta && {
+        info: this.info, settings: this.info.connecting ? { attachments: this.#settings.attachments } : this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
         queuePaused: Boolean(this.#queuePaused), turnId: this.#taskId,
         queued: this.#queue.map(item => ({
           id: item.id, text: item.text?.slice(0, 500) || (item.name ? '/' + item.name : ''), editable: item.action === 'prompt',
@@ -833,13 +863,34 @@ class WebChat {
     const saved = this.info.chat
       ? (this.state.chatSettings?.(this.info) ?? (this.state.chatMode ? { mode: this.state.chatMode(this.info) } : null))
       : null
-    await this.agent.open(this.info.chat, saved)
-    if (!this.loaded) {
+    if (!this.loaded && this.info.chat) {
       this.#queue = this.state.readQueue?.(this.info) ?? []
       this.#queuePaused = this.#queue.length > 0
     }
+    await this.agent.open(this.info.chat, saved)
+    if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    this.#older = []
+    if (this.provider === 'antigravity') {
+      const items = [...this.#items.values()]
+      let turns = 0
+      for (let i = items.length - 1; i > 0; --i) {
+        if (items[i].role !== 'user' || ++turns < 25) continue
+        this.#older = items.slice(0, i)
+        this.#items = new Map(items.slice(i).map(item => [item.id, item]))
+        this.#settings.history = 'older'
+        break
+      }
+      if (!this.#older.length) delete this.#settings.history
+    }
+    if (this.info.mode === 'resume') this.#cacheHistory()
     this.loaded = true
+    this.#preview = []
+    delete this.info.connecting
+    this.#changes.clear()
+    this.#history = this.inUse
+    this.#publish()
     this.refreshIfIdle()
+    this.#drainQueue()
   }
 
   async #fork({ itemId } = {}) {
@@ -892,6 +943,7 @@ class WebChat {
         }
         throw new Fault('UTR-337', 'Could not confirm the history change.', 502)
       }
+      this.state.savePreview?.(this.info, [])
       this.#items.clear()
       this.#changes.clear()
       this.#history = true
@@ -910,7 +962,8 @@ class WebChat {
 
   async act(action, payload) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
-    if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    const canQueue = this.info.connecting && ['prompt', 'cancel-queued', 'get-queued', 'edit-queued', 'answer'].includes(action)
+    if (!this.loaded && !canQueue) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
     if (this.#editing) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (action === 'edit') return this.#edit(payload)
@@ -946,6 +999,13 @@ class WebChat {
       return
     }
     if (action === 'history') {
+      if (this.#older.length) {
+        let turns = 0, index = this.#older.length
+        while (index && turns < 25) if (this.#older[--index].role === 'user') turns++
+        this.prepend(this.#older.splice(index))
+        this.options({ history: this.#older.length ? 'older' : null })
+        return
+      }
       if (!this.#settings.history || !this.agent.history || this.loadingHistory) return
       this.loadingHistory = true
       try { await this.agent.history(this.#settings.history) } finally { this.loadingHistory = false }
@@ -973,6 +1033,11 @@ class WebChat {
         typeof payload.text !== 'string' || payload.text.length > 200_000)) throw new Fault('UTR-242', 'This command needs the native CLI.')
     const entry = action === 'prompt' ? this.#queuedPrompt(raw, payload) :
       { id: this.id(), action, name: payload.name, text: payload.text }
+    if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    if (!this.loaded) {
+      this.#replaceQueue([...this.#queue, entry])
+      return
+    }
     if (!this.#dispatching && !this.#queue.length && this.#canSteer(entry) && !raw.queue) {
       this.#upload(files)
       try {
@@ -1068,7 +1133,7 @@ class WebChat {
     for (const approval of this.#approvals.values()) approval.onDisconnect?.()
     this.#approvals.clear()
     for (const client of this.#clients) {
-      this.#send(client, JSON.stringify({ type: 'web-chat-closed', coordinated }))
+      this.#send(client, JSON.stringify({ type: 'web-chat-closed', coordinated, error: this.#openError }))
       client.close(1000)
     }
   }
@@ -1112,7 +1177,8 @@ class WebChat {
     await this.#startTurn('prompt', payload, files)
   }
 
-  close() {
+  close(openError) {
+    if (!this.#closed) this.#openError = openError
     this.#closed = true
     clearTimeout(this.#cancelTimer)
     this.#cancelTimer = undefined
@@ -1139,6 +1205,12 @@ export class WebChats {
   async start(profile, options) {
     const id = randomUUID()
     const chatSocket = await this.sandbox.shared?.openChatSocket?.(id) ?? null
+    // Another tab may have reserved the same conversation while the broker socket was opening.
+    const existing = options.chat && this.findByChat(profile.id, options.project, options.chat)
+    if (existing) {
+      this.sandbox.shared?.closeChatSocket?.(id)
+      return options.preview ? existing.info : existing.ready
+    }
     let chat
     try {
       chat = new WebChat(this.sandbox, this.state, profile, { ...options, id, chatSocket })
@@ -1149,12 +1221,12 @@ export class WebChats {
     this.#sessions.set(chat.info.id, chat)
     chat.ended.then(() => {
       chat.disconnected()
+      this.sandbox.invalidateHistory?.(profile.id)
       this.sandbox.shared?.closeChatSocket?.(chat.info.id)
       this.#sessions.delete(chat.info.id)
     })
     chat.ready = chat.load().then(() => chat.info).catch(async error => {
-      await chat.close()
-      this.sandbox.shared?.closeChatSocket?.(chat.info.id)
+      await chat.close(error instanceof Fault ? error.code : 'UTR-247')
       if (error instanceof Fault) throw error
       const code = String(error.code ?? error.name)
       const detail = [profile.provider, error.rpcMethod,
@@ -1164,6 +1236,11 @@ export class WebChats {
       fault.detail = detail
       throw fault
     })
+    if (chat.info.connecting) {
+      // The WebSocket publishes the final history or the startup error to the requesting tab.
+      void chat.ready.catch(() => {})
+      return chat.info
+    }
     return chat.ready
   }
 
