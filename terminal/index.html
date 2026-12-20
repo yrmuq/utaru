@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="/style.css">
   <link rel="stylesheet" href="/web-chat.css">
   <link rel="stylesheet" href="/bots.css">
+  <link rel="stylesheet" href="/vendor/codemirror.css">
   <link rel="stylesheet" href="/plugins.css">
   <link rel="stylesheet" href="/proxy.css">
   <link rel="stylesheet" href="/github-projects.css">
@@ -39,6 +40,7 @@
   <script defer src="/ui/model-label.js"></script>
   <script defer src="/ui/chat-files.js"></script>
   <script defer src="/ui/web-chat.js"></script>
+  <script defer src="/ui/packages.js"></script>
   <script defer src="/ui/plugins.js"></script>
   <script defer src="/ui/project-policy.js"></script>
   <script defer src="/ui/proxy.js"></script>
@@ -348,6 +350,7 @@
       <div class="settings-tabs" role="tablist">
         <button type="button" id="settings-tab-main" class="action settings-tab" role="tab" aria-selected="true" aria-controls="settings-panel-main" data-tab="main" data-text="573"></button>
         <button type="button" id="settings-tab-proxy" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-proxy" data-tab="proxy" data-text="1000"></button>
+        <button type="button" id="settings-tab-skills" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-skills" data-tab="skills" data-text="744"></button>
         <button type="button" id="settings-tab-plugins" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-plugins" data-tab="plugins" data-text="960"></button>
         <button type="button" id="settings-tab-vault" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-vault" data-tab="vault" data-text="574"></button>
         <button type="button" id="settings-tab-security" class="action settings-tab" role="tab" aria-selected="false" aria-controls="settings-panel-security" data-tab="security" data-text="615"></button>
@@ -512,6 +515,7 @@
         </div>
       </section>
       <section id="settings-panel-proxy" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-proxy" hidden></section>
+      <section id="settings-panel-skills" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-skills" hidden></section>
       <section id="settings-panel-plugins" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-plugins" hidden></section>
       <section id="settings-panel-vault" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-vault" hidden>
         <div class="vault-section">

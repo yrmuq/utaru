@@ -20,8 +20,8 @@ services:
       - core:/core
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
-      - skills:/skills
-      - "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"
+      - "${UTARU_SKILLS_PATH:-skills}:/skills"
+      - "${UTARU_PLUGINS_PATH:-plugins}:/plugins"
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
       - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
       - "${UTARU_SHARED_PATH:-shared}:/shared"

@@ -106,6 +106,12 @@
     .sidebar-empty { padding: 14px 10px; font-size: 12px; color: var(--sidebar-muted, var(--subtle)); text-align: center; }
 
     .project-block { margin-bottom: 6px; }
+    .project-drag-preview {
+      position: fixed; inset: 0 auto auto 0; z-index: 80; pointer-events: none; user-select: none;
+      max-width: 70vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+      font-size: 13px; padding: 6px 10px; border-radius: 7px; color: var(--bar-fg);
+      border: 1px solid var(--link); background: var(--bar-bg); box-shadow: 0 4px 14px #0003;
+    }
     .project-row {
       display: flex; align-items: center; gap: var(--tree-gap); border-radius: 6px;
       padding: 3px 4px; padding-inline-start: var(--tree-inset);

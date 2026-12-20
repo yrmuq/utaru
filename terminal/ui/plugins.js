@@ -40,7 +40,8 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
     }
   }
 
-  function panel(root, project, bot) {
+  function panel(root, project, bot, kind = 'plugins') {
+    const skills = kind === 'skills'
     const choices = Object.assign(Object.create(null), bot?.plugins)
     const total = el('strong')
     total.setAttribute('aria-live', 'polite')
@@ -52,11 +53,16 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
     root.classList.add('plugin-panel')
     root.replaceChildren(...(intro ? [intro] : []), total, warning, error, list)
     let entries = [], revision, timer, drag, pending
+    const manager = !bot && !project && window.UtaruPackages({
+      kind, root, api, element: el, control, t, errorText,
+      refresh: () => load('list', null, true),
+    })
 
     function mode(entry) {
       return bot ? (choices[entry.id] ?? null) : entry.choice
     }
     function updateTotal() {
+      if (skills) { total.hidden = true; return }
       const active = entries.filter(p => !p.error && (bot ? mode(p) ?? p.active : p.active))
       const tokens = active.reduce((sum, p) => sum + p.tokens, 0)
       total.textContent = t(963, { count: active.length, tokens: number(tokens) })
@@ -78,7 +84,7 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       const name = entry.name || entry.id
       head.append(el('strong', '', name))
       if (entry.version) head.append(el('span', 'plugin-dim', entry.version))
-      if (!project && !bot) {
+      if (!project && !bot && !skills) {
         const handle = el('span', 'plugin-grip', '⠿')
         handle.title = t(973)
         handle.draggable = true
@@ -113,7 +119,8 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
         }
       }
       card.append(head)
-      if (entry.author || name !== entry.id) {
+      if (skills) card.append(el('span', 'plugin-dim', '/skills/' + entry.id + '/SKILL.md'))
+      else if (entry.author || name !== entry.id) {
         card.append(el('span', 'plugin-dim', [entry.id, entry.author].filter(Boolean).join(' · ')))
       }
       if (entry.description) card.append(el('p', '', entry.description))
@@ -121,8 +128,9 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       if (warnBox) card.append(warnBox)
       if (entry.error) {
         card.append(el('p', 'plugin-error', entry.error + ' · ' + t(TerminalI18n.errorId(entry.error))))
-        return card
       }
+      if (manager) manager.decorate(entry, card)
+      if (skills || entry.error) return card
       card.append(el('span', 'plugin-dim', t(965, {
         count: entry.count, size: number(entry.bytes), tokens: number(entry.tokens),
       })))
@@ -160,22 +168,26 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       return card
     }
 
-    async function load(action = 'list', data) {
-      if (pending && (pending.action !== 'list' || action === 'list')) return
+    async function load(action = 'list', data, force = false) {
+      if (!force && pending && (pending.action !== 'list' || action === 'list')) return
       clearTimeout(timer)
       const current = pending = { action }
       if (action !== 'list') list.inert = true
       try {
-        const items = await request(action, { project:project || undefined, ...data })
+        const operations = !manager || action !== 'list' ? await request(action, { project:project || undefined, ...data }) : null
+        const catalog = manager ? await manager.list() : null
+        const items = catalog?.items || operations
         if (pending !== current) return
-        const key = JSON.stringify([document.documentElement.lang, items])
+        const key = JSON.stringify([document.documentElement.lang, items, catalog?.readOnly])
         error.textContent = ''
         if (key !== revision || action !== 'list') {
           revision = key
           entries = items
-          if (intro) intro.textContent = t(project ? 976 : 962)
+          if (manager) manager.configure(catalog)
+          if (intro) intro.textContent = t(project ? 976 : skills ? 1389 : 962)
           list.replaceChildren(...entries.map(row))
-          if (!entries.length) list.append(el('p', 'plugin-empty', t(972)))
+          if (!entries.length) list.append(el('p', 'plugin-empty', t(skills ? 1346 : 972)))
+          if (manager) manager.filter()
           updateTotal()
         }
       } catch (e) {

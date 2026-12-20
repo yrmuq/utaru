@@ -26,6 +26,7 @@ import { prepareExchange } from './exchange.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
 import { SharedAuth } from './shared-auth.mjs'
 import { proxyRequest, watchProxy } from './proxy-client.mjs'
+import { Packages } from './packages.mjs'
 import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
@@ -89,6 +90,7 @@ const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
 const plugins = new Plugins(state, shared.plugins, runtime)
 shared.pluginIndex = plugins
+const packages = new Packages(state, shared, integrations.github)
 const githubProjects = new GitHubProjects(integrations.github)
 const auth = new Auth(state.db, { safeMode })
 const notifications = new Notifications(state.db, auth)
@@ -504,6 +506,12 @@ for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'th
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
+assets.set('/ui/packages.js', 'terminal/ui/packages.js')
+assets.set('/vendor/codemirror.js', 'node_modules/codemirror/lib/codemirror.js')
+assets.set('/vendor/codemirror.css', 'node_modules/codemirror/lib/codemirror.css')
+for (const mode of ['xml', 'markdown', 'javascript', 'yaml', 'python', 'shell', 'css', 'htmlmixed']) {
+  assets.set('/vendor/mode-' + mode + '.js', 'node_modules/codemirror/mode/' + mode + '/' + mode + '.js')
+}
 assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
 assets.set('/ui/project-policy.js', 'terminal/ui/project-policy.js')
 assets.set('/plugins.css', 'terminal/plugins.css')
@@ -767,6 +775,18 @@ const server = createServer(async (request, response) => {
     if (path === '/api/integrations' || path.startsWith('/api/integrations/')) {
       return await integrationRequest(path, request, response)
     }
+    if (method === 'GET' && path === '/api/packages/export') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      const id = params.get('id')
+      const result = await packages.api({ action: 'export', kind: params.get('kind'), id })
+      const filename = encodeURIComponent(id.split('/').at(-1)).replace(/'/g, '%27') + '.zip'
+      response.writeHead(200, {
+        'Content-Type': 'application/zip', 'Cache-Control': 'private, no-store',
+        'Content-Disposition': "attachment; filename*=UTF-8''" + filename,
+      })
+      response.end(Buffer.from(result.data, 'base64'))
+      return
+    }
     if (method === 'GET' && path === '/api/skills') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
       const all = await skills.list()
@@ -899,6 +919,10 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET') return staticFile(path, response)
     if (method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
+    if (path === '/api/packages') {
+      const payload = await body(request, false, 36 * 1024 * 1024, 60000)
+      return json(response, 200, await packages.api(payload))
+    }
     const payload = await body(
       request,
       false,
@@ -1263,6 +1287,8 @@ try {
   Object.assign(shared, prepareExchange('/shared'))
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
+  void packages.prune()
+  setInterval(() => void packages.prune(), 3600_000).unref()
   await state.initializeAccounts()
   await state.scanRecovery().catch(() => {})
   scheduler.start()

@@ -48,6 +48,12 @@ export function skillIndex(directory, refreshAccess) {
   void refresh()
   return {
     current() { return skills },
+    async reload() {
+      if (pending) await pending
+      clearTimeout(timer)
+      accessChanged = true
+      await refresh()
+    },
     async list() { if (dirty || pending) await refresh(); return skills },
     close() { closed = true; watcher?.close(); clearInterval(interval); clearTimeout(timer) },
   }

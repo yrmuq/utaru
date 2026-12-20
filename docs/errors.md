@@ -221,3 +221,14 @@
 | `UTR-659` | This queued message changed or was already sent. |
 | `UTR-660` | Invalid attachment range. |
 | `UTR-661` | Invalid portable hook configuration. |
+| `UTR-662` | Invalid package path, link or file. |
+| `UTR-663` | A package can contain up to 1,500 entries and 24 MiB of data. |
+| `UTR-664` | Add a SKILL.md with a valid YAML name. |
+| `UTR-665` | Invalid, encrypted or unsupported ZIP archive. |
+| `UTR-666` | The package changed, already exists or was removed. Reload the list. |
+| `UTR-667` | The package folder is read-only. Check the mount and permissions. |
+| `UTR-668` | Cannot import this GitHub link. Check the repository, ref, folder and GitHub access. |
+| `UTR-669` | Could not process package files. Check folder permissions and free space. |
+| `UTR-670` | This folder contains other skills. Manage each skill separately. |
+| `UTR-671` | The GitHub repository archive exceeds 48 MiB. |
+| `UTR-672` | Could not clean the package trash. |

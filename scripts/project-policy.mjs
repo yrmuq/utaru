@@ -107,6 +107,7 @@ export class ProjectPolicy {
     const base = this.state.sandbox.shared.skills
     const addSkill = dir => {
       for (const child of readdirSync(dir,{withFileTypes:true})) {
+        if (child.name.startsWith('.utaru-')) continue
         const path = join(dir,child.name)
         if (child.isFile()) result.push('--exec',path)
         if (child.isDirectory() && !existsSync(join(path,'SKILL.md'))) addSkill(path)

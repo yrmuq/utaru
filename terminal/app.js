@@ -437,6 +437,9 @@ function setSidebarMode(mode) {
   sendChatViewing()
 }
 const pluginUi = window.UtaruPlugins({ api, t, errorText, element, control })
+const skillPanel = byId('settings-panel-skills')
+const skillTab = byId('settings-tab-skills')
+const globalSkills = pluginUi.panel(skillPanel, null, null, 'skills')
 const pluginPanel = byId('settings-panel-plugins')
 const pluginTab = byId('settings-tab-plugins')
 const globalPlugins = pluginUi.panel(pluginPanel)
@@ -2059,15 +2062,7 @@ function renderProject(project) {
   const row = element('div', 'project-row')
   const children = element('div', 'project-children')
   children.id = 'project-chats-' + encodeURIComponent(project.name)
-  row.draggable = true
-  row.addEventListener('dragstart', event => {
-    drag = project
-    projectMenu.hidePopover()
-    listMenu.hidePopover()
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('application/x-utaru-project', project.name)
-  })
-  row.addEventListener('dragend', clearProjectDrag)
+  wireProjectDrag(row, project)
   const query = chatSearchQuery.trim().toLowerCase()
   const projectMatches = query ? (project.name.toLowerCase().includes(query) || (project.note || '').toLowerCase().includes(query)) : false
   const isOpen = query ? true : expanded.has(project.name)
@@ -2133,41 +2128,94 @@ function renderProject(project) {
   return block
 }
 
+// Keep project moves internal. Native drag sessions can replace the system clipboard in WebViews.
+const projectTargets = new WeakMap()
+
+function wireProjectDrag(row, project) {
+  row.addEventListener('pointerdown', start => {
+    if (!start.isPrimary || start.button !== 0 || drag || accountDrag) return
+    const { pointerId, clientX, clientY } = start
+    const touch = start.pointerType === 'touch'
+    let preview, x = clientX, y = clientY, frame, target
+    const controller = new AbortController()
+    const { signal } = controller
+    const hold = touch && setTimeout(begin, 400)
+    function begin() {
+      if (!row.isConnected || drag || accountDrag) return finish()
+      drag = project
+      projectMenu.hidePopover()
+      listMenu.hidePopover()
+      preview = element('div', 'project-drag-preview', project.name)
+      document.body.append(preview)
+      row.setPointerCapture(pointerId)
+      paint()
+    }
+    function paint() {
+      cancelAnimationFrame(frame)
+      preview.style.transform = 'translate(' + (x + 10) + 'px, ' + (y + 10) + 'px)'
+      const hit = document.elementFromPoint(x, y)
+      const group = hit?.closest('.account')
+      if (target !== group) {
+        if (target) delete target.dataset.dragOver
+        target = group
+        markProjectDrop(null)
+      }
+      projectTargets.get(group)?.(hit, y, false)
+      const sidebar = byId('sidebar-scroll')
+      const bounds = sidebar.getBoundingClientRect()
+      if (x >= bounds.left && x <= bounds.right) {
+        const before = sidebar.scrollTop
+        sidebar.scrollTop += y < bounds.top + 32 ? -8 : y > bounds.bottom - 32 ? 8 : 0
+        if (before !== sidebar.scrollTop) frame = requestAnimationFrame(paint)
+      }
+    }
+    function finish(event) {
+      if (event?.pointerId != null && event.pointerId !== pointerId) return
+      clearTimeout(hold)
+      controller.abort()
+      if (!preview) return
+      cancelAnimationFrame(frame)
+      preview.remove()
+      const suppress = e => { e.preventDefault(); e.stopImmediatePropagation() }
+      window.addEventListener('click', suppress, true)
+      setTimeout(() => window.removeEventListener('click', suppress, true), 0)
+      if (event?.type === 'pointerup') {
+        const hit = document.elementFromPoint(event.clientX, event.clientY)
+        projectTargets.get(hit?.closest('.account'))?.(hit, event.clientY, true)
+      }
+      clearProjectDrag()
+    }
+    window.addEventListener('pointermove', event => {
+      if (event.pointerId !== pointerId) return
+      x = event.clientX
+      y = event.clientY
+      if (preview) paint()
+      else if (Math.hypot(x - clientX, y - clientY) > 6) touch ? finish() : begin()
+    }, { signal })
+    if (touch) row.addEventListener('touchmove', event => {
+      if (preview && event.cancelable) event.preventDefault()
+    }, { signal, passive: false })
+    window.addEventListener('pointerup', finish, { signal })
+    window.addEventListener('pointercancel', finish, { signal })
+    window.addEventListener('blur', finish, { signal })
+    window.addEventListener('keydown', event => { if (event.key === 'Escape') finish() }, { signal })
+    row.addEventListener('contextmenu', event => { if (preview) event.preventDefault() }, { signal })
+  })
+}
+
 function wireProjectDrop(group, projects, assignedProfile, assignedList = null) {
   const sameContainer = item => item.profile === assignedProfile && (item.profile ? null : (item.list ?? null)) === assignedList
-  group.addEventListener('dragover', event => {
-    if (!drag) return
-    if (sameContainer(drag)) {
-      const position = projectDrop(event, projects)
-      markProjectDrop(position?.block, position?.after)
-      if (!position) return
-    } else {
-      markProjectDrop(null)
-      group.dataset.dragOver = 'true'
-    }
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-  })
-  group.addEventListener('dragleave', event => {
-    if (!group.contains(event.relatedTarget)) {
-      delete group.dataset.dragOver
-      if (group.contains(projectDropTarget)) markProjectDrop(null)
-    }
-  })
-  group.addEventListener('drop', async event => {
-    if (!drag) return
-    event.preventDefault()
+  projectTargets.set(group, async (target, clientY, drop) => {
     const item = drag
-    const position = sameContainer(item) ? projectDrop(event, projects) : null
-    clearProjectDrag()
+    const position = sameContainer(item) ? projectDrop({ target, clientY }, projects) : null
+    if (!drop) {
+      markProjectDrop(position?.block, position?.after)
+      if (!sameContainer(item)) group.dataset.dragOver = 'true'
+      return
+    }
     try {
       if (position) {
-        await api('/projects/reorder', {
-          name: item.name,
-          profile: assignedProfile,
-          list: assignedList,
-          before: position.before,
-        })
+        await api('/projects/reorder', { name: item.name, profile: assignedProfile, list: assignedList, before: position.before })
         await refresh()
       } else if (!sameContainer(item)) await bind(item.name, assignedProfile, assignedList)
     } catch (error) { report(error) }
@@ -3164,6 +3212,7 @@ async function applyLanguage() {
   if (request !== languageRequest) return
   catalog = russian ? russianCatalog : english
   document.documentElement.lang = catalog.code
+  if (settingsDialog.open && !skillPanel.hidden) void globalSkills.load()
   if (settingsDialog.open && !pluginPanel.hidden) void globalPlugins.load()
   document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
   document.querySelectorAll('[data-title]').forEach(node => {
@@ -3961,6 +4010,7 @@ function selectSettingsTab(tab) {
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
     ['proxy', proxyTab, proxyPanel],
+    ['skills', skillTab, skillPanel],
     ['plugins', pluginTab, pluginPanel],
     ['vault', settingsTabVault, settingsPanelVault],
     ['security', settingsTabSecurity, settingsPanelSecurity],
@@ -3972,6 +4022,7 @@ function selectSettingsTab(tab) {
     panel.hidden = !selected
   }
   if (tab === 'proxy') void proxyUi.open()
+  if (tab === 'skills') void globalSkills.load()
   if (tab === 'plugins') void globalPlugins.load()
   integrationsUi.setActive(settingsDialog.open && tab === 'vault')
   if (settingsDialog.open) authUi.onTabChanged(tab)
@@ -3990,6 +4041,8 @@ function openSettingsDialog(tab = 'main') {
   settingsBody.scrollTop = 0
   if (tab === 'main') fontButton.focus({ preventScroll: true })
   else if (tab === 'proxy') proxyTab.focus({ preventScroll: true })
+  else if (tab === 'plugins') pluginTab.focus({ preventScroll: true })
+  else if (tab === 'skills') skillTab.focus({ preventScroll: true })
   else if (tab === 'vault') settingsTabVault.focus({ preventScroll: true })
   else if (tab === 'security') settingsTabSecurity.focus({ preventScroll: true })
   else settingsTabNotifications.focus({ preventScroll: true })
@@ -4007,6 +4060,7 @@ settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : op
 settingsClose.onclick = closeSettingsDialog
 settingsTabMain.onclick = () => selectSettingsTab('main')
 proxyTab.onclick = () => selectSettingsTab('proxy')
+skillTab.onclick = () => selectSettingsTab('skills')
 pluginTab.onclick = () => selectSettingsTab('plugins')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
 settingsTabSecurity.onclick = () => selectSettingsTab('security')

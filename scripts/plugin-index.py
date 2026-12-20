@@ -163,19 +163,20 @@ def scan(directory, entry):
         entry["mcpFile"] = mcp_file or "plugin.json"
 
 
-plugins = []
-with os.scandir(sys.argv[1]) as children:
-    for child in sorted(children, key=lambda item: item.name):
-        if child.name.startswith(".") or not child.is_dir(follow_symlinks=False):
-            continue
-        plugin = {"id": child.name}
-        try:
-            fd = os.open(child.path, FLAGS | os.O_DIRECTORY)
+if __name__ == "__main__":
+    plugins = []
+    with os.scandir(sys.argv[1]) as children:
+        for child in sorted(children, key=lambda item: item.name):
+            if child.name.startswith(".") or not child.is_dir(follow_symlinks=False):
+                continue
+            plugin = {"id": child.name}
             try:
-                plugin["error"] = scan(fd, plugin)
-            finally:
-                os.close(fd)
-        except OSError:
-            plugin["error"] = "UTR-620"
-        plugins.append(plugin)
-print(json.dumps(plugins, ensure_ascii=False))
+                fd = os.open(child.path, FLAGS | os.O_DIRECTORY)
+                try:
+                    plugin["error"] = scan(fd, plugin)
+                finally:
+                    os.close(fd)
+            except OSError:
+                plugin["error"] = "UTR-620"
+            plugins.append(plugin)
+    print(json.dumps(plugins, ensure_ascii=False))

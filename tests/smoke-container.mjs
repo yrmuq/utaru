@@ -202,18 +202,18 @@ try {
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   const shellScripts = [...markup.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
     '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
     assert.ok(shellScripts.includes(script), script)
   }
-  for (const script of shellScripts) {
+  for (const script of [...shellScripts, '/vendor/codemirror.js', '/vendor/mode-markdown.js']) {
     const asset = await fetch(origin + script)
     assert.equal(asset.status, 200, script)
     assert.match(asset.headers.get('content-type'), /javascript/, script)
     await asset.arrayBuffer()
   }
   const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
-  for (const style of ['/style.css', '/web-chat.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+  for (const style of ['/style.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
     assert.ok(shellStyles.includes(style), style)
   }
   for (const style of shellStyles) {
@@ -232,6 +232,19 @@ try {
     assert.equal(asset.headers.get('content-type'), format)
     assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
   }
+  const packages = (action, data) => api('/api/packages', { action, kind: 'skills', id: 'editor', ...data })
+  const { version: editorVersion } = await packages('save', {
+    files: [{ path: 'SKILL.md', data: Buffer.from('---\nname: Editor\n---\n').toString('base64') }],
+  })
+  assert.deepEqual((await packages('list')).items.find(item => item.id === 'editor').projects, [])
+  const exportUrl = origin + '/api/packages/export?kind=skills&id=editor'
+  assert.equal((await fetch(exportUrl)).status, 401)
+  const exported = await fetch(exportUrl, { headers: { Cookie: sessionCookie } })
+  assert.equal(exported.headers.get('content-type'), 'application/zip')
+  assert.equal(Buffer.from(await exported.arrayBuffer()).subarray(0, 2).toString(), 'PK')
+  await packages('delete', { version: editorVersion })
+  const ticket = (await packages('trash')).items.find(item => item.id === 'editor').ticket
+  await packages('purge', { ticket })
   const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })

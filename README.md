@@ -36,6 +36,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
 - Run Antigravity and Codex jobs from n8n or another HTTP client through one token-authenticated webhook.
+- Create, import, edit and export shared skills and plugins in Settings. Restore deleted packages for 30 days.
 - Choose Vault access, shared skills and plugins for each project and review denied requests in the security journal.
 - Create bots with separate chats, projects, webhook tokens and GitHub monitors for each task.
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
@@ -147,8 +148,8 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | --- | --- |
 | `/core` | Account registry, CLI binaries, and separate account folders such as `agy-1`, `agy-2` and `codex-1`. |
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
-| `/skills` | Shared skills for both CLIs. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. With `/skills:ro`, Utaru leaves permissions unchanged. Grant group `1000` read access to files and read and traversal access to directories on the host. |
-| `/plugins` | Read-only shared plugins. Use the `plugins` volume or set `UTARU_PLUGINS_PATH` to an existing absolute host directory readable by UID 1000. |
+| `/skills` | Shared skills for both CLIs. Use the `skills` volume or set `UTARU_SKILLS_PATH` to an absolute host directory. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. With `/skills:ro`, Utaru leaves permissions unchanged. Grant group `1000` read access to files and read and traversal access to directories on the host. |
+| `/plugins` | Shared plugins, writable by Utaru and read-only for agent sessions. Use the `plugins` volume or set `UTARU_PLUGINS_PATH` to an existing absolute host directory readable by UID 1000. |
 | `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
@@ -249,9 +250,18 @@ Choose access when creating a project or edit it later from the project menu. Ne
 
 Open the shield in the header to filter denied attempts by account, project or integration, inspect repeat times and return to the chat. The journal stores the tool and operation without arguments or credential values. **Settings → Security** controls retention (90 days by default) and optional automatic stopping (three denied requests in ten minutes per chat by default). A stop cancels the current operation. On a bot it also suspends that task until you resume it. **Settings → Notifications** can send phone alerts with five-minute suppression of identical repeats. Both alerts and automatic stopping start off.
 
-### Shared rule plugins
+### Manage skills and plugins
 
-Use the current Compose file to mount `/plugins`. For an existing installation, add `- "${UTARU_PLUGINS_PATH:-plugins}:/plugins:ro"` beside the skills mount and declare `plugins:` under the top-level `volumes:`. Run `docker compose up -d` to apply the new mount.
+Open **Settings → Skills** or **Settings → Plugins**. Search by name, description or folder. Each card shows validation errors and the projects with access. Use **New skill** or **New plugin** to start with a template.
+
+- Drop folders, ZIP archives or a standalone `SKILL.md` on the tab. You can also choose files or a folder. For GitHub, paste a repository or folder URL. Private repositories use the connected GitHub account. Select the packages to install and check their folder names. Replacing a folder replaces all its files and keeps its project permissions.
+- Open **Edit** to manage files and directories. Text files up to 2 MiB support syntax highlighting. Replace larger files and binary assets with the file picker. Save the complete package with **Save** or Ctrl/Cmd+S. **Export ZIP** downloads the last saved version.
+- Each package or local import can contain up to 1,500 files and directories and 24 MiB of data. GitHub downloads are limited to 48 MiB before unpacking. The editor rejects links and reserved paths. Manage nested skills individually.
+- **Move to trash** revokes project access. Restore the package within 30 days or delete it permanently. Restoring requires a free folder name. Grant access to new and restored packages in **Project settings**.
+
+Both Compose configurations mount `/skills` and `/plugins` with write access for the server. For an existing custom deployment, keep the same volume sources, remove `:ro` from the mounts you want to edit and recreate the container with `docker compose up -d`. Read-only mounts still support browsing and export. Agents retain read-only access to the packages granted to their project.
+
+### Shared rule plugins
 
 Create a directory such as `/plugins/communication/` and add two files.
 
