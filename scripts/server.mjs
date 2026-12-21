@@ -6,6 +6,7 @@ import { networkInterfaces } from 'node:os'
 import { join, extname } from 'node:path'
 import { WebSocketServer } from 'ws'
 import { Auth, isHttpsRequest, isPrivateOrLoopback } from './auth.mjs'
+import { NativeApi, mutation } from './native-api.mjs'
 import { Fault } from './fault.mjs'
 import { Notifications } from './notifications.mjs'
 import { prepareDirectory, Sandbox } from './sandbox.mjs'
@@ -93,6 +94,7 @@ shared.pluginIndex = plugins
 const packages = new Packages(state, shared, integrations.github)
 const githubProjects = new GitHubProjects(integrations.github)
 const auth = new Auth(state.db, { safeMode })
+const native = new NativeApi(auth)
 const notifications = new Notifications(state.db, auth)
 const webChats = sessions.web = new WebChats(sandbox, state)
 integrations.onAgentStatus = (sessionId, event) => webChats.get(sessionId)?.childStatus(event)
@@ -140,11 +142,15 @@ const activeTasks = () => sessions.list()
   })))
 notifications.setStatusProvider(() => ({ activeTasks: activeTasks() }))
 const dispatchChatNotification = event => {
+  native.changes.change('state')
   void notifications.notify({ ...event, accountLabel: accountLabel(event.profile) }).catch(() => {})
 }
-sessions.onStatusChanged = () => notifications.broadcastStatus()
-state.onStatusChanged = () => notifications.broadcastStatus()
+sessions.onStatusChanged = state.onStatusChanged = () => {
+  notifications.broadcastStatus()
+  native.changes.change('state')
+}
 state.onChatNotification = dispatchChatNotification
+state.onNativeChange = domain => native.changes.change(domain)
 sessions.onChatCompleted = chat => {
   state.completeChat(chat)
   dispatchChatNotification({
@@ -234,6 +240,7 @@ function scheduleResponse(scope) {
 const accountAuth = new AccountAuth(sandbox, usage)
 const logins = new Map()
 sessions.onClosed = session => {
+  native.changes.change('state')
   if (session.mode === 'login') {
     const login = logins.get(session.profile)
     if (login?.session?.id === session.id) {
@@ -320,12 +327,13 @@ function isPublicShellPath(path) {
 }
 
 function json(response, status, value) {
+  if (status < 400 && response.req?.changeDomain) native.changes.change(response.req.changeDomain)
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
   response.end(JSON.stringify(value))
 }
 
 async function body(request, webhookRequest = false, maxBytes = webhookRequest ? 256 * 1024 : 16_384, timeoutMs = 15_000) {
-  if (!webhookRequest && !(request.headers['content-type'] || '').startsWith('application/json')) {
+  if (!webhookRequest && !request.native && !(request.headers['content-type'] || '').startsWith('application/json')) {
     throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
   }
   const chunks = []
@@ -357,7 +365,9 @@ async function body(request, webhookRequest = false, maxBytes = webhookRequest ?
     throw new Fault('UTR-004', 'The request contains invalid JSON.')
   }
   if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Fault('UTR-004', 'The request contains invalid JSON.')
-  return result
+  const payload = request.native ? native.parse(request, result) : result
+  if (request.apiPath) request.changeDomain = mutation(request.apiPath, payload)
+  return payload
 }
 
 async function startSession(payload, prepared, checkAttempt) {
@@ -561,6 +571,16 @@ function staticFile(path, response) {
   throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
 }
 
+function integrationOrigin(request) {
+  if (request.native) {
+    const host = requestHost(request)
+    if (/^[a-z0-9.\[\]:-]+$/i.test(host)) {
+      try { return new URL('https://' + host).origin } catch {}
+    }
+  } else if (request.headers.origin && sameOrigin(request)) return new URL(request.headers.origin).origin
+  throw new Fault('UTR-007', 'This request came from another website.', 403)
+}
+
 async function integrationRequest(path, request, response) {
   if (request.method === 'GET') {
     if (path === '/api/integrations') return json(response, 200, await integrations.status())
@@ -577,19 +597,19 @@ async function integrationRequest(path, request, response) {
   if (request.method !== 'POST') throw new Fault('UTR-008', 'This request method is not supported.', 405)
   const payload = await body(request, false, 64 * 1024)
   switch (path) {
+    case '/api/integrations/oauth/complete':
+      if (!request.native) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
+      await integrations.finish(payload.state, payload.code)
+      break
     case '/api/integrations/github/login': integrations.github.login(); break
     case '/api/integrations/github/cancel': integrations.github.cancel(); break
     case '/api/integrations/github/logout': await integrations.github.logout(); policy.revoke('github'); break
     case '/api/integrations/mcp/add': {
-      const origin = request.headers.origin
-      if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
-      const entry = integrations.add(payload, new URL(origin).origin)
+      const entry = integrations.add(payload, integrationOrigin(request))
       return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
     }
     case '/api/integrations/mcp/update': {
-      const origin = request.headers.origin
-      if (!origin || !sameOrigin(request)) throw new Fault('UTR-007', 'This request came from another website.', 403)
-      const entry = integrations.update(payload.originalName ?? payload.name, payload, new URL(origin).origin)
+      const entry = integrations.update(payload.originalName ?? payload.name, payload, integrationOrigin(request))
       if (payload.originalName && payload.originalName !== entry.name) policy.revoke('mcp:' + payload.originalName)
       return json(response, 200, entry.kind === 'remote' ? await integrations.connect(entry.name) : { status: 'connected' })
     }
@@ -626,7 +646,11 @@ const server = createServer(async (request, response) => {
   }
   let webhookRequest = false
   try {
-    const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+    let url, path
+    try {
+      url = new URL(request.url, 'http://localhost')
+      path = decodeURIComponent(url.pathname)
+    } catch { throw new Fault('UTR-005', 'This page or asset could not be found.', 404) }
     const method = request.method
     webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
@@ -651,12 +675,38 @@ const server = createServer(async (request, response) => {
       throw new Fault('UTR-043', 'Webhook route or job was not found.', 404)
     }
 
-    const authContext = auth.authenticate(request)
+    if (path.startsWith('/api/v1/')) {
+      request.native = native.enter(request, response, url)
+      path = request.native.target
+      if (request.native.context && !path.startsWith('/api/auth/')) {
+        const untrack = trackAuthConnection(request.native.context, () => response.destroy())
+        response.once('close', untrack)
+      }
+      if (method === 'GET') {
+        const value = native.read(request.native, webChats)
+        if (value !== undefined) return json(response, 200, value)
+        if (path.startsWith('/shared/') || path.startsWith('/projects/') || path.startsWith('/uploads/')) {
+          return projectFile(request, response, path, state, shared, { download: true })
+        }
+      }
+    }
+    const authContext = request.native ? request.native.context : auth.authenticate(request)
+    if (method === 'POST' && path.startsWith('/api/')) {
+      request.apiPath = path
+      if (path === '/api/auth/logout') request.changeDomain = 'auth'
+    }
     if (method === 'GET' && isPublicShellPath(path)) return staticFile(path, response)
     if (method === 'GET' && path === '/api/auth/status') return json(response, 200, auth.status(authContext))
     if (method === 'POST' && (path === '/api/auth/setup' || path === '/api/auth/login' || path === '/api/auth/logout')) {
       if (!sameOrigin(request, false)) throw new Fault('UTR-007', 'This request came from another website.', 403)
       if (path === '/api/auth/logout') {
+        if (request.native) {
+          await body(request)
+          const deviceId = authContext.device.id
+          auth.revokeDevice(deviceId)
+          revokeConnections({ deviceId })
+          return json(response, 200, { ok: true })
+        }
         if (authContext?.kind === 'cookie' && !sameOrigin(request, true)) {
           throw new Fault('UTR-007', 'This request came from another website.', 403)
         }
@@ -669,8 +719,8 @@ const server = createServer(async (request, response) => {
       }
       const payload = await body(request, false, 16_384, 10_000)
       const result = path === '/api/auth/setup'
-        ? await auth.setup(payload, request)
-        : await auth.login(payload, request)
+        ? await auth.setup(payload, request, Boolean(request.native))
+        : await auth.login(payload, request, Boolean(request.native))
       if (result.cookie) response.setHeader('Set-Cookie', result.cookie)
       return json(response, 200, result.device
         ? { ok: true, username: result.username, device: result.device }
@@ -698,10 +748,10 @@ const server = createServer(async (request, response) => {
     }
     if (path === '/api/auth/logout-all' && method === 'POST') {
       const payload = await body(request)
-      const includeDevices = Boolean(payload.includeDevices)
+      const includeDevices = Boolean(request.native || payload.includeDevices)
       const out = auth.logoutAll(authContext, request, includeDevices)
       revokeConnections(includeDevices ? { all: true } : { allSessions: true })
-      response.setHeader('Set-Cookie', out.cookie)
+      if (!request.native) response.setHeader('Set-Cookie', out.cookie)
       return json(response, 200, { ok: true })
     }
     if (path === '/api/auth/password' && method === 'POST') {
@@ -800,6 +850,7 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
+      if (request.native) snapshot.sessions = snapshot.sessions.filter(s => s.view === 'utaru')
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
@@ -816,7 +867,7 @@ const server = createServer(async (request, response) => {
       state.project(parts[0])
       const image = shared.uploads.readImage(parts[0], parts[1])
       if (!image) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
-      response.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': 'private, max-age=3600' })
+      response.writeHead(200, { 'Content-Type': image.type, 'Cache-Control': request.native ? 'private, no-store' : 'private, max-age=3600' })
       response.end(image.bytes)
       return
     }
@@ -827,7 +878,7 @@ const server = createServer(async (request, response) => {
       const params = new URL(request.url, 'http://localhost').searchParams
       const id = params.get('id') || ''
       const chat = webChats.get(id)
-      const session = chat?.info ?? sessions.list().find(item => item.id === id)
+      const session = chat?.info ?? (request.native ? null : sessions.list().find(item => item.id === id))
       if (!session) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
       const owner = state.profile(session.profile)
       const summary = chat?.statusSummary?.() ?? { info: session, settings: {}, steps: [], phase: null, autoReview: [] }
@@ -960,7 +1011,10 @@ const server = createServer(async (request, response) => {
         usage.redeemReset(state.profile(resetPath[1]), idempotencyKey)))
     }
     let result = { ok: true }
-    if (path === '/api/sessions/start') result = await startSession(payload)
+    if (path === '/api/sessions/start') {
+      result = await startSession(payload)
+      if (request.native && result.view !== 'utaru') throw new Fault('UTR-679', 'Close the CLI session before opening this chat.', 409)
+    }
     else if (path === '/api/chats/view') {
       if (!['cli', 'utaru'].includes(payload.view)) throw new Fault('UTR-251', 'Choose a supported chat view.')
       const source = sessions.list().find(session => session.id === payload.id)
@@ -1120,6 +1174,9 @@ const server = createServer(async (request, response) => {
       scheduler.notifyChat(removed.profile, removed.project, removed.chat)
       result = scheduleResponse({ profile: removed.profile, project: removed.project, chat: removed.chat })
     }
+    else if (request.native && path.startsWith('/api/sessions/') && !sessions.list().some(item => item.id === payload.id && item.view === 'utaru')) {
+      throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+    }
     else if (path === '/api/profiles/login') result = beginLogin(payload.profile, payload.loginMethod, payload.view)
     else if (path === '/api/profiles/login/cancel') await cancelLogin(payload.profile, payload.attempt)
     else if (path === '/api/sessions/oauth') await sessions.completeOAuth(payload.id, payload.callback)
@@ -1182,7 +1239,8 @@ const server = createServer(async (request, response) => {
     })
     json(response, 200, result)
   } catch (error) {
-    if (!(error instanceof Fault)) console.error('UTR-009', error.stderr || error.stack || error.message)
+    if (!(error instanceof Fault)) console.error('UTR-009', request.native ? response.getHeader('X-Request-Id') : error.stderr || error.stack || error.message)
+    if (error.code === 'UTR-006' && request.url.startsWith('/api/v1/') && !response.headersSent) response.setHeader('WWW-Authenticate', 'Bearer')
     if (webhookRequest && !response.headersSent) {
       if (error.status === 401) response.setHeader('WWW-Authenticate', 'Bearer')
       return json(response, error.status || 500, {
@@ -1205,7 +1263,8 @@ server.requestTimeout = 120_000
 
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 262_144 })
 const wsHeartbeat = setInterval(() => {
-  for (const client of sockets.clients) {
+  native.prune()
+  for (const client of [...sockets.clients, ...native.sockets.clients]) {
     if (client.readyState !== 1) continue
     if (client.isAlive === false) {
       try { client.terminate() } catch {}
@@ -1226,6 +1285,9 @@ server.on('upgrade', (request, socket, head) => {
   if (fromContainer(request)) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
+  }
+  if (request.url.startsWith('/ws/v1/')) {
+    return native.upgrade(request, socket, head, { webChats, notifications, track: trackAuthConnection, heartbeat: markWsAlive })
   }
   const authContext = auth.authenticate(request)
   if (!authContext || !sameOrigin(request, authContext.kind === 'cookie')) {
@@ -1331,7 +1393,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     sandbox.close()
     integrations?.close()
     notifications.close()
-    for (const client of sockets.clients) client.terminate()
+    for (const client of [...sockets.clients, ...native.sockets.clients]) client.terminate()
     server.close(() => process.exit(0))
   })
 }

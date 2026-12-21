@@ -1,8 +1,9 @@
 # Map
 
-- `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets.
+- `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets. The web and v1 handlers share the same domain operations.
+- `scripts/api-contract.mjs` defines the native HTTP allowlist, Zod request validation, socket messages and OpenAPI output. `scripts/native-api.mjs` handles admission, synchronization cursors, duplicate request IDs and native event and chat sockets. `docs/native-api.md` describes the client protocol.
 - `utaru.yml` pairs Utaru with its optional network helper. `scripts/proxy/service.py` manages the private control socket, subscriptions and failover. `scripts/proxy/profiles.py` parses profiles and `scripts/proxy/engine.py` runs Xray-core with TUN and nftables. `scripts/proxy-client.mjs` connects the web API and notification monitor to the helper. `terminal/ui/proxy.js` renders connection settings.
-- `scripts/auth.mjs` manages built-in single-owner authentication (`scrypt` passwords, first-run setup, TOTP 2FA with `scripts/qr.mjs` SVG generation, single-use recovery codes, rate limiting, `HttpOnly` session cookies, and revocable mobile device tokens).
+- `scripts/auth.mjs` manages built-in single-owner authentication (`scrypt` passwords, first-run setup, TOTP 2FA with `scripts/qr.mjs` SVG generation, single-use recovery codes, rate limiting, `HttpOnly` session cookies, and revocable legacy mobile and expiring native device tokens).
 - `scripts/reset-2fa.mjs` connects to the private administrator socket in `scripts/server.mjs` to reset 2FA and revoke sessions through `scripts/auth.mjs`.
 - `scripts/notifications.mjs` persists per-account quota snapshots in SQLite and dispatches reset, chat completion, failure, and approval alerts over Direct (SSE/WebSocket), Google FCM HTTP v1, and `ntfy` with configurable short or full detail levels.
 - `scripts/chat-appearance.mjs` seeds the shared font directory, discovers fonts and Utaru INI themes, and writes custom theme edits.

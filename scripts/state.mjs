@@ -595,7 +595,8 @@ export class State {
 
   markChatRead({ profile, project, chat }) {
     if (!project || !chat) return
-    this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND project = ? AND conversation = ?').run(profile, project, chat)
+    const result = this.db.prepare('DELETE FROM unread_chats WHERE profile = ? AND project = ? AND conversation = ?').run(profile, project, chat)
+    if (result.changes) this.onNativeChange?.('state')
   }
 
   completeChat({ profile, project, chat }) {

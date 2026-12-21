@@ -22,6 +22,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 
 ## Features
 
+- Connect native clients through the [versioned owner API](docs/native-api.md) for chats, files, account management, integrations and security settings.
 - Attach files and shared skills to immediate or scheduled messages. Click a photo in a draft or chat to zoom, browse the other images and download the original.
 - Open project links directly from chat. HTML previews run local JavaScript in isolation. Keep scripts, styles and images inside the project. External dependencies and JavaScript network requests are blocked.
 - Use the sidebar filter to reveal subagent chats. Utaru permanently removes inactive subagent chats after two days by default, including existing chats. Change **Settings → Main → Keep subagent chats for** or select **Forever** to disable cleanup.
@@ -132,6 +133,8 @@ Open [http://127.0.0.1:7681](http://127.0.0.1:7681). If `UTARU_WEB_PASSWORD` is 
 If you lose your authenticator, use a single-use recovery code with your password. If recovery codes are also unavailable, run `docker compose exec utaru utaru-reset-2fa` on the Docker host and type `RESET`. This disables 2FA and revokes all sessions, device tokens and recovery codes. Sign in with your existing password and set up 2FA again.
 
 To expose Utaru on a domain over HTTPS (for example via **Nginx Proxy Manager** with DuckDNS or **KeenDNS** in cloud mode), proxy traffic to `127.0.0.1:7681`, enable WebSocket upgrades, and forward `Host` and `X-Forwarded-Proto: https` headers so origin checks and `Secure` session cookies work properly.
+
+The [native API](docs/native-api.md) requires HTTPS and WSS. Keep the upstream HTTP port private. Configure the reverse proxy to overwrite forwarded headers, pass `Authorization` and disable caching for authenticated traffic. Browser sessions and existing Android tokens continue to use their original routes.
 
 Set `UTARU_TZ` to an IANA timezone such as `Europe/Moscow` to set the service and terminal timezone. The image includes `gh`, Git LFS, `mise`, `uv`, Node.js with `npm` and `npx`, diagnostic tools including `ss` and `lsof`, and headless Chromium with Playwright and Chrome DevTools MCP. The default browser MCP is registered in the account's CLI config on first launch.
 
@@ -361,6 +364,7 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | OpenAI Codex CLI | [openai/codex](https://github.com/openai/codex) | `Apache-2.0` | Downloaded from the official GitHub Releases. |
 | Marked | [markedjs/marked](https://github.com/markedjs/marked) | `MIT` | Parses Markdown in chat messages. |
 | DOMPurify | [cure53/DOMPurify](https://github.com/cure53/DOMPurify) | `Apache-2.0 OR MPL-2.0` | Sanitizes rendered chat HTML. |
+| Zod | [colinhacks/zod](https://github.com/colinhacks/zod) | `MIT` | Validates native requests and generates OpenAPI schemas. |
 | MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
 | OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |

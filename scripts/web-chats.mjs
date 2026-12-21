@@ -804,7 +804,11 @@ class WebChat {
   }
 
   #packet(full, meta = true) {
-    return JSON.stringify({ type: 'web-chat', full,
+    return JSON.stringify(this.snapshot(full, meta))
+  }
+
+  snapshot(full = true, meta = true) {
+    return { type: 'web-chat', full,
       items: this.info.connecting ? (full ? this.#preview : []) : [...(full ? this.#items : this.#changes).values()], ...(meta && {
         info: this.info, settings: this.info.connecting ? { attachments: this.#settings.attachments } : this.#displaySettings(), approvals: [...this.#approvals.values()].map(item => item.public),
         queuePaused: Boolean(this.#queuePaused), turnId: this.#taskId,
@@ -819,7 +823,7 @@ class WebChat {
         phase: this.#displayPhase(), agents: [...this.#agents.values()],
         taskElapsedMs: this.#taskStartedAt === undefined ? null :
           Math.max(0, (this.#taskFinishedAt ?? Date.now()) - this.#taskStartedAt),
-      }) })
+      }) }
   }
 
   #send(client, packet) {
@@ -838,7 +842,7 @@ class WebChat {
     client.on('close', detach)
     client.on('error', detach)
     client.on('message', (message, binary) => {
-      if (binary) return
+      if (client.readyState !== 1 || binary) return
       let parsed
       try { parsed = JSON.parse(message) } catch { return }
       if (!parsed || typeof parsed !== 'object') return

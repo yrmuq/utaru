@@ -234,3 +234,8 @@
 | `UTR-672` | Could not clean the package trash. |
 | `UTR-673` | Could not read the chat preview. |
 | `UTR-674` | Could not update the chat preview. |
+| `UTR-675` | Native API traffic requires HTTPS or WSS. Check the trusted reverse proxy and its forwarded protocol. |
+| `UTR-676` | The request does not match the native API schema, contains repeated or unknown query fields, or has an invalid submission key. |
+| `UTR-677` | The native API request rate, concurrency or socket limit was reached. Wait before reconnecting. |
+| `UTR-678` | This device already submitted the request ID. Refresh the affected state to check the outcome. |
+| `UTR-679` | The conversation is already open in CLI mode. Close that session before opening it in a native client. |

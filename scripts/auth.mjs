@@ -27,6 +27,7 @@ async function runScrypt(password, salt, keylen, options) {
 }
 
 const SESSION_COOKIE = 'utaru_session'
+export const NATIVE_TTL_MS = 90 * 24 * 60 * 60 * 1000
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const SLIDING_REFRESH_MS = 24 * 60 * 60 * 1000
 const WINDOW_MS = 15 * 60 * 1000
@@ -327,28 +328,29 @@ export class Auth {
     return { id, deviceId: deviceId || null, rawToken, cookie: this.sessionCookieHeader(rawToken, request) }
   }
 
-  #createDevice(name, platform = 'android', fcmToken = null) {
+  #createDevice(name, platform = 'android', fcmToken = null, native = false) {
     const cleanName = typeof name === 'string' && name.trim().slice(0, 80)
     if (!cleanName) throw new Fault('UTR-559', 'Enter a valid device name.')
     const cleanPlatform = typeof platform === 'string' && /^[a-z0-9_-]{1,24}$/i.test(platform) ? platform.toLowerCase() : 'android'
     const cleanFcm = typeof fcmToken === 'string' && fcmToken.trim() ? fcmToken.trim().slice(0, 512) : null
-    const rawToken = 'utd_' + randomBytes(32).toString('base64url')
-    const id = randomBytes(16).toString('hex')
+    const rawToken = (native ? 'utn_' : 'utd_') + randomBytes(32).toString('base64url')
+    const id = (native ? 'v1_' : '') + randomBytes(16).toString('hex')
     const now = Date.now()
     this.db.prepare(`INSERT INTO auth_devices (id, name, platform, token_hash, fcm_token, created_at, last_seen_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, cleanName, cleanPlatform, sha256Hex(rawToken), cleanFcm, now, now)
-    return { id, name: cleanName, platform: cleanPlatform, token: rawToken }
+    return { id, name: cleanName, platform: cleanPlatform, token: rawToken, ...(native && { expiresAt: now + NATIVE_TTL_MS }) }
   }
 
-  authenticate(request) {
+  authenticate(request, native = false) {
     const authHeader = String(request?.headers?.authorization || '')
     if (authHeader.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim()
-      if (token.startsWith('utd_')) {
+      if (native ? /^utn_[A-Za-z0-9_-]{43}$/.test(token) : token.startsWith('utd_')) {
         const hash = sha256Hex(token)
         const device = this.db.prepare('SELECT * FROM auth_devices WHERE token_hash = ?').get(hash)
         if (device) {
           const now = Date.now()
+          if (native && device.created_at + NATIVE_TTL_MS <= now) return null
           if (now - device.last_seen_at > 60_000) {
             this.db.prepare('UPDATE auth_devices SET last_seen_at = ? WHERE id = ?').run(now, device.id)
           }
@@ -357,6 +359,7 @@ export class Auth {
       }
       return null
     }
+    if (native) return null
     const cookies = parseCookies(request?.headers?.cookie)
     const raw = cookies.get(SESSION_COOKIE)
     if (!raw) return null
@@ -436,7 +439,7 @@ export class Auth {
     this.#failures.delete(ip)
   }
 
-  async setup(payload, request) {
+  async setup(payload, request, native = false) {
     if (this.account()) throw new Fault('UTR-550', 'Account setup has already been completed.', 409)
     const ip = clientIp(request)
     this.#checkRateLimit(ip)
@@ -463,12 +466,13 @@ export class Auth {
     if (!info.changes) throw new Fault('UTR-550', 'Account setup has already been completed.', 409)
     this.#setupCodeHash = null
     this.#clearFailures(ip)
+    if (native) return { ok: true, username, device: this.#createDevice(payload.deviceName, payload.platform, payload.fcmToken, true) }
     const session = this.#createSession(request)
     return { ok: true, username, cookie: session.cookie }
   }
 
-  async login(payload, request) {
-    const account = this.account()
+  async login(payload, request, native = false) {
+    let account = this.account()
     if (!account) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
     const ip = clientIp(request)
     this.#checkRateLimit(ip)
@@ -476,10 +480,13 @@ export class Auth {
     const password = typeof payload?.password === 'string' ? payload.password : ''
     const userMatch = username.length > 0 && username === account.username
     const passwordMatch = await verifyPassword(password, userMatch ? account.password_hash : DUMMY_HASH)
-    if (!userMatch || !passwordMatch) {
+    // A concurrent login can consume a TOTP step while scrypt is running.
+    const current = this.account()
+    if (!userMatch || !passwordMatch || current?.password_hash !== account.password_hash || current.username !== username) {
       this.#recordFailure(ip)
       throw new Fault('UTR-553', 'Invalid username, password, or verification code.', 401)
     }
+    account = current
     if (account.totp_enabled) {
       const code = typeof payload?.code === 'string' ? payload.code.trim() : ''
       if (!code) {
@@ -507,8 +514,8 @@ export class Auth {
       }
     }
     this.#clearFailures(ip)
-    if (payload?.mode === 'device') {
-      const device = this.#createDevice(payload.deviceName || 'Android Device', payload.platform || 'android', payload.fcmToken)
+    if (native || payload?.mode === 'device') {
+      const device = this.#createDevice(payload.deviceName || 'Android Device', payload.platform || 'android', payload.fcmToken, native)
       return { ok: true, username: account.username, device }
     }
     const session = this.#createSession(request)
@@ -534,6 +541,15 @@ export class Auth {
     return { ok: true, cookie: this.sessionCookieHeader('', request, true) }
   }
 
+  #recheckOwner(account, request) {
+    const current = this.account()
+    if (current?.password_hash !== account.password_hash || current.username !== account.username ||
+        current.totp_secret !== account.totp_secret || (request?.native && !this.authenticate(request, true))) {
+      throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    }
+    return current
+  }
+
   async changeCredentials(payload, currentAuth, request = null) {
     const account = this.account()
     if (!account) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
@@ -551,6 +567,7 @@ export class Auth {
       throw new Fault('UTR-551', 'Enter a valid username and a password of at least 8 characters.')
     }
     const nextHash = nextPassword ? await hashPassword(nextPassword) : account.password_hash
+    this.#recheckOwner(account, request)
     this.db.prepare('UPDATE auth_account SET username = ?, password_hash = ?, updated_at = ? WHERE slot = 1')
       .run(nextUsername, nextHash, Date.now())
     if (nextPassword) {
@@ -578,6 +595,7 @@ export class Auth {
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
     this.#clearFailures(ip)
+    this.#recheckOwner(account, request)
     const secret = encodeBase32(randomBytes(20))
     this.db.prepare('UPDATE auth_account SET totp_pending_secret = ? WHERE slot = 1').run(secret)
     const otpauthUri = `otpauth://totp/Utaru:${encodeURIComponent(account.username)}?secret=${secret}&issuer=Utaru&algorithm=SHA1&digits=6&period=30`
@@ -637,7 +655,8 @@ export class Auth {
       this.#recordFailure(ip)
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
-    const step = verifyTotpCode(account.totp_secret, code, account.totp_last_step)
+    const current = this.#recheckOwner(account, request)
+    const step = verifyTotpCode(current.totp_secret, code, current.totp_last_step)
     if (step === null) {
       const normalized = normalizeRecoveryCode(code)
       const rows = this.db.prepare('SELECT id, code_hash FROM auth_recovery_codes WHERE used_at IS NULL').all()
@@ -665,6 +684,7 @@ export class Auth {
       throw new Fault('UTR-555', 'Enter your current password to confirm this change.', 403)
     }
     this.#clearFailures(ip)
+    this.#recheckOwner(account, request)
     return { ok: true, recoveryCodes: this.#issueRecoveryCodes() }
   }
 
@@ -690,6 +710,7 @@ export class Auth {
         createdAt: row.created_at,
         lastSeenAt: row.last_seen_at,
         hasPush: Boolean(row.hasPush),
+        ...(row.id.startsWith('v1_') && { expiresAt: row.created_at + NATIVE_TTL_MS }),
         current: currentAuth?.kind === 'device' && currentAuth.device?.id === row.id,
       }))
     return { sessions, devices }
@@ -716,7 +737,8 @@ export class Auth {
   }
 
   fcmTargets() {
-    return this.db.prepare('SELECT id, fcm_token FROM auth_devices WHERE fcm_token IS NOT NULL AND length(fcm_token) > 0').all()
+    return this.db.prepare(`SELECT id, fcm_token FROM auth_devices WHERE fcm_token IS NOT NULL AND length(fcm_token) > 0
+      AND (id NOT GLOB 'v1_*' OR created_at > ?)`).all(Date.now() - NATIVE_TTL_MS)
   }
 
   clearDeviceFcmToken(deviceId) {

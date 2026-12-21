@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import WebSocket from 'ws'
+import { once } from 'node:events'
+import { operations } from '../scripts/api-contract.mjs'
 
 const image = process.argv[2] || 'utaru:local'
 const password = randomBytes(24).toString('hex')
@@ -50,6 +52,28 @@ async function api(path, payload, expected = 200) {
   const data = await res.json()
   assert.equal(res.status, expected, JSON.stringify(data))
   return data
+}
+
+const nativeHeaders = token => ({ 'X-Forwarded-Proto': 'https', 'Content-Type': 'application/json',
+  ...(token && { Authorization: 'Bearer ' + token }) })
+async function nativeApi(token, path, payload, expected = 200, headers = {}) {
+  const method = payload === undefined ? 'GET' : 'POST'
+  const res = await fetch(origin + '/api/v1/' + path, { method, headers: { ...nativeHeaders(token), ...headers },
+    body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(10000) })
+  const value = await res.json()
+  assert.equal(res.status, expected, method + ' ' + path + ' returned ' + res.status + ' ' + (value.code ?? ''))
+  assert.equal(res.headers.has('set-cookie'), false)
+  if (res.ok) {
+    assert.equal(res.headers.get('x-utaru-api'), '1')
+    const op = operations.find(o => o.method === method && o.path === path.split('?')[0])
+    if (op?.output) op.output.parse(value)
+  }
+  return value
+}
+async function nativeSocket(token, channel) {
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/v1/' + channel, { headers: nativeHeaders(token) })
+  const [first] = await once(socket, 'message', { signal: AbortSignal.timeout(10000) })
+  return { socket, packet: JSON.parse(first) }
 }
 
 async function webhook(path, payload, expected = 200, token = webhookToken) {
@@ -194,6 +218,33 @@ try {
   assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 200)
   await api('/api/auth/devices/revoke', { id: devData.device.id })
   assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 401)
+  assert.equal((await fetch(origin + '/api/v1/auth/status')).status, 403)
+  await nativeApi(null, 'state', undefined, 401)
+  await nativeApi(null, 'state', undefined, 403, { Cookie: sessionCookie })
+  const signIn = platform => nativeApi(null, 'auth/login', { username: 'admin', password, platform, deviceName: platform })
+  const linux = (await signIn('linux')).device
+  const android = (await signIn('android')).device
+  assert.equal((await fetch(origin + '/api/state', { headers: nativeHeaders(linux.token) })).status, 401)
+  assert.equal((await nativeApi(linux.token, 'info')).apiVersion, 1)
+  assert.ok((await nativeApi(android.token, 'openapi.json')).paths['/profiles'].post)
+  await nativeApi(android.token, 'sessions/start', { mode: 'shell' }, 400)
+  await nativeApi(linux.token, 'auth/device-session', {}, 404)
+  const events = await nativeSocket(android.token, 'events')
+  assert.equal(events.packet.type, 'ready')
+  const onceKey = { 'Idempotency-Key': randomUUID() }
+  const created = await nativeApi(linux.token, 'project-lists', { name: 'Native test' }, 200, onceKey)
+  await nativeApi(linux.token, 'project-lists', { name: 'Native test' }, 409, onceKey)
+  const sync = await nativeApi(android.token, 'changes?since=' + events.packet.cursor)
+  assert.ok(sync.domains.includes('project-lists'))
+  assert.ok((await nativeApi(android.token, 'state')).projectLists.some(l => l.id === created.id))
+  await nativeApi(android.token, 'project-lists/delete', { id: created.id })
+  await nativeApi(linux.token, 'packages', { kind: 'skills', action: 'list' })
+  await nativeApi(android.token, 'integrations')
+  const revoked = once(events.socket, 'close', { signal: AbortSignal.timeout(10000) })
+  await nativeApi(linux.token, 'auth/devices/revoke', { id: android.id })
+  assert.equal((await revoked)[0], 4001)
+  await nativeApi(android.token, 'state', undefined, 401)
+  console.log('Verified native API login, state sync, duplicate submission protection and socket revocation.')
   const page = await fetch(origin + '/', { headers: { Cookie: sessionCookie } })
   const markup = await page.text()
   assert.ok(markup.includes('<title>Utaru</title>'))
@@ -406,6 +457,11 @@ try {
   for (const path of ['/shared/private/one/key', '/shared/public/alias', '/shared/alias']) {
     assert.equal((await fetch(origin + path, { headers: { Cookie: sessionCookie } })).status, 404, path)
   }
+  const download = await fetch(origin + '/api/v1/files/shared/public/result.txt', { headers: nativeHeaders(linux.token) })
+  assert.match(download.headers.get('content-disposition'), /^attachment/)
+  assert.equal(await download.text(), 'first\nsecond\n')
+  await nativeApi(linux.token, 'files/shared/private/one/key', undefined, 404)
+  await nativeApi(linux.token, 'files/shared/public/alias', undefined, 404)
   console.log('Verified public exchange, private file isolation and authenticated viewer restrictions.')
 
   const toolChecks = [
@@ -768,6 +824,15 @@ try {
         session.id === saved.id && session.status === 'idle'), 'attachment turn completes')
       assert.equal(docker('exec', name, 'base64', '/uploads/one moved/note.txt'), file.toString('base64'))
     }
+    const linked = await nativeApi(linux.token, 'sessions/start', { mode: 'resume', profile: owner.id, project, chat })
+    assert.equal(linked.id, saved.id)
+    const { socket, packet } = await nativeSocket(linux.token, 'chat/' + linked.id)
+    assert.equal(packet.full, true)
+    assert.equal(packet.info.id, linked.id)
+    const snapshot = await nativeApi(linux.token, 'chat/snapshot?id=' + linked.id)
+    assert.equal(snapshot.info.id, linked.id)
+    socket.close()
+    await once(socket, 'close', { signal: AbortSignal.timeout(10000) })
     const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
     assert.equal(cli.chat, chat)
     assert.equal(cli.profile, owner.id)
@@ -782,6 +847,8 @@ try {
     await until(async () => (await api('/api/state')).sessions.some(s => s.id === fast.id && !s.connecting), 'background chat resume')
     await api('/api/sessions/stop', { id: fast.id })
   }
+  await nativeApi(linux.token, 'auth/logout', {})
+  await nativeApi(linux.token, 'state', undefined, 401)
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
   const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })

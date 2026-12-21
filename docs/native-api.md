@@ -1,0 +1,57 @@
+# Utaru native owner API v1
+
+Linux and Android have the same owner permissions. A device can administer the deployment, change project access and submit agent tasks. Install a client only on a trusted device. The owner API is separate from the automation webhook, browser session API and terminal protocol.
+
+## Transport and credentials
+
+Use an HTTPS origin and WSS on the same host. Verify certificates and hostnames. Keep the upstream HTTP port on a private network accessible only to the reverse proxy. Configure the proxy to overwrite `Host`, `X-Forwarded-Host`, `X-Forwarded-Proto` and client IP headers. Utaru accepts forwarded transport information from private, loopback and CGNAT peers. The proxy must support WebSocket upgrades and pass the authorization header. Disable caching, body logging and credential logging. Forward large JSON requests up to 36 MiB.
+
+1. Read `GET /api/v1/auth/status` without credentials. If `setupRequired` is true, call `POST /api/v1/auth/setup` with username, password, deviceName and platform. Supply setupCode when required. For Internet-facing deployments, set a password before exposure or require the logged setup code with `SAFE_MODE=true`.
+2. Otherwise call `POST /api/v1/auth/login` with the same fields. Use platform `linux` or `android`. On `401 UTR-552`, repeat with a TOTP or single-use recovery code in `code`.
+3. Both flows return `{ok, username, device: {id, name, platform, token, expiresAt}}`. Keep the token in platform-protected storage under the server origin and device ID. Use `Authorization: Bearer <device.token>` on every protected request and socket upgrade. Never put credentials in the URL or WebSocket subprotocol. Reject redirects to other origins. Omit cookies and browser Origin headers.
+4. Sign in again after the 90-day absolute expiry or `401 UTR-006`. Clear local credentials and sensitive cached data when access ends. Other 401 codes can refer to provider authorization.
+5. `POST /api/v1/auth/logout` with `{}` revokes the current device. `auth/logout-all` revokes all devices and web sessions. Use `GET auth/sessions` and `POST auth/devices/revoke` with the device ID to remove one. Revocation closes associated sockets with code 4001. A password change retains the current native device and revokes other credentials.
+
+## Contract
+
+All HTTP paths below are relative to `/api/v1/`. Read `GET info` for the server version, API major version, current time, time zone and socket paths. Fetch `GET openapi.json` or generate the identical OpenAPI 3.1 document offline with `node scripts/api-contract.mjs > openapi.json` after installing the locked dependencies. The `x-websockets` extension names the corresponding component schemas. Accept additional response fields and unknown event types. Some provider settings and administrative results are extensible JSON objects. Times are Unix milliseconds unless a field indicates a duration, wall time or another unit.
+
+Use the documented query parameters once each. Send JSON objects with `Content-Type: application/json` on POST, including `{}` for empty commands. Most requests allow 16 KiB. Chat prompts, edits, voice data and schedules allow up to 32 MiB, theme saves 8 MiB and package operations 36 MiB. The server applies additional limits to individual fields, formats and files.
+
+| Area | Entry points |
+| --- | --- |
+| Accounts | `profiles`, `profiles/login`, `profiles/{profile}/login`, `profiles/logout`, `usage/{profile}`, `cli/update` |
+| Workspace | `state`, `projects`, `project-lists`, `projects/diff`, `projects/remote`, `chats/*`, `recovery` |
+| Conversations | `sessions/start`, `sessions/stop`, `chat/*`, `schedule`, `voice/config`, `voice/transcribe` |
+| Automation | `bots` with its task, job, settings, permission and token actions, `github/projects` |
+| Vault and project permissions | `integrations`, `integrations/github/*`, `integrations/mcp/*`, `integrations/ssh/*`, `integrations/secrets/*`, `policy`, `projects/permissions` |
+| Extension management | `skills`, `packages`, `packages/export`, `plugins` |
+| Administration | `auth/*`, `security/settings`, `security/log`, `proxy`, `notifications`, `mobile/status` |
+| Appearance | `preferences`, `appearance`, `appearance/themes`, `fonts`, `assets/*` |
+
+For account sign-in, start `profiles/login` and poll the profile login endpoint. Show the code and open provider links in the system browser. Send a prompted code via `sessions/login-code`. For remote MCP OAuth, use the returned authorization URL in the system browser. An existing signed-in browser may complete the callback. Otherwise submit the callback's `state` and `code` via `POST integrations/oauth/complete`. The server validates the pending authorization attempt. Keep callbacks out of client logs, transcripts and analytics.
+
+## Live state and reconnection
+
+1. Open `/ws/v1/events` with the device header. Save the initial `ready.cursor`, buffer later events while fetching `GET state`, and apply pending invalidations afterwards. The socket also delivers `status`, `notification` and `ping`. The socket accepts no application data. Let the WebSocket library answer protocol pings.
+2. On `changed`, refresh the indicated domains and related views. Domain names are the leading API route group. For example, project changes require refreshing the sidebar from `state`. Persist a cursor only after applying the corresponding changes.
+3. On reconnect, subscribe first and call `GET changes?since=<saved-cursor>`. A reset means to reload all active views and discard stale session IDs. Otherwise refresh each returned domain once. The server remembers the latest change per domain, not the contents of prior requests. Cursors reset on server restart. Recheck visible data on app resume, including external provider status, quotas and files that can change outside Utaru.
+4. Scope local caches by server and owner, and conversations by profile, project and saved chat UUID. Keep per-device drafts separate. Never store Vault credentials, authorization challenges or private notification configuration in ordinary caches.
+
+## Chat protocol
+
+Start with `POST sessions/start` using `{mode: "new", profile, project}` or `{mode: "resume", profile, project, chat}`. The returned `id` is a live session ID. The saved conversation ID is `chat`. Reopening a conversation can return the same live ID to both devices. A legacy CLI session must be closed before opening that conversation in v1.
+
+Connect to `/ws/v1/chat/{id}`. Each pane uses its own socket. A `web-chat` packet with `full: true` replaces the transcript. Otherwise upsert individual items in order by ID and retain omitted metadata. Render text and Markdown as untrusted content. Ignore unsupported markup and never execute scripts. Read `info.connecting`, `info.status`, `phase`, `agents`, `steps`, `approvals`, `queued`, `queuePaused` and `scheduled` independently. The initial text preview may be replaced by a complete recent transcript. An input sent while connecting can enter the queue.
+
+Send one control per text frame, either `{"viewing":true}`, `{"viewing":false}`, `{"ping":true}` or `{"sync":true}`. Use `viewing` only for a visible focused pane. Sync requests a full packet. `GET chat/snapshot?id=<id>` provides the same snapshot over HTTP. Request older turns via `POST chat/history` while `settings.history` is present. A `web-chat-closed` event ends the live stream. Close the local socket to detach from a running task. `POST sessions/stop` closes the shared session.
+
+Use `POST chat/prompt` with the live ID, text, file descriptors, shared skill paths and optional `queue: true` to prevent steering an active turn. Send up to eight attachments with inline text or Base64 data, file name, kind, MIME type and optional range. Use `chat/answer` with the pending request ID. For queue edits, `chat/get-queued` can pause dispatch. Preserve attachments and the returned resume flag on save. On cancellation use `chat/resume-queue` with the item ID when resume was true. Immediate dispatch via `chat/send-queued` may require explicit interruption and the current turn ID. For timers use the saved chat ID and the server time zone.
+
+## Downloads and retries
+
+Map local chat links under `/projects/`, `/uploads/` and `/shared/public/` to `/api/v1/files` plus the original path. Encode individual components and preserve directory separators. File downloads use attachment disposition, including HTML. Private exchange directories are unavailable. Image thumbnails use `uploads/{project}/{file}`. Resolve font, sound, theme image and avatar links under `assets/`. Never attach an owner token to an external URL.
+
+Use a fresh UUID in the optional `Idempotency-Key` header for each authenticated POST. Reuse it only for the same submission. Utaru reserves the key per device after schema validation and before execution for 24 hours, across restarts. A duplicate receives `409 UTR-678` even if the original operation failed. Refresh the relevant state to determine the outcome. Never blindly retry a prompt, deletion or credential rotation. Saved quota resets additionally require their original body `idempotencyKey`.
+
+HTTP failures return `{code, message, detail?, retryAfterSeconds?}`. See [error codes](errors.md). Use `X-Request-Id` for correlation when present. Honor `Retry-After` on 429 and use bounded backoff with jitter. The native interface admits 60 requests per second, 16 concurrent HTTP operations and 16 sockets per device. Global limits are 64 HTTP operations and 128 sockets, with a separate shared limit for notification subscribers. Chat controls are limited to 1 KiB and ten per second.

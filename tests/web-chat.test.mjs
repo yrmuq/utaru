@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
+import { operations } from '../scripts/api-contract.mjs'
 import { WebChats, promptInput } from '../scripts/web-chats.mjs'
 import { AntigravityChat, CodexChat, antigravityPermissionRule, userPresentation } from '../scripts/chat-providers.mjs'
 import { Sessions } from '../scripts/sessions.mjs'
@@ -1392,6 +1393,9 @@ for (const provider of ['codex', 'antigravity']) {
     const socket = previewSocket()
     chat.attach(socket)
     const initial = socket.packets[0]
+    const schema = operations.find(op => op.path === 'chat/snapshot').output
+    schema.parse(initial)
+    assert.deepEqual(initial, JSON.parse(JSON.stringify(chat.snapshot())))
     assert.equal(initial.phase.kind, 'connecting')
     assert.deepEqual(initial.items, preview)
     assert.equal((await sessions.openChat(profile, { ...options, preview: true })).id, info.id)
@@ -1404,6 +1408,7 @@ for (const provider of ['codex', 'antigravity']) {
     await until(() => socket.packets.some(packet => packet.full && !packet.info.connecting && packet.items.length))
     assert.equal(connection.calls.filter(call => call.method === method).length, 1)
     assert.deepEqual(state.readQueue(info), [])
+    schema.parse(chat.snapshot())
     assert.equal(socket.packets.at(-1).items.filter(item => item.text === 'Previous reply').length, 1)
     assert.equal(chat.loaded, true)
     await sessions.stopAndWait(info.id)

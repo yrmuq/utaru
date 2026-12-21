@@ -59,6 +59,8 @@ export class MessageScheduler {
           console.error('UTR-258', item.id, error.message)
           this.state.failScheduled(item.id)
           this.notifyChat(item.profile, item.project, item.chat)
+        } finally {
+          this.state.onNativeChange?.('schedule')
         }
       }
     } finally {

@@ -52,7 +52,7 @@ function resolveFile(path, state, shared) {
   return openFile(kind === 'projects' ? state.projects : shared.uploads.root, [project, ...parts])
 }
 
-export function projectFile(request, response, path, state, shared) {
+export function projectFile(request, response, path, state, shared, options = {}) {
   const url = new URL(request.url, 'http://localhost')
   if (/%2f|%5c/i.test(url.pathname)) throw missing()
   const { fd, size } = resolveFile(path, state, shared)
@@ -60,7 +60,7 @@ export function projectFile(request, response, path, state, shared) {
   const ext = extname(name).slice(1).toLowerCase()
   response.setHeader('Cache-Control', 'private, no-store')
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
-  const download = url.searchParams.has('download')
+  const download = options.download || url.searchParams.has('download')
   const source = request.headers['x-utaru-preview'] === 'source'
   if (!download && !source && ['htm', 'html'].includes(ext)) {
     closeSync(fd)
