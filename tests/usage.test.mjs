@@ -285,3 +285,59 @@ test('Antigravity recovers from service failures, malformed and empty results wi
   assert.equal(snapshots.length, 2)
   assert.doesNotMatch(usageErrorDetail({ message: 'user@example.org "access_token":"sensitive secret"' }), /example|sensitive|secret/)
 })
+
+test('Antigravity keeps an account signed in during transient or unknown quota errors when a local token exists', async t => {
+  let now = 200_000
+  let error = new Error('unexpected eof')
+  let token = { present: true, mtimeMs: 1000 }
+  let calls = 0
+  t.mock.method(Date, 'now', () => now)
+  const sandbox = {
+    binary: () => process.execPath,
+    bus: async () => {},
+    antigravityToken: () => token,
+    hasAntigravityKeyring: async () => false,
+    runCli: async () => { calls++; throw error },
+  }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  const profile = { id: 'agy-eof', provider: 'antigravity' }
+
+  // Cold start with EOF/network failure and local token: stays signed in without extra CLI calls.
+  assert.equal(auth.status(profile, false), false)
+  await setImmediate()
+  await setImmediate()
+  assert.equal(auth.status(profile, false), true)
+  assert.equal(calls, 1)
+
+  // Unclassified 404 failure with local token also preserves signedIn.
+  usage.forget(profile.id)
+  auth.forget(profile.id)
+  error = new Error('HTTP 404 Not Found')
+  auth.status(profile, false)
+  await setImmediate()
+  await setImmediate()
+  assert.equal(auth.status(profile, false), true)
+  assert.equal(calls, 2)
+
+  // Without a local token, unknown/network errors still leave signedIn false.
+  usage.forget(profile.id)
+  auth.forget(profile.id)
+  token = null
+  error = new Error('unexpected eof')
+  auth.status(profile, false)
+  await setImmediate()
+  await setImmediate()
+  assert.equal(auth.status(profile, false), false)
+  assert.equal(calls, 3)
+
+  // A previously confirmed signed-out state is not overridden by a token file during a transient failure.
+  usage.forget(profile.id)
+  auth.forget(profile.id)
+  token = { present: true, mtimeMs: 1000 }
+  const signedOutAuth = new AccountAuth(sandbox, { read: async () => ({ unavailable: true, issue: 'network', signedIn: false }) })
+  signedOutAuth.status(profile, false)
+  await setImmediate()
+  await setImmediate()
+  assert.equal(signedOutAuth.status(profile, false), false)
+})

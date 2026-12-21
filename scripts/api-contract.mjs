@@ -82,6 +82,28 @@ const fix = z.strictObject({ ...owner, id: str, kind: str.optional(), project: p
 const refresh = { refresh: z.enum(['0','1']).optional() }
 const ok = z.looseObject({ ok: bool })
 const error = z.object({ code: str, message: str, detail: z.unknown().optional(), retryAfterSeconds: int.optional() })
+const profileRecord = z.looseObject({ ...id, label: str, provider, folder: str, uid: int, avatar: str.nullable(), accent: str.nullable(), deleting: z.union([int, bool]) })
+const projectListRecord = z.looseObject({ ...id, ...name, position: int })
+const permissionProjects = z.object({ projects: z.array(z.looseObject({ project, count: int })) })
+const notificationSettings = z.looseObject({
+  enabled: bool, proxy: z.record(str, bool), weeklyReset: bool, fiveHourReset: bool, weeklyMinimum: int,
+  channel: z.enum(['direct', 'firebase', 'ntfy']), detailLevel: z.enum(['short', 'full']), language: z.enum(['en', 'ru']),
+  onlyWhenAway: bool,
+  firebase: z.looseObject({ configured: bool, hasServiceAccount: bool, serviceAccountEmail: str, client: map }),
+  ntfy: z.looseObject({ configured: bool, url: str, topic: str, authKind: str, hasToken: bool, username: str, hasPassword: bool }),
+})
+const voiceConfig = z.looseObject({ engine: z.enum(['custom', 'browser']), url: str, model: str, language: str, hasApiKey: bool })
+const securitySettings = z.looseObject({ retention: int, attempts: int, minutes: int, notify: bool, stop: bool })
+const securityJournal = z.looseObject({ events: records, profiles: records, projects: records, tools: records, unread: int, latest: int })
+const recoveryResult = z.looseObject({ scannedAt: int, issues: records, projects: strings, projectList: records })
+const sshRecord = z.looseObject({ ...name, host: str, port: int, username: str, authType: z.enum(['password', 'key']), hasPassphrase: bool, description: str })
+const secretRecord = z.looseObject({ ...name, description: str })
+const mcpStatus = z.looseObject({ status: str })
+const testResult = z.looseObject({ ok: bool })
+const themeRecord = z.looseObject({ ...id, ...name, tone: str, colors: map })
+const passwordResult = z.looseObject({ ok: bool, username: str })
+const totpToggleResult = z.looseObject({ ok: bool, totpEnabled: bool })
+const themeSelection = z.looseObject({ theme: str.nullable() })
 
 // Dispatch and OpenAPI use the same explicit allowlist. A new web route is never public in v1 by default.
 export const operations = []
@@ -98,80 +120,81 @@ get('auth/status', {}, authStatus, { public: true })
 post('auth/setup', { ...credentials, setupCode: str.optional() }, grant, { public: true })
 post('auth/login', { ...credentials, code: str.optional() }, grant, { public: true })
 post('auth/logout', {}, ok)
-post('auth/logout-all', {}, ok)
-post('auth/password', { currentPassword, username: str.optional(), newPassword: str.max(256).optional() })
+post('auth/refresh', {}, grant)
+post('auth/logout-all', { includeDevices: bool.optional() }, ok)
+post('auth/password', { currentPassword, username: str.optional(), newPassword: str.max(256).optional() }, passwordResult)
 post('auth/totp/begin', { currentPassword }, z.object({ secret: str, otpauthUri: str, qrSvg: str }))
 post('auth/totp/enable', { code: str }, z.object({ ok: bool, totpEnabled: bool, recoveryCodes: strings }))
-post('auth/totp/disable', { currentPassword, code: str })
+post('auth/totp/disable', { currentPassword, code: str }, totpToggleResult)
 post('auth/totp/recovery', { currentPassword }, z.object({ ok: bool, recoveryCodes: strings }))
 get('auth/sessions', {}, z.object({ sessions: records, devices: records }))
-post('auth/sessions/revoke', id)
-post('auth/devices/revoke', id)
-post('auth/devices/push-token', { fcmToken: str.max(512).nullable() })
-get('mobile/status', {}, z.object({ activeTasks: records, notifications: object }))
-get('notifications')
+post('auth/sessions/revoke', id, ok)
+post('auth/devices/revoke', id, ok)
+post('auth/devices/push-token', { fcmToken: str.max(512).nullable() }, ok)
+get('mobile/status', {}, z.object({ activeTasks: records, notifications: notificationSettings }))
+get('notifications', {}, notificationSettings)
 post('notifications', { enabled: bool.optional(), channel: z.enum(['direct','firebase','ntfy']).optional(),
   language: z.enum(['en','ru']).optional(), onlyWhenAway: bool.optional(), detailLevel: z.enum(['short','full']).optional(),
   proxy: z.record(str, bool).optional(), weeklyReset: bool.optional(), fiveHourReset: bool.optional(), weeklyMinimum: int.optional(),
   firebase: z.strictObject({ client: map.optional(), serviceAccountJson: str.optional(), googleServicesJson: str.optional(),
     clearServiceAccount: bool.optional() }).optional(),
   ntfy: z.strictObject({ url: str.optional(), topic: str.optional(), authKind: str.optional(), token: str.optional(),
-    username: str.optional(), password: str.optional(), clearToken: bool.optional(), clearPassword: bool.optional() }).optional() })
-post('notifications/test', { language: str.optional() })
+    username: str.optional(), password: str.optional(), clearToken: bool.optional(), clearPassword: bool.optional() }).optional() }, notificationSettings)
+post('notifications/test', { language: str.optional() }, ok)
 get('appearance', refresh, z.object({ fonts: strings, builtInThemes: records, themes: records, sounds: object }))
 get('fonts', {}, strings)
-post('appearance/themes', { id: str.optional(), name: str.optional(), tone: str, colors: map, backgroundImage: z.unknown().optional() }, object, { created: true })
+post('appearance/themes', { id: str.optional(), name: str.optional(), tone: str, colors: map, backgroundImage: z.unknown().optional() }, themeRecord, { created: true })
 post('preferences', z.looseObject({ chatView: z.literal('utaru').optional(), showAllChats: bool.optional(),
   chatDensity: z.enum(['full','compact','minimal']).optional(), chatTheme: str.optional(), subagentDays: int.optional() }))
-get('voice/config')
-post('voice/config', { engine: z.enum(['custom','browser']), url: str.optional(), model: str.optional(), language: str.optional(), apiKey: str.optional() })
+get('voice/config', {}, voiceConfig)
+post('voice/config', { engine: z.enum(['custom','browser']), url: str.optional(), model: str.optional(), language: str.optional(), apiKey: str.optional() }, voiceConfig)
 post('voice/transcribe', { audio: str.max(12000000), mime: str.optional(), language: str.optional() }, z.object({ text: str }))
-post('profiles', { provider, ...profileFields })
-post('profiles/edit', { ...owner, ...profileFields })
-post('profiles/rename', { ...owner, label: str })
-post('profiles/avatar', { ...owner, avatar: str.nullable() })
-post('profiles/delete', { ...owner, confirm: str })
-post('profiles/reorder', { ...owner, before: uuid.nullable() })
-post('profiles/login', { ...owner, loginMethod: z.enum(['oauth','code']).optional() }, z.object({ ok: bool, attempt: uuid }))
-post('profiles/login/cancel', { ...owner, attempt: str })
-post('profiles/logout', owner)
+post('profiles', { provider, ...profileFields }, profileRecord)
+post('profiles/edit', { ...owner, ...profileFields }, profileRecord)
+post('profiles/rename', { ...owner, label: str }, profileRecord)
+post('profiles/avatar', { ...owner, avatar: str.nullable() }, profileRecord)
+post('profiles/delete', { ...owner, confirm: str }, ok)
+post('profiles/reorder', { ...owner, before: uuid.nullable() }, ok)
+post('profiles/login', { ...owner, loginMethod: z.enum(['oauth','code']).optional(), view: z.literal('utaru').optional() }, z.object({ ok: bool, attempt: uuid }))
+post('profiles/login/cancel', { ...owner, attempt: str }, ok)
+post('profiles/logout', owner, ok)
 post('profiles/orchestrator', { ...owner, action: z.enum(['read','write']), orchestrator: object.optional() })
 post('profiles/conversations', { ...owner, action: z.enum(['list','compact','undo','delete-backups','clean-preview','clean']),
   ids: z.array(uuid).max(50).optional(), olderThan: str.optional(), minSize: str.optional(), keepRecent: int.optional() })
-get('profiles/{profile}/login')
-get('profiles/{profile}/theme')
-post('profiles/{profile}/theme', { theme: str.nullable() })
+get('profiles/{profile}/login', {}, z.looseObject({ stage: str }))
+get('profiles/{profile}/theme', {}, themeSelection)
+post('profiles/{profile}/theme', { theme: str.nullable() }, themeSelection)
 get('usage/{profile}', refresh, z.looseObject({ windows: records, issue: str.optional(), signedIn: bool.optional() }))
-post('usage/{profile}/reset', { idempotencyKey: uuid })
-post('cli/update', { provider })
-post('projects', { ...binding, policy: policy.optional() })
-post('projects/bind', binding)
-post('projects/reorder', { ...binding, before: str.nullish() })
-post('projects/note', { name: project, note: str })
-post('projects/rename', { name: project, newName: project })
-post('projects/delete', { name: project, confirm: str })
-post('projects/retry', id)
+post('usage/{profile}/reset', { idempotencyKey: uuid }, z.looseObject({ outcome: str, usage: object }))
+post('cli/update', { provider }, ok)
+post('projects', { ...binding, policy: policy.optional() }, ok)
+post('projects/bind', binding, ok)
+post('projects/reorder', { ...binding, before: str.nullish() }, ok)
+post('projects/note', { name: project, note: str }, ok)
+post('projects/rename', { name: project, newName: project }, ok)
+post('projects/delete', { name: project, confirm: str }, ok)
+post('projects/retry', id, ok)
 post('projects/remote', { project, enabled: bool })
 post('projects/diff', { project })
-get('projects/permissions')
-post('projects/permissions/reset', { project })
-post('project-lists', name)
-post('project-lists/rename', { ...id, ...name })
-post('project-lists/delete', id)
-get('recovery')
-post('recovery/fix', fix)
-post('recovery/delete', { ...owner, ...id })
-post('recovery/fix-all', { items: z.array(fix) })
+get('projects/permissions', {}, permissionProjects)
+post('projects/permissions/reset', { project }, permissionProjects)
+post('project-lists', name, projectListRecord)
+post('project-lists/rename', { ...id, ...name }, projectListRecord)
+post('project-lists/delete', id, ok)
+get('recovery', {}, recoveryResult)
+post('recovery/fix', fix, recoveryResult)
+post('recovery/delete', { ...owner, ...id }, recoveryResult)
+post('recovery/fix-all', { items: z.array(fix) }, recoveryResult)
 post('sessions/start', z.discriminatedUnion('mode', [
-  z.strictObject({ mode: z.literal('new'), project, ...owner }),
-  z.strictObject({ mode: z.literal('resume'), ...scope, preview: bool.optional() }),
+  z.strictObject({ mode: z.literal('new'), project, ...owner, view: z.literal('utaru').optional() }),
+  z.strictObject({ mode: z.literal('resume'), ...scope, preview: bool.optional(), view: z.literal('utaru').optional() }),
 ]), summary)
-post('sessions/stop', session)
-post('sessions/oauth', { ...session, callback: str })
-post('sessions/login-code', { ...session, code: str })
-post('chats/title', { ...chat, title: str })
-post('chats/archive', { ...chat, archived: bool })
-post('chats/delete', { ...chat, confirm: z.literal(true) })
+post('sessions/stop', session, ok)
+post('sessions/oauth', { ...session, callback: str }, ok)
+post('sessions/login-code', { ...session, code: str }, ok)
+post('chats/title', { ...chat, title: str }, ok)
+post('chats/archive', { ...chat, archived: bool }, ok)
+post('chats/delete', { ...chat, confirm: z.literal(true) }, ok)
 get('chat/status', session, z.looseObject({ info: summary, settings: object, steps: records, phase: object.nullable(),
   agents: records, autoReview: records, account: object, permissions: records, quota: object.nullable() }))
 get('chat/agents', scope, z.object({ subagents: records, swarm: z.unknown() }))
@@ -196,21 +219,22 @@ post('schedule/update', { id: uuid, ...clock }, schedule)
 post('schedule/delete', session, schedule)
 get('skills', { project: project.optional() }, z.array(z.object({ name: str, path: str })))
 get('policy', { project: project.optional() }, z.object({ catalog: object, policy }))
-post('policy', { project, policy })
+post('policy', { project, policy }, ok)
 post('security/log', { action: str.optional(), before: int.nullish(), through: int.nullish(),
-  profile: str.optional(), project: str.optional(), tool: str.optional() })
-post('security/settings', { retention: int.optional(), attempts: int.optional(), minutes: int.optional(), notify: bool.optional(), stop: bool.optional() })
+  profile: str.optional(), project: str.optional(), tool: str.optional() }, securityJournal)
+post('security/settings', { retention: int.optional(), attempts: int.optional(), minutes: int.optional(), notify: bool.optional(), stop: bool.optional() }, securitySettings)
 get('integrations', {}, z.object({ github: object, mcp: records, ssh: records, secrets: records }))
-for (const action of ['login','cancel','logout']) post('integrations/github/' + action)
+for (const action of ['login','cancel','logout']) post('integrations/github/' + action, {}, ok)
+const integrationOutputs = { mcp: mcpStatus, ssh: sshRecord, secrets: secretRecord }
 for (const [group, fields] of Object.entries({ mcp, ssh, secrets: secret })) {
-  post('integrations/' + group + '/add', fields, object, { created: group !== 'mcp' })
-  post('integrations/' + group + '/update', { ...fields, originalName: str.optional() })
-  post('integrations/' + group + '/remove', name)
+  post('integrations/' + group + '/add', fields, integrationOutputs[group], { created: group !== 'mcp' })
+  post('integrations/' + group + '/update', { ...fields, originalName: str.optional() }, integrationOutputs[group])
+  post('integrations/' + group + '/remove', name, ok)
 }
-post('integrations/mcp/connect', name)
-post('integrations/mcp/test', name)
-post('integrations/ssh/test', name)
-post('integrations/oauth/complete', { state: str.min(1), code: str.min(1) })
+post('integrations/mcp/connect', name, mcpStatus)
+post('integrations/mcp/test', name, testResult)
+post('integrations/ssh/test', name, testResult)
+post('integrations/oauth/complete', { state: str.min(1), code: str.min(1) }, ok)
 post('packages', { kind, action: z.enum(['list','open','save','delete','trash','restore','purge','export','github','unpack']),
   id: str.optional(), ticket: str.optional(), url: str.optional(), data: str.optional(), version: str.nullish(),
   files: z.array(z.looseObject({ path: str, data: str.optional(), executable: bool.optional() })).optional() })
@@ -298,8 +322,19 @@ export function openApi() {
   return { openapi: '3.1.0', info: { title: 'Utaru native API', version: '1.0.0' },
     servers: [{ url: '/api/v1' }], security: [{ device: [] }], paths,
     'x-websockets': {
-      '/ws/v1/events': { receive: 'Event' },
-      '/ws/v1/chat/{id}': { receive: 'ChatEvent', send: 'ChatControl' },
+      '/ws/v1/events': {
+        receive: 'Event',
+        maxConnections: 128,
+        maxPerDevice: 16,
+        closeCodes: { 1008: 'Invalid frame or rate limit exceeded', 1013: 'Too many connections or slow consumer', 4001: 'Session revoked or expired' },
+      },
+      '/ws/v1/chat/{id}': {
+        receive: 'ChatEvent',
+        send: 'ChatControl',
+        maxPayloadBytes: 1024,
+        maxControlPerSecond: 10,
+        closeCodes: { 1000: 'Chat closed', 1008: 'Invalid control frame or rate limit exceeded', 1013: 'Slow consumer', 4001: 'Session revoked or expired' },
+      },
     },
     components: { securitySchemes: { device: { type: 'http', scheme: 'bearer' } },
       schemas: { Event: schema(event), ChatEvent: schema(chatEvent), ChatControl: schema(chatControl),

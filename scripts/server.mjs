@@ -182,6 +182,7 @@ for (const [option, suffix] of Object.entries({
 }
 const webhook = new Webhook(state, sandbox, sessions, webhookOptions)
 const usage = new Usage(sandbox, (profile, snapshot) => {
+  native.changes.change('usage')
   void notifications.observeQuota(profile, snapshot).catch(() => console.warn('UTR-185: Could not process quota snapshot.'))
 })
 let pollingUsage = false
@@ -205,6 +206,7 @@ const usageGeneration = randomUUID()
 const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: integrations.github })
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
+releases.onChange = () => native.changes.change('state')
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
 const scheduler = new MessageScheduler({
   state,
@@ -731,6 +733,10 @@ const server = createServer(async (request, response) => {
     const requireBrowserOrigin = authContext.kind === 'cookie' && method !== 'GET' && method !== 'HEAD'
     if (!sameOrigin(request, requireBrowserOrigin)) throw new Fault('UTR-007', 'This request came from another website.', 403)
 
+    if (request.native && path === '/api/auth/refresh' && method === 'POST') {
+      await body(request)
+      return json(response, 200, auth.refreshDevice(authContext.device))
+    }
     if (path === '/api/auth/sessions' && method === 'GET') {
       return json(response, 200, auth.listSessions(authContext))
     }
@@ -1370,7 +1376,7 @@ async function cleanupHistory() {
 }
 setTimeout(cleanupHistory, 60_000).unref()
 void pollUsage()
-const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications) : null
+const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy')) : null
 const usageTimer = setInterval(pollUsage, 60_000)
 usageTimer.unref()
 server.listen(7681, '0.0.0.0')

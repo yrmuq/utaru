@@ -1144,7 +1144,8 @@ class WebChat {
 
   async #preparePrompt(payload) {
     if (payload.skills !== undefined) {
-      if (!Array.isArray(payload.skills) || typeof payload.text !== 'string') {
+      const text = payload.text === undefined ? '' : payload.text
+      if (!Array.isArray(payload.skills) || typeof text !== 'string') {
         throw new Fault('UTR-339', 'Choose available shared skills.')
       }
       if (payload.skills.length) {
@@ -1155,7 +1156,7 @@ class WebChat {
         if (this.#closed || this.#editing || this.switching) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
         const mentions = skills.map(skill => this.provider === 'codex' ? '$' + skill.name :
           'Use skill ' + JSON.stringify(skill.name) + ' from ' + JSON.stringify(skill.path))
-        payload = { ...payload, skills, text: [...mentions, payload.text].filter(Boolean).join('\n') }
+        payload = { ...payload, skills, text: [...mentions, text].filter(Boolean).join('\n') }
       }
     }
     const files = promptInput(payload, this.#settings.attachments)

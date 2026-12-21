@@ -652,6 +652,7 @@ export class Bots {
         if (error) {
           this.finish(bot, job, null, error.code + ': ' + error.message)
           this.state.onStatusChanged?.()
+          this.state.onNativeChange?.('bots')
           return
         }
         if (!profile) {
@@ -674,10 +675,12 @@ export class Bots {
           title:bot.name + ' · ' + bot.taskName,
         })
         this.state.onStatusChanged?.()
+        this.state.onNativeChange?.('bots')
         void this.run(bot, job, profile, attempts, controller, selection)
           .finally(() => {
             this.active.delete(bot.project)
             this.state.onStatusChanged?.()
+            this.state.onNativeChange?.('bots')
             setImmediate(() => this.tick())
           })
           .catch(() => console.warn('UTR-613'))
@@ -738,6 +741,7 @@ export class Bots {
   }
 
   notify(bot, job, event, text) {
+    this.state.onNativeChange?.('bots')
     if (!bot.alerts.includes(event)) return
     void this.notifications
       ?.notify({

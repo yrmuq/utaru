@@ -350,9 +350,10 @@ export class Auth {
         const device = this.db.prepare('SELECT * FROM auth_devices WHERE token_hash = ?').get(hash)
         if (device) {
           const now = Date.now()
-          if (native && device.created_at + NATIVE_TTL_MS <= now) return null
+          if (native && device.last_seen_at + NATIVE_TTL_MS <= now) return null
           if (now - device.last_seen_at > 60_000) {
             this.db.prepare('UPDATE auth_devices SET last_seen_at = ? WHERE id = ?').run(now, device.id)
+            device.last_seen_at = now
           }
           return { kind: 'device', device }
         }
@@ -710,10 +711,31 @@ export class Auth {
         createdAt: row.created_at,
         lastSeenAt: row.last_seen_at,
         hasPush: Boolean(row.hasPush),
-        ...(row.id.startsWith('v1_') && { expiresAt: row.created_at + NATIVE_TTL_MS }),
+        ...(row.id.startsWith('v1_') && { expiresAt: row.last_seen_at + NATIVE_TTL_MS }),
         current: currentAuth?.kind === 'device' && currentAuth.device?.id === row.id,
       }))
     return { sessions, devices }
+  }
+
+  refreshDevice(device) {
+    const account = this.account()
+    if (!account || !device?.id?.startsWith('v1_')) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    const now = Date.now()
+    const rawToken = 'utn_' + randomBytes(32).toString('base64url')
+    const res = this.db.prepare('UPDATE auth_devices SET token_hash = ?, last_seen_at = ? WHERE id = ? AND token_hash = ? AND last_seen_at > ?')
+      .run(sha256Hex(rawToken), now, device.id, device.token_hash, now - NATIVE_TTL_MS)
+    if (!res.changes) throw new Fault('UTR-006', 'Sign in to Utaru.', 401)
+    return {
+      ok: true,
+      username: account.username,
+      device: {
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+        token: rawToken,
+        expiresAt: now + NATIVE_TTL_MS,
+      },
+    }
   }
 
   revokeDevice(id) {
@@ -738,7 +760,7 @@ export class Auth {
 
   fcmTargets() {
     return this.db.prepare(`SELECT id, fcm_token FROM auth_devices WHERE fcm_token IS NOT NULL AND length(fcm_token) > 0
-      AND (id NOT GLOB 'v1_*' OR created_at > ?)`).all(Date.now() - NATIVE_TTL_MS)
+      AND (id NOT GLOB 'v1_*' OR last_seen_at > ?)`).all(Date.now() - NATIVE_TTL_MS)
   }
 
   clearDeviceFcmToken(deviceId) {

@@ -95,7 +95,7 @@ export class AccountAuth {
       const quota = await this.usage.read(profile, { checkingSignIn, force })
       if (quota.signedIn === true) return true
       if (!force && !afterLogin && quota.unavailable && !['setup', 'auth', 'no-quota'].includes(quota.issue)) {
-        return quota.signedIn
+        return quota.signedIn ?? (token?.present ? true : undefined)
       }
       try {
         await this.sandbox.runCli(profile, ['login', '--status'])

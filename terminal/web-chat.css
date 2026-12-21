@@ -428,7 +428,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .schedule-dialog-heading { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .schedule-dialog-heading h2 { margin: 0; font-size: 16px; }
 .schedule-server-clock { font-size: 12px; color: var(--window-muted, var(--subtle)); font-variant-numeric: tabular-nums; }
-.schedule-form { display: flex; flex-direction: column; gap: 10px; }
+.schedule-form { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .schedule-kind-tabs {
   display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 3px;
   background: var(--tab-bg); border: 1px solid var(--border); border-radius: 9px;
@@ -449,24 +449,24 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 .schedule-time-sep { font: 700 16px "JetBrains Mono", monospace; color: var(--window-muted, var(--subtle)); }
 .schedule-composer {
-  display: flex; flex-direction: column; border: 1px solid var(--border);
+  display: flex; flex-direction: column; min-width: 0; max-width: 100%; border: 1px solid var(--border);
   border-radius: min(var(--chat-input-radius, 22px), 22px);
   padding-bottom: 8px;
   background: var(--chat-input, var(--tab-bg)); color: var(--input-fg, var(--bar-fg)); overflow: hidden;
 }
 #schedule-text {
-  width: 100%; min-height: 76px; max-height: calc((52dvh) / var(--interface-scale)); resize: none; border: 0; border-radius: 0; outline: 0;
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 76px; max-height: calc((52dvh) / var(--interface-scale)); resize: none; border: 0; border-radius: 0; outline: 0;
   padding: 12px 14px 6px; background: transparent; color: var(--input-fg, var(--bar-fg)); overflow-y: auto;
   font-family: var(--chat-font-family, "JetBrains Mono", monospace); font-size: 13px; line-height: 1.45;
 }
 #schedule-text:focus, #schedule-text:focus-visible { outline: none; }
 #schedule-text::placeholder { color: var(--input-muted, var(--subtle)); opacity: 1; }
 .schedule-composer-bar {
-  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%;
   padding: 2px 12px 0;
 }
 .schedule-send-controls {
-  display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; margin-inline-start: auto;
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex: 1 1 0; min-width: 0; max-width: 100%; margin-inline-start: auto;
 }
 #schedule-attach, #schedule-mode-btn {
   display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%;
@@ -483,7 +483,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #schedule-mode-btn:hover .web-mode-badge { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
 #schedule-model-btn {
   border: 0; background: transparent; color: var(--input-fg, var(--bar-fg)); border-radius: 6px; padding: 5px 8px;
-  font-size: 12px; max-width: min(200px, 48vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-size: 12px; flex: 0 1 auto; min-width: 0; max-width: min(200px, 48vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 #schedule-model-btn:hover { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
 .schedule-send-btn {
@@ -589,13 +589,6 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-model-list:popover-open, #web-chat-effort-list:popover-open, #web-chat-summary-list:popover-open,
 #schedule-mode-list:popover-open, #schedule-model-list:popover-open, #schedule-effort-list:popover-open { display: grid; }
 #schedule-model-items { display: grid; gap: 4px; }
-.web-context-pill {
-  font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border);
-  color: var(--input-muted, var(--subtle)); white-space: nowrap; flex-shrink: 0;
-}
-.web-context-pill[data-level="warn"] { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, var(--border)); }
-.web-context-pill[data-level="danger"] { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
 .web-message-fork { opacity: .65; font-size: 13px; }
 .web-message-fork:hover { opacity: 1; }
 .split-chat-approvals { max-height: 40dvh; overflow: auto; --chat-approval: var(--bar-bg); }
@@ -662,7 +655,9 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   display: grid; place-items: center; inline-size: 30px; block-size: 30px; flex-shrink: 0;
   border-radius: 50%; color: var(--input-fg, var(--bar-fg));
 }
-.web-voice-btn[data-recording="true"] {
+.web-voice-btn[data-recording="true"],
+#web-chat #web-chat-send[data-recording="true"],
+.schedule-send-btn[data-recording="true"] {
   background: color-mix(in srgb, var(--danger) 22%, transparent);
   color: var(--danger);
   animation: web-voice-pulse 1.2s ease-in-out infinite;
@@ -772,7 +767,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   #web-chat-send-controls .web-enqueue { padding-inline: 5px; font-size: 11px; }
   #web-chat-toolbar, #web-chat-queue, #web-chat-approvals { padding-inline: 9px; }
   #web-chat-files { padding-inline: 9px; }
-  .web-message { padding: 9px 10px; }
+  .web-message { padding: 10px 16px; }
   .web-message[data-role="user"], .web-message-unit[data-role="user"] { max-inline-size: 100%; }
   .web-message[data-role="agent"], .web-work-group, .web-message-footer { inline-size: 100%; }
   .web-message-copy { margin-inline-start: 6px; }
@@ -781,6 +776,9 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   #web-chat-send-controls { flex: 1 1 0; min-width: 0; justify-content: flex-end; }
   #web-chat #web-chat-model { max-width: none; flex: 0 1 auto; min-width: 0; }
   #web-chat-input { font-size: max(16px, var(--chat-font-size, 16px)); }
+  #schedule-text { max-height: calc((30dvh) / var(--interface-scale)); font-size: 16px; }
+  .schedule-composer-bar { gap: 6px; padding-inline: 9px; }
+  #schedule-model-btn { max-width: none; }
   #split-resizer, #split-chat-pane { display: none !important; }
 }
 @media (pointer: coarse) {

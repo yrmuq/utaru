@@ -422,7 +422,6 @@
     const summaryTrigger = byId('summary-trigger');
     const summaryList = byId('summary-list');
     const orchestratorBtn = byId('orchestrator-btn');
-    const contextPill = byId('context');
     const statusBar = byId('status');
     const statusLabel = node('span', 'web-work-label');
     statusLabel.setAttribute('role', 'status');
@@ -430,7 +429,6 @@
     const stepsBox = byId('steps');
     const btwBox = byId('btw');
     const agentsBar = byId('agents');
-    const voiceBtn = byId('voice');
     const attach = byId('attach');
     const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
     const scheduleButton = byId('schedule');
@@ -456,7 +454,6 @@
     const scheduleOrchestratorBtn = document.getElementById('schedule-orchestrator-btn');
     const scheduleEffortTrigger = document.getElementById('schedule-effort-trigger');
     const scheduleEffortList = document.getElementById('schedule-effort-list');
-    const scheduleVoiceBtn = document.getElementById('schedule-voice');
     const scheduleCancelEdit = document.getElementById('schedule-cancel-edit');
     const scheduleSubmit = document.getElementById('schedule-submit');
     const scheduleError = document.getElementById('schedule-error');
@@ -528,13 +525,54 @@
       return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
     }
 
-    function syncVoiceVisibility() {
+    function voiceSupported() {
       const cfg = getVoiceConfig?.() || { engine: 'browser' };
-      const supported = cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
-      for (const btn of [voiceBtn, scheduleVoiceBtn]) {
-        if (btn) btn.hidden = !supported;
+      return cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
+    }
+
+    function micIcon() {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '9');
+      rect.setAttribute('y', '2.5');
+      rect.setAttribute('width', '6');
+      rect.setAttribute('height', '11');
+      rect.setAttribute('rx', '3');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7');
+      svg.append(rect, path);
+      return svg;
+    }
+
+    function applyActionButton(btn, { voiceMode, symbol, label, disabled }) {
+      if (!btn) return;
+      const mode = voiceMode ? 'voice' : symbol;
+      if (btn.dataset.actionFace !== mode) {
+        btn.dataset.actionFace = mode;
+        btn.replaceChildren(voiceMode ? micIcon() : node('span', '', symbol));
+        btn.firstElementChild.setAttribute('aria-hidden', 'true');
       }
-      if (!supported) stopVoice();
+      btn.dataset.voiceMode = voiceMode ? 'true' : 'false';
+      btn.type = voiceMode ? 'button' : 'submit';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+      btn.disabled = disabled;
+    }
+
+    function syncVoiceVisibility() {
+      if (!voiceSupported()) stopVoice();
+      updateControls();
+      syncScheduleSubmit();
     }
 
     function stopVoice() {
@@ -550,14 +588,14 @@
         for (const track of voiceStream.getTracks()) track.stop();
         voiceStream = null;
       }
-      for (const btn of [voiceBtn, scheduleVoiceBtn]) {
+      for (const btn of [send, scheduleSubmit]) {
         if (!btn) continue;
         delete btn.dataset.recording;
-        btn.title = t(1255);
-        btn.setAttribute('aria-label', t(1255));
       }
       voiceTargetBtn = null;
       voiceTargetInput = null;
+      updateControls();
+      syncScheduleSubmit();
     }
 
     function appendVoiceText(text, targetInput = input) {
@@ -575,7 +613,7 @@
       }
     }
 
-    async function toggleVoice(targetBtn = voiceBtn, targetInput = input) {
+    async function toggleVoice(targetBtn = send, targetInput = input) {
       if (!targetBtn || targetBtn.dataset.transcribing === 'true') return;
       if (targetBtn.dataset.recording === 'true') {
         if (voiceRecorder && voiceRecorder.state !== 'inactive') {
@@ -609,7 +647,8 @@
             stopVoice();
             if (!chunks.length) return;
             btn.dataset.transcribing = 'true';
-            btn.title = t(1280);
+            updateControls();
+            syncScheduleSubmit();
             try {
               const blob = new Blob(chunks, { type: recMime });
               const dataUrl = await new Promise((resolve, reject) => {
@@ -625,14 +664,14 @@
               report(error);
             } finally {
               delete btn.dataset.transcribing;
-              btn.title = t(1255);
-              btn.setAttribute('aria-label', t(1255));
+              updateControls();
+              syncScheduleSubmit();
             }
           };
           voiceRecorder.start();
           targetBtn.dataset.recording = 'true';
-          targetBtn.title = t(1256);
-          targetBtn.setAttribute('aria-label', t(1256));
+          updateControls();
+          syncScheduleSubmit();
         } catch (error) {
           stopVoice();
           report(error);
@@ -662,8 +701,8 @@
       rec.onend = () => stopVoice();
       voiceRecognition = rec;
       targetBtn.dataset.recording = 'true';
-      targetBtn.title = t(1256);
-      targetBtn.setAttribute('aria-label', t(1256));
+      updateControls();
+      syncScheduleSubmit();
       try { rec.start(); } catch (error) { stopVoice(); report(error); }
     }
 
@@ -1306,22 +1345,6 @@
       }
     }
 
-    function renderContextUsage() {
-      if (!contextPill) return;
-      const usage = current?.settings?.contextUsage;
-      if (!usage || !Number.isFinite(usage.percent)) {
-        contextPill.hidden = true;
-        return;
-      }
-      contextPill.hidden = false;
-      contextPill.textContent = `${usage.percent}%`;
-      contextPill.dataset.level = usage.percent >= 90 ? 'danger' : usage.percent >= 75 ? 'warn' : 'ok';
-      contextPill.title = usage.used != null && usage.limit != null
-        ? t(1233, { used: usage.used.toLocaleString(), limit: usage.limit.toLocaleString(), percent: usage.percent })
-        : t(1232, { percent: usage.percent });
-      contextPill.setAttribute('aria-label', contextPill.title);
-    }
-
     function updateControls() {
       const settings = current?.settings;
       const idle = current?.info?.status === 'idle' && !current?.info?.connecting;
@@ -1331,7 +1354,6 @@
         settingsKey = key;
         renderModelMenu();
         renderModeMenu();
-        renderContextUsage();
         addCommands();
       }
       modelButton.disabled = !settings?.model?.values?.length;
@@ -1354,11 +1376,18 @@
       enqueue.title = t(1304);
       enqueue.setAttribute('aria-label', enqueue.title);
       enqueue.textContent = t(1304);
-      send.title = t(queueEdit ? 1305 : 312);
-      send.setAttribute('aria-label', send.title);
-      send.firstElementChild.textContent = queueEdit ? '✓' : '↑';
-      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length && !draft?.skills.length);
-      enqueue.disabled = send.disabled;
+      const hasContent = Boolean(input.value.trim() || draft?.files.length || draft?.skills.length);
+      const recording = send.dataset.recording === 'true';
+      const transcribing = send.dataset.transcribing === 'true';
+      const voiceMode = recording || transcribing || (!queueEdit && !hasContent && voiceSupported());
+      const sendDisabled = !active || sending || Boolean(needsCli) || !hasContent;
+      applyActionButton(send, {
+        voiceMode,
+        symbol: queueEdit ? '✓' : '↑',
+        label: voiceMode ? t(transcribing ? 1280 : recording ? 1256 : 1255) : t(queueEdit ? 1305 : 312),
+        disabled: voiceMode ? (!active || sending || transcribing) : sendDisabled,
+      });
+      enqueue.disabled = sendDisabled;
     }
 
     function finishQueueEdit() {
@@ -1637,10 +1666,18 @@
         const m = Number(scheduleTimerMinutes?.value || 0);
         validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
       }
-      scheduleSubmit.disabled = scheduleBusy || scheduleReads > 0 || !hasText || !validWhen;
-      const submitLabel = t(scheduleEditingId ? 723 : 722);
-      scheduleSubmit.title = submitLabel;
-      scheduleSubmit.setAttribute('aria-label', submitLabel);
+      const recording = scheduleSubmit.dataset.recording === 'true';
+      const transcribing = scheduleSubmit.dataset.transcribing === 'true';
+      const voiceMode = recording || transcribing || (!scheduleEditingId && !hasText && voiceSupported());
+      const submitLabel = voiceMode
+        ? t(transcribing ? 1280 : recording ? 1256 : 1255)
+        : t(scheduleEditingId ? 723 : 722);
+      applyActionButton(scheduleSubmit, {
+        voiceMode,
+        symbol: '↑',
+        label: submitLabel,
+        disabled: voiceMode ? (scheduleBusy || transcribing) : (scheduleBusy || scheduleReads > 0 || !hasText || !validWhen),
+      });
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
     }
 
@@ -1960,7 +1997,7 @@
     }
 
     async function submit(queue = false) {
-      if (send.disabled) return;
+      if (send.disabled || send.dataset.voiceMode === 'true') return;
       const id = active.id;
       const saved = draft;
       const text = input.value;
@@ -2116,8 +2153,18 @@
     if (scheduleTabTime) scheduleTabTime.onclick = () => setScheduleKind('time');
     if (scheduleTabTimer) scheduleTabTimer.onclick = () => setScheduleKind('timer');
     if (scheduleCancelEdit) scheduleCancelEdit.onclick = () => resetScheduleForm(true);
-    if (voiceBtn) voiceBtn.onclick = () => void toggleVoice(voiceBtn, input);
-    if (scheduleVoiceBtn) scheduleVoiceBtn.onclick = () => void toggleVoice(scheduleVoiceBtn, scheduleText);
+    send.onclick = event => {
+      if (send.dataset.voiceMode !== 'true') return;
+      event.preventDefault();
+      void toggleVoice(send, input);
+    };
+    if (scheduleSubmit) {
+      scheduleSubmit.onclick = event => {
+        if (scheduleSubmit.dataset.voiceMode !== 'true') return;
+        event.preventDefault();
+        void toggleVoice(scheduleSubmit, scheduleText);
+      };
+    }
     if (orchestratorBtn) {
       orchestratorBtn.onclick = () => {
         modelList.hidePopover();
@@ -2152,7 +2199,7 @@
     if (scheduleForm) {
       scheduleForm.onsubmit = async event => {
         event.preventDefault();
-        if (scheduleSubmit?.disabled) return;
+        if (scheduleSubmit?.disabled || scheduleSubmit?.dataset.voiceMode === 'true') return;
         const scope = scheduleScope();
         if (!scope) return;
         scheduleBusy = true;

@@ -86,6 +86,7 @@ export class Releases {
     try {
       const info = await this.sandbox.versions(provider)
       this.#status.set(provider, info)
+      this.onChange?.()
     } catch (error) {
       this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-067' })
       console.error('UTR-067', provider, error.message)
@@ -107,6 +108,9 @@ export class Releases {
           this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-071' })
         }
       }).catch(() => this.#status.set(provider, { ...row, error: 'UTR-071' }))
-      .finally(() => this.updating.delete(provider))
+      .finally(() => {
+        this.updating.delete(provider)
+        this.onChange?.()
+      })
   }
 }

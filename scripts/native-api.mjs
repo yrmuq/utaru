@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { WebSocketServer } from 'ws'
-import { isHttpsRequest, NATIVE_TTL_MS } from './auth.mjs'
+import { clientIp, isHttpsRequest, NATIVE_TTL_MS } from './auth.mjs'
 import { Fault } from './fault.mjs'
 import { UUID } from './paths.mjs'
 import { serverTimezone } from './schedule-time.mjs'
@@ -80,7 +80,10 @@ export class NativeApi {
   changes = new Changes()
   sockets = new WebSocketServer({ noServer: true, maxPayload: 1024, perMessageDeflate: false })
   #rates = new Map()
-  #active = 0
+  #activeAuth = 0
+  #activeAnon = 0
+  static #maxRates = 4096
+  static #maxKeysPerDevice = 10_000
 
   constructor(auth) {
     this.auth = auth
@@ -93,39 +96,60 @@ export class NativeApi {
 
   prune() {
     this.auth.db.prepare('DELETE FROM native_requests WHERE at <= ?').run(Date.now() - 86400000)
-    this.auth.db.prepare("DELETE FROM auth_devices WHERE id GLOB 'v1_*' AND created_at <= ?").run(Date.now() - NATIVE_TTL_MS)
+    this.auth.db.prepare("DELETE FROM auth_devices WHERE id GLOB 'v1_*' AND last_seen_at <= ?").run(Date.now() - NATIVE_TTL_MS)
     for (const [id, rate] of this.#rates) if (!rate.active && rate.until <= Date.now()) this.#rates.delete(id)
   }
 
-  #limit(context, response) {
-    const id = context?.device.id ?? 'anonymous'
-    const rate = this.#rates.get(id) ?? { active: 0, count: 0, until: 0 }
+  #limit(context, response, request) {
+    const anonymous = !context
+    const id = anonymous ? 'ip:' + clientIp(request) : context.device.id
     const now = Date.now()
+    if (!this.#rates.has(id) && this.#rates.size >= NativeApi.#maxRates) {
+      for (const [key, entry] of this.#rates) {
+        if (!entry.active && entry.until <= now) this.#rates.delete(key)
+        if (this.#rates.size < NativeApi.#maxRates) break
+      }
+      if (!this.#rates.has(id) && this.#rates.size >= NativeApi.#maxRates) throw busy()
+    }
+    const rate = this.#rates.get(id) ?? { active: 0, count: 0, until: 0 }
     if (now >= rate.until) Object.assign(rate, { count: 0, until: now + 1000 })
-    if (++rate.count > 60 || rate.active >= 16 || this.#active >= 64) throw busy()
+    const maxCount = anonymous ? 20 : 60
+    const maxActive = anonymous ? 8 : 16
+    const maxGlobal = anonymous ? 32 : 64
+    const activeGlobal = anonymous ? this.#activeAnon : this.#activeAuth
+    if (++rate.count > maxCount || rate.active >= maxActive || activeGlobal >= maxGlobal) throw busy()
     this.#rates.set(id, rate)
     if (!response) return
     rate.active++
-    this.#active++
-    response.once('close', () => { rate.active--; this.#active-- })
+    if (anonymous) this.#activeAnon++
+    else this.#activeAuth++
+    response.once('close', () => {
+      rate.active--
+      if (anonymous) this.#activeAnon--
+      else this.#activeAuth--
+    })
   }
 
   enter(request, response, url) {
+    response.setHeader('X-Utaru-API', '1')
+    response.setHeader('X-Request-Id', randomUUID())
     transport(request)
-    if (!request.url.startsWith('/api/v1/') || /%2f|%5c|\\|[\x00-\x1f]/i.test(url.pathname) ||
-        request.url.split('?')[0] !== url.pathname) throw missing()
+    const rawPathname = request.url.split('?')[0]
+    if (!request.url.startsWith('/api/v1/') || /%2f|%5c|\\|[\x00-\x1f]/i.test(rawPathname) ||
+        /%2f|%5c|\\|[\x00-\x1f]/i.test(url.pathname)) throw missing()
+    let decodedRaw
+    try { decodedRaw = decodeURIComponent(rawPathname) } catch { throw missing() }
     const { method, headers } = request
     if (method === 'POST' && !/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(headers['content-type'] ?? '')) {
       throw new Fault('UTR-002', 'This operation requires a JSON request.', 415)
     }
     const path = decodeURIComponent(url.pathname.slice(8))
+    if (decodedRaw.slice(8) !== path) throw missing()
     if (path.split('/').some(s => !s || s === '.' || s === '..' || /[\x00-\x1f\\]/.test(s))) throw missing()
     const route = resolveOperation(method, path, url.searchParams)
     const context = this.auth.authenticate(request, true)
     if (!context && (!route.op.public || headers.authorization)) throw denied()
-    this.#limit(context, response)
-    response.setHeader('X-Utaru-API', '1')
-    response.setHeader('X-Request-Id', randomUUID())
+    this.#limit(context, response, request)
     if (context) response.setHeader('X-Utaru-Cursor', this.changes.cursor)
     return { ...route, context }
   }
@@ -141,10 +165,19 @@ export class NativeApi {
     const key = request.headers['idempotency-key']
     if (key !== undefined) {
       if (!context || !UUID.test(key)) throw invalid()
+      const device = context.device.id
+      const normalized = key.toLowerCase()
+      const now = Date.now()
       // Reserve before side effects. An ambiguous timeout must never resend an agent prompt.
       const result = this.auth.db.prepare('INSERT OR IGNORE INTO native_requests(device,key,at) VALUES (?,?,?)')
-        .run(context.device.id, key.toLowerCase(), Date.now())
+        .run(device, normalized, now)
       if (!result.changes) throw new Fault('UTR-678', 'Request ID already used. Refresh the affected state before retrying.', 409)
+      const count = this.auth.db.prepare('SELECT count(*) AS count FROM native_requests WHERE device = ?').get(device).count
+      if (count > NativeApi.#maxKeysPerDevice) {
+        this.auth.db.prepare(`DELETE FROM native_requests WHERE device = ? AND key IN (
+          SELECT key FROM native_requests WHERE device = ? ORDER BY at ASC LIMIT ?
+        )`).run(device, device, count - NativeApi.#maxKeysPerDevice)
+      }
     }
     return data
   }
@@ -164,11 +197,12 @@ export class NativeApi {
   }
 
   upgrade(request, socket, head, { webChats, notifications, track, heartbeat }) {
+    const requestId = randomUUID()
     try {
       transport(request)
       const context = this.auth.authenticate(request, true)
       if (!context) throw denied()
-      this.#limit(context)
+      this.#limit(context, null, request)
       if (request.headers['sec-websocket-protocol']) throw invalid()
       const events = request.url === '/ws/v1/events'
       const id = /^\/ws\/v1\/chat\/([a-f0-9-]+)$/i.exec(request.url)?.[1]
@@ -179,11 +213,12 @@ export class NativeApi {
       this.sockets.handleUpgrade(request, socket, head, client => {
         heartbeat(client)
         client.deviceId = context.device.id
-        client.expiresAt = context.device.created_at + NATIVE_TTL_MS
         const detach = track(context, () => client.close(4001, 'Session revoked'))
         let expiry
         const expire = () => {
-          const left = client.expiresAt - Date.now()
+          const row = this.auth.db.prepare('SELECT last_seen_at FROM auth_devices WHERE id = ?').get(context.device.id)
+          if (!row) return client.close(4001, 'Session revoked')
+          const left = row.last_seen_at + NATIVE_TTL_MS - Date.now()
           if (left <= 0) client.close(4001, 'Session expired')
           else expiry = setTimeout(expire, Math.min(left, 0x7fffffff)).unref()
         }
@@ -200,12 +235,18 @@ export class NativeApi {
         })
         if (events) {
           this.changes.attach(client)
-          notifications.attachWs(client)
+          notifications.attachWs(client, { native: true })
         } else chat.attach(client)
       })
     } catch (error) {
       const status = error instanceof Fault ? error.status : 400
-      socket.end('HTTP/1.1 ' + status + ' Request rejected\r\nConnection: close\r\n\r\n')
+      const extra = [
+        `X-Utaru-API: 1`,
+        `X-Request-Id: ${requestId}`,
+        ...(status === 401 ? ['WWW-Authenticate: Bearer'] : []),
+        ...(error?.retryAfter ? [`Retry-After: ${error.retryAfter}`] : []),
+      ].join('\r\n')
+      socket.end(`HTTP/1.1 ${status} Request rejected\r\n${extra}\r\nConnection: close\r\n\r\n`)
     }
   }
 }

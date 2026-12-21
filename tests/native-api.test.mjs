@@ -18,7 +18,9 @@ function request(path, token, method = 'GET', headers = {}) {
     headers: { ...(token && { authorization: 'Bearer ' + token }), 'content-type': 'application/json', ...headers } }
 }
 function enter(api, req, res = new EventEmitter()) {
-  res.setHeader = () => {}
+  const headers = {}
+  res.setHeader = (k, v) => { headers[k.toLowerCase()] = v }
+  res.headers = headers
   req.native = api.enter(req, res, new URL(req.url, 'https://example.test'))
   return req.native
 }
@@ -91,23 +93,60 @@ test('v1 accepts native credentials only on secure transport without browser aut
   enter(api, start)
   const payload = { mode: 'resume', project: 'demo', chat: randomUUID(), profile }
   assert.deepEqual(api.parse(start, payload), { ...payload, view: 'utaru', preview: true })
+  assert.deepEqual(api.parse(start, { ...payload, view: 'utaru' }), { ...payload, view: 'utaru', preview: true })
   assert.throws(() => api.parse(start, { ...payload, view: 'cli' }), { status: 400 })
+  const logoutAll = request('auth/logout-all', token, 'POST')
+  enter(api, logoutAll)
+  assert.deepEqual(api.parse(logoutAll, { includeDevices: true }), { includeDevices: true })
+  assert.equal(enter(api, request('files/shared/public/%d1%82%d0%b5%d1%81%d1%82/file.txt', token)).target, '/shared/public/тест/file.txt')
+  assert.equal(enter(api, request('files/shared/public/тест/file.txt', token)).target, '/shared/public/тест/file.txt')
   auth.revokeDevice(start.native.context.device.id)
   assert.throws(() => api.parse(start, payload), { status: 401 })
 })
 
-test('v1 expiration also removes push delivery and rate limits concurrent requests', async t => {
+test('v1 expiration slides on activity, supports token rotation, and isolates anonymous IP rate limits', async t => {
   const { auth, api, id, token } = await fixture(t)
   auth.updateDevicePushToken(id, 'test')
   assert.equal(auth.fcmTargets().length, 1)
   const clients = Array.from({ length: 16 }, () => new EventEmitter())
   for (const client of clients) enter(api, request('info', token), client)
-  assert.throws(() => enter(api, request('state', token)), { status: 429, retryAfter: 1 })
+  const limitedRes = new EventEmitter()
+  assert.throws(() => enter(api, request('state', token), limitedRes), { status: 429, retryAfter: 1 })
+  assert.ok(limitedRes.headers['x-request-id'])
+  assert.equal(limitedRes.headers['x-utaru-api'], '1')
   clients[0].emit('close')
-  enter(api, request('state', token))
-  auth.db.prepare('UPDATE auth_devices SET created_at=? WHERE id=?').run(Date.now() - NATIVE_TTL_MS, id)
+  const stateRes = new EventEmitter()
+  enter(api, request('state', token), stateRes)
+  for (const client of [...clients.slice(1), stateRes]) client.emit('close')
+
+  // One anonymous IP flooding auth/status must not block logins from another IP.
+  const spamReq = () => Object.assign(request('auth/status'), { socket: { encrypted: true, remoteAddress: '198.51.100.10' } })
+  for (let i = 0; i < 20; i++) {
+    const res = new EventEmitter()
+    enter(api, spamReq(), res)
+    res.emit('close')
+  }
+  assert.throws(() => enter(api, spamReq()), { status: 429, retryAfter: 1 })
+  const otherIp = Object.assign(request('auth/status'), { socket: { encrypted: true, remoteAddress: '198.51.100.20' } })
+  const otherRes = new EventEmitter()
+  enter(api, otherIp, otherRes)
+  otherRes.emit('close')
+
+  // Explicit token refresh rotates bearer secret while keeping the same device id and extending expiry.
+  const device = auth.authenticate(request('state', token), true).device
+  const refreshed = auth.refreshDevice(device)
+  assert.equal(refreshed.device.id, id)
+  assert.notEqual(refreshed.device.token, token)
+  assert.throws(() => enter(api, request('state', token)), { status: 401 })
+  enter(api, request('state', refreshed.device.token))
+
+  // Inactivity expiry removes access and push delivery, while old created_at with recent last_seen_at stays valid.
+  auth.db.prepare('UPDATE auth_devices SET created_at=? WHERE id=?').run(Date.now() - NATIVE_TTL_MS - 1000, id)
+  assert.equal(auth.fcmTargets().length, 1)
+  enter(api, request('info', refreshed.device.token))
+  auth.db.prepare('UPDATE auth_devices SET last_seen_at=? WHERE id=?').run(Date.now() - NATIVE_TTL_MS, id)
   assert.equal(auth.fcmTargets().length, 0)
-  assert.throws(() => enter(api, request('info', token)), { status: 401 })
+  assert.throws(() => enter(api, request('info', refreshed.device.token)), { status: 401 })
   api.prune()
   assert.equal(auth.listSessions().devices.length, 0)
 })

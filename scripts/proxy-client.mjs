@@ -45,22 +45,29 @@ export function proxyRequest(body, path = '/run/utaru-proxy/control.sock', inter
   })
 }
 
-export function watchProxy(db, notifications) {
+export function watchProxy(db, notifications, onChange) {
   db.exec('CREATE TABLE IF NOT EXISTS proxy_events (slot INTEGER PRIMARY KEY, last TEXT)')
   let checking = false
+  let lastPhase = null
   async function poll() {
     if (checking) return
     checking = true
     try {
       const { events, phase, settings } = await proxyRequest({ action: 'status' }, undefined, true)
+      if (phase !== lastPhase) {
+        if (lastPhase !== null) onChange?.()
+        lastPhase = phase
+      }
       // Keep alerts pending until a network path is available again.
       if (settings.block && ['connecting', 'failed'].includes(phase)) return
       const last = db.prepare('SELECT last FROM proxy_events WHERE slot=1').get()?.last
       const index = events.findIndex(e => e.id === last)
-      for (const event of events.slice(0, index < 0 ? events.length : index).reverse()) {
+      const fresh = events.slice(0, index < 0 ? events.length : index).reverse()
+      for (const event of fresh) {
         await notifications.notify({ event: 'proxy', kind: event.kind, name: event.name }).catch(() => {})
         db.prepare('INSERT OR REPLACE INTO proxy_events VALUES (1,?)').run(event.id)
       }
+      if (fresh.length) onChange?.()
     } catch { /* The helper can restart independently. */ }
     finally { checking = false }
   }

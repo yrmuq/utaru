@@ -13,6 +13,7 @@ const proxyAlerts = {
 }
 const MAX_SSE_CLIENTS = 32
 const MAX_WS_CLIENTS = 32
+const MAX_NATIVE_WS_CLIENTS = 128
 const ALLOWED_GOOGLE_TOKEN_URIS = new Set([
   'https://oauth2.googleapis.com/token',
   'https://www.googleapis.com/oauth2/v4/token',
@@ -406,11 +407,13 @@ export class Notifications {
     return true
   }
 
-  attachWs(socket) {
-    if (this.#wsClients.size >= MAX_WS_CLIENTS) {
+  attachWs(socket, { native = false } = {}) {
+    const active = [...this.#wsClients].filter(client => Boolean(client.isNativeEvents) === Boolean(native)).length
+    if (active >= (native ? MAX_NATIVE_WS_CLIENTS : MAX_WS_CLIENTS)) {
       try { socket.close(1013, 'Too many connections') } catch {}
       return false
     }
+    if (native) socket.isNativeEvents = true
     this.#wsClients.add(socket)
     if (socket.readyState === 1) {
       socket.send(JSON.stringify({ type: 'status', ...this.#currentStatus() }))
