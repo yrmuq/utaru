@@ -731,6 +731,7 @@ export class Bots {
   }
 
   finish(bot, job, response, error) {
+    if (bot.privateFiles) this.state.sandbox?.shared?.privateFiles?.repair?.(bot.project)
     const now = Date.now()
     this.db
       .prepare('UPDATE bot_jobs SET status=?,response=?,error=?,finished=? WHERE id=?')

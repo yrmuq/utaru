@@ -128,7 +128,7 @@ export class ProjectPolicy {
     return [
       'Use /shared/public for non-sensitive files shared with all projects and bots. Link results as [filename](/shared/public/filename) with URL-encoded paths.',
       privateAccess(session)
-        ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files.'
+        ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files. Keep handed-off files readable/movable by host UID 1000 (e.g., avoid chmod 600 or run setfacl -m u:1000:rw).'
         : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
