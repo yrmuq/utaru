@@ -232,18 +232,20 @@ export class Sandbox {
     if (!dir) return
     const { stdout } = await run('/usr/bin/findmnt', ['-n', '-o', 'VFS-OPTIONS', '-T', dir], { timeout: 5000 })
     if (stdout.trim().split(',').includes('ro')) return
-    const grant = [`g:${installerUid}:rX`, `u:${installerUid}:rwX`]
-    const inherit = [`d:g:${installerUid}:rx`, `d:u:${installerUid}:rwx`]
-    for (const uid of writerUids) {
-      grant.push(`u:${uid}:rwX`)
-      inherit.push(`d:u:${uid}:rwx`)
-    }
     for (const uid of allUids) {
       if (writerUids.has(uid)) continue
       await run('/usr/bin/find', [dir, '-uid', String(uid), '-exec', '/usr/bin/chown', '-h', String(installerUid), '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
       await run('/usr/bin/setfacl', ['-R', '-P', '-x', `u:${uid}`, '--', dir], { timeout: 10_000 }).catch(() => {})
       await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-x', `d:u:${uid}`, '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
     }
+    if (!writerUids.size) {
+      await run('/usr/bin/setfacl', ['-R', '-P', '-x', `u:${installerUid}`, '--', dir], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-x', `d:u:${installerUid}`, '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', dir], { timeout: 10_000 })
+      return
+    }
+    const grant = [`g:${installerUid}:rX`, `u:${installerUid}:rwX`, ...[...writerUids].map(uid => `u:${uid}:rwX`)]
+    const inherit = [`d:g:${installerUid}:rx`, `d:u:${installerUid}:rwx`, ...[...writerUids].map(uid => `d:u:${uid}:rwx`)]
     await run('/usr/bin/setfacl', ['-R', '-P', '-m', grant.join(','), '--', dir], { timeout: 10_000 })
     await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-m', inherit.join(','), '--', '{}', '+'], { timeout: 10_000 })
   }
