@@ -159,14 +159,22 @@ let projectDropTarget
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
+const themeLightRow = byId('theme-light-row')
+const themeLightButton = byId('theme-light')
+const themeLightMenu = byId('theme-light-menu')
+const themeDarkRow = byId('theme-dark-row')
+const themeDarkButton = byId('theme-dark')
+const themeDarkMenu = byId('theme-dark-menu')
 const accountThemes = new Map()
 const themeReads = new Map()
 const themeWrites = new Set()
-let themeCatalog = {}, themeOptionsKey, themePreview = null
+let themeCatalog = {}, themeOptionsKey, themeLightOptionsKey, themeDarkOptionsKey, themePreview = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
+let rememberedUtaruLightTheme = chatTheme.initialLightTheme || 'light'
+let rememberedUtaruDarkTheme = chatTheme.initialDarkTheme || 'dark'
 let builtInChatThemes, customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
 
 function readChatViewOverrides() {
@@ -633,12 +641,18 @@ function applyPreferences(prefs = {}) {
     byId('chat-filter')?.setAttribute('aria-pressed', String(showAllChats))
   }
   if (['cli', 'utaru'].includes(prefs.chatView) && chatViewValue !== prefs.chatView) {
-    if (!activeSession()) themeMenu.hidePopover()
+    if (!activeSession()) hideThemeMenus()
     chatViewValue = prefs.chatView
     chatViewPicker.select(chatViewValue)
   }
-  if (typeof prefs.chatTheme === 'string' && (chatTheme.builtIn.includes(prefs.chatTheme) || prefs.chatTheme.startsWith('custom:'))) {
+  if (isValidUtaruTheme(prefs.chatTheme)) {
     rememberUtaruTheme(prefs.chatTheme)
+  }
+  if (isValidUtaruThemeChoice(prefs.chatThemeLight)) {
+    rememberUtaruLightTheme(prefs.chatThemeLight)
+  }
+  if (isValidUtaruThemeChoice(prefs.chatThemeDark)) {
+    rememberUtaruDarkTheme(prefs.chatThemeDark)
   }
   if (['full', 'compact', 'minimal'].includes(prefs.chatDensity)) {
     chatDensityValue = prefs.chatDensity
@@ -2781,7 +2795,7 @@ function selectSession(id, skipRender = false) {
   if (!skipRender) accountLogin.close()
   if (!skipRender && narrow.matches && session) setSidebar(false)
   if (id === active) return
-  themeMenu.hidePopover()
+  hideThemeMenus()
   appearanceDemo?.close()
   appearanceDemo = null
   active = id
@@ -2961,7 +2975,7 @@ function appearancePicker(button, menu, preview, commit) {
 const chatViewPicker = appearancePicker(chatViewPreference, chatViewMenu, null, view => {
   chatViewValue = view
   chatViewPicker.select(view)
-  themeMenu.hidePopover()
+  hideThemeMenus()
   applyTheme()
   updatePreferences({ chatView: view })
   void switchChat(view, active, false)
@@ -2997,6 +3011,16 @@ const themePicker = appearancePicker(themeButton, themeMenu, value => {
   themePreview = value
   refreshAppearancePreview()
 }, value => usesUtaruTheme() ? selectUtaruTheme(value) : void changeTheme(value))
+const themeLightPicker = appearancePicker(themeLightButton, themeLightMenu, value => {
+  if (themePreview === value) return
+  themePreview = value
+  refreshAppearancePreview()
+}, value => selectUtaruLightTheme(value))
+const themeDarkPicker = appearancePicker(themeDarkButton, themeDarkMenu, value => {
+  if (themePreview === value) return
+  themePreview = value
+  refreshAppearancePreview()
+}, value => selectUtaruDarkTheme(value))
 const fontPicker = appearancePicker(fontButton, fontMenu, value => {
   previewFontName = value
   void paintFont(value ?? font).catch(() => {})
@@ -3030,7 +3054,25 @@ function utaruThemeGroups(customThemes) {
       groups[theme.mode].push([theme.id, theme.name])
     }
   }
-  return [...colorGroups(groups), [t(567), groups.legacy]]
+  return [['', [['auto', t(1403)]]], ...colorGroups(groups), [t(567), groups.legacy]]
+}
+
+function utaruToneThemeGroups(customThemes, mode) {
+  const builtInChoices = mode === 'light' ? [['light', t(6)], ['silver', t(305)]] : [['dark', t(5)]]
+  const choices = [...builtInChoices]
+  const legacy = []
+  for (const theme of customThemes) {
+    if (theme.mode !== mode) continue
+    if (theme.legacy) legacy.push([theme.id, theme.name, { disabled: true, legacy: true, legacyTitle: t(569) }])
+    else choices.push([theme.id, theme.name])
+  }
+  return [['', choices], [t(567), legacy]]
+}
+
+function hideThemeMenus() {
+  for (const menu of [themeMenu, themeLightMenu, themeDarkMenu]) {
+    if (menu?.matches(':popover-open')) menu.hidePopover()
+  }
 }
 
 function updateThemePicker(key, selected, groups, disabled = false) {
@@ -3043,17 +3085,67 @@ function updateThemePicker(key, selected, groups, disabled = false) {
   themeButton.disabled = disabled
 }
 
+function updateToneThemePicker(mode, key, selected, groups) {
+  const picker = mode === 'light' ? themeLightPicker : themeDarkPicker
+  const button = mode === 'light' ? themeLightButton : themeDarkButton
+  const prevKey = mode === 'light' ? themeLightOptionsKey : themeDarkOptionsKey
+  if (prevKey === key) picker.select(selected)
+  else {
+    if (mode === 'light') themeLightOptionsKey = key
+    else themeDarkOptionsKey = key
+    picker.render(groups(), selected)
+  }
+  button.title = button.textContent
+}
+
+function isValidUtaruThemeChoice(value) {
+  return typeof value === 'string' && (chatTheme.builtIn.includes(value) || value.startsWith('custom:'))
+}
+
+function isValidUtaruTheme(value) {
+  return value === 'auto' || isValidUtaruThemeChoice(value)
+}
+
 function utaruTheme(value) {
-  const cached = chatTheme.cachedTheme
   if (customChatThemes?.has(value)) return customChatThemes.get(value)
   if (builtInChatThemes?.has(value)) return builtInChatThemes.get(value)
-  return cached?.id === value ? cached : undefined
+  for (const cached of [chatTheme.cachedTheme, chatTheme.cachedLightTheme, chatTheme.cachedDarkTheme]) {
+    if (cached?.id === value) return cached
+  }
+  return undefined
+}
+
+function currentUtaruToneTheme(mode) {
+  const fallback = mode === 'light' ? 'light' : 'dark'
+  const remembered = mode === 'light' ? rememberedUtaruLightTheme : rememberedUtaruDarkTheme
+  const builtInForMode = mode === 'light' ? ['light', 'silver'] : ['dark']
+  if (builtInForMode.includes(remembered)) return remembered
+  if (customChatThemes) {
+    const custom = customChatThemes.get(remembered)
+    return custom && !custom.legacy && custom.mode === mode ? remembered : fallback
+  }
+  const cached = utaruTheme(remembered)
+  return cached && cached.mode === mode ? remembered : fallback
+}
+
+function currentUtaruLightTheme() {
+  return currentUtaruToneTheme('light')
+}
+
+function currentUtaruDarkTheme() {
+  return currentUtaruToneTheme('dark')
 }
 
 function currentUtaruTheme() {
+  if (rememberedUtaruTheme === 'auto') return 'auto'
   const custom = customChatThemes?.get(rememberedUtaruTheme)
   if (custom) return custom.legacy ? 'dark' : rememberedUtaruTheme
   return utaruTheme(rememberedUtaruTheme) || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
+}
+
+function resolvedUtaruTheme(selection = currentUtaruTheme()) {
+  if (selection === 'auto') return dark.matches ? currentUtaruDarkTheme() : currentUtaruLightTheme()
+  return selection
 }
 
 function themeWithMode(theme) {
@@ -3090,7 +3182,7 @@ function refreshAppearancePreview() {
 }
 
 function closeAppearanceDemo() {
-  themeMenu.hidePopover()
+  hideThemeMenus()
   themeEditor.close()
 }
 
@@ -3105,12 +3197,28 @@ function applyTheme() {
   const root = document.documentElement
   if (accountLogin.profile() || usesUtaruTheme(session)) {
     const saved = currentUtaruTheme()
-    const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme?.id?.startsWith('custom:') ? [chatTheme.cachedTheme] : []
+    const isSystem = saved === 'auto'
+    const cachedCustom = [chatTheme.cachedTheme, chatTheme.cachedLightTheme, chatTheme.cachedDarkTheme]
+      .filter((item, index, arr) => item?.id?.startsWith('custom:') && arr.findIndex(other => other?.id === item.id) === index)
+    const themes = customChatThemes ? [...customChatThemes.values()] : cachedCustom
     const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode, legacy }) => [id, mode, Boolean(legacy)])])
     updateThemePicker(key, saved, () => utaruThemeGroups(themes))
-    paintUtaruTheme(themePreview ?? saved)
+    themeLightRow.hidden = !isSystem
+    themeDarkRow.hidden = !isSystem
+    if (isSystem) {
+      updateToneThemePicker('light', key + ':light', currentUtaruLightTheme(), () => utaruToneThemeGroups(themes, 'light'))
+      updateToneThemePicker('dark', key + ':dark', currentUtaruDarkTheme(), () => utaruToneThemeGroups(themes, 'dark'))
+    } else {
+      if (themeLightMenu.matches(':popover-open')) themeLightMenu.hidePopover()
+      if (themeDarkMenu.matches(':popover-open')) themeDarkMenu.hidePopover()
+    }
+    paintUtaruTheme(resolvedUtaruTheme(themePreview ?? saved))
     return
   }
+  themeLightRow.hidden = true
+  themeDarkRow.hidden = true
+  if (themeLightMenu.matches(':popover-open')) themeLightMenu.hidePopover()
+  if (themeDarkMenu.matches(':popover-open')) themeDarkMenu.hidePopover()
   const account = profile(session?.profile)
   const isChat = ['new', 'resume'].includes(session?.mode)
   const accountTheme = accountThemes.get(account?.id)
@@ -3122,7 +3230,7 @@ function applyTheme() {
   updateThemePicker(key, selected, () => nativeThemeGroups(account, choices, unknown),
     Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id))))
   if (appearanceDemo) {
-    paintUtaruTheme(currentUtaruTheme())
+    paintUtaruTheme(resolvedUtaruTheme())
     return
   }
   chatTheme.apply()
@@ -3265,12 +3373,38 @@ function setSidebar(open) {
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
   rememberedUtaruTheme = theme
-  if (customChatThemes || builtInChatThemes) chatTheme.cache(utaruTheme(theme))
+  if (customChatThemes || builtInChatThemes) {
+    chatTheme.cache(theme === 'auto' ? null : utaruTheme(theme))
+  }
+}
+
+function rememberUtaruLightTheme(theme) {
+  if (rememberedUtaruLightTheme !== theme) localStorage.setItem('utaru.chatThemeLight', theme)
+  rememberedUtaruLightTheme = theme
+  if (customChatThemes || builtInChatThemes) chatTheme.cacheForMode('light', utaruTheme(theme))
+}
+
+function rememberUtaruDarkTheme(theme) {
+  if (rememberedUtaruDarkTheme !== theme) localStorage.setItem('utaru.chatThemeDark', theme)
+  rememberedUtaruDarkTheme = theme
+  if (customChatThemes || builtInChatThemes) chatTheme.cacheForMode('dark', utaruTheme(theme))
 }
 
 function selectUtaruTheme(theme) {
   rememberUtaruTheme(theme)
   updatePreferences({ chatTheme: theme })
+  applyTheme()
+}
+
+function selectUtaruLightTheme(theme) {
+  rememberUtaruLightTheme(theme)
+  updatePreferences({ chatThemeLight: theme })
+  applyTheme()
+}
+
+function selectUtaruDarkTheme(theme) {
+  rememberUtaruDarkTheme(theme)
+  updatePreferences({ chatThemeDark: theme })
   applyTheme()
 }
 
@@ -3335,12 +3469,28 @@ async function loadAppearance(refresh = false) {
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
   themeEditor.renderSources()
   availableFonts = fonts
-  if (customChatThemes.get(rememberedUtaruTheme)?.legacy) {
+  const preferenceFix = {}
+  if (rememberedUtaruTheme !== 'auto' && customChatThemes.get(rememberedUtaruTheme)?.legacy) {
     rememberUtaruTheme('dark')
-    updatePreferences({ chatTheme: 'dark' })
+    preferenceFix.chatTheme = 'dark'
   } else {
-    chatTheme.cache(utaruTheme(rememberedUtaruTheme))
+    chatTheme.cache(rememberedUtaruTheme === 'auto' ? null : utaruTheme(rememberedUtaruTheme))
   }
+  const validLight = currentUtaruLightTheme()
+  if (rememberedUtaruLightTheme !== validLight) {
+    rememberUtaruLightTheme(validLight)
+    preferenceFix.chatThemeLight = validLight
+  } else {
+    chatTheme.cacheForMode('light', utaruTheme(validLight))
+  }
+  const validDark = currentUtaruDarkTheme()
+  if (rememberedUtaruDarkTheme !== validDark) {
+    rememberUtaruDarkTheme(validDark)
+    preferenceFix.chatThemeDark = validDark
+  } else {
+    chatTheme.cacheForMode('dark', utaruTheme(validDark))
+  }
+  if (Object.keys(preferenceFix).length) updatePreferences(preferenceFix)
   applyTheme()
   if (font && !fonts.includes(font)) {
     font = ''
@@ -3353,7 +3503,7 @@ async function loadAppearance(refresh = false) {
   }
 }
 
-function readEditorPalette(theme = currentUtaruTheme()) {
+function readEditorPalette(theme = resolvedUtaruTheme()) {
   const existing = utaruTheme(theme)
   if (existing) {
     return {
@@ -3408,14 +3558,15 @@ function readEditorPalette(theme = currentUtaruTheme()) {
 const themeEditor = window.UtaruThemeEditor({
   t, scale: interfaceScale, errorText,
   themes: () => customChatThemes?.values() ?? [],
-  palette: id => readEditorPalette(id || currentUtaruTheme()),
+  palette: id => readEditorPalette(id || resolvedUtaruTheme()),
   preview: value => { editorPalette = value; refreshAppearancePreview() },
   async save({ id, name, tone, colors, backgroundImage }) {
     const payload = id ? { id, tone, colors, backgroundImage } : { name, tone, colors, backgroundImage }
     const theme = themeWithMode(await api('/appearance/themes', payload))
     customChatThemes ??= new Map()
     customChatThemes.set(theme.id, theme)
-    selectUtaruTheme(theme.id)
+    if (currentUtaruTheme() !== 'auto') selectUtaruTheme(theme.id)
+    else applyTheme()
     void loadAppearance().catch(report)
   },
   end() {
@@ -3986,7 +4137,7 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
 
 function appearanceMenus() {
   return [
-    [themeMenu, themeButton], [fontMenu, fontButton],
+    [themeMenu, themeButton], [themeLightMenu, themeLightButton], [themeDarkMenu, themeDarkButton], [fontMenu, fontButton],
     [chatViewMenu, chatViewPreference], [chatDensityMenu, chatDensityPreference],
     [languageMenu, languageButton], [interfaceScaleMenu, interfaceScaleSelect],
     [soundDoneMenu, byId('sound-done')], [soundWaitingMenu, byId('sound-waiting')], [soundErrorMenu, byId('sound-error')],

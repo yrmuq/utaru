@@ -53,7 +53,24 @@
     error: { fg: '--danger-fg', outline: '--danger-outline' },
   };
   const safeImageUrl = /^(?:\/theme-images\/(?:built-in|custom)\/[^"'()\\\s]+\/[^"'()\\\s]+|data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i;
-  let initialTheme, cachedTheme, cachedValue, customApplied = false;
+  let initialTheme, initialLightTheme = 'light', initialDarkTheme = 'dark';
+  let cachedTheme, cachedLightTheme, cachedDarkTheme;
+  let cachedValue, cachedLightValue, cachedDarkValue, customApplied = false;
+
+  function validThemeChoice(value) {
+    return builtIn.includes(value) || Boolean(value?.startsWith('custom:'));
+  }
+
+  function readCachedPalette(key, expectedId) {
+    const raw = localStorage.getItem(key);
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.id === expectedId && validThemeChoice(expectedId) && ['dark', 'light'].includes(parsed.mode)) {
+        return { raw, parsed };
+      }
+    } catch { /* Ignore invalid cached palette. */ }
+    return { raw, parsed: undefined };
+  }
 
   function isDarkColor(hex) {
     if (typeof hex !== 'string' || !hexPattern.test(hex)) return null;
@@ -72,13 +89,20 @@
 
   try {
     const saved = localStorage.getItem('utaru.chatTheme');
-    if (builtIn.includes(saved) || saved?.startsWith('custom:')) initialTheme = saved;
-    cachedValue = localStorage.getItem('utaru.chatThemePalette');
-    const custom = JSON.parse(cachedValue);
-    if (custom?.id === initialTheme && (builtIn.includes(initialTheme) || initialTheme?.startsWith('custom:')) &&
-        ['dark', 'light'].includes(custom.mode)) {
-      cachedTheme = custom;
-    }
+    if (saved === 'auto' || validThemeChoice(saved)) initialTheme = saved;
+    const savedLight = localStorage.getItem('utaru.chatThemeLight');
+    if (validThemeChoice(savedLight)) initialLightTheme = savedLight;
+    const savedDark = localStorage.getItem('utaru.chatThemeDark');
+    if (validThemeChoice(savedDark)) initialDarkTheme = savedDark;
+    const mainCache = readCachedPalette('utaru.chatThemePalette', initialTheme);
+    cachedValue = mainCache.raw;
+    cachedTheme = mainCache.parsed;
+    const lightCache = readCachedPalette('utaru.chatThemePaletteLight', initialLightTheme);
+    cachedLightValue = lightCache.raw;
+    cachedLightTheme = lightCache.parsed;
+    const darkCache = readCachedPalette('utaru.chatThemePaletteDark', initialDarkTheme);
+    cachedDarkValue = darkCache.raw;
+    cachedDarkTheme = darkCache.parsed;
   } catch { /* The application can still load its server preferences. */ }
 
   function clearBackgroundImage() {
@@ -146,9 +170,37 @@
       if (value) localStorage.setItem('utaru.chatThemePalette', value);
       else localStorage.removeItem('utaru.chatThemePalette');
       cachedValue = value;
+      cachedTheme = custom || undefined;
     } catch { /* The running interface can still use the theme. */ }
   }
 
-  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, properties, contrastInk, apply, cache };
-  if (initialTheme) apply(initialTheme, cachedTheme);
+  function cacheForMode(mode, custom) {
+    const key = mode === 'light' ? 'utaru.chatThemePaletteLight' : 'utaru.chatThemePaletteDark';
+    const prev = mode === 'light' ? cachedLightValue : cachedDarkValue;
+    const value = custom ? JSON.stringify(custom) : null;
+    if (value === prev) return;
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+      if (mode === 'light') {
+        cachedLightValue = value;
+        cachedLightTheme = custom || undefined;
+      } else {
+        cachedDarkValue = value;
+        cachedDarkTheme = custom || undefined;
+      }
+    } catch { /* The running interface can still use the theme. */ }
+  }
+
+  window.UtaruChatTheme = {
+    initialTheme, initialLightTheme, initialDarkTheme,
+    cachedTheme, cachedLightTheme, cachedDarkTheme,
+    builtIn, properties, contrastInk, apply, cache, cacheForMode,
+  };
+  if (initialTheme === 'auto') {
+    const systemDark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    apply(systemDark ? initialDarkTheme : initialLightTheme, systemDark ? cachedDarkTheme : cachedLightTheme);
+  } else if (initialTheme) {
+    apply(initialTheme, cachedTheme);
+  }
 })();

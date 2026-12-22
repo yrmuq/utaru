@@ -238,3 +238,59 @@ test('applies per-surface auto text/muted ink and conditional agent border acros
     globalThis.document = prevDoc
   }
 })
+
+test('restores system theme light or dark palette on initial load from prefers-color-scheme', async () => {
+  for (const prefersDark of [false, true]) {
+    const vars = new Map()
+    const dataset = {}
+    const storage = new Map([
+      ['utaru.chatTheme', 'auto'],
+      ['utaru.chatThemeLight', 'silver'],
+      ['utaru.chatThemeDark', 'custom:Midnight'],
+      ['utaru.chatThemePaletteDark', JSON.stringify({
+        id: 'custom:Midnight',
+        mode: 'dark',
+        colors: { ...colors, background: '#10141c', agent_message: '#10141c' },
+      })],
+    ])
+    const prevWindow = globalThis.window
+    const prevDoc = globalThis.document
+    const prevStorage = globalThis.localStorage
+    globalThis.localStorage = {
+      getItem: k => storage.get(k) ?? null,
+      setItem: (k, v) => storage.set(k, String(v)),
+      removeItem: k => storage.delete(k),
+    }
+    globalThis.document = {
+      documentElement: {
+        dataset,
+        style: {
+          setProperty(k, v) { vars.set(k, v) },
+          removeProperty(k) { vars.delete(k) },
+        },
+        toggleAttribute() {},
+        removeAttribute() {},
+      },
+    }
+    globalThis.window = { matchMedia: () => ({ matches: prefersDark }) }
+    try {
+      await import(`../terminal/ui/chat-theme.js?sys=${prefersDark}-${Date.now()}`)
+      const chatTheme = globalThis.window.UtaruChatTheme
+      assert.equal(chatTheme.initialTheme, 'auto')
+      assert.equal(chatTheme.initialLightTheme, 'silver')
+      assert.equal(chatTheme.initialDarkTheme, 'custom:Midnight')
+      if (prefersDark) {
+        assert.equal(dataset.webChatTheme, 'dark')
+        assert.equal(dataset.theme, 'dark')
+        assert.equal(vars.get('--terminal-bg'), '#10141c')
+      } else {
+        assert.equal(dataset.webChatTheme, 'silver')
+        assert.equal(dataset.theme, 'light')
+      }
+    } finally {
+      globalThis.window = prevWindow
+      globalThis.document = prevDoc
+      globalThis.localStorage = prevStorage
+    }
+  }
+})

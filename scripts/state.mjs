@@ -3,7 +3,7 @@ import { randomInt, randomUUID } from 'node:crypto'
 import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
-import { validChatTheme, validSoundChoice } from './chat-appearance.mjs'
+import { validChatTheme, validChatThemeChoice, validSoundChoice } from './chat-appearance.mjs'
 import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
 
 function exists(path) {
@@ -349,6 +349,8 @@ export class State {
     if (Array.isArray(patch.expanded)) values.expanded = [...new Set(patch.expanded.filter(validProject))].slice(0, 1000)
     if (['cli', 'utaru'].includes(patch.chatView)) values.chatView = patch.chatView
     if (validChatTheme(patch.chatTheme)) values.chatTheme = patch.chatTheme
+    if (validChatThemeChoice(patch.chatThemeLight)) values.chatThemeLight = patch.chatThemeLight
+    if (validChatThemeChoice(patch.chatThemeDark)) values.chatThemeDark = patch.chatThemeDark
     if (['full', 'compact', 'minimal'].includes(patch.chatDensity)) values.chatDensity = patch.chatDensity
     for (const key of ['sidebarShowAddButtons']) {
       if (patch[key] === null) cleared.push(key)

@@ -19,7 +19,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
   const preferences = {
-    chatDensity: 'minimal', chatTheme: 'custom:Forest', sidebarShowAddButtons: true,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true,
     headerHeightPx: 54, brandLogoSize: 41, chatWorkTitleOffset: 2, chatWorkCodeOffset: 1,
     chatWorkRowHeight: 34, chatUserWidth: 62, chatAgentWidth: 85,
     chatInputRadius: 16, chatInputBottomMargin: 20, chatInputTopGap: 18,
@@ -35,7 +35,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
-  state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47' })
+  state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47', chatThemeLight: 'auto', chatThemeDark: 'auto' })
   assert.deepEqual(state.preferences(), { ...preferences, chatWorkRowHeight: 100, chatAgentWidth: 30, chatInputRadius: 48 })
   state.savePreferences({
     sidebarShowAddButtons: false, headerHeightPx: 46, brandLogoSize: 39,
@@ -46,7 +46,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), {
-    chatDensity: 'minimal', chatTheme: 'custom:Forest', sidebarShowAddButtons: false,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: false,
     headerHeightPx: 46, brandLogoSize: 39, chatWorkTitleOffset: -1, chatWorkCodeOffset: -2,
     chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
@@ -60,7 +60,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   state.db.close()
   state = new State(root, root, {}, {})
-  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'custom:Forest' })
+  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest' })
 })
 
 test('preserves the existing account order during migration and persists reordered accounts', t => {
