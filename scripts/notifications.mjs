@@ -1,4 +1,5 @@
-import { createSign } from 'node:crypto'
+import { createPrivateKey, createSign } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { Fault } from './fault.mjs'
 
 const CHANNELS = new Set(['direct', 'firebase', 'ntfy'])
@@ -112,53 +113,69 @@ function formatMessage(payload, settings) {
   return { title: head, body, shortBody }
 }
 
-function parseServiceAccount(raw) {
-  if (!raw) return null
-  let parsed = raw
-  if (typeof raw === 'string') {
-    try { parsed = JSON.parse(raw) } catch { return null }
-  }
-  if (!parsed || typeof parsed !== 'object') return null
-  if (typeof parsed.client_email !== 'string' || typeof parsed.private_key !== 'string' || typeof parsed.project_id !== 'string') {
+function nonEmptyString(value, maxLength = 256) {
+  if (typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  return trimmed ? trimmed.slice(0, maxLength) : ''
+}
+
+function parseFirebaseConfig(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const projectId = nonEmptyString(raw.project_id, 200)
+  const clientEmail = nonEmptyString(raw.client_email, 256)
+  const privateKey = typeof raw.private_key === 'string' ? raw.private_key : ''
+  const appId = nonEmptyString(raw.app_id, 200)
+  const devAppId = nonEmptyString(raw.dev_app_id, 200)
+  const apiKey = nonEmptyString(raw.api_key, 200)
+  const senderId = nonEmptyString(raw.sender_id ?? raw.messaging_sender_id, 200)
+  if (!projectId || !clientEmail.includes('@') || !privateKey.includes('BEGIN') || !appId || !apiKey || !senderId) {
     return null
   }
-  if (!parsed.private_key.includes('BEGIN') || !parsed.client_email.includes('@')) return null
-  const rawTokenUri = parsed.token_uri === undefined ? 'https://oauth2.googleapis.com/token' : String(parsed.token_uri).trim()
+  const rawTokenUri = raw.token_uri === undefined ? 'https://oauth2.googleapis.com/token' : String(raw.token_uri).trim()
   if (!ALLOWED_GOOGLE_TOKEN_URIS.has(rawTokenUri)) return null
+  try {
+    createPrivateKey(privateKey)
+  } catch {
+    return null
+  }
   return {
-    project_id: parsed.project_id.trim(),
-    client_email: parsed.client_email.trim(),
-    private_key: parsed.private_key,
+    project_id: projectId,
+    client_email: clientEmail,
+    private_key: privateKey,
     token_uri: rawTokenUri,
+    app_id: appId,
+    dev_app_id: devAppId,
+    api_key: apiKey,
+    sender_id: senderId,
   }
 }
 
-function parseGoogleServicesJson(raw) {
-  if (!raw) return null
-  let parsed = raw
-  if (typeof raw === 'string') {
-    try { parsed = JSON.parse(raw) } catch { return null }
+function loadFirebaseConfig(filePath) {
+  const cleanPath = nonEmptyString(filePath, 1024)
+  if (!cleanPath) return null
+  try {
+    const raw = JSON.parse(readFileSync(cleanPath, 'utf8'))
+    const parsed = parseFirebaseConfig(raw)
+    if (!parsed) console.warn('UTR-561: Invalid Firebase configuration in FCM_CONFIG_FILE.')
+    return parsed
+  } catch {
+    console.warn('UTR-561: Invalid Firebase configuration in FCM_CONFIG_FILE.')
+    return null
   }
-  const info = parsed?.project_info
-  const client = Array.isArray(parsed?.client) ? parsed.client[0] : null
-  const appId = client?.client_info?.mobilesdk_app_id
-  const apiKey = client?.api_key?.[0]?.current_key
-  const projectId = info?.project_id
-  const messagingSenderId = info?.project_number
-  if (!projectId || !appId || !apiKey || !messagingSenderId) return null
-  return { projectId, appId, apiKey, messagingSenderId }
 }
 
 export class Notifications {
   #sseClients = new Set()
   #wsClients = new Set()
   #statusProvider = null
+  #firebase = null
   #fcmAccessToken = null
   #fcmTokenExpiresAt = 0
 
-  constructor(db, auth) {
+  constructor(db, auth, { fcmConfigFile = '' } = {}) {
     this.db = db
     this.auth = auth
+    this.#firebase = loadFirebaseConfig(fcmConfigFile)
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS quota_snapshots(
         profile TEXT PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
@@ -169,8 +186,21 @@ export class Notifications {
         data TEXT NOT NULL
       );
     `)
+    this.#stripLegacyFirebase()
     this.pingTimer = setInterval(() => this.#heartbeat(), 25_000)
     this.pingTimer.unref()
+  }
+
+  #stripLegacyFirebase() {
+    const row = this.db.prepare('SELECT data FROM notification_settings WHERE slot = 1').get()
+    if (!row?.data) return
+    try {
+      const parsed = JSON.parse(row.data)
+      if (parsed && typeof parsed === 'object' && 'firebase' in parsed) {
+        delete parsed.firebase
+        this.#saveRaw(parsed)
+      }
+    } catch {}
   }
 
   setStatusProvider(provider) {
@@ -193,10 +223,6 @@ export class Notifications {
       detailLevel: DETAIL_LEVELS.has(parsed.detailLevel) ? parsed.detailLevel : 'short',
       language: LANGUAGES.has(parsed.language) ? parsed.language : 'ru',
       onlyWhenAway: parsed.onlyWhenAway !== false,
-      firebase: {
-        serviceAccount: parsed.firebase?.serviceAccount || null,
-        client: parsed.firebase?.client || { projectId: '', appId: '', apiKey: '', messagingSenderId: '' },
-      },
       ntfy: {
         url: parsed.ntfy?.url || 'https://ntfy.sh',
         topic: parsed.ntfy?.topic || '',
@@ -215,8 +241,7 @@ export class Notifications {
 
   publicSettings(includeDeviceSecrets = false) {
     const s = this.#readRaw()
-    const client = s.firebase.client
-    const hasClient = Boolean(client?.projectId && client?.appId && client?.apiKey && client?.messagingSenderId)
+    const fb = this.#firebase
     return {
       enabled: s.enabled,
       proxy: s.proxy,
@@ -228,14 +253,15 @@ export class Notifications {
       language: s.language,
       onlyWhenAway: s.onlyWhenAway,
       firebase: {
-        configured: Boolean(s.firebase.serviceAccount && hasClient),
-        hasServiceAccount: Boolean(s.firebase.serviceAccount),
-        serviceAccountEmail: s.firebase.serviceAccount?.client_email || '',
+        configured: Boolean(fb),
+        hasServiceAccount: Boolean(fb),
+        serviceAccountEmail: fb?.client_email || '',
         client: {
-          projectId: client.projectId || '',
-          appId: client.appId || '',
-          apiKey: client.apiKey || '',
-          messagingSenderId: client.messagingSenderId || '',
+          projectId: fb?.project_id || '',
+          appId: fb?.app_id || '',
+          devAppId: fb?.dev_app_id || '',
+          apiKey: fb?.api_key || '',
+          messagingSenderId: fb?.sender_id || '',
         },
       },
       ntfy: {
@@ -283,35 +309,6 @@ export class Notifications {
       current.language = payload.language
     }
 
-    if (payload.firebase && typeof payload.firebase === 'object') {
-      if (payload.firebase.clearServiceAccount) {
-        current.firebase.serviceAccount = null
-        this.#fcmAccessToken = null
-        this.#fcmTokenExpiresAt = 0
-      } else if (payload.firebase.serviceAccountJson) {
-        const parsed = parseServiceAccount(payload.firebase.serviceAccountJson)
-        if (!parsed) throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
-        current.firebase.serviceAccount = parsed
-        if (!current.firebase.client.projectId) current.firebase.client.projectId = parsed.project_id
-        this.#fcmAccessToken = null
-        this.#fcmTokenExpiresAt = 0
-      }
-      if (payload.firebase.googleServicesJson) {
-        const extracted = parseGoogleServicesJson(payload.firebase.googleServicesJson)
-        if (!extracted) throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
-        current.firebase.client = extracted
-      }
-      if (payload.firebase.client && typeof payload.firebase.client === 'object') {
-        const nextClient = { ...current.firebase.client }
-        for (const key of ['projectId', 'appId', 'apiKey', 'messagingSenderId']) {
-          if (typeof payload.firebase.client[key] === 'string') {
-            nextClient[key] = payload.firebase.client[key].trim().slice(0, 200)
-          }
-        }
-        current.firebase.client = nextClient
-      }
-    }
-
     if (payload.ntfy && typeof payload.ntfy === 'object') {
       if (payload.ntfy.url !== undefined) {
         const cleanUrl = validHttpsOrHttpUrl(payload.ntfy.url)
@@ -349,11 +346,8 @@ export class Notifications {
     if (current.channel === 'ntfy' && (!current.ntfy.url || !current.ntfy.topic)) {
       throw new Fault('UTR-562', 'Enter a valid ntfy server URL and topic.')
     }
-    if (current.channel === 'firebase') {
-      const c = current.firebase.client
-      if (!current.firebase.serviceAccount || !c.projectId || !c.appId || !c.apiKey || !c.messagingSenderId) {
-        throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
-      }
+    if (current.channel === 'firebase' && !this.#firebase) {
+      throw new Fault('UTR-561', 'Firebase is not configured. Mount firebase.json via FCM_CONFIG_FILE and recreate the container.')
     }
 
     this.#saveRaw(current)
@@ -493,7 +487,7 @@ export class Notifications {
     }
 
     if (settings.channel === 'firebase') {
-      await this.#sendFirebase(settings.firebase.serviceAccount, eventPacket)
+      await this.#sendFirebase(this.#firebase, eventPacket)
     } else if (settings.channel === 'ntfy') {
       await this.#sendNtfy(settings.ntfy, eventPacket)
     }
@@ -515,12 +509,15 @@ export class Notifications {
       timestamp: Date.now(),
     }
     if (settings.channel === 'firebase') {
+      if (!this.#firebase) {
+        throw new Fault('UTR-561', 'Firebase is not configured. Mount firebase.json via FCM_CONFIG_FILE and recreate the container.')
+      }
       const targets = this.auth.fcmTargets()
       if (!targets.length) {
         // Still verify we can mint a Google OAuth token with the service account.
-        await this.#getFirebaseAccessToken(settings.firebase.serviceAccount)
+        await this.#getFirebaseAccessToken(this.#firebase)
       } else {
-        await this.#sendFirebase(settings.firebase.serviceAccount, eventPacket, true)
+        await this.#sendFirebase(this.#firebase, eventPacket, true)
       }
     } else if (settings.channel === 'ntfy') {
       await this.#sendNtfy(settings.ntfy, eventPacket, true)
@@ -537,7 +534,7 @@ export class Notifications {
 
   async #getFirebaseAccessToken(sa) {
     if (!sa || !ALLOWED_GOOGLE_TOKEN_URIS.has(sa.token_uri)) {
-      throw new Fault('UTR-561', 'Enter valid Firebase service account and client settings.')
+      throw new Fault('UTR-561', 'Firebase is not configured. Mount firebase.json via FCM_CONFIG_FILE and recreate the container.')
     }
     if (this.#fcmAccessToken && Date.now() < this.#fcmTokenExpiresAt - 60_000) {
       return this.#fcmAccessToken

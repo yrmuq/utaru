@@ -45,6 +45,7 @@ const runtime = '/run/utaru'
 const initialPassword = process.env.UTARU_WEB_PASSWORD || ''
 const initialUser = process.env.UTARU_WEB_USER || 'admin'
 const safeMode = /^(?:1|true|yes|on)$/i.test(String(process.env.SAFE_MODE || '').trim())
+const fcmConfigFile = String(process.env.FCM_CONFIG_FILE || '').trim()
 let healthy = false
 
 if (initialPassword && initialUser.includes(':')) {
@@ -54,6 +55,7 @@ if (initialPassword && initialUser.includes(':')) {
 delete process.env.UTARU_WEB_PASSWORD
 delete process.env.UTARU_WEB_USER
 delete process.env.SAFE_MODE
+delete process.env.FCM_CONFIG_FILE
 
 const shared = { projects: '/projects', skills: '/skills', plugins: '/plugins', utilities: '/utilities', fonts: '/terminal/fonts', cli: join(data, 'cli') }
 const themesDirectory = '/terminal/themes'
@@ -95,7 +97,7 @@ const packages = new Packages(state, shared, integrations.github)
 const githubProjects = new GitHubProjects(integrations.github)
 const auth = new Auth(state.db, { safeMode })
 const native = new NativeApi(auth)
-const notifications = new Notifications(state.db, auth)
+const notifications = new Notifications(state.db, auth, { fcmConfigFile })
 const webChats = sessions.web = new WebChats(sandbox, state)
 integrations.onAgentStatus = (sessionId, event) => webChats.get(sessionId)?.childStatus(event)
 const policy = shared.policy = new ProjectPolicy(state, integrations, skills, plugins, notifications)

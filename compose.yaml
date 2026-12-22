@@ -14,10 +14,12 @@ services:
       UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
       UTARU_WEBHOOK_REASONING: "${UTARU_WEBHOOK_REASONING:-}"
       UTARU_WEBHOOK_TIMEOUT_MS: "${UTARU_WEBHOOK_TIMEOUT_MS:-1800000}"
+      FCM_CONFIG_FILE: "${FCM_CONFIG_FILE:+/run/utaru/firebase.json}"
     security_opt:
       - no-new-privileges:true
     volumes:
       - core:/core
+      - "${FCM_CONFIG_FILE:-/dev/null}:/run/utaru/firebase.json:ro"
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
       - "${UTARU_SKILLS_PATH:-skills}:/skills"

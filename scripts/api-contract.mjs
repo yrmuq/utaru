@@ -136,8 +136,6 @@ get('notifications', {}, notificationSettings)
 post('notifications', { enabled: bool.optional(), channel: z.enum(['direct','firebase','ntfy']).optional(),
   language: z.enum(['en','ru']).optional(), onlyWhenAway: bool.optional(), detailLevel: z.enum(['short','full']).optional(),
   proxy: z.record(str, bool).optional(), weeklyReset: bool.optional(), fiveHourReset: bool.optional(), weeklyMinimum: int.optional(),
-  firebase: z.strictObject({ client: map.optional(), serviceAccountJson: str.optional(), googleServicesJson: str.optional(),
-    clearServiceAccount: bool.optional() }).optional(),
   ntfy: z.strictObject({ url: str.optional(), topic: str.optional(), authKind: str.optional(), token: str.optional(),
     username: str.optional(), password: str.optional(), clearToken: bool.optional(), clearPassword: bool.optional() }).optional() }, notificationSettings)
 post('notifications/test', { language: str.optional() }, ok)

@@ -158,7 +158,7 @@
 | `UTR-558` | The device or session was not found. |
 | `UTR-559` | Enter a valid device name. |
 | `UTR-560` | Choose a supported notification channel and detail level. |
-| `UTR-561` | Enter valid Firebase service account and client settings. |
+| `UTR-561` | Firebase is not configured or `FCM_CONFIG_FILE` is invalid. |
 | `UTR-562` | Enter a valid ntfy server URL and topic. |
 | `UTR-563` | Failed to send test notification. |
 | `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |

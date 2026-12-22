@@ -64,14 +64,7 @@
     const notifFirebaseBox = id('notif-firebase-box');
     const notifNtfyBox = id('notif-ntfy-box');
     const notifSaState = id('notif-sa-state');
-    const notifSaClear = id('notif-sa-clear');
-    const notifSaFile = id('notif-sa-file');
-    const notifSaJson = id('notif-sa-json');
-    const notifGsFile = id('notif-gs-file');
-    const notifFbProject = id('notif-fb-project');
-    const notifFbApp = id('notif-fb-app');
-    const notifFbKey = id('notif-fb-key');
-    const notifFbSender = id('notif-fb-sender');
+    const notifFbHint = id('notif-fb-hint');
     const notifNtfyUrl = id('notif-ntfy-url');
     const notifNtfyTopic = id('notif-ntfy-topic');
     const notifNtfyAuth = id('notif-ntfy-auth');
@@ -86,7 +79,6 @@
 
     let authStatus = { setupRequired: false, authenticated: false };
     let showTotpField = false;
-    let clearSavedSa = false;
 
     function showAlert(el, message) {
       if (!el) return;
@@ -440,47 +432,9 @@
     notifChannel.onchange = syncNotifVisibility;
     notifNtfyAuth.onchange = syncNotifVisibility;
 
-    notifSaFile.onchange = async () => {
-      const file = notifSaFile.files?.[0];
-      if (!file) return;
-      notifSaJson.value = await file.text();
-      clearSavedSa = false;
-      notifSaFile.value = '';
-    };
-
-    notifGsFile.onchange = async () => {
-      const file = notifGsFile.files?.[0];
-      if (!file) return;
-      showAlert(notifError, '');
-      try {
-        const parsed = JSON.parse(await file.text());
-        const info = parsed?.project_info;
-        const client = Array.isArray(parsed?.client) ? parsed.client[0] : null;
-        const appId = client?.client_info?.mobilesdk_app_id;
-        const apiKey = client?.api_key?.[0]?.current_key;
-        if (!info?.project_id || !appId || !apiKey || !info?.project_number) throw new Error('Invalid');
-        notifFbProject.value = info.project_id;
-        notifFbApp.value = appId;
-        notifFbKey.value = apiKey;
-        notifFbSender.value = info.project_number;
-      } catch {
-        showAlert(notifError, t(661));
-      } finally {
-        notifGsFile.value = '';
-      }
-    };
-
-    notifSaClear.onclick = () => {
-      clearSavedSa = true;
-      notifSaJson.value = '';
-      notifSaState.textContent = '';
-      notifSaClear.hidden = true;
-    };
-
     async function loadNotifications() {
       showAlert(notifError, '');
       showAlert(notifStatus, '');
-      clearSavedSa = false;
       const data = await api('/notifications');
       for (const input of notifForm.querySelectorAll('[data-proxy-alert]')) {
         input.checked = data.proxy?.[input.dataset.proxyAlert] !== false;
@@ -495,13 +449,8 @@
       notifLang.value = data.language || 'ru';
 
       const fb = data.firebase || {};
-      notifSaState.textContent = fb.hasServiceAccount ? t(681, { email: fb.serviceAccountEmail || '' }) : '';
-      notifSaClear.hidden = !fb.hasServiceAccount;
-      notifSaJson.value = '';
-      notifFbProject.value = fb.client?.projectId || '';
-      notifFbApp.value = fb.client?.appId || '';
-      notifFbKey.value = fb.client?.apiKey || '';
-      notifFbSender.value = fb.client?.messagingSenderId || '';
+      notifSaState.textContent = fb.configured ? t(1401, { email: fb.serviceAccountEmail || '' }) : '';
+      notifFbHint.hidden = Boolean(fb.configured);
 
       const ntfy = data.ntfy || {};
       notifNtfyUrl.value = ntfy.url || 'https://ntfy.sh';
@@ -529,16 +478,6 @@
         channel: notifChannel.value,
         detailLevel: notifDetail.value,
         language: notifLang.value,
-        firebase: {
-          ...(clearSavedSa ? { clearServiceAccount: true } : {}),
-          ...(notifSaJson.value.trim() ? { serviceAccountJson: notifSaJson.value.trim() } : {}),
-          client: {
-            projectId: notifFbProject.value.trim(),
-            appId: notifFbApp.value.trim(),
-            apiKey: notifFbKey.value.trim(),
-            messagingSenderId: notifFbSender.value.trim(),
-          },
-        },
         ntfy: {
           url: notifNtfyUrl.value.trim(),
           topic: notifNtfyTopic.value.trim(),

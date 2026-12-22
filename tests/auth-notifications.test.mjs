@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
 import { generateKeyPairSync } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { Auth, clientIp, generateTotpCode, isHttpsRequest } from '../scripts/auth.mjs'
@@ -158,12 +161,36 @@ test('Auth hardens proxy headers, SAFE_MODE setup codes, authenticated rate limi
   db.close()
 })
 
-test('Notifications enforce short vs full formatting and isolate Firebase secrets', async () => {
+test('Notifications enforce short vs full formatting and load Firebase strictly from FCM_CONFIG_FILE', async () => {
   const db = new DatabaseSync(':memory:')
   const auth = new Auth(db)
-  const notifications = new Notifications(db, auth)
+  const tempDir = mkdtempSync(join(tmpdir(), 'utaru-fcm-'))
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const privatePem = privateKey.export({ type: 'pkcs8', format: 'pem' })
+
+  // Seed legacy SQLite firebase secrets to verify automatic migration strips them.
+  db.exec('CREATE TABLE IF NOT EXISTS notification_settings(slot INTEGER PRIMARY KEY CHECK(slot = 1), data TEXT NOT NULL)')
+  db.prepare('INSERT INTO notification_settings(slot, data) VALUES (1, ?)').run(JSON.stringify({
+    enabled: true,
+    channel: 'direct',
+    firebase: { serviceAccount: { private_key: privatePem, client_email: 'old@demo.iam.gserviceaccount.com' } },
+  }))
+
+  const fcmPath = join(tempDir, 'firebase.json')
+  writeFileSync(fcmPath, JSON.stringify({
+    project_id: 'demo-proj',
+    client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
+    private_key: privatePem,
+    app_id: '1:123:android:release',
+    dev_app_id: '1:123:android:dev',
+    api_key: 'AIzaTestKey',
+    sender_id: '123',
+  }))
+  const notifications = new Notifications(db, auth, { fcmConfigFile: fcmPath })
+
+  // Legacy SQLite firebase block must be stripped on startup.
+  const migratedRow = JSON.parse(db.prepare('SELECT data FROM notification_settings WHERE slot = 1').get().data)
+  assert.equal('firebase' in migratedRow, false)
 
   const saved = notifications.update({
     enabled: true,
@@ -171,20 +198,6 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     detailLevel: 'short',
     language: 'ru',
     onlyWhenAway: true,
-    firebase: {
-      serviceAccountJson: JSON.stringify({
-        type: 'service_account',
-        project_id: 'demo-proj',
-        client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
-        private_key: privatePem,
-      }),
-      client: {
-        projectId: 'demo-proj',
-        appId: '1:123:android:abc',
-        apiKey: 'AIzaTestKey',
-        messagingSenderId: '123',
-      },
-    },
     ntfy: {
       url: 'https://ntfy.example.com',
       topic: 'utaru_alerts',
@@ -193,12 +206,21 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     },
   })
 
-  // Web settings must never expose the Firebase private key or ntfy token.
+  // Web settings must expose public Firebase client fields (including devAppId) and never expose the private key or ntfy token.
+  assert.equal(saved.firebase.configured, true)
   assert.equal(saved.firebase.hasServiceAccount, true)
   assert.equal(saved.firebase.serviceAccountEmail, 'fcm@demo-proj.iam.gserviceaccount.com')
+  assert.equal(saved.firebase.client.appId, '1:123:android:release')
+  assert.equal(saved.firebase.client.devAppId, '1:123:android:dev')
+  assert.equal(saved.firebase.client.messagingSenderId, '123')
   assert.equal(saved.firebase.privateKey, undefined)
   assert.equal(saved.ntfy.hasToken, true)
   assert.equal(saved.ntfy.token, undefined)
+
+  // Switching to Firebase succeeds when FCM_CONFIG_FILE is valid.
+  const fbEnabled = notifications.update({ channel: 'firebase' })
+  assert.equal(fbEnabled.channel, 'firebase')
+  notifications.update({ channel: 'ntfy' })
 
   // Device status includes ntfy token so APK can subscribe without external ntfy app.
   const deviceSettings = notifications.publicSettings(true)
@@ -260,18 +282,32 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     assert.match(emitted.at(-1).body, /Работа завершена\nAll tests passed/)
     assert.match(ntfyPayloads.at(-1).click, /^utaru:\/\/chat\?/)
 
-    // Reject arbitrary token_uri in Firebase service account JSON (prevent SSRF).
-    assert.throws(() => notifications.update({
-      firebase: {
-        serviceAccountJson: JSON.stringify({
-          type: 'service_account',
-          project_id: 'demo-proj',
-          client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
-          private_key: privatePem,
-          token_uri: 'https://evil.example/oauth/token',
-        }),
-      },
-    }), { code: 'UTR-561' })
+    // Reject arbitrary token_uri in FCM_CONFIG_FILE (prevent SSRF) and reject enabling firebase without a valid file.
+    const badPath = join(tempDir, 'bad-firebase.json')
+    writeFileSync(badPath, JSON.stringify({
+      project_id: 'demo-proj',
+      client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
+      private_key: privatePem,
+      token_uri: 'https://evil.example/oauth/token',
+      app_id: '1:123:android:release',
+      api_key: 'AIzaTestKey',
+      sender_id: '123',
+    }))
+    const badNotifications = new Notifications(db, auth, { fcmConfigFile: badPath })
+    try {
+      assert.equal(badNotifications.publicSettings().firebase.configured, false)
+      assert.throws(() => badNotifications.update({ channel: 'firebase' }), { code: 'UTR-561' })
+    } finally {
+      badNotifications.close()
+    }
+
+    const noFcmNotifications = new Notifications(db, auth)
+    try {
+      assert.equal(noFcmNotifications.publicSettings().firebase.configured, false)
+      assert.throws(() => noFcmNotifications.update({ channel: 'firebase' }), { code: 'UTR-561' })
+    } finally {
+      noFcmNotifications.close()
+    }
 
     // Cap active SSE/WS streams to protect server memory.
     const extraSse = []
@@ -294,6 +330,7 @@ test('Notifications enforce short vs full formatting and isolate Firebase secret
     globalThis.fetch = origFetch
     notifications.close()
     db.close()
+    rmSync(tempDir, { recursive: true, force: true })
   }
 })
 

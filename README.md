@@ -227,7 +227,7 @@ Download the signed `.apk` from the [latest stable release](https://github.com/y
 
 Configure background alerts in **Settings → Notifications**:
 
-- **Delivery channel:** **Direct (built-in)** maintains a background connection to Utaru while tasks are active or always-on background mode is enabled; **Google Firebase (FCM)** uses your own server-configured Service Account and public client config; **ntfy** publishes to your configured `ntfy` topic, which the Utaru APK listens to directly in the background without requiring a separate `ntfy` app.
+- **Delivery channel:** **Direct (built-in)** maintains a background connection to Utaru while tasks are active or always-on background mode is enabled; **Google Firebase (FCM)** reads a read-only `firebase.json` supplied via `FCM_CONFIG_FILE` in Compose (`project_id`, `client_email`, `private_key`, `api_key`, `sender_id`, `app_id`, and optional `dev_app_id`), keeping the service account key on the server and exposing only the public Android client fields to authenticated devices; **ntfy** publishes to your configured `ntfy` topic, which the Utaru APK listens to directly in the background without requiring a separate `ntfy` app.
 - **Detail level:** **Short** sends only the account, project, and status; **Full** keeps approval prompts short while including a result summary for finished tasks.
 
 ### Shared integrations & Vault
