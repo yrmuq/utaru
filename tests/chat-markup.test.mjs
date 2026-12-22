@@ -68,4 +68,27 @@ test('renders rich chat markup and sanitizes HTML before inserting it', { skip: 
   ])
   assert.equal(await page.getByText('private', { exact: true }).getAttribute('href'), null)
   assert.equal(await page.locator('main img').getAttribute('src'), 'http://utaru-markup.test/shared/public/photo.png')
+
+  // Russian letter lists nest under numbered questions, ignore single initials, and collapse extra blank lines.
+  await page.evaluate(() => {
+    const sample = [
+      '1. Выбери вариант?',
+      'А. ⭐ Первый вариант',
+      'Б. Второй вариант',
+      '',
+      '',
+      '',
+      'А. С. Пушкин писал стихи.',
+      '',
+      '```txt',
+      'А. Внутри кода',
+      'Б. Не трогать',
+      '```',
+    ].join('\n')
+    document.querySelector('main').replaceChildren(window.UtaruChatMarkup(sample, () => document.createElement('button')))
+  })
+  assert.deepEqual(await page.locator('ol > li > ol.ru-letter-list .ru-letter-marker').allTextContents(), ['А.', 'Б.'])
+  assert.deepEqual(await page.locator('ol > li > ol.ru-letter-list .ru-letter-body').allTextContents(), ['⭐ Первый вариант', 'Второй вариант'])
+  assert.equal(await page.locator('main > p').textContent(), 'А. С. Пушкин писал стихи.')
+  assert.match(await page.locator('main pre code').textContent(), /А\. Внутри кода\nБ\. Не трогать/)
 })

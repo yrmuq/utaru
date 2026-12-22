@@ -78,6 +78,143 @@
     return card;
   }
 
+  const ruAlphabet = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ';
+  const ruItemPattern = /^([ \t]*)([А-ЯЁ])\.[ \t]+(.*)$/;
+  const listHeaderPattern = /^[ \t]*(?:\d+\.|[-*+])[ \t]+/;
+  const ruMarkerPrefix = 'UTARURUMARKER';
+  const ruMarkerPattern = /^UTARURUMARKER([А-ЯЁ])END\s?/;
+
+  function isNextRuLetter(prev, next) {
+    const i1 = ruAlphabet.indexOf(prev);
+    const i2 = ruAlphabet.indexOf(next);
+    if (i1 < 0 || i2 <= i1) return false;
+    if (i2 === i1 + 1) return true;
+    if (prev === 'Е' && next === 'Ж') return true;
+    if (prev === 'И' && next === 'К') return true;
+    if (prev === 'Щ' && next === 'Э') return true;
+    return false;
+  }
+
+  function preprocessChatMarkdown(source) {
+    if (typeof source !== 'string' || !source) return source;
+    const lines = source.replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let fence = null;
+    let blankRun = 0;
+    let prevNonBlank = '';
+
+    for (let i = 0; i < lines.length; ) {
+      const line = lines[i];
+      const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1];
+        if (!fence) fence = { char: marker[0], len: marker.length };
+        else if (marker[0] === fence.char && marker.length >= fence.len && /^[ \t]*[`~]+[ \t]*$/.test(line)) fence = null;
+        blankRun = 0;
+        out.push(line);
+        prevNonBlank = line;
+        i++;
+        continue;
+      }
+      if (fence) {
+        out.push(line);
+        i++;
+        continue;
+      }
+      if (!line.trim()) {
+        blankRun++;
+        if (blankRun <= 1) out.push('');
+        i++;
+        continue;
+      }
+
+      const startMatch = ruItemPattern.exec(line);
+      if (startMatch) {
+        const run = [{ indent: startMatch[1], letter: startMatch[2], body: startMatch[3], blankBefore: false }];
+        let j = i + 1;
+        while (j < lines.length) {
+          let look = j;
+          let skippedBlank = false;
+          while (look < lines.length && !lines[look].trim()) {
+            skippedBlank = true;
+            look++;
+          }
+          if (look >= lines.length) break;
+          const nextMatch = ruItemPattern.exec(lines[look]);
+          if (nextMatch && nextMatch[1] === startMatch[1] && isNextRuLetter(run[run.length - 1].letter, nextMatch[2])) {
+            run.push({ indent: nextMatch[1], letter: nextMatch[2], body: nextMatch[3], blankBefore: skippedBlank });
+            j = look + 1;
+            continue;
+          }
+          if (!skippedBlank && !/^[ \t]*(?:`{3,}|~{3,})/.test(lines[look]) && /^[ \t]{2,}\S/.test(lines[look])) {
+            run[run.length - 1].body += '\n' + lines[look].trim();
+            j = look + 1;
+            continue;
+          }
+          break;
+        }
+        if (run.length >= 2) {
+          const nestUnderList = listHeaderPattern.test(prevNonBlank);
+          const itemIndent = nestUnderList ? startMatch[1] + '   ' : startMatch[1];
+          const contIndent = itemIndent + '   ';
+          for (let k = 0; k < run.length; k++) {
+            if (k > 0 && run[k].blankBefore) out.push('');
+            const parts = run[k].body.split('\n');
+            out.push(`${itemIndent}${k + 1}. ${ruMarkerPrefix}${run[k].letter}END ${parts[0]}`);
+            for (let p = 1; p < parts.length; p++) out.push(`${contIndent}${parts[p]}`);
+          }
+          blankRun = 0;
+          prevNonBlank = lines[j - 1];
+          i = j;
+          continue;
+        }
+      }
+
+      blankRun = 0;
+      out.push(line);
+      prevNonBlank = line;
+      i++;
+    }
+    return out.join('\n');
+  }
+
+  function styleRuLetterLists(fragment) {
+    for (const ol of [...fragment.querySelectorAll('ol')]) {
+      const items = [...ol.children].filter(child => child.tagName === 'LI');
+      if (items.length < 2) continue;
+      const markers = [];
+      let allMatched = true;
+      for (const li of items) {
+        const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT);
+        let firstText = null;
+        while (walker.nextNode()) {
+          if (walker.currentNode.nodeValue) {
+            firstText = walker.currentNode;
+            break;
+          }
+        }
+        const match = firstText && ruMarkerPattern.exec(firstText.nodeValue);
+        if (!match) {
+          allMatched = false;
+          break;
+        }
+        markers.push({ li, textNode: firstText, letter: match[1], length: match[0].length });
+      }
+      if (!allMatched) continue;
+      ol.classList.add('ru-letter-list');
+      for (const { li, textNode, letter, length } of markers) {
+        textNode.nodeValue = textNode.nodeValue.slice(length);
+        const marker = document.createElement('span');
+        marker.className = 'ru-letter-marker';
+        marker.textContent = `${letter}.`;
+        const body = document.createElement('div');
+        body.className = 'ru-letter-body';
+        while (li.firstChild) body.append(li.firstChild);
+        li.append(marker, body);
+      }
+    }
+  }
+
   function extractEmbeds(source) {
     if (typeof source !== 'string' || !source.includes('<agent-embed')) return { text: source, embeds: [] };
     const embeds = [];
@@ -96,12 +233,14 @@
   }
 
   window.UtaruChatMarkup = function (text, copy, project) {
-    const { text: prepared, embeds } = extractEmbeds(text);
+    const { text: extracted, embeds } = extractEmbeds(text);
+    const prepared = preprocessChatMarkdown(extracted);
     const markup = window.marked.parse(prepared, { gfm: true, breaks: true, walkTokens(token) {
       preserveCodePipes(token);
       if (token.type === 'link' || token.type === 'image') token.href = projectUrl(token.href, project);
     } });
     const fragment = window.DOMPurify.sanitize(markup, sanitization);
+    styleRuLetterLists(fragment);
     if (embeds.length) {
       const byToken = new Map(embeds.map(item => [item.token, item]));
       for (const p of [...fragment.querySelectorAll('p')]) {

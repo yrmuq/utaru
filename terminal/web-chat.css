@@ -296,10 +296,25 @@ details.web-message[open] { padding-block-end: 10px; }
 details.web-message > summary + * { margin-block-start: 7px; }
 details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-message-body { line-height: 1.55; }
-.web-message-body p, .web-message-body ul, .web-message-body ol { margin-block: 7px; }
+.web-message-body > :is(p, ul, ol, blockquote, pre, .web-table, .web-code-block, h1, h2, h3, h4, h5, h6, hr) { margin-block: 1.35em; }
+.web-message-body > :first-child { margin-block-start: 0; }
+.web-message-body > :last-child { margin-block-end: 0; }
 .web-message-body :is(ul, ol) { padding-inline-start: 1.3em; }
+.web-message-body :is(ul, ol):has(> li > p) > li + li { margin-block-start: 1.35em; }
+.web-message-body li > :is(p, ul, ol) { margin-block: 4px; }
+.web-message-body li > :first-child { margin-block-start: 0; }
+.web-message-body li > :last-child { margin-block-end: 0; }
+.web-message-body ol.ru-letter-list { list-style: none; padding-inline-start: 0; display: grid; gap: 4px; }
+.web-message-body ol.ru-letter-list:has(> li > .ru-letter-body > p) { row-gap: 1.35em; }
+.web-message-body li > ol.ru-letter-list { padding-inline-start: 0.5em; margin-block-start: 5px; }
+.web-message-body ol.ru-letter-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 7px; align-items: baseline; }
+.web-message-body .ru-letter-marker { opacity: 0.78; font-weight: 500; user-select: text; }
+.web-message-body .ru-letter-body { min-width: 0; }
+.web-message-body .ru-letter-body > :first-child { margin-block-start: 0; }
+.web-message-body .ru-letter-body > :last-child { margin-block-end: 0; }
 .web-message-body :is(h3, h4, h5) { margin-top: 12px; }
 .web-message-body blockquote { margin-block: 8px; padding-inline-start: 10px; border-inline-start: 3px solid var(--border); }
+.web-message-body blockquote > p + p { margin-block-start: 1.35em; }
 .web-message-body hr { margin-block: 10px; border: 0; border-top: 1px solid var(--border); }
 .web-message-body img { max-inline-size: 100%; block-size: auto; vertical-align: middle; }
 .web-message-body input[type="checkbox"] { accent-color: var(--utaru-accent, var(--accent)); margin-inline-end: 4px; }
