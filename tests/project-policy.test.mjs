@@ -41,7 +41,7 @@ test('existing projects keep only the original catalog and revocation survives r
   vault.ssh.push({name:'later'})
   await policy.initialize()
   assert.deepEqual(policy.read('old').tools,['github','mcp:catalog','ssh:prod','secret:service'])
-  assert.deepEqual(policy.read('new'),{tools:[],skills:[],plugins:[]})
+  assert.deepEqual(policy.read('new'),{tools:[],skills:[],plugins:[],skillsWrite:false,pluginsWrite:false})
   await assert.rejects(policy.validate({tools:['mcp:unknown']}),{code:'UTR-646'})
   state.addProjectPermission('old','vault:github','*','GitHub')
   state.addProjectPermission('old','vault:mcp','catalog:*','MCP · catalog')
@@ -164,4 +164,49 @@ test('sandbox grants individual skill files only, blocks nested skills and limit
   assert.match(policy.instructions('new', { bot: true, privateFiles: true }), /\/shared\/private\/new/)
   assert.equal(policy.allowed({project:'old', restrictions:[]},'github'),false)
   assert.ok(existsSync(allowed))
+})
+
+test('project skillsWrite and pluginsWrite grant full directory write access only to interactive writable sessions and preserve skill grants across path changes', async t => {
+  const { state, policy, shared, profile } = await setup(t)
+  const firstDir = join(shared.skills, 'first')
+  mkdirSync(firstDir, { recursive: true })
+  writeFileSync(join(firstDir, 'SKILL.md'), '---\nname: first\n---\n')
+  mkdirSync(join(shared.plugins, 'rules'), { recursive: true })
+
+  // Enable skillsWrite and pluginsWrite on 'new' project.
+  const validated = await policy.validate({ skills: [join(firstDir, 'SKILL.md')], plugins: ['rules'], skillsWrite: true, pluginsWrite: true })
+  policy.change('new', validated)
+  assert.equal(policy.read('new').skillsWrite, true)
+  assert.equal(policy.read('new').pluginsWrite, true)
+
+  // Interactive writable session gets --write on /skills and /plugins.
+  const writableArgs = filesystemArgs({ shared, home: '/private', runtime: '/run', project: 'new', writable: true })
+  const hasWrite = target => writableArgs.some((arg, i) => arg === '--write' && writableArgs[i + 1] === target)
+  assert.equal(hasWrite(shared.skills), true)
+  assert.equal(hasWrite(shared.plugins), true)
+  assert.match(policy.instructions('new', { writable: true }), /\/skills/)
+  assert.match(policy.instructions('new', { writable: true }), /\/plugins/)
+
+  // Read-only sessions and bots never receive write access to /skills or /plugins.
+  for (const opts of [{ writable: false }, { writable: true, bot: true }]) {
+    const args = filesystemArgs({ shared, home: '/private', runtime: '/run', project: 'new', ...opts })
+    assert.equal(args.some((arg, i) => arg === '--write' && (args[i + 1] === shared.skills || args[i + 1] === shared.plugins)), false)
+    assert.doesNotMatch(policy.instructions('new', opts), /write access is enabled/)
+  }
+
+  // writerUids reports the profile UID bound to 'new'.
+  const expectedUid = state.profile(profile).uid
+  const writers = policy.writerUids()
+  assert.equal(writers.skills.has(expectedUid), true)
+  assert.equal(writers.plugins.has(expectedUid), true)
+
+  // Reconcile preserves skill grant when a skill folder is replaced at a different path with the same YAML name.
+  rmSync(firstDir, { recursive: true, force: true })
+  const movedDir = join(shared.skills, 'first-v2')
+  mkdirSync(movedDir, { recursive: true })
+  const movedPath = join(movedDir, 'SKILL.md')
+  writeFileSync(movedPath, '---\nname: first\n---\n')
+  policy.reconcileSkills([{ name: 'first', path: movedPath }])
+  assert.deepEqual(policy.read('new').skills, [movedPath])
+  assert.deepEqual(policy.read('old').skills, [movedPath])
 })

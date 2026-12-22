@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { Fault } from './fault.mjs'
 import { privateAccess } from './exchange.mjs'
@@ -8,7 +8,7 @@ import { validProject } from './paths.mjs'
 const defaults = { retention: 90, notify: false, stop: false, attempts: 3, minutes: 10 }
 const invalid = () => { throw new Fault('UTR-646', 'Check the project access list and security settings.') }
 const names = (items, prefix) => items.map(({ name }) => ({ key: prefix + ':' + name, name }))
-const empty = () => ({ tools: [], skills: [], plugins: [] })
+const empty = () => ({ tools: [], skills: [], plugins: [], skillsWrite: false, pluginsWrite: false })
 const minute = 60000
 
 export function vaultKey({ kind, title }) {
@@ -38,7 +38,8 @@ export class ProjectPolicy {
       chat TEXT, title TEXT, bot TEXT, task TEXT, tool TEXT, operation TEXT, stopped INTEGER, unread INTEGER DEFAULT 1
     );
     CREATE INDEX IF NOT EXISTS security_time ON security_events(at);
-    CREATE INDEX IF NOT EXISTS security_chat ON security_events(project,chat,at);`)
+    CREATE INDEX IF NOT EXISTS security_chat ON security_events(project,chat,at);
+    CREATE TABLE IF NOT EXISTS skill_path_names(path TEXT PRIMARY KEY, name TEXT NOT NULL);`)
     state.policy = this
   }
 
@@ -57,8 +58,48 @@ export class ProjectPolicy {
     return settings
   }
 
+  reconcileSkills(skillsList = this.skills.current()) {
+    if (!Array.isArray(skillsList)) return
+    const saveName = this.db.prepare('INSERT OR REPLACE INTO skill_path_names(path, name) VALUES(?, ?)')
+    const livePaths = new Set()
+    const byName = new Map()
+    for (const item of skillsList) {
+      if (!item?.path || !item?.name) continue
+      livePaths.add(item.path)
+      saveName.run(item.path, item.name)
+      const key = item.name.toLowerCase()
+      if (!byName.has(key)) byName.set(key, [])
+      byName.get(key).push(item.path)
+    }
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_policy'").get()) return
+    const lookupName = this.db.prepare('SELECT name FROM skill_path_names WHERE path=?')
+    for (const row of this.db.prepare('SELECT project, policy FROM project_policy').all()) {
+      const policy = { ...empty(), ...JSON.parse(row.policy) }
+      let changed = false
+      const nextSkills = []
+      for (const oldPath of policy.skills) {
+        let mapped = oldPath
+        if (!livePaths.has(oldPath) && !existsSync(oldPath)) {
+          const remembered = lookupName.get(oldPath)?.name || basename(dirname(oldPath))
+          const matches = remembered ? byName.get(remembered.toLowerCase()) : null
+          if (matches?.length === 1) {
+            mapped = matches[0]
+            changed = true
+          }
+        }
+        if (!nextSkills.includes(mapped)) nextSkills.push(mapped)
+        else changed = true
+      }
+      if (changed) {
+        policy.skills = nextSkills
+        this.write(row.project, policy)
+      }
+    }
+  }
+
   async catalog() {
     const [vault, skills] = await Promise.all([this.integrations.status(), this.skills.list(), this.plugins.refresh()])
+    this.reconcileSkills(skills)
     return {
       tools: [...(vault.github.connected ? [{ key:'github', name:'GitHub' }] : []),
         ...names(vault.mcp,'mcp'), ...names(vault.ssh,'ssh'), ...names(vault.secrets,'secret')],
@@ -78,7 +119,7 @@ export class ProjectPolicy {
         for (const dir of readdirSync(this.state.projects,{withFileTypes:true})) {
           if (!dir.isDirectory() || !validProject(dir.name)) continue
           this.write(dir.name, { tools:catalog.tools.map(t => t.key), skills:catalog.skills.map(s => s.key),
-            plugins:catalog.plugins.map(p => p.key) })
+            plugins:catalog.plugins.map(p => p.key), skillsWrite: false, pluginsWrite: false })
         }
         this.db.exec('COMMIT')
       } catch (error) {
@@ -89,7 +130,7 @@ export class ProjectPolicy {
     this.prune()
   }
 
-  paths(project) {
+  paths(project, { writable = false, bot = false } = {}) {
     const policy = this.read(project)
     const result = []
     const root = this.plugins.directory
@@ -105,26 +146,60 @@ export class ProjectPolicy {
       return true
     }
     const base = this.state.sandbox.shared.skills
-    const addSkill = dir => {
-      for (const child of readdirSync(dir,{withFileTypes:true})) {
-        if (child.name.startsWith('.utaru-')) continue
-        const path = join(dir,child.name)
-        if (child.isFile()) result.push('--exec',path)
-        if (child.isDirectory() && !existsSync(join(path,'SKILL.md'))) addSkill(path)
+    const canWriteSkills = Boolean(writable && !bot && policy.skillsWrite)
+    const canWritePlugins = Boolean(writable && !bot && policy.pluginsWrite)
+    if (canWriteSkills && base && existsSync(base)) {
+      result.push('--write', base)
+    } else {
+      const addSkill = dir => {
+        for (const child of readdirSync(dir,{withFileTypes:true})) {
+          if (child.name.startsWith('.utaru-')) continue
+          const path = join(dir,child.name)
+          if (child.isFile()) result.push('--exec',path)
+          if (child.isDirectory() && !existsSync(join(path,'SKILL.md'))) addSkill(path)
+        }
+      }
+      for (const path of policy.skills) if (safe(base,path) && lstatSync(path).isFile()) addSkill(dirname(path))
+    }
+    if (canWritePlugins && root && existsSync(root)) {
+      result.push('--write', root)
+    } else {
+      for (const id of policy.plugins) {
+        const path = join(root,id)
+        if (safe(root,path) && lstatSync(path).isDirectory()) result.push('--read',path)
       }
     }
-    for (const path of policy.skills) if (safe(base,path) && lstatSync(path).isFile()) addSkill(dirname(path))
-    for (const id of policy.plugins) {
-      const path = join(root,id)
-      if (safe(root,path) && lstatSync(path).isDirectory()) result.push('--read',path)
-    }
     return result
+  }
+
+  writerUids() {
+    const skills = new Set()
+    const plugins = new Set()
+    const all = this.db.prepare('SELECT uid FROM profiles WHERE uid IS NOT NULL').all().map(r => r.uid)
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_policy'").get()) {
+      return { skills, plugins, all }
+    }
+    const rows = this.db.prepare(`
+      SELECT pp.policy, pr.uid
+      FROM project_policy pp
+      JOIN projects p ON p.name = pp.project
+      JOIN profiles pr ON pr.id = p.profile
+      WHERE pr.uid IS NOT NULL
+    `).all()
+    for (const row of rows) {
+      const pol = JSON.parse(row.policy)
+      if (pol.skillsWrite) skills.add(row.uid)
+      if (pol.pluginsWrite) plugins.add(row.uid)
+    }
+    return { skills, plugins, all }
   }
 
   instructions(project, session = {}) {
     const policy = this.read(project)
     const blocked = this.integrations.keys().filter(key => !policy.tools.includes(key))
     const skills = this.skills.current().filter(s => policy.skills.includes(s.path))
+    const canWriteSkills = Boolean(session.writable && !session.bot && policy.skillsWrite)
+    const canWritePlugins = Boolean(session.writable && !session.bot && policy.pluginsWrite)
     return [
       'Use /shared/public for non-sensitive files shared with all projects and bots. Link results as [filename](/shared/public/filename) with URL-encoded paths.',
       privateAccess(session)
@@ -132,22 +207,34 @@ export class ProjectPolicy {
         : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
+      canWriteSkills ? 'Shared skills write access is enabled: you may create and edit skills directly under /skills. Keep files readable by group 1000.' : '',
+      canWritePlugins ? 'Shared plugins write access is enabled: you may create and edit plugins directly under /plugins. Keep files readable by group 1000.' : '',
     ].filter(Boolean).join('\n')
   }
 
   read(project) {
-    return JSON.parse(this.db.prepare('SELECT policy FROM project_policy WHERE project=?').get(project || '')?.policy || 'null') || empty()
+    const raw = JSON.parse(this.db.prepare('SELECT policy FROM project_policy WHERE project=?').get(project || '')?.policy || 'null')
+    if (!raw) return empty()
+    return {
+      tools: Array.isArray(raw.tools) ? raw.tools : [],
+      skills: Array.isArray(raw.skills) ? raw.skills : [],
+      plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
+      skillsWrite: Boolean(raw.skillsWrite),
+      pluginsWrite: Boolean(raw.pluginsWrite),
+    }
   }
 
   async validate(value = {}) {
     const result = empty()
     const catalog = await this.catalog()
-    for (const key of Object.keys(result)) {
+    for (const key of ['tools', 'skills', 'plugins']) {
       const allowed = new Set(catalog[key].map(item => item.key))
       const selection = value[key] ?? []
       if (!Array.isArray(selection) || selection.some(k => !allowed.has(k))) invalid()
       result[key] = [...new Set(selection)]
     }
+    result.skillsWrite = Boolean(value.skillsWrite)
+    result.pluginsWrite = Boolean(value.pluginsWrite)
     return result
   }
 
@@ -168,7 +255,7 @@ export class ProjectPolicy {
       const title = type === 'github' ? 'GitHub' : (type === 'secret' ? 'Secret' : type.toUpperCase()) + ' · ' + name
       this.db.prepare('DELETE FROM project_permissions WHERE project=? AND kind=? AND title=?').run(project,'vault:' + type,title)
     }
-    const changed = ['tools','skills','plugins'].some(k => JSON.stringify(previous[k]) !== JSON.stringify(policy[k]))
+    const changed = ['tools','skills','plugins','skillsWrite','pluginsWrite'].some(k => JSON.stringify(previous[k]) !== JSON.stringify(policy[k]))
     this.onChange?.(project, removed, changed)
   }
 

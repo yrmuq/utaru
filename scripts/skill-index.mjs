@@ -6,7 +6,7 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 const scanner = fileURLToPath(new URL('./skill-index.py', import.meta.url))
 
-export function skillIndex(directory, refreshAccess) {
+export function skillIndex(directory, refreshAccess, onScanned) {
   let skills = [], pending, timer, watcher, dirty = true
   let accessChanged = true, closed = false
   async function refresh() {
@@ -21,6 +21,7 @@ export function skillIndex(directory, refreshAccess) {
         timeout: 10_000, ...(process.getuid() === 0 && { uid: 1000, gid: 1000 }),
       })
       skills = JSON.parse(stdout)
+      onScanned?.(skills)
     })().catch(() => console.warn('UTR-567: Shared skills scan failed.')).finally(() => {
       pending = null
       if (dirty) changed()

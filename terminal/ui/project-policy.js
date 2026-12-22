@@ -38,6 +38,8 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
     const tabs = el('div','bot-tabs')
     const panel = el('section','policy-list')
     const selected = {}
+    const writeFlags = { skillsWrite: Boolean(policy.skillsWrite), pluginsWrite: Boolean(policy.pluginsWrite) }
+    const initialWriteFlags = { ...writeFlags }
     root.append(tabs)
     function tab(label, section, render) {
       const select = () => {
@@ -67,7 +69,23 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
       }
       actions.append(action(1110,() => choose(true)), action(1111,() => choose(false)))
       if (key === 'plugins' && project) actions.append(action(1164,() => plugins.projectSettings(project.name)))
-      panel.replaceChildren(note,actions)
+      const nodes = [note]
+      if (key === 'skills' || key === 'plugins') {
+        const flagKey = key === 'skills' ? 'skillsWrite' : 'pluginsWrite'
+        const labelId = key === 'skills' ? 1406 : 1408
+        const hintId = key === 'skills' ? 1407 : 1409
+        const writeBox = el('div', 'policy-group')
+        const writeLabel = el('label', 'bot-check')
+        const writeCheck = el('input')
+        writeCheck.type = 'checkbox'
+        writeCheck.checked = writeFlags[flagKey]
+        writeCheck.onchange = () => { writeFlags[flagKey] = writeCheck.checked }
+        writeLabel.append(writeCheck, el('strong', '', t(labelId)))
+        writeBox.append(writeLabel, el('p', 'vault-empty', t(hintId)))
+        nodes.push(writeBox)
+      }
+      nodes.push(actions)
+      panel.replaceChildren(...nodes)
       if (!catalog[key].length) panel.append(el('p','vault-empty',t(844)))
       for (const [prefix,title] of groups) {
         const items = catalog[key].filter(item => item.key.startsWith(prefix))
@@ -119,8 +137,18 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
     })
     tabs.firstElementChild.click()
     const changed = () => Object.entries(selected).some(([key,set]) =>
-      set.size !== initial[key].size || [...set].some(item => !initial[key].has(item)))
-    return { root, changed, value:() => Object.fromEntries(Object.entries(selected).map(([k,v]) => [k,[...v]])) }
+      set.size !== initial[key].size || [...set].some(item => !initial[key].has(item))) ||
+      writeFlags.skillsWrite !== initialWriteFlags.skillsWrite ||
+      writeFlags.pluginsWrite !== initialWriteFlags.pluginsWrite
+    return {
+      root,
+      changed,
+      value: () => ({
+        ...Object.fromEntries(Object.entries(selected).map(([k,v]) => [k,[...v]])),
+        skillsWrite: writeFlags.skillsWrite,
+        pluginsWrite: writeFlags.pluginsWrite,
+      }),
+    }
   }
 
   button.onclick = () => {

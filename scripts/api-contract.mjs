@@ -67,7 +67,8 @@ const ssh = { ...name, host: str, port: z.union([int, str]).optional(), username
   secret: str.optional(), passphrase: str.optional(), description: str.optional() }
 const secret = { ...name, value: str.optional(), description: str.optional() }
 const kind = z.enum(['skills','plugins'])
-const policy = z.looseObject({ tools: strings.optional(), skills: strings.optional(), plugins: strings.optional() })
+const policy = z.looseObject({ tools: strings.optional(), skills: strings.optional(), plugins: strings.optional(),
+  skillsWrite: bool.optional(), pluginsWrite: bool.optional() })
 const botConfig = z.looseObject({ ...name, alias: str.optional(), avatar: int.optional(), instructions: str.optional(),
   memory: int.optional(), retention: str.optional(), ttl: int.optional(), policy: z.enum(['wait','parallel','worktree']).optional(),
   weekly: int.optional(), five: int.optional(), accounts: strings.optional(), skills: strings.optional(), grants: strings.optional(),

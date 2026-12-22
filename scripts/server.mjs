@@ -87,7 +87,7 @@ shared.auth = integrations.catalogDir
 shared.openChatSocket = chatId => integrations.openChatSocket(chatId)
 shared.closeChatSocket = chatId => integrations.closeChatSocket(chatId)
 const sandbox = new Sandbox(shared, data, runtime)
-const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess())
+const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess(), list => shared.policy?.reconcileSkills(list))
 shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
@@ -124,7 +124,10 @@ policy.onChange = (project,removed,changed) => {
     if (approval.job === bots.running(project)?.id && removed.includes(approval.key)) approval.respond('deny')
   }
   sessions.policyChanged(project,removed,changed)
-  if (changed) remote.policyChanged(project)
+  if (changed) {
+    remote.policyChanged(project)
+    void sandbox.refreshSharedPackageAccess()
+  }
 }
 const accountLabel = profileId => {
   try { return state.profile(profileId).label } catch { return '' }
@@ -1202,18 +1205,26 @@ const server = createServer(async (request, response) => {
           accountAuth.forget(payload.profile)
           usage.forget(payload.profile)
           logins.delete(payload.profile)
+          void sandbox.refreshSharedPackageAccess()
           break
         case '/api/projects': {
           const value = await policy.validate(payload.policy)
           state.create(payload.name, payload.profile ?? null, payload.list ?? null)
           policy.write(payload.name,value)
+          void sandbox.refreshSharedPackageAccess()
           break
         }
-        case '/api/projects/bind': await state.bind(payload.name, payload.profile ?? null, payload.list ?? null); break
+        case '/api/projects/bind':
+          await state.bind(payload.name, payload.profile ?? null, payload.list ?? null)
+          void sandbox.refreshSharedPackageAccess()
+          break
         case '/api/projects/note': state.setProjectNote(payload.name, payload.note ?? ''); break
         case '/api/projects/reorder': state.reorderProject(payload.name, payload.profile ?? null, payload.before ?? null, payload.list ?? null); break
         case '/api/projects/rename': await state.mutate('rename', payload.name, payload.newName); break
-        case '/api/projects/delete': await state.mutate('delete', payload.name, payload.confirm); break
+        case '/api/projects/delete':
+          await state.mutate('delete', payload.name, payload.confirm)
+          void sandbox.refreshSharedPackageAccess()
+          break
         case '/api/project-lists': result = state.addProjectList(payload.name); break
         case '/api/project-lists/rename': result = state.renameProjectList(payload.id, payload.name); break
         case '/api/project-lists/delete': state.deleteProjectList(payload.id); break
@@ -1359,6 +1370,7 @@ try {
   Object.assign(shared, prepareExchange('/shared'))
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
+  await sandbox.refreshSharedPackageAccess()
   void packages.prune()
   setInterval(() => void packages.prune(), 3600_000).unref()
   await state.initializeAccounts()
