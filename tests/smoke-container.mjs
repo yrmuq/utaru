@@ -385,7 +385,7 @@ try {
   const projectFile = await fetch(origin + '/projects/one%20/seed', { headers: { Cookie: sessionCookie } })
   assert.equal(projectFile.status, 200)
   assert.equal((await projectFile.text()).trim(), 'seed')
-  assert.deepEqual((await api('/api/policy?project=one')).policy,{ tools:[],skills:[],plugins:[] })
+  assert.deepEqual((await api('/api/policy?project=one')).policy,{ tools:[],skills:[],plugins:[],skillsWrite:false,pluginsWrite:false })
   await until(async () => (await api('/api/skills')).some(s => s.path === '/skills/shared/SKILL.md'),'shared skill scan')
   await api('/api/policy',{ project:'one',policy:{skills:['/skills/shared/SKILL.md']} })
   assert.deepEqual(await api('/api/skills?project=two'),[])
