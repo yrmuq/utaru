@@ -228,7 +228,10 @@
 
     return function render(modelOption, effortOption, summaryOption) {
       const rawModels = modelOption?.values ?? [];
-      const models = [...(modelOption?.pinned ?? []), ...globalThis.UtaruSortModels(rawModels)];
+      const pinnedModels = (modelOption?.pinned ?? []).filter(
+        item => !/orchestrator/i.test(String(item?.id ?? '')) && !/orchestrator/i.test(String(item?.label ?? ''))
+      );
+      const models = [...pinnedModels, ...globalThis.UtaruSortModels(rawModels)];
       const currentModelId = modelOption?.current || '';
       const activeModel = models.find(item => item.id === currentModelId);
       const rawEfforts = effortOption?.values ?? [];
@@ -1339,10 +1342,7 @@
     });
     function renderModelMenu() {
       drawModels(current?.settings?.model, current?.settings?.effort, current?.settings?.summary);
-      if (orchestratorBtn) {
-        const hasModels = Boolean(current?.settings?.model?.values?.length);
-        orchestratorBtn.hidden = provider !== 'antigravity' || !hasModels || !onOpenOrchestrator;
-      }
+      if (orchestratorBtn) orchestratorBtn.hidden = true;
     }
 
     function updateControls() {
@@ -1575,7 +1575,7 @@
       }));
 
       if (scheduleOrchestratorBtn) {
-        scheduleOrchestratorBtn.hidden = provider !== 'antigravity' || !onOpenOrchestrator;
+        scheduleOrchestratorBtn.hidden = true;
       }
 
       if (scheduleEffortTrigger && scheduleEffortList) {

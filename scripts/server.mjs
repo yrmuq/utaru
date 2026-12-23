@@ -22,6 +22,7 @@ import { AccountAuth } from './account-auth.mjs'
 import { accountLoginMethod } from './login-output.mjs'
 import { projectFile } from './project-files.mjs'
 import { parseAgyConversations, readProjectDiff, readSwarmSnapshot } from './project-diff.mjs'
+import { codexConversations } from './history.mjs'
 import { runHeadless } from './headless.mjs'
 import { prepareExchange } from './exchange.mjs'
 import { ProjectUploads, validUploadName } from './uploads.mjs'
@@ -1103,8 +1104,12 @@ const server = createServer(async (request, response) => {
     }
     else if (path === '/api/profiles/conversations') {
       const owner = state.profile(payload.profile)
-      if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
       const action = payload.action || 'list'
+      if (owner.provider === 'codex') {
+        if (action !== 'list') throw new Fault('UTR-241', 'This chat option is unavailable.')
+        result = codexConversations(join(data, owner.folder))
+      } else {
+      if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
       const listArgs = ['conversations', 'list', '--limit', '0', '--sort', 'size']
       const allowed = {
         list: listArgs,
@@ -1138,6 +1143,7 @@ const server = createServer(async (request, response) => {
       } else {
         const refreshed = await sandbox.runCli(owner, listArgs).catch(() => ({ stdout: '' }))
         result = { ...parseAgyConversations(refreshed.stdout), actionOutput: (out.stdout || out.stderr || '').trim() }
+      }
       }
     }
     else if (path === '/api/profiles/logout') {

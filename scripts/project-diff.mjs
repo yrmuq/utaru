@@ -121,6 +121,15 @@ export async function readProjectDiff(cwd) {
   return { isGit: true, branch, files }
 }
 
+function parseSizeToBytes(raw) {
+  const m = /^([0-9]+(?:\.[0-9]+)?)\s*(B|KB|MB|GB)$/i.exec(String(raw || '').trim())
+  if (!m) return 0
+  const n = Number(m[1])
+  if (!Number.isFinite(n)) return 0
+  const mult = { b: 1, kb: 1024, mb: 1024 ** 2, gb: 1024 ** 3 }[m[2].toLowerCase()] || 1
+  return Math.round(n * mult)
+}
+
 export function parseAgyConversations(raw) {
   const text = String(raw || '').replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim()
   const header = /Saved conversations:\s*(\d+)\s*\(total\s+([^)]+)\)/i.exec(text)
@@ -129,11 +138,13 @@ export function parseAgyConversations(raw) {
   for (const line of text.split(/\r?\n/)) {
     const m = /^([a-f0-9-]{36})\s+([0-9.]+\s*(?:B|KB|MB|GB))\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$/i.exec(line.trim())
     if (!m) continue
-    items.push({ id: m[1], size: m[2], modified: m[3], status: m[4], title: m[5].trim() })
+    items.push({ id: m[1], size: m[2], sizeBytes: parseSizeToBytes(m[2]), modified: m[3], status: m[4], title: m[5].trim() })
   }
+  const totalSize = header ? header[2].trim() : null
   return {
     count: header ? Number(header[1]) : items.length,
-    totalSize: header ? header[2].trim() : null,
+    totalSize,
+    totalBytes: totalSize ? parseSizeToBytes(totalSize) : items.reduce((sum, item) => sum + (item.sizeBytes || 0), 0),
     backupSize: backups ? backups[1].trim() : null,
     items,
     raw: text,

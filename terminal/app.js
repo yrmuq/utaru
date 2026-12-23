@@ -486,7 +486,6 @@ const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   serverChanged: () => void refresh(),
   onSoundEvent: session => chatSounds.notify(session),
   onOpenDiff: project => void openProjectDiff(project),
-  onOpenOrchestrator: (profileId, models, efforts) => void openOrchestratorDialog(profileId, models, efforts),
   getVoiceConfig: () => voiceConfig,
   onOpenFork: async ({ chat, profile: ownerId, project, text }) => {
     try {

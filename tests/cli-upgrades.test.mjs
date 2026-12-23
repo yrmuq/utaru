@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { readProjectDiff, parseAgyConversations, readSwarmSnapshot } from '../scripts/project-diff.mjs'
+import { codexConversations } from '../scripts/history.mjs'
 import { commandFor, parseCodexExecEvent } from '../scripts/headless.mjs'
 import { promptInput } from '../scripts/web-chats.mjs'
 import { MessageScheduler } from '../scripts/scheduler.mjs'
@@ -60,9 +61,43 @@ test('parseAgyConversations extracts count, total size, backup size, and rows', 
   const parsed = parseAgyConversations(sample)
   assert.equal(parsed.count, 2)
   assert.equal(parsed.totalSize, '91.7 MB')
+  assert.ok(parsed.totalBytes > 90 * 1024 * 1024)
   assert.equal(parsed.backupSize, '12.3 MB')
   assert.equal(parsed.items.length, 2)
   assert.equal(parsed.items[0].title, 'Alpha task')
+  assert.ok(parsed.items[0].sizeBytes > 50 * 1024 * 1024)
+})
+
+test('codexConversations measures rollout JSONL sizes across active and archived sessions', t => {
+  const home = mkdtempSync(join(tmpdir(), 'utaru-codex-sizes-'))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const activeDir = join(home, '.codex', 'sessions', '2026', '12', '23')
+  const archivedDir = join(home, '.codex', 'archived_sessions')
+  mkdirSync(activeDir, { recursive: true })
+  mkdirSync(archivedDir, { recursive: true })
+  const id1 = '019a0000-0000-7000-8000-000000000001'
+  const id2 = '019a0000-0000-7000-8000-000000000002'
+  writeFileSync(
+    join(activeDir, `rollout-2026-12-23T01-00-00-${id1}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: id1, cwd: '/projects/utaru' } })}\n${'x'.repeat(2048)}\n`,
+  )
+  writeFileSync(
+    join(archivedDir, `rollout-2026-12-22T01-00-00-${id2}.jsonl`),
+    `${JSON.stringify({ type: 'session_meta', payload: { id: id2, cwd: '/projects/seika' } })}\n${'y'.repeat(1024)}\n`,
+  )
+  writeFileSync(
+    join(home, '.codex', 'session_index.jsonl'),
+    `${JSON.stringify({ id: id1, thread_name: 'Utaru active chat' })}\n`,
+  )
+  const result = codexConversations(home)
+  assert.equal(result.count, 2)
+  assert.ok(result.totalBytes > 3000)
+  const byId = new Map(result.items.map(item => [item.id, item]))
+  assert.equal(byId.get(id1)?.project, 'utaru')
+  assert.equal(byId.get(id1)?.title, 'Utaru active chat')
+  assert.equal(byId.get(id1)?.status, 'active')
+  assert.equal(byId.get(id2)?.project, 'seika')
+  assert.equal(byId.get(id2)?.status, 'archived')
 })
 
 test('Codex headless command uses dedicated bypass flag instead of deprecated -c policy overrides', () => {

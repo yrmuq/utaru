@@ -903,6 +903,99 @@ export function history(provider, action, payload = {}, home = process.env.HOME)
   return read(home, action, oldRoot, newRoot, chat, lookup)
 }
 
+export function formatStorageBytes(bytes) {
+  const n = Number(bytes) || 0
+  if (n >= 1024 ** 3) return `${(n / (1024 ** 3)).toFixed(2)} GB`
+  if (n >= 1024 ** 2) return `${(n / (1024 ** 2)).toFixed(1)} MB`
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${Math.max(0, Math.round(n))} B`
+}
+
+export function codexConversations(home) {
+  const dir = join(home, '.codex')
+  const indexPath = join(dir, 'session_index.jsonl')
+  const index = readCodexIndex(indexPath)
+  const names = new Map(index.map(parseLine).filter(entry => entry && UUID.test(entry.id))
+    .map(entry => [entry.id, entry.thread_name]))
+  const dbPath = files(dir).filter(entry => entry.isFile() && /^state_\d+\.sqlite$/.test(entry.name))
+    .sort((a, b) => Number(b.name.match(/\d+/)[0]) - Number(a.name.match(/\d+/)[0]))[0]?.name
+  const metaById = new Map()
+  if (dbPath) {
+    try {
+      withDatabase(join(dir, dbPath), 'list', db => {
+        const fields = new Set(db.prepare('PRAGMA table_info(threads)').all().map(row => row.name))
+        if (!fields.has('id') || !fields.has('cwd')) return
+        const optional = ['title', 'name', 'updated_at_ms', 'updated_at', 'archived'].filter(f => fields.has(f))
+        for (const row of db.prepare(`SELECT id, cwd, ${optional.join(', ') || 'id AS thread_id'} FROM threads`).all()) {
+          if (UUID.test(row.id)) metaById.set(row.id, row)
+        }
+      })
+    } catch { /* Fall back to rollout files only. */ }
+  }
+  const byId = new Map()
+  for (const section of ['sessions', 'archived_sessions']) {
+    for (const path of codexRolloutPaths(join(dir, section))) {
+      const id = basename(path).match(filename)?.[1]
+      if (!id) continue
+      let size = 0
+      let mtimeMs = 0
+      try {
+        const st = lstatSync(path)
+        size = st.size || 0
+        mtimeMs = st.mtimeMs || 0
+      } catch { continue }
+      const existing = byId.get(id)
+      if (existing) {
+        existing.sizeBytes += size
+        if (mtimeMs > existing.mtimeMs) existing.mtimeMs = mtimeMs
+        continue
+      }
+      const dbRow = metaById.get(id)
+      let project = dbRow?.cwd ? projectOf(dbRow.cwd) : null
+      if (!project) {
+        const { line: firstLine } = readFirstLine(path)
+        const meta = parseLine(firstLine)
+        if (meta?.type === 'session_meta' && meta.payload?.cwd) project = projectOf(meta.payload.cwd)
+      }
+      const archived = Boolean(dbRow?.archived ?? (section === 'archived_sessions'))
+      byId.set(id, {
+        id,
+        sizeBytes: size,
+        mtimeMs,
+        status: archived ? 'archived' : 'active',
+        title: names.get(id) || dbRow?.name || dbRow?.title || '',
+        project: project || null,
+      })
+    }
+  }
+  let totalBytes = 0
+  const items = Array.from(byId.values())
+    .sort((a, b) => b.sizeBytes - a.sizeBytes)
+    .map(item => {
+      totalBytes += item.sizeBytes
+      const d = item.mtimeMs ? new Date(item.mtimeMs) : null
+      const modified = d && !Number.isNaN(d.getTime())
+        ? `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`
+        : ''
+      return {
+        id: item.id,
+        size: formatStorageBytes(item.sizeBytes),
+        sizeBytes: item.sizeBytes,
+        modified,
+        status: item.status,
+        title: item.title,
+        project: item.project,
+      }
+    })
+  return {
+    count: items.length,
+    totalSize: formatStorageBytes(totalBytes),
+    totalBytes,
+    backupSize: null,
+    items,
+  }
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [, , provider, action, payload] = process.argv
   process.stdout.write(JSON.stringify(history(provider, action, JSON.parse(payload))))
