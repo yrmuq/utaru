@@ -1234,6 +1234,7 @@ const server = createServer(async (request, response) => {
           break
         case '/api/project-lists': result = state.addProjectList(payload.name, payload.emoji ?? null); break
         case '/api/project-lists/rename': result = state.renameProjectList(payload.id, payload.name, Object.hasOwn(payload, 'emoji') ? payload.emoji : undefined); break
+        case '/api/project-lists/reorder': state.reorderProjectList(payload.id, payload.before ?? null); break
         case '/api/project-lists/delete': state.deleteProjectList(payload.id); break
         case '/api/projects/permissions/reset':
           state.resetProjectPermissions(payload.project)

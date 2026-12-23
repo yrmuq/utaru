@@ -681,6 +681,26 @@ export class State {
     return this.projectList(id)
   }
 
+  reorderProjectList(id, before = null) {
+    this.projectList(id)
+    if (before !== null) this.projectList(before)
+    const order = this.projectLists().map(item => item.id)
+    const from = order.indexOf(id)
+    const to = before === null ? order.length : order.indexOf(before)
+    if (from < 0 || to < 0 || to === from || to === from + 1) return
+    order.splice(from, 1)
+    order.splice(to > from ? to - 1 : to, 0, id)
+    const save = this.db.prepare('UPDATE project_lists SET position = ? WHERE id = ?')
+    this.db.exec('BEGIN')
+    try {
+      order.forEach((listId, index) => save.run(index + 1, listId))
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   deleteProjectList(id) {
     this.projectList(id)
     this.db.exec('BEGIN')

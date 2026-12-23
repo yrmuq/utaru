@@ -100,6 +100,20 @@ test('codexConversations measures rollout JSONL sizes across active and archived
   assert.equal(byId.get(id2)?.status, 'archived')
 })
 
+test('State.reorderProjectList updates persisted custom project list ordering', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-lists-order-'))
+  const state = new State(root, root, {}, {})
+  t.after(() => { state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const a = state.addProjectList('Alpha', '🔥')
+  const b = state.addProjectList('Beta', '🚀')
+  const c = state.addProjectList('Gamma', '🌿')
+  assert.deepEqual(state.projectLists().map(item => item.name), ['Alpha', 'Beta', 'Gamma'])
+  state.reorderProjectList(c.id, a.id)
+  assert.deepEqual(state.projectLists().map(item => item.name), ['Gamma', 'Alpha', 'Beta'])
+  state.reorderProjectList(a.id, null)
+  assert.deepEqual(state.projectLists().map(item => item.name), ['Gamma', 'Beta', 'Alpha'])
+})
+
 test('Codex headless command uses dedicated bypass flag instead of deprecated -c policy overrides', () => {
   const cmd = commandFor('codex', { message: 'hi', model: 'gpt-6.3-astra', effort: 'high' })
   assert.ok(cmd.args.includes('--dangerously-bypass-approvals-and-sandbox'))
