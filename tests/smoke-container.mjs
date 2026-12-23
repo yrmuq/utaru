@@ -634,7 +634,7 @@ try {
       'if test "$1" = exec; then',
       '  set -e',
       '  test -S "$UTARU_SHARED_AUTH_SOCK" && test "$UTARU_SHARED_AUTH_CHAT" = 1',
-      '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
+      '  case " $* " in *" --model gpt-6.2-sol --effort high "*) ;; *) exit 1 ;; esac',
       '  test "$(cat)" = "callback sample"',
       '  test -z "$UTARU_WEBHOOK_TOKEN"',
       '  echo codex > ./codex-webhook-edit',
