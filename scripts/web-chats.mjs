@@ -6,7 +6,8 @@ import { vaultKey } from './project-policy.mjs'
 import { UUID } from './paths.mjs'
 import { AntigravityChat, CodexChat, userPresentation } from './chat-providers.mjs'
 
-const idleTimeout = 24 * 60 * 60_000
+const idleTimeout = 60 * 60_000
+const maxIdleSessions = 3
 const chatOptions = ['model', 'effort', 'summary', 'mode']
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const audioTypes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/webm', 'audio/flac', 'audio/aac'])
@@ -149,6 +150,7 @@ class WebChat {
   get inUse() { return this.#clients.size > 0 }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
   get busy() { return !this.loaded || this.#editing || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
+  get idle() { return !this.#closed && !this.inUse && !this.busy && !this.#approvals.size }
 
   id() { return randomUUID() }
 
@@ -836,7 +838,7 @@ class WebChat {
     this.#clients.add(client)
     this.#send(client, this.#packet(true))
     const detach = () => {
-      this.#clients.delete(client)
+      if (this.#clients.delete(client)) this.lastActivity = Date.now()
       this.#viewers.delete(client)
     }
     client.on('close', detach)
@@ -1136,6 +1138,12 @@ class WebChat {
     this.#clearWatchdog()
     for (const approval of this.#approvals.values()) approval.onDisconnect?.()
     this.#approvals.clear()
+    this.#items.clear()
+    this.#changes.clear()
+    this.#agents.clear()
+    this.#older = []
+    this.#preview = []
+    this.#steps = []
     for (const client of this.#clients) {
       this.#send(client, JSON.stringify({ type: 'web-chat-closed', coordinated, error: this.#openError }))
       client.close(1000)
@@ -1195,9 +1203,11 @@ class WebChat {
 export class WebChats {
   #sessions = new Map()
 
-  constructor(sandbox, state) {
+  constructor(sandbox, state, options = {}) {
     this.sandbox = sandbox
     this.state = state
+    this.idleTimeout = options.idleTimeout ?? idleTimeout
+    this.maxIdleSessions = options.maxIdleSessions ?? maxIdleSessions
   }
 
   list() { return [...this.#sessions.values()].map(chat => chat.info) }
@@ -1224,6 +1234,7 @@ export class WebChats {
       throw error
     }
     this.#sessions.set(chat.info.id, chat)
+    this.#evictOverflow(chat.info.id)
     chat.ended.then(() => {
       chat.disconnected()
       this.sandbox.invalidateHistory?.(profile.id)
@@ -1249,10 +1260,20 @@ export class WebChats {
     return chat.ready
   }
 
-  reap(now) {
+  #evictOverflow(excludeId = null) {
+    if (!Number.isFinite(this.maxIdleSessions) || this.maxIdleSessions < 0) return
+    const idle = [...this.#sessions.values()]
+      .filter(chat => chat.info.id !== excludeId && chat.idle)
+      .sort((a, b) => a.lastActivity - b.lastActivity)
+    const excess = idle.length - this.maxIdleSessions
+    for (let i = 0; i < excess; i++) void idle[i].close()
+  }
+
+  reap(now = Date.now()) {
     for (const chat of this.#sessions.values()) {
-      if (!chat.inUse && chat.info.status === 'idle' && now - chat.lastActivity >= idleTimeout) void chat.close()
+      if (chat.idle && now - chat.lastActivity >= this.idleTimeout) void chat.close()
     }
+    this.#evictOverflow()
   }
 
   close() {

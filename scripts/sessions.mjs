@@ -9,7 +9,7 @@ import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
-const idleTimeout = 24 * 60 * 60 * 1000
+const idleTimeout = 60 * 60 * 1000
 const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
 const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
 
@@ -328,7 +328,7 @@ export class Sessions {
     session.clients.add(client)
     if (session.buffer.length) client.send(session.buffer)
     const detach = () => {
-      session.clients.delete(client)
+      if (session.clients.delete(client)) session.activity = Date.now()
       session.viewers.delete(client)
     }
     client.on('close', detach)

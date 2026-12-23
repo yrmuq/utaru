@@ -1467,3 +1467,45 @@ test('Antigravity sends the latest 25 turns first and adds older turns on demand
   assert.equal(latest().items.at(-1).text, 'Previous reply')
   assert.equal(latest().settings.history, null)
 })
+
+test('WebChats evicts oldest idle chats beyond cap and after 1h timeout while keeping attached chats', async t => {
+  const chats = new WebChats(
+    { shared: { projects: '/projects' }, spawnCli: () => fixture('codex').child },
+    {},
+    { idleTimeout: 60 * 60_000, maxIdleSessions: 3 },
+  )
+  t.after(() => chats.close())
+  const profile = { id: 'one', provider: 'codex' }
+  const open = async (n, activity) => {
+    const info = await chats.start(profile, { project: `p${n}`, mode: 'resume', chat: chatId })
+    const chat = chats.get(info.id)
+    chat.lastActivity = activity
+    return chat
+  }
+
+  const c1 = await open(1, 1000)
+  const c2 = await open(2, 2000)
+  const c3 = await open(3, 3000)
+  // Attached chat must never be evicted even with the oldest timestamp.
+  const pinned = await open(4, 500)
+  const socket = previewSocket()
+  pinned.attach(socket)
+
+  // Opening a 5th chat triggers immediate LRU eviction of the oldest idle chat once 4 idle exist.
+  const c5 = await open(5, 5000)
+  chats.reap(5500)
+  await c1.ended
+  assert.equal(chats.get(c1.info.id), undefined)
+  assert.ok(chats.get(pinned.info.id))
+  assert.ok(chats.get(c2.info.id))
+  assert.ok(chats.get(c3.info.id))
+  assert.ok(chats.get(c5.info.id))
+
+  // Reaping after 1 hour closes the remaining idle chats, but keeps the attached chat alive.
+  chats.reap(5000 + 60 * 60_000)
+  await Promise.all([c2.ended, c3.ended, c5.ended])
+  assert.equal(chats.get(c2.info.id), undefined)
+  assert.equal(chats.get(c3.info.id), undefined)
+  assert.equal(chats.get(c5.info.id), undefined)
+  assert.ok(chats.get(pinned.info.id))
+})
