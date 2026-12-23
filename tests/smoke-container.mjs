@@ -906,7 +906,9 @@ try {
   docker('exec', name, 'test', '!', '-e', '/shared/private/one moved')
   assert.equal(docker('exec', name, 'sh', '-ec', 'cat /shared/private/.archive/*/"one moved/key"'), 'fixture')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
-  docker('exec', name, 'test', '-f', '/shared/public/result.txt')
+  docker('exec', name, 'test', '!', '-e', '/shared/public/one moved')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'cat /shared/public/.archive/*/"one moved/result.txt"'), 'first')
+  docker('exec', name, 'test', '-f', '/shared/public/two/result.txt')
   for (const database of [
     `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
     `/core/${codex.folder}/.codex/state_5.sqlite`,
