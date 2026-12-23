@@ -301,16 +301,16 @@ try {
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
   await webhook('', { project: 'one', message: 'test' }, 401, 'wrong')
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
-  assert.equal(new Set([operator.avatar, reviewer.avatar, codex.avatar]).size, 3)
+  assert.deepEqual([operator.avatar, reviewer.avatar, codex.avatar], [null, null, null])
   assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
   const version = (await api('/api/state')).appRelease.current
   assert.equal(version, docker('exec', name, 'cat', '/opt/utaru/VERSION'))
-  const pickedAvatar = operator.avatar === 'fox' ? 'owl' : 'fox'
+  const pickedAvatar = '🦊'
   await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
   await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
   assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
-  const avatarImage = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Cookie: sessionCookie } })
-  assert.equal(avatarImage.headers.get('content-type'), 'image/webp')
+  const emojiCatalogRes = await fetch(origin + '/vendor/emoji-en.json', { headers: { Cookie: sessionCookie } })
+  assert.equal(emojiCatalogRes.status, 200)
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
   assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
   docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
@@ -977,9 +977,9 @@ try {
   await api('/api/profiles/' + cancelledAccount.id + '/login', undefined, 404)
 
   const editedAccount = await api('/api/profiles/edit', {
-    profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',
+    profile: reviewer.id, label: 'New display name', avatar: '🦉', accent: '#123abc',
   })
-  assert.equal(editedAccount.avatar, 'owl')
+  assert.equal(editedAccount.avatar, '🦉')
   assert.equal(editedAccount.accent, '#123abc')
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: reviewer.label }, 400)
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: 'New display name' })

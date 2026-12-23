@@ -13,7 +13,7 @@ import { prepareDirectory, Sandbox } from './sandbox.mjs'
 import { Sessions } from './sessions.mjs'
 import { WebChats, promptLimit, promptInput } from './web-chats.mjs'
 import { State } from './state.mjs'
-import { AVATARS, PROVIDERS, UUID, validProject } from './paths.mjs'
+import { PROVIDERS, UUID, validProject } from './paths.mjs'
 import { Webhook } from './webhook.mjs'
 import { Usage } from './usage.mjs'
 import { RemoteControl } from './remote-control.mjs'
@@ -521,7 +521,9 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'chat-files', 'chat-sounds', 'model-label', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'chat-files', 'chat-sounds', 'model-label', 'emoji-picker', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+assets.set('/vendor/emoji-en.json', 'node_modules/emojibase-data/en/data.json')
+assets.set('/vendor/emoji-ru.json', 'node_modules/emojibase-data/ru/data.json')
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
@@ -541,7 +543,6 @@ assets.set('/github-projects.css', 'terminal/github-projects.css')
 assets.set('/ui/split-chat.js', 'terminal/ui/split-chat.js')
 for (let i=0; i<10; i++) assets.set('/avatars/bots/'+i+'.webp', 'terminal/avatars/bots/'+i+'.webp')
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
-for (const name of AVATARS) assets.set(`/avatars/${name}.webp`, `terminal/avatars/${name}.webp`)
 function staticFile(path, response) {
   const file = assets.has(path) ? join(root, assets.get(path)) : null
   let candidates = file ? [file] : []
@@ -865,7 +866,7 @@ const server = createServer(async (request, response) => {
       if (request.native) snapshot.sessions = snapshot.sessions.filter(s => s.view === 'utaru')
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
-      return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: AVATARS, usageGeneration, releases: releases.list(),
+      return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: [], usageGeneration, releases: releases.list(),
         appRelease: appRelease.status(), sharedAuth: true })
     }
     if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/') || path.startsWith('/shared/'))) {

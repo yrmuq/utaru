@@ -4,7 +4,7 @@ import { chownSync, lstatSync, mkdirSync, readdirSync, renameSync, rmdirSync, rm
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 import { validChatTheme, validChatThemeChoice, validSoundChoice } from './chat-appearance.mjs'
-import { AVATARS, PROVIDERS, UUID, realDirectory, validProject } from './paths.mjs'
+import { LEGACY_ANIMAL_AVATARS, PROVIDERS, UUID, realDirectory, validEmoji, validProject } from './paths.mjs'
 
 function exists(path) {
   try {
@@ -145,9 +145,8 @@ export class State {
       const folder = this.#nextFolder(profile.provider)
       setFolder.run(folder, profile.id)
     }
-    for (const { id } of this.db.prepare('SELECT id FROM profiles WHERE avatar IS NULL ORDER BY rowid').all()) {
-      this.db.prepare('UPDATE profiles SET avatar = ? WHERE id = ?').run(this.#chooseAvatar(), id)
-    }
+    const legacyPlaceholders = LEGACY_ANIMAL_AVATARS.map(() => '?').join(', ')
+    this.db.prepare(`UPDATE profiles SET avatar = '🐹' WHERE avatar IN (${legacyPlaceholders})`).run(...LEGACY_ANIMAL_AVATARS)
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_folders ON profiles(folder)')
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS profile_uids ON profiles(uid)')
     for (const profile of this.profiles()) {
@@ -165,14 +164,6 @@ export class State {
     let number = 1
     while (assigned.has(`${prefix}-${number}`) || exists(join(this.data, `${prefix}-${number}`))) number++
     return `${prefix}-${number}`
-  }
-
-  #chooseAvatar() {
-    const counts = new Map(this.db.prepare('SELECT avatar, count(*) AS count FROM profiles GROUP BY avatar').all()
-      .map(row => [row.avatar, row.count]))
-    const minimum = Math.min(...AVATARS.map(avatar => counts.get(avatar) ?? 0))
-    const available = AVATARS.filter(avatar => (counts.get(avatar) ?? 0) === minimum)
-    return available[randomInt(available.length)]
   }
 
   serial(callback) {
@@ -199,8 +190,12 @@ export class State {
   }
 
   #accountAvatar(avatar) {
-    if (!AVATARS.includes(avatar)) throw new Fault('UTR-081', 'Choose an avatar from the list.')
-    return avatar
+    if (avatar === null || avatar === undefined) return null
+    if (typeof avatar !== 'string') throw new Fault('UTR-081', 'Choose an emoji avatar.')
+    const clean = avatar.trim()
+    if (!clean) return null
+    if (!validEmoji(clean)) throw new Fault('UTR-081', 'Choose an emoji avatar.')
+    return clean
   }
 
   #accountAccent(accent) {
@@ -214,14 +209,14 @@ export class State {
   addProfile(provider, rawLabel, { avatar = null, accent = null } = {}) {
     if (!PROVIDERS.has(provider)) throw new Fault('UTR-010', 'Choose a supported CLI.')
     const label = this.#accountLabel(rawLabel)
-    if (avatar !== null) this.#accountAvatar(avatar)
+    avatar = this.#accountAvatar(avatar)
     accent = this.#accountAccent(accent)
     const id = randomUUID()
     const folder = this.#nextFolder(provider)
     const allocation = this.db.prepare('UPDATE profile_uid_sequence SET last_uid = last_uid + 1 WHERE slot = 1 AND last_uid < 59999 RETURNING last_uid AS uid').get()
     if (!allocation) throw new Fault('UTR-023', 'The account limit was reached.', 409)
     this.db.prepare('INSERT INTO profiles (id, label, provider, folder, uid, avatar, accent, position) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM profiles))')
-      .run(id, label, provider, folder, allocation.uid, avatar ?? this.#chooseAvatar(), accent)
+      .run(id, label, provider, folder, allocation.uid, avatar, accent)
     const profile = this.profile(id)
     try {
       this.sandbox.createProfile?.(profile)

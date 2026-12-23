@@ -577,12 +577,12 @@ function badge(account) {
 }
 
 function listBadge(emoji = null) {
-  const node = element('span', 'badge list-badge')
   if (emoji) {
-    node.textContent = emoji
+    const node = element('span', 'badge list-badge emoji-badge', emoji)
     node.setAttribute('aria-hidden', 'true')
     return node
   }
+  const node = element('span', 'badge list-badge')
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   svg.setAttribute('viewBox', '0 0 12 12')
   svg.setAttribute('aria-hidden', 'true')
@@ -600,10 +600,9 @@ function listBadge(emoji = null) {
 
 function avatar(account) {
   if (!account?.avatar) return badge(account)
-  const image = element('img', 'avatar')
-  image.src = '/avatars/' + encodeURIComponent(account.avatar) + '.webp'
-  image.alt = ''
-  return image
+  const node = element('span', 'avatar emoji-avatar', account.avatar)
+  node.setAttribute('aria-hidden', 'true')
+  return node
 }
 
 function updatePreferences(patch) {
@@ -1007,21 +1006,40 @@ function accountForm(account) {
   })
   const provider = providerField?.querySelector('select')
   const avatars = element('fieldset', 'account-form-group')
-  const choices = element('div', 'avatar-grid')
-  const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
-  for (const name of snapshot.avatars ?? []) {
-    const option = element('label', 'avatar-choice')
-    const input = element('input')
-    const image = avatar({ avatar: name })
-    image.alt = t(labels[name]) || name
-    input.type = 'radio'
-    input.name = 'avatar'
-    input.value = name
-    input.checked = name === account?.avatar
-    option.append(input, image)
-    choices.append(option)
+  const avatarHidden = document.createElement('input')
+  avatarHidden.type = 'hidden'
+  avatarHidden.name = 'avatar'
+  avatarHidden.value = account?.avatar || ''
+  const avatarRow = element('div', 'emoji-field-row')
+  const pickAvatarBtn = element('button', 'emoji-pick-btn')
+  pickAvatarBtn.type = 'button'
+  const avatarPreview = element('span', 'emoji-pick-preview')
+  const avatarBtnLabel = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+  const clearAvatarBtn = element('button', 'action', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  clearAvatarBtn.type = 'button'
+  const syncAvatarPreview = () => {
+    const val = avatarHidden.value.trim()
+    const prov = account?.provider ?? provider?.value ?? 'antigravity'
+    avatarPreview.replaceChildren(val ? avatar({ avatar: val }) : badge({ provider: prov }))
+    clearAvatarBtn.hidden = !val
   }
-  avatars.append(element('legend', '', t(276)), choices)
+  pickAvatarBtn.append(avatarPreview, avatarBtnLabel)
+  pickAvatarBtn.onclick = () => {
+    window.UtaruEmojiPicker?.open({
+      current: avatarHidden.value.trim() || null,
+      language: document.documentElement.lang,
+      onSelect: emoji => {
+        avatarHidden.value = emoji || ''
+        syncAvatarPreview()
+      },
+    })
+  }
+  clearAvatarBtn.onclick = () => {
+    avatarHidden.value = ''
+    syncAvatarPreview()
+  }
+  avatarRow.append(avatarHidden, pickAvatarBtn, clearAvatarBtn)
+  avatars.append(element('legend', '', t(276)), avatarRow)
 
   const accent = element('fieldset', 'account-form-group')
   const color = element('input')
@@ -1039,16 +1057,23 @@ function accountForm(account) {
   }
   if (account?.accent) color.value = account.accent
   useDefault.onchange = syncColor
-  if (provider) provider.onchange = syncColor
+  if (provider) {
+    provider.onchange = () => {
+      syncColor()
+      syncAvatarPreview()
+    }
+  }
   syncColor()
+  syncAvatarPreview()
   accent.append(element('legend', '', t(277)), color, defaultLabel)
 
   const fields = [field('label', t(16), { required: true, limit: 64, value: account?.label }), avatars, accent]
   if (providerField) fields.unshift(providerField)
   ask(t(account ? 275 : 10), fields, async form => {
+    const pickedAvatar = String(form.get('avatar') || '').trim() || null
     const details = {
       label: form.get('label'),
-      avatar: form.get('avatar') ?? account?.avatar ?? null,
+      avatar: pickedAvatar,
       accent: form.get('accent'),
     }
     let created
@@ -1107,12 +1132,50 @@ function showListMenu(list, button) {
 }
 
 function listForm(list = null) {
+  const emojiField = element('fieldset', 'account-form-group')
+  const emojiHidden = document.createElement('input')
+  emojiHidden.type = 'hidden'
+  emojiHidden.name = 'emoji'
+  emojiHidden.value = list?.emoji || ''
+  const emojiRow = element('div', 'emoji-field-row')
+  const pickBtn = element('button', 'emoji-pick-btn')
+  pickBtn.type = 'button'
+  const preview = element('span', 'emoji-pick-preview')
+  const labelSpan = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+  const clearBtn = element('button', 'action', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  clearBtn.type = 'button'
+  const syncEmoji = () => {
+    const val = emojiHidden.value.trim()
+    preview.replaceChildren(listBadge(val || null))
+    clearBtn.hidden = !val
+  }
+  pickBtn.append(preview, labelSpan)
+  pickBtn.onclick = () => {
+    window.UtaruEmojiPicker?.open({
+      current: emojiHidden.value.trim() || null,
+      language: document.documentElement.lang,
+      onSelect: emoji => {
+        emojiHidden.value = emoji || ''
+        syncEmoji()
+      },
+    })
+  }
+  clearBtn.onclick = () => {
+    emojiHidden.value = ''
+    syncEmoji()
+  }
+  syncEmoji()
+  emojiRow.append(emojiHidden, pickBtn, clearBtn)
+  emojiField.append(element('legend', '', document.documentElement.lang === 'ru' ? 'Эмодзи' : 'Emoji'), emojiRow)
+
   ask(t(list ? 1214 : 1212), [
     field('name', t(1213), { required: true, limit: 64, value: list?.name || '' }),
+    emojiField,
   ], async form => {
     const name = form.get('name')
-    if (list) await api('/project-lists/rename', { id: list.id, name })
-    else await api('/project-lists', { name })
+    const emoji = String(form.get('emoji') || '').trim() || null
+    if (list) await api('/project-lists/rename', { id: list.id, name, emoji })
+    else await api('/project-lists', { name, emoji })
     await refresh()
   }, { main: t(list ? 14 : 299) })
 }

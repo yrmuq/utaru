@@ -15,6 +15,7 @@
     "chrome-devtools-mcp": "1.14.0",
     "codemirror": "5.65.21",
     "dompurify": "3.5.1",
+    "emojibase-data": "18.0.0",
     "marked": "18.4.0",
     "playwright-core": "1.65.1",
     "ws": "8.23.1",
