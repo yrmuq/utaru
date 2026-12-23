@@ -37,7 +37,7 @@ export class State {
         id TEXT PRIMARY KEY, label TEXT NOT NULL, provider TEXT NOT NULL, folder TEXT NOT NULL, uid INTEGER NOT NULL, avatar TEXT, accent TEXT, position INTEGER
       );
       CREATE TABLE IF NOT EXISTS project_lists(
-        id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, position INTEGER, emoji TEXT
       );
       CREATE TABLE IF NOT EXISTS projects(name TEXT PRIMARY KEY, profile TEXT REFERENCES profiles(id), position INTEGER, note TEXT, list TEXT REFERENCES project_lists(id) ON DELETE SET NULL);
       CREATE TABLE IF NOT EXISTS plugin_settings(project TEXT PRIMARY KEY, config TEXT NOT NULL);
@@ -108,6 +108,8 @@ export class State {
     if (!scheduledColumns.includes('effort')) this.db.exec('ALTER TABLE scheduled_messages ADD COLUMN effort TEXT')
     this.db.exec('CREATE TABLE IF NOT EXISTS private_settings(key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     this.#migrateProfiles()
+    const projectListColumns = this.db.prepare('PRAGMA table_info(project_lists)').all().map(column => column.name)
+    if (!projectListColumns.includes('emoji')) this.db.exec('ALTER TABLE project_lists ADD COLUMN emoji TEXT')
     const projectColumns = this.db.prepare('PRAGMA table_info(projects)').all().map(column => column.name)
     if (!projectColumns.includes('position')) this.db.exec('ALTER TABLE projects ADD COLUMN position INTEGER')
     if (!projectColumns.includes('note')) this.db.exec('ALTER TABLE projects ADD COLUMN note TEXT')
@@ -638,11 +640,11 @@ export class State {
   }
 
   projectLists() {
-    return this.db.prepare('SELECT id, name, position FROM project_lists ORDER BY COALESCE(position, 9223372036854775807), name, id').all()
+    return this.db.prepare('SELECT id, name, position, emoji FROM project_lists ORDER BY COALESCE(position, 9223372036854775807), name, id').all()
   }
 
   projectList(id) {
-    const list = typeof id === 'string' ? this.db.prepare('SELECT id, name, position FROM project_lists WHERE id = ?').get(id) : null
+    const list = typeof id === 'string' ? this.db.prepare('SELECT id, name, position, emoji FROM project_lists WHERE id = ?').get(id) : null
     if (!list) throw new Fault('UTR-649', 'The project list could not be found.', 404)
     return list
   }
@@ -657,18 +659,30 @@ export class State {
     return clean
   }
 
-  addProjectList(name) {
-    const clean = this.#validateListName(name)
-    const id = randomUUID()
-    const position = (this.db.prepare('SELECT MAX(position) AS max FROM project_lists').get()?.max ?? 0) + 1
-    this.db.prepare('INSERT INTO project_lists(id, name, position) VALUES (?, ?, ?)').run(id, clean, position)
-    return { id, name: clean, position }
+  #normalizeListEmoji(emoji) {
+    if (emoji == null) return null
+    const clean = typeof emoji === 'string' ? emoji.trim() : ''
+    if (!clean) return null
+    if (clean.length > 32 || /[\r\n]/.test(clean)) {
+      throw new Fault('UTR-650', 'Choose a valid emoji.')
+    }
+    return clean
   }
 
-  renameProjectList(id, name) {
-    this.projectList(id)
+  addProjectList(name, emoji = null) {
+    const clean = this.#validateListName(name)
+    const cleanEmoji = this.#normalizeListEmoji(emoji)
+    const id = randomUUID()
+    const position = (this.db.prepare('SELECT MAX(position) AS max FROM project_lists').get()?.max ?? 0) + 1
+    this.db.prepare('INSERT INTO project_lists(id, name, position, emoji) VALUES (?, ?, ?, ?)').run(id, clean, position, cleanEmoji)
+    return { id, name: clean, position, emoji: cleanEmoji }
+  }
+
+  renameProjectList(id, name, emoji = undefined) {
+    const current = this.projectList(id)
     const clean = this.#validateListName(name, id)
-    this.db.prepare('UPDATE project_lists SET name = ? WHERE id = ?').run(clean, id)
+    const nextEmoji = emoji === undefined ? (current.emoji ?? null) : this.#normalizeListEmoji(emoji)
+    this.db.prepare('UPDATE project_lists SET name = ?, emoji = ? WHERE id = ?').run(clean, nextEmoji, id)
     return this.projectList(id)
   }
 

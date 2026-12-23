@@ -544,14 +544,20 @@ test('manages project lists, unassigned list moves, ordering, rename and deletio
   })
   const acc = state.addProfile('codex', 'Codex').id
 
-  // Create, validate and rename lists.
-  const firstList = state.addProjectList('Архив')
+  // Create, validate and rename lists (including optional emoji).
+  const firstList = state.addProjectList('Архив', '📦')
   const secondList = state.addProjectList('Личное')
+  assert.equal(firstList.emoji, '📦')
+  assert.equal(secondList.emoji, null)
   assert.throws(() => state.addProjectList('  архив  '), { code: 'UTR-651' })
   assert.throws(() => state.addProjectList('   '), { code: 'UTR-650' })
   assert.throws(() => state.addProjectList('a'.repeat(65)), { code: 'UTR-650' })
   assert.throws(() => state.renameProjectList('missing', 'New'), { code: 'UTR-649' })
-  assert.equal(state.renameProjectList(firstList.id, 'На паузе').name, 'На паузе')
+  const renamed = state.renameProjectList(firstList.id, 'На паузе')
+  assert.equal(renamed.name, 'На паузе')
+  assert.equal(renamed.emoji, '📦')
+  assert.equal(state.renameProjectList(firstList.id, 'На паузе', '🔥').emoji, '🔥')
+  assert.equal(state.renameProjectList(firstList.id, 'На паузе', '').emoji, null)
 
   // Create directly in list, bind from account to list, reorder inside list, rename project.
   state.create('alpha', null, firstList.id)

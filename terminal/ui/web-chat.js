@@ -2263,10 +2263,69 @@
       input.setRangeText(event.key, input.selectionStart, input.selectionEnd, 'end');
       inputChanged();
     });
+    const ruListLetters = 'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ';
+    function nextRuListLetter(ch) {
+      if (ch === 'Ё') return 'Ж';
+      if (ch === 'Й') return 'К';
+      if (ch === 'Ъ' || ch === 'Ы' || ch === 'Ь') return 'Э';
+      const idx = ruListLetters.indexOf(ch);
+      return idx >= 0 && idx + 1 < ruListLetters.length ? ruListLetters[idx + 1] : null;
+    }
+    function autoContinueListOnEnter() {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      const before = input.value.slice(0, start);
+      const after = input.value.slice(end);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const currentLine = before.slice(lineStart);
+      const restOfLine = after.split('\n', 1)[0];
+      let nextPrefix = null;
+      let isEmptyBody = false;
+      const numMatch = /^([ \t]*)(\d+)\.[ \t]+(.*)$/.exec(currentLine);
+      const ruMatch = !numMatch && /^([ \t]*)([А-ЯЁ])\.[ \t]+(.*)$/.exec(currentLine);
+      const enMatch = !numMatch && !ruMatch && /^([ \t]*)([A-Z])\.[ \t]+(.*)$/.exec(currentLine);
+      const bulletMatch = !numMatch && !ruMatch && !enMatch && /^([ \t]*)-[ \t]+(.*)$/.exec(currentLine);
+      if (numMatch) {
+        isEmptyBody = !numMatch[3].trim();
+        nextPrefix = `${numMatch[1]}${Number(numMatch[2]) + 1}. `;
+      } else if (ruMatch) {
+        isEmptyBody = !ruMatch[3].trim();
+        const next = nextRuListLetter(ruMatch[2]);
+        if (next) nextPrefix = `${ruMatch[1]}${next}. `;
+      } else if (enMatch) {
+        isEmptyBody = !enMatch[3].trim();
+        const code = enMatch[2].charCodeAt(0);
+        if (code < 90) nextPrefix = `${enMatch[1]}${String.fromCharCode(code + 1)}. `;
+      } else if (bulletMatch) {
+        isEmptyBody = !bulletMatch[2].trim();
+        nextPrefix = `${bulletMatch[1]}- `;
+      } else {
+        return false;
+      }
+      if (isEmptyBody) {
+        if (restOfLine.trim()) return false;
+        const nextVal = input.value.slice(0, lineStart) + after;
+        input.value = nextVal;
+        input.selectionStart = input.selectionEnd = lineStart;
+        inputChanged();
+        return true;
+      }
+      if (!nextPrefix) return false;
+      const insert = '\n' + nextPrefix;
+      const nextVal = before + insert + after;
+      const nextPos = before.length + insert.length;
+      input.value = nextVal;
+      input.selectionStart = input.selectionEnd = nextPos;
+      inputChanged();
+      return true;
+    }
     input.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       const shouldSubmit = isMobileDevice() ? event.shiftKey : !event.shiftKey;
-      if (!shouldSubmit) return;
+      if (!shouldSubmit) {
+        if (autoContinueListOnEnter()) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       void submit();
     });

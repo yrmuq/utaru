@@ -576,8 +576,13 @@ function badge(account) {
   return node
 }
 
-function listBadge() {
+function listBadge(emoji = null) {
   const node = element('span', 'badge list-badge')
+  if (emoji) {
+    node.textContent = emoji
+    node.setAttribute('aria-hidden', 'true')
+    return node
+  }
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
   svg.setAttribute('viewBox', '0 0 12 12')
   svg.setAttribute('aria-hidden', 'true')
@@ -2255,7 +2260,7 @@ function renderList(list, projects) {
   identity.dataset.list = list.id
   identity.setAttribute('aria-controls', 'list-menu')
   identity.setAttribute('aria-expanded', String(selectedList === list.id && listMenu.matches(':popover-open')))
-  identity.append(listBadge(), element('span', 'account-name', list.name))
+  identity.append(listBadge(list.emoji), element('span', 'account-name', list.name))
   header.append(identity)
   const add = control('+', t(279, { name: list.name }), () => newProject(null, list), 'icon-btn account-add-project')
   add.setAttribute('aria-haspopup', 'dialog')

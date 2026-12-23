@@ -1225,8 +1225,8 @@ const server = createServer(async (request, response) => {
           await state.mutate('delete', payload.name, payload.confirm)
           void sandbox.refreshSharedPackageAccess()
           break
-        case '/api/project-lists': result = state.addProjectList(payload.name); break
-        case '/api/project-lists/rename': result = state.renameProjectList(payload.id, payload.name); break
+        case '/api/project-lists': result = state.addProjectList(payload.name, payload.emoji ?? null); break
+        case '/api/project-lists/rename': result = state.renameProjectList(payload.id, payload.name, Object.hasOwn(payload, 'emoji') ? payload.emoji : undefined); break
         case '/api/project-lists/delete': state.deleteProjectList(payload.id); break
         case '/api/projects/permissions/reset':
           state.resetProjectPermissions(payload.project)
