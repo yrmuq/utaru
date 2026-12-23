@@ -117,18 +117,139 @@ function array(value) {
   }
 }
 
+function protoVarint(buf, offset) {
+  let value = 0
+  let shift = 0
+  let i = offset
+  while (i < buf.length) {
+    const byte = buf[i++]
+    value += (byte & 0x7f) * (2 ** shift)
+    if ((byte & 0x80) === 0) return [value, i]
+    shift += 7
+    if (shift > 53) return [null, buf.length]
+  }
+  return [null, buf.length]
+}
+
+function protoFields(raw) {
+  if (!raw || typeof raw === 'string') return []
+  const buf = raw instanceof Uint8Array ? raw : Buffer.from(raw)
+  const fields = []
+  let i = 0
+  while (i < buf.length) {
+    const [tag, afterTag] = protoVarint(buf, i)
+    if (tag === null || tag <= 0) break
+    i = afterTag
+    const num = Math.floor(tag / 8)
+    const wire = tag & 7
+    if (wire === 0) {
+      const [val, next] = protoVarint(buf, i)
+      if (val === null) break
+      fields.push([num, wire, val])
+      i = next
+    } else if (wire === 2) {
+      const [len, start] = protoVarint(buf, i)
+      if (len === null || len < 0 || start + len > buf.length) break
+      fields.push([num, wire, buf.subarray(start, start + len)])
+      i = start + len
+    } else if (wire === 1) {
+      if (i + 8 > buf.length) break
+      i += 8
+    } else if (wire === 5) {
+      if (i + 4 > buf.length) break
+      i += 4
+    } else {
+      break
+    }
+  }
+  return fields
+}
+
+function parseAgyMetadataBlob(raw, selfId) {
+  let parentChat = null
+  let typeName = ''
+  let role = ''
+  let depth = 0
+  for (const [num, wire, val] of protoFields(raw)) {
+    if (num === 5 && wire === 2) {
+      const candidate = Buffer.from(val).toString('utf8').trim()
+      if (UUID.test(candidate) && candidate !== selfId) parentChat = candidate
+    } else if (num === 4 && wire === 2 && !typeName) {
+      for (const [f, w, v] of protoFields(val)) {
+        if (f === 1 && w === 2) {
+          const text = Buffer.from(v).toString('utf8').trim()
+          if (text) typeName = text
+        }
+      }
+    } else if (num === 8 && wire === 2) {
+      for (const [f, w, v] of protoFields(val)) {
+        if (f === 1 && w === 2) {
+          const text = Buffer.from(v).toString('utf8').trim()
+          if (text) typeName = text
+        } else if (f === 2 && w === 2) {
+          const text = Buffer.from(v).toString('utf8').trim()
+          if (text) role = text
+        }
+      }
+    } else if (num === 17 && wire === 0 && val > 0) {
+      depth = val
+    }
+  }
+  const subagent = Boolean(parentChat || typeName || role || depth > 0)
+  return { subagent, parentChat, typeName, role }
+}
+
+function parseAgyRawSummary(raw, selfId) {
+  for (const [num, wire, val] of protoFields(raw)) {
+    if (num === 17 && wire === 2) return parseAgyMetadataBlob(val, selfId)
+  }
+  return { subagent: false, parentChat: null, typeName: '', role: '' }
+}
+
 function agyChild(dir, id) {
+  const empty = { subagent: false, parentChat: null, typeName: '', role: '' }
   const path = join(dir, 'conversations', id + '.db')
   try {
     return withDatabase(path, 'list', db => {
-      const row = db.prepare('SELECT * FROM parent_references LIMIT 1').get()
-      if (!row) return false
-      const value = row.parent_conversation_id || row.parent_id || row.data
-      const text = value instanceof Uint8Array ? Buffer.from(value).toString() : String(value || '')
-      const parent = text.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i)?.[0]
-      return parent && UUID.test(parent) && parent !== id ? parent : true
-    })
-  } catch { return false }
+      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(r => r.name))
+      if (tables.has('parent_references')) {
+        const row = db.prepare('SELECT * FROM parent_references LIMIT 1').get()
+        if (row) {
+          const value = row.parent_conversation_id || row.parent_id || row.data
+          const text = value instanceof Uint8Array ? Buffer.from(value).toString() : String(value || '')
+          const parent = text.match(/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/i)?.[0]
+          return { subagent: true, parentChat: parent && UUID.test(parent) && parent !== id ? parent : null, typeName: '', role: '' }
+        }
+      }
+      if (tables.has('trajectory_metadata_blob')) {
+        const row = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get()
+        if (row?.data) {
+          const meta = parseAgyMetadataBlob(row.data, id)
+          if (meta.subagent) return meta
+        }
+      }
+      return empty
+    }) ?? empty
+  } catch { return empty }
+}
+
+function agyRowSubagent(row, dir, parentTable) {
+  const id = row.conversation_id
+  const fromRaw = row.raw_summary ? parseAgyRawSummary(row.raw_summary, id) : { subagent: false, parentChat: null, typeName: '', role: '' }
+  const colParent = typeof row.parent_conversation_id === 'string' && UUID.test(row.parent_conversation_id.trim()) && row.parent_conversation_id.trim() !== id
+    ? row.parent_conversation_id.trim() : null
+  const tableParent = parentTable?.get(id) || null
+  const agentName = typeof row.agent_name === 'string' ? row.agent_name.trim() : ''
+  const depth = Number(row.nesting_depth) || 0
+  if (colParent || tableParent || depth > 0 || agentName || fromRaw.subagent) {
+    return {
+      subagent: true,
+      parentChat: colParent || tableParent || fromRaw.parentChat || null,
+      typeName: agentName || fromRaw.typeName || '',
+      role: fromRaw.role || '',
+    }
+  }
+  return agyChild(dir, id)
 }
 
 function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
@@ -140,9 +261,24 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
   }
   const archived = new Set(Array.isArray(archive.archivedChats) ? archive.archivedChats : [])
   return withDatabase(join(dir, 'conversation_summaries.db'), action, db => {
-    const query = 'SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries'
+    const sumCols = new Set(db.prepare('PRAGMA table_info(conversation_summaries)').all().map(col => col.name))
+    const extraCols = ['parent_conversation_id', 'nesting_depth', 'agent_name', 'raw_summary'].filter(col => sumCols.has(col))
+    const selectCols = ['conversation_id', 'title', 'workspace_uris', 'last_modified_time', ...extraCols].join(', ')
+    const query = `SELECT ${selectCols} FROM conversation_summaries`
     const rows = (lookup ? db.prepare(query + ' WHERE conversation_id = ?').all(lookup) : db.prepare(query).all())
       .filter(row => UUID.test(row.conversation_id))
+    const parentTable = new Map()
+    if (!lookup) {
+      try {
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_parents'").get()) {
+          for (const edge of db.prepare('SELECT conversation_id, parent_id FROM conversation_parents').all()) {
+            if (UUID.test(edge.conversation_id) && UUID.test(edge.parent_id) && edge.parent_id !== edge.conversation_id) {
+              parentTable.set(edge.conversation_id, edge.parent_id)
+            }
+          }
+        }
+      } catch { /* Older DBs may not have conversation_parents. */ }
+    }
     if (action === 'list') {
       let ftsWorkspaces = null
       const lookupFtsWorkspace = conversationId => {
@@ -172,11 +308,14 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
           for (const fallback of lookupFtsWorkspace(row.conversation_id)) projects.add(fallback)
         }
         if (lookup) return Array.from(projects, project => ({ id: lookup, project }))
-        const subagent = projects.size && agyChild(dir, row.conversation_id)
+        const sub = projects.size ? agyRowSubagent(row, dir, parentTable) : { subagent: false, parentChat: null, typeName: '', role: '' }
+        const resolvedTitle = row.title || (sub.subagent ? (sub.role || sub.typeName || '') : '')
         return Array.from(projects, project => ({
-          ...(subagent && { subagent: true }),
-          ...(typeof subagent === 'string' && { parentChat: subagent }),
-          id: row.conversation_id, title: row.title || '', updated: timestamp(row.last_modified_time),
+          ...(sub.subagent && { subagent: true }),
+          ...(sub.parentChat && { parentChat: sub.parentChat }),
+          ...(sub.role && { agentRole: sub.role }),
+          ...(sub.typeName && { nickname: sub.typeName }),
+          id: row.conversation_id, title: resolvedTitle, updated: timestamp(row.last_modified_time),
           project, archived: archived.has(row.conversation_id),
         }))
       })
@@ -185,7 +324,7 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
     if (chat?.expiredBefore) {
       const row = rows.find(row => row.conversation_id === chat.id)
       const updated = timestamp(row?.last_modified_time)
-      if (!updated || updated > chat.expiredBefore || !agyChild(dir, chat.id)) return 0
+      if (!row || !updated || updated > chat.expiredBefore || !agyRowSubagent(row, dir, parentTable).subagent) return 0
       const path = join(dir, 'conversations', chat.id + '.db')
       if ([path, path + '-wal'].some(file => regular(file) && lstatSync(file).size && lstatSync(file).mtimeMs > chat.expiredBefore)) return 0
     }
@@ -546,6 +685,11 @@ function inspectAgyConversation(convDbPath, sortedProjects) {
       let isSubagent = false
       if (tables.has('parent_references')) {
         if (db.prepare('SELECT 1 FROM parent_references LIMIT 1').get()) isSubagent = true
+      }
+      if (!isSubagent && tables.has('trajectory_metadata_blob')) {
+        const selfId = basename(convDbPath, '.db')
+        const metaRow = db.prepare('SELECT data FROM trajectory_metadata_blob LIMIT 1').get()
+        if (metaRow?.data && parseAgyMetadataBlob(metaRow.data, selfId).subagent) isSubagent = true
       }
       let hasContent = false
       if (tables.has('steps')) {

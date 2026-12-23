@@ -338,3 +338,67 @@ test('subagent retention skips parent, running, open and scheduled chats and sup
   assert.ok(!existsSync(file(target)))
   assert.ok(existsSync(file(neighbor)))
 })
+
+test('antigravity detects modern summary-column subagents, extracts role titles, and skips them in recovery', t => {
+  const home = tempHome(t)
+  const dir = join(home, '.gemini/antigravity-cli')
+  mkdirSync(join(dir, 'conversations'), { recursive: true })
+  const encodeField = (num, bytes) => {
+    const tag = Buffer.from([(num << 3) | 2])
+    const len = Buffer.from([bytes.length])
+    return Buffer.concat([tag, len, bytes])
+  }
+  const spec = Buffer.concat([
+    encodeField(1, Buffer.from('research')),
+    encodeField(2, Buffer.from('Settings Parity Auditor')),
+  ])
+  const metaBlob = Buffer.concat([
+    encodeField(5, Buffer.from(neighbor)),
+    encodeField(8, spec),
+  ])
+  const rawSummary = Buffer.concat([
+    Buffer.from([0x8a, 0x01, metaBlob.length]),
+    metaBlob,
+  ])
+
+  const sumDb = new DatabaseSync(join(dir, 'conversation_summaries.db'))
+  sumDb.exec(`CREATE TABLE conversation_summaries(
+    conversation_id TEXT PRIMARY KEY,
+    title TEXT,
+    workspace_uris TEXT,
+    last_modified_time TEXT,
+    agent_name TEXT,
+    parent_conversation_id TEXT,
+    nesting_depth INTEGER,
+    raw_summary BLOB
+  )`)
+  sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(neighbor, 'Main chat', '["file:///projects/demo"]', '2026-12-23T10:00:00Z', '', '', 0, null)
+  sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(target, '', '["file:///projects/demo"]', '2026-12-23T10:05:00Z', 'research', neighbor, 1, rawSummary)
+  sumDb.close()
+
+  const listed = history('antigravity', 'list', {}, home)
+  const mainChat = listed.find(c => c.id === neighbor)
+  const subChat = listed.find(c => c.id === target)
+  assert.ok(mainChat && !mainChat.subagent)
+  assert.equal(mainChat.title, 'Main chat')
+  assert.equal(subChat.subagent, true)
+  assert.equal(subChat.parentChat, neighbor)
+  assert.equal(subChat.title, 'Settings Parity Auditor')
+  assert.equal(subChat.agentRole, 'Settings Parity Auditor')
+  assert.equal(subChat.nickname, 'research')
+
+  // Orphaned subagent DB with empty parent_references but trajectory_metadata_blob must be skipped by recovery
+  const orphanSubId = '33333333-3333-4333-8333-333333333333'
+  const convDb = new DatabaseSync(join(dir, 'conversations', `${orphanSubId}.db`))
+  convDb.exec('CREATE TABLE parent_references(idx INTEGER PRIMARY KEY, data BLOB)')
+  convDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  convDb.exec('CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB)')
+  convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, Buffer.from(''), Buffer.from('subagent work'))
+  convDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', metaBlob)
+  convDb.close()
+
+  const issues = history('antigravity', 'diagnose', { projects: ['demo'] }, home)
+  assert.equal(issues.some(item => item.id === orphanSubId), false)
+})
