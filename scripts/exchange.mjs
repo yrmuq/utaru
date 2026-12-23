@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
@@ -6,6 +7,7 @@ import { realDirectory } from './paths.mjs'
 import { ensureDirectory, ProjectDirectories } from './uploads.mjs'
 
 const exists = path => lstatSync(path, { throwIfNoEntry: false }) !== undefined
+const imageExts = new Set(['png', 'jpg', 'jpeg', 'webp', 'gif'])
 export const privateAccess = ({ bot, privateFiles }) => !bot || privateFiles === true
 
 // Each rename stays on the mount. A restart picks up only the remaining entries.
@@ -30,6 +32,65 @@ function applyPrivateTreeAcl(dir) {
   execFileSync('/usr/bin/find', [dir, '-xdev',
     '-type', 'd', '-exec', ...acl, 'u:1000:rwx,g:1000:rwx,o::---,d:u:1000:rwx,d:g:1000:rwx,d:o::---', '--', '{}', '+',
     '-o', '-type', 'f', '-links', '1', '-exec', ...acl, 'u:1000:rw,o::---', '--', '{}', '+'])
+}
+
+function applyPublicTreeAcl(dir) {
+  const acl = ['/usr/bin/setfacl', '-P', '-m']
+  execFileSync('/usr/bin/find', [dir, '-xdev',
+    '-type', 'd', '-exec', ...acl, 'g:1000:rwx,d:g:1000:rwx', '--', '{}', '+',
+    '-o', '-type', 'f', '-links', '1', '-exec', ...acl, 'g:1000:rw', '--', '{}', '+'])
+}
+
+export class PublicFiles extends ProjectDirectories {
+  ensure(project) {
+    try {
+      if (!realDirectory(this.root)) throw Error()
+      const dir = ensureDirectory(this.path(project), 0o775)
+      if (process.getuid?.() === 0) {
+        try { execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:rwx,d:g:1000:rwx', '--', dir]) } catch { /* ignore */ }
+      }
+      return dir
+    } catch {
+      throw new Fault('UTR-655', 'Could not open the public project directory.', 503)
+    }
+  }
+
+  repair(project) {
+    if (!project) return
+    try {
+      if (!realDirectory(this.root)) return
+      const dir = this.path(project)
+      if (!realDirectory(dir)) return
+      applyPublicTreeAcl(dir)
+    } catch { /* Never interrupt chat or bot completion on public ACL refresh errors. */ }
+  }
+
+  saveImage(project, bytes, ext = 'png') {
+    if (!project || !Buffer.isBuffer(bytes) || !bytes.length) return null
+    const cleanExt = String(ext || 'png').toLowerCase().replace(/^\./, '')
+    if (!imageExts.has(cleanExt)) return null
+    try {
+      const dir = this.ensure(project)
+      const hash = createHash('sha256').update(bytes).digest('hex').slice(0, 12)
+      const name = `generated-${hash}.${cleanExt}`
+      const target = join(dir, name)
+      try {
+        writeFileSync(target, bytes, { flag: 'wx', mode: 0o664 })
+        if (process.getuid?.() === 0) {
+          try { execFileSync('/usr/bin/setfacl', ['-P', '-m', 'g:1000:rw', '--', target]) } catch { /* ignore */ }
+        }
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error
+      }
+      return {
+        name,
+        path: `/shared/public/${project}/${name}`,
+        url: `/shared/public/${encodeURIComponent(project)}/${encodeURIComponent(name)}`,
+      }
+    } catch {
+      return null
+    }
+  }
 }
 
 export class PrivateFiles extends ProjectDirectories {
@@ -73,11 +134,9 @@ export function prepareExchange(root) {
       const dir = join(privateDir, name)
       if (realDirectory(dir)) applyPrivateTreeAcl(dir)
     }
-    execFileSync('/usr/bin/find', [publicDir, '-xdev',
-      '-type', 'd', '-exec', ...acl, 'g:1000:rwx,d:g:1000:rwx', '--', '{}', '+',
-      '-o', '-type', 'f', '-links', '1', '-exec', ...acl, 'g:1000:rw', '--', '{}', '+'])
+    applyPublicTreeAcl(publicDir)
   } catch {
     throw new Fault('UTR-655', 'Could not set shared file permissions.', 503)
   }
-  return { exchange: publicDir, privateFiles: new PrivateFiles(privateDir) }
+  return { exchange: publicDir, publicFiles: new PublicFiles(publicDir), privateFiles: new PrivateFiles(privateDir) }
 }

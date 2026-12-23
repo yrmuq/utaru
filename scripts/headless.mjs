@@ -9,15 +9,19 @@ const defaultAntigravityAllow = [
   'read_file(/opt/utaru/scripts/agent-skills)',
 ]
 
-export function commandFor(provider, { message, conversation, mode, model, effort, allowMcp, allowCommands }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, webSearch, allowMcp, allowCommands }) {
   if (provider === 'antigravity') {
     const args = ['--output-format', 'stream-json']
     const slash = message.trimStart().startsWith('/')
     if (slash) args.push('--prompt=' + message)
     else args.push('--input-format', 'stream-json')
     if (conversation) args.push('--conversation', conversation)
+    const deny = webSearch === false ? ['search_web', 'read_url_content'] : []
     if (mode === 'turbo') {
       args.push('--dangerously-skip-permissions')
+      if (deny.length) {
+        args.push('--settings', JSON.stringify({ permissions: { deny } }))
+      }
     } else {
       if (mode) args.push('--mode', mode)
       const allow = [
@@ -27,7 +31,7 @@ export function commandFor(provider, { message, conversation, mode, model, effor
       ]
       args.push('--settings', JSON.stringify({
         enableTerminalSandbox: false,
-        permissions: { allow },
+        permissions: { allow, ...(deny.length ? { deny } : {}) },
       }))
     }
     if (model) args.push('--model', model)
@@ -41,7 +45,8 @@ export function commandFor(provider, { message, conversation, mode, model, effor
   // Utaru applies the requested filesystem policy before launching the CLI.
   args.push('--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox')
   if (model) args.push('--model', model)
-  if (effort) args.push('-c', 'model_reasoning_effort=' + JSON.stringify(effort))
+  if (effort) args.push('--effort', effort)
+  if (webSearch === false) args.push('--web-search', 'disabled')
   if (conversation) args.push(conversation)
   return { args, input: message }
 }
@@ -66,7 +71,15 @@ export function parseCodexExecEvent(event) {
       return { kind: 'message', completed: event.type === 'item.completed', phase: item.phase || null, text: item.text }
     }
     if (['command_execution', 'mcp_tool_call', 'file_change', 'web_search'].includes(item.type)) {
-      return { kind: 'tool', completed: event.type === 'item.completed', tool: item.type, title: item.command || item.tool || item.query || '', status: item.status || null }
+      const progress = typeof item.progress === 'string' && item.progress.trim() ? item.progress.trim() : null
+      return {
+        kind: 'tool',
+        completed: event.type === 'item.completed',
+        tool: item.type,
+        title: item.command || item.tool || item.query || '',
+        status: item.status || null,
+        ...(progress ? { progress } : {}),
+      }
     }
     if (item.type === 'collab_agent_tool_call' || item.type === 'subagent') {
       return { kind: 'subagent', completed: event.type === 'item.completed', title: item.tool || item.name || item.role || 'subagent', status: item.status || null }

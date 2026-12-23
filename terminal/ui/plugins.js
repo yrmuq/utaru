@@ -34,6 +34,19 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
       const data = await request('preview', { id: entry.id })
       const warnBox = extWarnings(data)
       if (warnBox) content.append(warnBox)
+      if (Array.isArray(data.hookCommands) && data.hookCommands.length) {
+        content.append(el('strong', '', t(1411)))
+        for (const item of data.hookCommands) {
+          const title = [item.event, item.matcher].filter(Boolean).join(' · ')
+          content.append(el('span', 'plugin-dim', title), el('pre', '', item.command))
+        }
+      }
+      if (Array.isArray(data.mcpServers) && data.mcpServers.length) {
+        content.append(el('strong', '', t(1412)))
+        for (const srv of data.mcpServers) {
+          content.append(el('span', 'plugin-dim', srv.name), el('pre', '', srv.command || srv.url || ''))
+        }
+      }
       for (const { path, text } of data.files) content.append(el('strong', '', path), el('pre', '', text))
     } catch (e) {
       content.append(el('p', 'plugin-error', errorText(e)))
@@ -220,5 +233,5 @@ window.UtaruPlugins = function ({ api, t, errorText, element: el, control }) {
     void view.load()
   }
 
-  return { panel, projectSettings }
+  return { panel, projectSettings, preview }
 }

@@ -51,7 +51,13 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   if (shared.auth) args.push('--read', shared.auth)
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
-  if (project && shared.exchange) args.push(writable ? '--write' : '--read', shared.exchange)
+  if (project && shared.exchange) {
+    if (writable && shared.publicFiles) {
+      args.push('--read', shared.exchange, '--write', shared.publicFiles.ensure(project))
+    } else {
+      args.push(writable ? '--write' : '--read', shared.exchange)
+    }
+  }
   if (project && shared.privateFiles && privateAccess({ bot, privateFiles })) {
     args.push(writable ? '--write' : '--read', shared.privateFiles.ensure(project))
   }

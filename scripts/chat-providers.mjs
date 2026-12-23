@@ -22,8 +22,22 @@ function agentStatus(status) {
 }
 
 const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const mimeToExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 const imageExt = /\.(?:png|jpe?g|webp|gif)$/i
 const dataImageUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+
+function persistPublicImage(sandbox, project, mime, base64Data) {
+  if (!sandbox?.shared?.publicFiles || !project || !base64Data || !imageMimes.has(mime)) return null
+  try {
+    const clean = base64Data.startsWith('data:') ? base64Data.slice(base64Data.indexOf(',') + 1) : base64Data
+    const bytes = Buffer.from(clean, 'base64')
+    if (!bytes.length) return null
+    const saved = sandbox.shared.publicFiles.saveImage(project, bytes, mimeToExt[mime] || 'png')
+    return saved ? { type: 'image', name: saved.name, url: saved.url } : null
+  } catch {
+    return null
+  }
+}
 
 function uploadImageUrl(project, filePath) {
   if (typeof filePath !== 'string' || !project) return null
@@ -167,6 +181,7 @@ export class CodexChat {
   idleGraceTimer = null
 
   constructor(sandbox, profile, context) {
+    this.sandbox = sandbox
     this.context = context
     this.rpc = new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
@@ -386,6 +401,8 @@ export class CodexChat {
         typeof item.result === 'string' && item.result) {
       const isGif = item.type !== 'imageGeneration' || item.mimeType === 'image/gif' || item.format === 'gif' || item.result.startsWith('R0lGOD')
       const mime = isGif ? 'image/gif' : (imageMimes.has(item.mimeType) ? item.mimeType : 'image/png')
+      const persisted = persistPublicImage(this.sandbox, this.context.info.project, mime, item.result)
+      if (persisted) return { role: 'agent', files: [persisted] }
       const url = item.result.startsWith('data:') ? item.result : `data:${mime};base64,${item.result}`
       if (dataImageUrl.test(url)) return { role: 'agent', files: [{ type: 'image', url }] }
     }
@@ -531,6 +548,9 @@ export class CodexChat {
       this.context.append(params.itemId, 'plan', params.delta)
     } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
       this.context.append(params.itemId, 'tool', params.delta)
+    } else if (method === 'item/mcpToolCall/progress') {
+      const message = typeof params.message === 'string' ? params.message.trim() : ''
+      if (message) this.context.setPhase?.('mcp', message)
     } else if (method === 'turn/plan/updated') {
       const planSteps = (params.plan ?? []).map(entry => ({
         title: entry.step,
@@ -1090,10 +1110,13 @@ export class AntigravityChat {
         }
       } else if (update.content?.type === 'image') {
         const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
-        const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
+        const persisted = role === 'agent' && typeof update.content.data === 'string' && update.content.data.length > 0
+          ? persistPublicImage(this.sandbox, this.context.info.project, mime, update.content.data)
+          : null
+        const url = !persisted && typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
           ? `data:${mime};base64,${update.content.data}`
           : ''
-        const image = url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' }
+        const image = persisted || (url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' })
         const entry = this.#replayEntry(id)
         entry.images.push(image)
         this.context.item(id, role === 'user' ? userPresentation(this.context.info.project, entry.text, entry.images)

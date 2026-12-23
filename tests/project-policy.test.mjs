@@ -158,7 +158,7 @@ test('sandbox grants individual skill files only, blocks nested skills and limit
   const blocked = plugins.snapshot('new',{rules:true})
   assert.doesNotMatch(readFileSync(blocked,'utf8'), /POLICY RULE|SKILL\.md/)
   assert.match(readFileSync(blocked,'utf8'), /ssh:prod/)
-  assert.match(readFileSync(blocked,'utf8'), /\/shared\/public\/filename/)
+  assert.match(readFileSync(blocked,'utf8'), /\/shared\/public\/new\/filename/)
   assert.match(readFileSync(blocked,'utf8'), /\/shared\/private\/new/)
   assert.doesNotMatch(policy.instructions('new', { bot: true }), /\/shared\/private/)
   assert.match(policy.instructions('new', { bot: true, privateFiles: true }), /\/shared\/private\/new/)

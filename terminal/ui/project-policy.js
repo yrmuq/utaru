@@ -108,6 +108,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
           }
         }
         for (const item of items) {
+          const row = el('div', 'bot-line')
           const label = el('label','bot-check')
           const check = el('input')
           check.type = 'checkbox'
@@ -120,7 +121,12 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
             const suffix = item.mcpNames?.length ? ` (${item.mcpNames.join(', ')})` : ''
             label.append(el('span', 'plugin-ext-warn', t(1291) + suffix))
           }
-          group.append(label)
+          if (key === 'plugins' && plugins?.preview) {
+            row.append(label, action(966, () => plugins.preview({ id: item.key, name: item.name })))
+            group.append(row)
+          } else {
+            group.append(label)
+          }
         }
         count()
         panel.append(group)

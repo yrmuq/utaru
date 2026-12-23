@@ -61,6 +61,7 @@ export function botConfig(input) {
     ...botModels(input, invalid),
     writable: input.writable !== false,
     privateFiles: input.privateFiles === true,
+    webSearch: input.webSearch !== false,
     alerts: list(input.alerts ?? ['completed', 'failed', 'approval', 'quota']),
   }
   if (!config.writable && config.policy === 'worktree') invalid()
@@ -192,6 +193,7 @@ export class Bots {
     return { ...bot, ...options, task: taskId, taskName: task.name, project: task.project,
       instructions: [bot.instructions, options.instructions].filter(Boolean).join('\n\n'),
       privateFiles: bot.privateFiles === true,
+      webSearch: bot.webSearch !== false,
       grants: bot.grants.filter(key => !options.grants || options.grants.includes(key)),
       restrictions: options.grants, suspended: task.suspended || task.archived || !task.project }
   }
@@ -731,6 +733,7 @@ export class Bots {
   }
 
   finish(bot, job, response, error) {
+    this.state.sandbox?.shared?.publicFiles?.repair?.(bot.project)
     if (bot.privateFiles) this.state.sandbox?.shared?.privateFiles?.repair?.(bot.project)
     const now = Date.now()
     this.db

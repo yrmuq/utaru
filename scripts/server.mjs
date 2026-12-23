@@ -158,6 +158,7 @@ sessions.onStatusChanged = state.onStatusChanged = () => {
 state.onChatNotification = dispatchChatNotification
 state.onNativeChange = domain => native.changes.change(domain)
 sessions.onChatCompleted = chat => {
+  shared.publicFiles?.repair?.(chat.project)
   shared.privateFiles?.repair?.(chat.project)
   state.completeChat(chat)
   dispatchChatNotification({

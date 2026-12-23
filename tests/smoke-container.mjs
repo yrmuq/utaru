@@ -430,13 +430,13 @@ try {
     'UTARU_UPLOADS_OK')
 
   await terminal(operator.id, 'one', 'shell', null,
-    "umask 077; mkdir /shared/public/sub && echo first > /shared/public/sub/result.txt && printf '\\nUTARU_SHARE_%s\\n' OK",
+    "umask 077; echo first > /shared/public/one/result.txt && ! touch /shared/public/foreign 2>/dev/null && printf '\\nUTARU_SHARE_%s\\n' OK",
     'UTARU_SHARE_OK')
   await terminal(reviewer.id, 'two', 'shell', null,
-    "grep -qx first /shared/public/sub/result.txt && echo second >> /shared/public/sub/result.txt && mv /shared/public/sub/result.txt /shared/public/result.txt && rmdir /shared/public/sub && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
+    "grep -qx first /shared/public/one/result.txt && ! touch /shared/public/one/hijack 2>/dev/null && (cat /shared/public/one/result.txt; echo second) > /shared/public/two/result.txt && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
     'UTARU_EXCHANGE_OK')
-  assert.equal((await fetch(origin + '/shared/public/result.txt')).status, 401)
-  const exchangeFile = await fetch(origin + '/shared/public/result.txt', { headers: { Cookie: sessionCookie } })
+  assert.equal((await fetch(origin + '/shared/public/two/result.txt')).status, 401)
+  const exchangeFile = await fetch(origin + '/shared/public/two/result.txt', { headers: { Cookie: sessionCookie } })
   assert.equal(await exchangeFile.text(), 'first\nsecond\n')
 
   await terminal(operator.id, 'one', 'shell', null,
@@ -457,7 +457,7 @@ try {
   for (const path of ['/shared/private/one/key', '/shared/public/alias', '/shared/alias']) {
     assert.equal((await fetch(origin + path, { headers: { Cookie: sessionCookie } })).status, 404, path)
   }
-  const download = await fetch(origin + '/api/v1/files/shared/public/result.txt', { headers: nativeHeaders(linux.token) })
+  const download = await fetch(origin + '/api/v1/files/shared/public/two/result.txt', { headers: nativeHeaders(linux.token) })
   assert.match(download.headers.get('content-disposition'), /^attachment/)
   assert.equal(await download.text(), 'first\nsecond\n')
   await nativeApi(linux.token, 'files/shared/private/one/key', undefined, 404)

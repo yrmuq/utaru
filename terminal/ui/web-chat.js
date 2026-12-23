@@ -1,7 +1,7 @@
 'use strict';
 
 (function () {
-  const phaseLabels = { thinking: 1249, tool: 1250, responding: 1251, command: 1316, retry: 1317, agents: 1318,
+  const phaseLabels = { thinking: 1249, tool: 1250, mcp: 1250, responding: 1251, command: 1316, retry: 1317, agents: 1318,
     offline: 1319, reconnecting: 1320, recovering: 1321, silent: 1322, stopping: 1323, error: 1324,
     quota: 1325, waiting: 1326, connecting: 1327, sending: 1334 };
   window.UtaruChatStatus = function (t, current, connection) {
@@ -10,6 +10,12 @@
     const kind = navigator.onLine === false ? 'offline' : connection ||
       (status === 'waiting' ? 'waiting' : phase?.kind || (status === 'working' ? 'thinking' : ''));
     if (kind === 'connecting' && current?.info?.connecting && !connection) return t(42);
+    if (kind === 'mcp' && phase?.title) {
+      const msg = String(phase.title).trim();
+      if (msg.toLowerCase() === 'working') return t(378);
+      if (msg.toLowerCase() === 'waiting for input') return t(1326);
+      if (msg) return msg.slice(0, 64);
+    }
     if (!phaseLabels[kind]) return '';
     const label = t(phaseLabels[kind]);
     return ['tool', 'command', 'quota'].includes(kind) && phase?.title ? label + ' ' + phase.title.slice(0, 40) : label;

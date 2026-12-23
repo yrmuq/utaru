@@ -201,7 +201,7 @@ export class ProjectPolicy {
     const canWriteSkills = Boolean(session.writable && !session.bot && policy.skillsWrite)
     const canWritePlugins = Boolean(session.writable && !session.bot && policy.pluginsWrite)
     return [
-      'Use /shared/public for non-sensitive files shared with all projects and bots. Link results as [filename](/shared/public/filename) with URL-encoded paths.',
+      'Use ' + JSON.stringify('/shared/public/' + project) + ' for non-sensitive files, generated images, and deliverables handed to the user (never keys, passwords, or tokens). You may read other folders in /shared/public, but write only to ' + JSON.stringify('/shared/public/' + project) + '. Link results as [filename](/shared/public/' + encodeURIComponent(project) + '/filename) with URL-encoded paths.',
       privateAccess(session)
         ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files. Keep handed-off files readable/movable by host UID 1000 (e.g., avoid chmod 600 or run setfacl -m u:1000:rw).'
         : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',

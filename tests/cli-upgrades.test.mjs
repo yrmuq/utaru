@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -755,4 +755,78 @@ test('AntigravityChat modern configOptions keeps per-model efforts synced across
   assert.equal(resolved.model, 'gemini-4-neon-high')
 
   chats.close()
+})
+
+test('CLI 0.180/1.6.3 upgrades: MCP live progress, per-project PublicFiles image saving, plugin commands summary, and headless --effort/--web-search', async t => {
+  const { PublicFiles } = await import('../scripts/exchange.mjs')
+  const { summarizePluginExtensions } = await import('../scripts/plugins.mjs')
+  const { commandFor, parseCodexExecEvent } = await import('../scripts/headless.mjs')
+
+  // 1. CodexChat routes item/mcpToolCall/progress to chat phase strip
+  const phases = []
+  const fakeChat = Object.create(CodexChat.prototype)
+  fakeChat.thread = 't-mcp'
+  fakeChat.context = {
+    info: { project: 'demo', status: 'working' },
+    touch: () => {},
+    setPhase: (kind, title) => phases.push([kind, title]),
+  }
+  fakeChat.event('item/mcpToolCall/progress', { threadId: 't-mcp', turnId: 'turn-1', itemId: 'i1', message: 'Syncing 3/10 items' })
+  assert.deepEqual(phases, [['mcp', 'Syncing 3/10 items']])
+
+  // 2. PublicFiles saves generated images under /shared/public/<project>/ idempotently
+  const root = mkdtempSync(join(tmpdir(), 'utaru-pub-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const pub = new PublicFiles(root)
+  const pngBytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3])
+  const first = pub.saveImage('demo', pngBytes, 'png')
+  const second = pub.saveImage('demo', pngBytes, 'png')
+  assert.equal(first.url, second.url)
+  assert.match(first.url, /^\/shared\/public\/demo\/generated-[a-f0-9]{12}\.png$/)
+  assert.deepEqual(readFileSync(join(root, 'demo', first.name)), pngBytes)
+
+  // 3. CodexChat persists generated images via PublicFiles
+  const imgChat = Object.create(CodexChat.prototype)
+  imgChat.sandbox = { shared: { publicFiles: pub } }
+  imgChat.context = { info: { project: 'demo' } }
+  const rendered = imgChat.item({ id: 'img-1', type: 'imageGeneration', mimeType: 'image/png', result: pngBytes.toString('base64') })
+  assert.equal(rendered.role, 'agent')
+  assert.equal(rendered.files[0].url, first.url)
+
+  // 4. summarizePluginExtensions extracts portable/legacy hook commands and MCP servers
+  const ext = summarizePluginExtensions(
+    {
+      hooks: {
+        PreToolUse: [{ command: 'python3', args: ['check.py', '--strict'] }],
+        PostToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'echo ok' }] }],
+      },
+    },
+    {
+      n8n: { url: 'https://n8n.example/mcp' },
+      local: { command: 'node', args: ['srv.js'] },
+    },
+  )
+  assert.deepEqual(ext.hookCommands, [
+    { event: 'PreToolUse', command: 'python3 check.py --strict' },
+    { event: 'PostToolUse', matcher: 'Bash', command: 'echo ok' },
+  ])
+  assert.deepEqual(ext.mcpServers, [
+    { name: 'n8n', url: 'https://n8n.example/mcp' },
+    { name: 'local', command: 'node srv.js' },
+  ])
+
+  // 5. Headless commandFor passes Codex --effort and --web-search disabled, plus AGY web search deny
+  const codexCmd = commandFor('codex', { message: 'audit', effort: 'high', webSearch: false })
+  assert.ok(codexCmd.args.includes('--effort') && codexCmd.args[codexCmd.args.indexOf('--effort') + 1] === 'high')
+  assert.ok(codexCmd.args.includes('--web-search') && codexCmd.args[codexCmd.args.indexOf('--web-search') + 1] === 'disabled')
+  const agyCmd = commandFor('antigravity', { message: 'audit', mode: 'turbo', webSearch: false })
+  assert.ok(agyCmd.args.includes('--settings'))
+  assert.match(agyCmd.args[agyCmd.args.indexOf('--settings') + 1], /search_web/)
+
+  // 6. parseCodexExecEvent preserves live MCP progress
+  const parsed = parseCodexExecEvent({
+    type: 'item.updated',
+    item: { type: 'mcp_tool_call', tool: 'fetch', status: 'in_progress', progress: 'Step 2 of 4' },
+  })
+  assert.equal(parsed.progress, 'Step 2 of 4')
 })

@@ -274,7 +274,12 @@ test('migration and private grants reject directory symlinks and can retry', t =
 })
 
 test('only the assigned current project has a writable Landlock rule', () => {
-  const shared = { exchange: '/shared/public', privateFiles: { ensure: project => '/shared/private/' + project }, projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts' }
+  const shared = {
+    exchange: '/shared/public',
+    publicFiles: { ensure: project => '/shared/public/' + project },
+    privateFiles: { ensure: project => '/shared/private/' + project },
+    projects: '/source/projects', cli: '/source/cli', skills: '/source/skills', utilities: '/source/utilities', fonts: '/source/fonts',
+  }
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
@@ -288,8 +293,10 @@ test('only the assigned current project has a writable Landlock rule', () => {
   assert.deepEqual(owned.slice(-4), ['--write', '/source/projects/my project', '--cwd', '/source/projects/my project'])
   assert.ok(!owned.includes('/source'))
   assert.equal(readOnly[readOnly.indexOf('/shared/public') - 1], '--read')
+  assert.ok(!readOnly.includes('/shared/public/my project'))
   for (const session of [owned, filesystemArgs({ ...args, writable: true, bot: true })]) {
-    assert.equal(session[session.indexOf('/shared/public') - 1], '--write')
+    assert.equal(session[session.indexOf('/shared/public') - 1], '--read')
+    assert.equal(session[session.indexOf('/shared/public/my project') - 1], '--write')
   }
   const own = '/shared/private/my project'
   const allowedBot = filesystemArgs({ ...args, writable: true, bot: true, privateFiles: true })

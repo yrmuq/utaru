@@ -705,6 +705,7 @@ window.UtaruBots = function ({
     )
     let writable = bot.writable !== false
     let privateFiles = bot.privateFiles === true
+    let webSearch = bot.webSearch !== false
     permissions.append(
       check(951, writable, (value) => {
         writable = value
@@ -715,6 +716,7 @@ window.UtaruBots = function ({
         policy.options[2].disabled = !value
       }),
       check(1303, privateFiles, (value) => { privateFiles = value }),
+      check(1410, webSearch, (value) => { webSearch = value }),
     )
     policy.options[2].disabled = !writable
     const grants = []
@@ -763,6 +765,7 @@ window.UtaruBots = function ({
             alerts: notices(),
             writable,
             privateFiles,
+            webSearch,
           }
           const saved = await call(id ? 'save' : 'create', id, { project, config })
           dlg.close()

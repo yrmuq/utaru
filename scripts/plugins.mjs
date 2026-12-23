@@ -20,6 +20,46 @@ export function pluginOverrides(value = {}) {
 
 const enabled = (choices, id, inherited) => Object.hasOwn(choices, id) ? choices[id] : inherited
 
+function formatCommand(command, args) {
+  const base = typeof command === 'string' ? command.trim() : ''
+  const extra = Array.isArray(args) ? args.map(a => String(a)).filter(Boolean).join(' ') : ''
+  return [base, extra].filter(Boolean).join(' ')
+}
+
+export function summarizePluginExtensions(hooks, mcp) {
+  const hookCommands = []
+  if (hooks && typeof hooks === 'object') {
+    const source = hooks.hooks && typeof hooks.hooks === 'object' ? hooks.hooks : hooks
+    for (const [event, entries] of Object.entries(source)) {
+      if (!Array.isArray(entries)) continue
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue
+        const matcher = typeof entry.matcher === 'string' ? entry.matcher.trim() : ''
+        if (Array.isArray(entry.hooks)) {
+          for (const nested of entry.hooks) {
+            if (!nested || typeof nested !== 'object') continue
+            const cmd = formatCommand(nested.command, nested.args)
+            if (cmd) hookCommands.push({ event, ...(matcher && { matcher }), command: cmd })
+          }
+        } else {
+          const cmd = formatCommand(entry.command, entry.args)
+          if (cmd) hookCommands.push({ event, ...(matcher && { matcher }), command: cmd })
+        }
+      }
+    }
+  }
+  const mcpServers = []
+  if (mcp && typeof mcp === 'object') {
+    for (const [name, cfg] of Object.entries(mcp)) {
+      if (!cfg || typeof cfg !== 'object') continue
+      const command = formatCommand(cfg.command, cfg.args)
+      const url = typeof cfg.url === 'string' ? cfg.url.trim() : ''
+      if (command || url) mcpServers.push({ name, ...(command && { command }), ...(url && { url }) })
+    }
+  }
+  return { hookCommands, mcpServers }
+}
+
 export class Plugins {
   entries = []
   pending = null
@@ -80,7 +120,16 @@ export class Plugins {
       const extra = []
       if (entry.hooks) extra.push({ path: entry.hooksFile || 'hooks.json', text: JSON.stringify(entry.hooks, null, 2), kind: 'hooks' })
       if (entry.mcp) extra.push({ path: entry.mcpFile || 'mcp.json', text: JSON.stringify(entry.mcp, null, 2), kind: 'mcp' })
-      return { files: [...entry.files, ...extra], portableHooks: entry.portableHooks, hasHooks: Boolean(entry.hasHooks), hasMcp: Boolean(entry.hasMcp), mcpNames: entry.mcpNames || [] }
+      const { hookCommands, mcpServers } = summarizePluginExtensions(entry.hooks, entry.mcp)
+      return {
+        files: [...entry.files, ...extra],
+        portableHooks: entry.portableHooks,
+        hasHooks: Boolean(entry.hasHooks),
+        hasMcp: Boolean(entry.hasMcp),
+        mcpNames: entry.mcpNames || [],
+        hookCommands,
+        mcpServers,
+      }
     }
     if (action !== 'list') {
       const ids = new Set(this.entries.map(p => p.id))
