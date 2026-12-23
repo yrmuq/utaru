@@ -747,7 +747,12 @@ try {
   assert.deepEqual(await api(codexTheme, { theme: 'dracula' }), { theme: 'dracula' })
   assert.deepEqual(await api(codexTheme), { theme: 'dracula' })
   assert.deepEqual(await api(codexTheme, { theme: null }), { theme: null })
-  const before = (await api('/api/state')).projects.find(project => project.name === 'one')
+  let before
+  for (let attempt = 0; attempt < 15; attempt++) {
+    before = (await api('/api/state')).projects.find(project => project.name === 'one')
+    if (before && new Set(before.chats.map(chat => chat.profile)).size === 2) break
+    await sleep(250)
+  }
   assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
   assert.equal(before.profile, codex.id)
   await api('/api/projects/rename', { name: 'one', newName: 'one moved' })
