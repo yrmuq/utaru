@@ -147,6 +147,18 @@
           root.style.setProperty(target.outline, darkSurface ? lightBorder : darkBorder);
         }
       }
+      const barBg = colors?.windows ?? colors?.header;
+      if (typeof barBg === 'string' && hexPattern.test(barBg)) root.style.setProperty('--bar-bg', barBg);
+      else root.style.removeProperty('--bar-bg');
+      const vividAccent = colors?.link ?? colors?.accent;
+      if (typeof vividAccent === 'string' && hexPattern.test(vividAccent)) {
+        root.style.setProperty('--accent', vividAccent);
+        const accentFg = contrastInk(vividAccent, lightText, darkText);
+        if (accentFg) root.style.setProperty('--accent-fg', accentFg);
+      } else {
+        root.style.removeProperty('--accent');
+        root.style.removeProperty('--accent-fg');
+      }
       const bgHex = hexPattern.test(colors?.background || '') ? colors.background.toLowerCase() : '';
       const agentHex = hexPattern.test(colors?.agent_message || '') ? colors.agent_message.toLowerCase() : bgHex;
       root.toggleAttribute('data-agent-bordered', Boolean(bgHex && agentHex && bgHex !== agentHex));

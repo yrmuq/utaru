@@ -1,25 +1,25 @@
 /* Utaru unified UI design system (Menu 6.1, Switch 4.12, Buttons 4.9, Input 4.5, Tabs 7, Slider 3.1.1) */
 :root {
   --ui-accent: var(--link, var(--accent, #7aa2ff));
-  --ui-accent-fg: var(--link-fg, #0b1020);
+  --ui-accent-fg: var(--link-fg, #20283a);
   --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 16%, transparent);
   --ui-surface-2: var(--tab-bg, #242936);
   --ui-menu-surface: var(--submenu-bg, var(--window-bg, #1b1e26));
   --ui-text: var(--window-fg, var(--bar-fg, #eef1f7));
   --ui-muted: var(--window-muted, var(--subtle, #939bb0));
   --ui-border: var(--border, rgba(255, 255, 255, 0.14));
-  --ui-border-strong: color-mix(in srgb, var(--ui-text) 24%, var(--ui-border));
+  --ui-border-strong: var(--border, rgba(255, 255, 255, 0.24));
   --ui-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
 }
 :root[data-theme="light"] {
-  --ui-accent-fg: var(--link-fg, #f4f7ff);
+  --ui-accent-fg: var(--link-fg, #e4e6ed);
   --ui-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
 }
 
 /* =========================================================================
    1. Buttons (4.9: Flat solid pill Primary/Danger, hollow outlined Secondary)
    ========================================================================= */
-.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn) {
+.action:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):not(.cli-update):not(.settings-nav-item) {
   min-height: 36px;
   padding: 7px 16px;
   border-radius: 999px;
@@ -29,41 +29,41 @@
   font-weight: 600;
   transition: transform 0.14s ease, opacity 0.14s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
-.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):hover:not(:disabled) {
+.action:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):not(.cli-update):not(.settings-nav-item):hover:not(:disabled) {
   background: color-mix(in srgb, var(--ui-surface-2) 70%, transparent);
   border-color: var(--ui-border-strong);
 }
-.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):active:not(:disabled) {
+.action:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):not(.cli-update):not(.settings-nav-item):active:not(:disabled) {
   transform: scale(0.96);
   background: var(--ui-surface-2);
 }
 
-.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn) {
+.action.primary:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn) {
   background: var(--ui-accent);
   border-color: transparent;
   color: var(--ui-accent-fg);
 }
-.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
+.action.primary:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
   background: var(--ui-accent);
   border-color: transparent;
   opacity: 0.9;
 }
-.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn):active:not(:disabled) {
+.action.primary:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):active:not(:disabled) {
   transform: scale(0.96);
   opacity: 0.84;
 }
 
-.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn) {
+.action.danger:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn) {
   background: var(--danger);
   border-color: transparent;
   color: var(--danger-fg, #2a070c);
 }
-.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
+.action.danger:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
   background: var(--danger);
   border-color: transparent;
   opacity: 0.9;
 }
-.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn):active:not(:disabled) {
+.action.danger:not(#web-chat-controls .action):not(#web-chat-overlay .action):not(.schedule-composer .action):not(.ui-tab-btn):active:not(:disabled) {
   transform: scale(0.96);
   opacity: 0.84;
 }
@@ -110,8 +110,8 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  width: 46px;
-  height: 26px;
+  width: 46px !important;
+  height: 26px !important;
   margin: 0;
   padding: 0;
   border-radius: 999px;

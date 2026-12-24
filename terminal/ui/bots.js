@@ -156,21 +156,23 @@ window.UtaruBots = function ({
     const bots = state().bots || []
     if (!bots.length) return null
     const vertical = state().preferences?.botLayout === 'vertical'
-    const root = box('bot-sidebar')
+    const root = box(vertical ? 'bot-sidebar is-vertical' : 'bot-sidebar is-horizontal')
     const list = box(vertical ? 'bot-column' : 'bot-grid')
     if (vertical) {
       list.hidden = localStorage.getItem('utaru.collapseBots') === 'true'
-      const toggle = control('',t(1107),() => {
+      const toggle = control('', t(1107), () => {
         list.hidden = !list.hidden
         localStorage.setItem('utaru.collapseBots', String(list.hidden))
         label()
-      },'bot-toggle')
+      }, 'bot-toggle')
       const label = () => {
         toggle.textContent = (list.hidden ? '▸ ' : '▾ ') + t(1107)
-        toggle.setAttribute('aria-expanded',String(!list.hidden))
+        toggle.setAttribute('aria-expanded', String(!list.hidden))
       }
       label()
-      root.append(box('bot-line',toggle))
+      const addBotBtn = control('', t(804), () => void create().catch(report), 'icon-btn bot-add-btn')
+      addBotBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M18 13h-5v5c0 .55-.45 1-1 1s-1-.45-1-1v-5H6c-.55 0-1-.45-1-1s.45-1 1-1h5V6c0-.55.45-1 1-1s1 .45 1 1v5h5c.55 0 1 .45 1 1s-.45 1-1 1z"/></svg>'
+      root.append(box('bot-line bot-header-row', toggle, addBotBtn))
     }
     for (const [i,bot] of bots.entries()) {
       const entry = row(bot)

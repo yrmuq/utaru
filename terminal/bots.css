@@ -324,33 +324,110 @@
 }
 
 .bot-sidebar {
-  border-bottom: 1px solid var(--border);
-  padding: 6px 8px 9px;
-  margin-bottom: 5px;
+  padding: 0;
+  margin-bottom: 10px;
+}
+.bot-sidebar.is-vertical {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 3px 0;
+}
+.bot-header-row {
+  padding: 4px 8px;
+}
+.bot-column {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px 4px;
+}
+.bot-column .bot-row {
+  border-radius: 7px;
+  padding: 2px 4px;
+}
+.bot-column .bot-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 0;
+  background: transparent;
+}
+.bot-column .bot-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: none;
 }
 .bot-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill,minmax(43px,1fr));
-  justify-items: center;
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
   align-items: center;
-  gap: 5px 3px;
+  gap: 8px;
+  padding: 2px 0;
 }
-.bot-grid .bot-row, .bot-grid .chat-row-btn {
-  box-sizing: border-box;
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  position: relative;
+.bot-grid::-webkit-scrollbar { display: none; }
+.bot-grid .bot-row {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  border-radius: 10px;
+  background: var(--tab-bg);
+  color: var(--buttons-fg, var(--bar-fg));
+  border: 1px solid var(--border);
   padding: 0;
-  justify-content: center;
+  max-width: 190px;
 }
-.bot-grid .chat-row-btn { display: flex; align-items: center; }
-.bot-grid .bot-row .bot-avatar { width: 40px; height: 40px; }
-.bot-grid .bot-row > .icon-btn, .bot-grid .chat-row-title { display: none; }
-.bot-grid .chat-row-indicators { position: absolute; z-index: 1; right: 0; top: 1px; }
-.bot-grid .bot-muted { position: absolute; right: 0; bottom: 0; background: var(--bar-bg); border-radius: 50%; }
-.bot-grid .bot-row:is(.active,:hover), .bot-drop { outline: 2px solid var(--link); }
-.bot-toggle { color: inherit; background: transparent; border: 0; font-weight: 600; cursor: pointer; }
+.bot-grid .chat-row-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px 5px 7px;
+  width: auto;
+  height: auto;
+  border-radius: 10px;
+}
+.bot-grid .bot-row .bot-avatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 0;
+  background: transparent;
+  flex: none;
+}
+.bot-grid .bot-row .bot-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: none;
+}
+.bot-grid .bot-row > .icon-btn { display: none; }
+.bot-grid .chat-row-title {
+  display: inline;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bot-grid .chat-row-indicators {
+  position: static;
+  margin-inline-start: 2px;
+}
+.bot-grid .bot-muted {
+  position: static;
+  font-size: 11px;
+  color: var(--buttons-muted, var(--subtle));
+}
+.bot-grid .bot-row:hover {
+  background: var(--tab-active-bg);
+  color: var(--selected-fg, var(--bar-fg));
+}
+.bot-grid .bot-row.active {
+  background: var(--tab-bg);
+  border-color: var(--border);
+}
+.bot-drop { outline: 2px solid var(--link); }
+.bot-toggle { color: inherit; background: transparent; border: 0; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 3px 2px; }
 .bot-task-tabs {
   flex: none;
   display: flex;
@@ -366,10 +443,10 @@
 details.bot-card { display: block; }
 details.bot-card > summary { cursor: pointer; }
 details.bot-card[open] > summary { margin-bottom: 12px; }
-#security-log { position: relative; flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; }
+#security-log { position: relative; flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; }
 #security-log > span {
   position: absolute; inset: -2px -3px auto auto; font-size: 10px; font-weight: 700;
-  padding: 1px 4px; background: #bf2532; color: white; border-radius: 10px;
+  padding: 1px 4px; background: var(--danger); color: var(--danger-fg, #fff); border-radius: 10px;
 }
 .policy-settings input[type=number] { width: 6em; flex: none; }
 #dialog:has(.policy-editor) { width: min(535px,calc((100vw - 20px) / var(--interface-scale))); }

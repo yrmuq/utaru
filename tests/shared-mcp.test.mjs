@@ -520,3 +520,35 @@ test('SharedAuth returns a scrubbed JSON-RPC error instead of closing the socket
   assert.doesNotMatch(parsed.error.message, /super-secret-n8n-token/)
   assert.equal(requests, 1)
 })
+
+test('RemoteMcp attaches MCP-Protocol-Version header from non-initialize request bodies like server/discover', async context => {
+  const seen = []
+  const remote = new RemoteMcp({
+    name: 'n8n',
+    url: 'https://mcp.example/endpoint',
+    bearer: 'secret-token',
+  }, () => {}, async (url, init) => {
+    const headers = new Headers(init?.headers)
+    seen.push({
+      method: init?.method,
+      protoHeader: headers.get('mcp-protocol-version'),
+    })
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { serverInfo: { name: 'n8n', version: '1' } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  context.after(() => remote.close())
+  const transport = remote.transport()
+  await transport.start()
+  context.after(() => transport.close())
+  await transport.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'server/discover',
+    params: { protocolVersion: '2026-07-28' },
+  })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].protoHeader, '2026-07-28')
+})

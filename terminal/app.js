@@ -56,19 +56,22 @@ const settingsTabMain = byId('settings-tab-main')
 const settingsTabVault = byId('settings-tab-vault')
 const settingsTabSecurity = byId('settings-tab-security')
 const settingsTabNotifications = byId('settings-tab-notifications')
+const settingsTabData = byId('settings-tab-data')
+const settingsTabUpdates = byId('settings-tab-updates')
+const settingsTabAbout = byId('settings-tab-about')
+const settingsTabDev = byId('settings-tab-dev')
 const settingsPanelMain = byId('settings-panel-main')
 const settingsPanelVault = byId('settings-panel-vault')
 const settingsPanelSecurity = byId('settings-panel-security')
 const settingsPanelNotifications = byId('settings-panel-notifications')
+const settingsPanelData = byId('settings-panel-data')
+const settingsPanelUpdates = byId('settings-panel-updates')
+const settingsPanelAbout = byId('settings-panel-about')
+const settingsPanelDev = byId('settings-panel-dev')
 const settingsClose = byId('settings-dialog-close')
-const devSettingsButton = byId('open-dev-settings')
-const devSettingsPopover = byId('dev-settings-popover')
-const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
+const devInputs = [...settingsPanelDev.querySelectorAll('input[name]')]
 const activeSessionTools = byId('active-session-tools')
-const activeSessionToolsToggle = byId('active-session-tools-toggle')
-const activeSessionToolsTray = byId('active-session-tools-tray')
 const activeSessionBotActions = byId('active-session-bot-actions')
-const webChatCommands = byId('web-chat-commands')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
 const webChatModeList = byId('web-chat-mode-list')
@@ -2089,9 +2092,15 @@ function renderChat(project, chat) {
   const tray = element('div', 'chat-row-actions-tray')
   tray.inert = !isOpen
   const inner = element('div', 'chat-row-actions-inner')
+  const restartBtn = control('', catalog?.code === 'ru' ? 'Перезапустить' : 'Restart', () => {
+    collapseChatRowActions()
+    void restartChat(project, chat)
+  }, 'icon-btn chat-restart-btn')
+  restartBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>'
   const splitBtn = control('', t(1270), () => { collapseChatRowActions(); void openInSplit(project, chat) }, 'icon-btn chat-split-btn')
   splitBtn.append(splitIcon())
   inner.append(
+    restartBtn,
     control('✎', t(47), () => { collapseChatRowActions(); editChat(project, chat, 'title') }),
     splitBtn,
     control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => { collapseChatRowActions(); editChat(project, chat, 'archive') }),
@@ -2437,22 +2446,13 @@ function clampHeaderPart(value, limit = 15) {
   return chars.slice(0, limit).join('').trimEnd() + '…'
 }
 
-function setSessionToolsExpanded(open, collapsible = !activeSessionToolsToggle.hidden) {
-  sessionToolsExpanded = collapsible && Boolean(open)
-  if (!collapsible) {
-    delete activeSessionTools.dataset.expanded
-    activeSessionToolsToggle.hidden = true
-    activeSessionToolsToggle.setAttribute('aria-expanded', 'false')
-    activeSessionToolsTray.inert = false
-    return
-  }
-  activeSessionToolsToggle.hidden = false
-  activeSessionTools.dataset.expanded = String(sessionToolsExpanded)
-  activeSessionToolsToggle.setAttribute('aria-expanded', String(sessionToolsExpanded))
-  activeSessionToolsTray.inert = !sessionToolsExpanded
-  if (!sessionToolsExpanded && webChatCommandList.matches(':popover-open')) {
-    webChatCommandList.hidePopover()
-  }
+async function restartChat(project, chat) {
+  try {
+    const running = snapshot.sessions.find(item =>
+      item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
+    if (running) await api('/sessions/stop', { id: running.id })
+    await start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
+  } catch (error) { report(error) }
 }
 
 function sessionLabel(session, withContext = true) {
@@ -2465,11 +2465,8 @@ function sessionLabel(session, withContext = true) {
   return withContext ? [session.project, action, owner?.label].filter(Boolean).join(' · ') : action
 }
 
-function renderReleases() {
-  const footer = byId('cli-versions')
-  const installed = snapshot.releases.filter(release => release.current)
-  footer.hidden = installed.length === 0
-  footer.replaceChildren(...installed.map(release => {
+function buildCliReleaseRows(installed) {
+  return installed.map(release => {
     const row = element('div', 'cli-version')
     row.style.setProperty('--provider', providerColors[release.provider])
     const actions = element('div', 'cli-version-actions')
@@ -2496,25 +2493,44 @@ function renderReleases() {
       actions.append(control('!', text, () => report({ code: release.error })))
     }
     return row
-  }))
+  })
+}
+
+function buildAppReleaseRow(release) {
+  const row = element('div', 'cli-version app-version')
+  row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
+  if (release.update) {
+    const link = element('a', 'icon-btn', '↑')
+    link.href = release.update.url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.title = t(97, { version: release.update.version })
+    link.setAttribute('aria-label', link.title)
+    row.append(link)
+  }
+  return row
+}
+
+function renderReleases() {
+  const footer = byId('cli-versions')
+  const installed = snapshot.releases.filter(release => release.current)
+  footer.hidden = installed.length === 0
+  footer.replaceChildren(...buildCliReleaseRows(installed))
   byId('connect-terminal').disabled = terminalProjects().length === 0
   const app = byId('app-version')
   const release = snapshot.appRelease
   app.replaceChildren()
-  if (release) {
-    const row = element('div', 'cli-version app-version')
-    row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
-    if (release.update) {
-      const link = element('a', 'icon-btn', '↑')
-      link.href = release.update.url
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.title = t(97, { version: release.update.version })
-      link.setAttribute('aria-label', link.title)
-      row.append(link)
-    }
-    app.append(row)
+  if (release) app.append(buildAppReleaseRow(release))
+  const updatesCli = byId('settings-updates-cli')
+  if (updatesCli) {
+    updatesCli.replaceChildren(...(installed.length ? buildCliReleaseRows(installed) : [element('span', 'vault-empty', '—')]))
   }
+  const updatesApp = byId('settings-updates-app')
+  if (updatesApp) {
+    updatesApp.replaceChildren(...(release ? [buildAppReleaseRow(release)] : [element('span', 'vault-empty', '—')]))
+  }
+  const aboutVersion = byId('settings-about-version')
+  if (aboutVersion) aboutVersion.textContent = release?.current ? `v${release.current}` : ''
 }
 
 function render() {
@@ -2586,7 +2602,6 @@ function render() {
   updateTerminalAuth()
   const header = byId('active-session-bar')
   const identity = byId('active-session-identity')
-  const actions = byId('active-session-actions')
   const loginOpen = Boolean(accountLogin.profile())
   const projectsHeader = !loginOpen ? projectsUi.header() : null
   const botHeader = !loginOpen && !projectsHeader && !session ? botUi.header() : null
@@ -2595,19 +2610,11 @@ function render() {
   header.hidden = false
   policyUi.sync()
   header.toggleAttribute('data-chat', splitHeader)
-  const sessionKey = loginOpen ? '__login__' : projectsHeader ? '__projects__' : session ? (appearanceDemo ? '__demo__' : session.id) : botHeader ? '__bot__' : null
-  if (sessionKey !== sessionToolsSessionId) {
-    sessionToolsSessionId = sessionKey
-    sessionToolsExpanded = false
-  }
-  setSessionToolsExpanded(sessionToolsExpanded, chatSession)
-  activeSessionToolsTray.hidden = !session || loginOpen || Boolean(projectsHeader)
-  if (chatStatusInfoBtn) chatStatusInfoBtn.hidden = !chatSession || Boolean(appearanceDemo)
+  const showRightTools = Boolean(botHeader || projectsHeader)
+  activeSessionTools.hidden = !showRightTools
   activeSessionBotActions.replaceChildren()
-  activeSessionBotActions.hidden = !botHeader && !projectsHeader
+  activeSessionBotActions.hidden = !showRightTools
   identity.replaceChildren()
-  actions.replaceChildren()
-  webChatCommands.hidden = loginOpen || Boolean(projectsHeader) || session?.view !== 'utaru'
   if (loginOpen) {
     identity.append(element('span', 'active-session-label', t(1177)))
   } else if (projectsHeader) {
@@ -2617,50 +2624,10 @@ function render() {
     activeSessionBotActions.append(...projectsHeader.actions)
   } else if (session) {
     const owner = profile(session.profile)
-    const chatTitle = sessionLabel(session, false)
-    const readOnly = session.project && !session.writable && t(31)
-    const fullLabel = appearanceDemo ? t(432) : [owner?.label, session.project, chatTitle, readOnly].filter(Boolean).join(' · ')
-    const displayLabel = appearanceDemo ? t(432) : [
-      clampHeaderPart(owner?.label, 15),
-      clampHeaderPart(session.project, 15),
-      clampHeaderPart(chatTitle, 15),
-      readOnly,
-    ].filter(Boolean).join(' · ')
-    const labelNode = element('span', 'active-session-label', displayLabel)
-    if (fullLabel && fullLabel !== displayLabel) labelNode.title = fullLabel
+    const projectLabel = appearanceDemo ? t(432) : (session.project || owner?.label || '')
+    const labelNode = element('span', 'active-session-label', projectLabel)
+    if (projectLabel) labelNode.title = projectLabel
     identity.append(avatar(owner), labelNode)
-    if (session.view !== 'utaru') identity.append(activityDot(session.status))
-    if (chatSession) {
-      if (session.project && !appearanceDemo) {
-        actions.append(control(t(1227), t(1228), () => void openProjectDiff(session.project), 'action'))
-      }
-      if (session.view === 'utaru' && session.chat && !appearanceDemo) {
-        const forkBtn = control(t(1225), t(1225), () => void webChat.fork(), 'action')
-        forkBtn.disabled = session.status !== 'idle' || !webChat.canFork()
-        actions.append(forkBtn)
-      }
-      if (session.view === 'utaru' && !appearanceDemo) {
-        const showing = webChat.showThinking()
-        const thinkingBtn = control(t(1287), t(showing ? 1289 : 1288), () => {
-          webChat.toggleThinking()
-          render()
-        }, 'action')
-        thinkingBtn.setAttribute('aria-pressed', String(showing))
-        actions.append(thinkingBtn)
-      }
-      const target = session.view === 'utaru' ? 'cli' : 'utaru'
-      const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
-        () => appearanceDemo ? closeAppearanceDemo() : void switchChat(target), 'action session-view-toggle')
-      button.disabled = switchingChat === session.id || !session.chat || pendingChatSwitch?.id === session.id
-      actions.append(button)
-    }
-    actions.append(control('×', t(41), async () => {
-      if (appearanceDemo) return closeAppearanceDemo()
-        try {
-          await api('/sessions/stop', { id: session.id })
-          await refresh()
-        } catch (error) { report(error) }
-      }))
   } else if (botHeader) {
     const labelNode = element('span', 'active-session-label', botHeader.name)
     labelNode.title = botHeader.name
@@ -3400,6 +3367,7 @@ async function applyLanguage() {
   if (settingsDialog.open && !skillPanel.hidden) void globalSkills.load()
   if (settingsDialog.open && !pluginPanel.hidden) void globalPlugins.load()
   document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
+  document.querySelectorAll('[data-ru]').forEach(node => { node.textContent = catalog?.code === 'ru' ? node.dataset.ru : node.dataset.en })
   document.querySelectorAll('[data-title]').forEach(node => {
     node.title = t(node.dataset.title)
     node.setAttribute('aria-label', node.title)
@@ -3431,7 +3399,6 @@ function setSidebar(open) {
     sidebarModeMenu.hidePopover()
     githubRepoFilterMenu.hidePopover()
     addMenu.hidePopover()
-    devSettingsPopover.hidePopover()
     projectMenu.hidePopover()
   }
   resizeTerminal()
@@ -3657,6 +3624,10 @@ sidebarModeProjects.onclick = () => setSidebarMode('projects')
 byId('add-account-item').onclick = () => {
   addMenu.hidePopover()
   accountForm()
+}
+byId('add-project-item').onclick = () => {
+  addMenu.hidePopover()
+  void newProject(null)
 }
 byId('add-bot-item').onclick = () => {
   addMenu.hidePopover()
@@ -4234,7 +4205,7 @@ function clampSettingsDialog(x, y) {
 }
 
 function selectSettingsTab(tab) {
-  if (tab !== 'main') hideAppearanceMenus()
+  if (tab !== 'main' && tab !== 'notifications') hideAppearanceMenus()
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
     ['proxy', proxyTab, proxyPanel],
@@ -4243,6 +4214,10 @@ function selectSettingsTab(tab) {
     ['vault', settingsTabVault, settingsPanelVault],
     ['security', settingsTabSecurity, settingsPanelSecurity],
     ['notifications', settingsTabNotifications, settingsPanelNotifications],
+    ['data', settingsTabData, settingsPanelData],
+    ['updates', settingsTabUpdates, settingsPanelUpdates],
+    ['about', settingsTabAbout, settingsPanelAbout],
+    ['dev', settingsTabDev, settingsPanelDev],
   ]
   for (const [name, btn, panel] of tabs) {
     const selected = name === tab
@@ -4267,13 +4242,20 @@ function openSettingsDialog(tab = 'main') {
   }
   selectSettingsTab(tab)
   settingsBody.scrollTop = 0
-  if (tab === 'main') fontButton.focus({ preventScroll: true })
-  else if (tab === 'proxy') proxyTab.focus({ preventScroll: true })
-  else if (tab === 'plugins') pluginTab.focus({ preventScroll: true })
-  else if (tab === 'skills') skillTab.focus({ preventScroll: true })
-  else if (tab === 'vault') settingsTabVault.focus({ preventScroll: true })
-  else if (tab === 'security') settingsTabSecurity.focus({ preventScroll: true })
-  else settingsTabNotifications.focus({ preventScroll: true })
+  const focusMap = {
+    main: fontButton,
+    proxy: proxyTab,
+    skills: skillTab,
+    plugins: pluginTab,
+    vault: settingsTabVault,
+    security: settingsTabSecurity,
+    notifications: settingsTabNotifications,
+    data: settingsTabData,
+    updates: settingsTabUpdates,
+    about: settingsTabAbout,
+    dev: settingsTabDev,
+  }
+  ;(focusMap[tab] || settingsTabMain).focus({ preventScroll: true })
 }
 
 function closeSettingsDialog() {
@@ -4293,6 +4275,10 @@ pluginTab.onclick = () => selectSettingsTab('plugins')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
 settingsTabSecurity.onclick = () => selectSettingsTab('security')
 settingsTabNotifications.onclick = () => selectSettingsTab('notifications')
+settingsTabData.onclick = () => selectSettingsTab('data')
+settingsTabUpdates.onclick = () => selectSettingsTab('updates')
+settingsTabAbout.onclick = () => selectSettingsTab('about')
+settingsTabDev.onclick = () => selectSettingsTab('dev')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
   proxyUi.clear()
@@ -4333,13 +4319,7 @@ function positionSettingsPopovers() {
   if (addMenu.matches(':popover-open')) {
     positionPopover(addMenu, addButton)
   }
-  if (devSettingsPopover.matches(':popover-open')) {
-    positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
-  }
   positionAppearanceMenus()
-  if (webChatCommandList.matches(':popover-open')) {
-    positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
-  }
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
   }
@@ -4364,7 +4344,7 @@ function positionSettingsPopovers() {
   }
 }
 
-devSettingsButton.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
+settingsTabDev.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
 let logoClicks = 0
 let lastLogoClick = 0
 document.addEventListener('click', event => {
@@ -4377,9 +4357,9 @@ document.addEventListener('click', event => {
   lastLogoClick = now
   if (++logoClicks !== 5) return
   logoClicks = 0
-  const enabled = devSettingsButton.hidden
-  devSettingsButton.hidden = !enabled
-  if (!enabled) devSettingsPopover.hidePopover()
+  const enabled = settingsTabDev.hidden
+  settingsTabDev.hidden = !enabled
+  if (!enabled && settingsTabDev.getAttribute('aria-selected') === 'true') selectSettingsTab('main')
   localStorage.setItem('utaru.devSettings', String(enabled))
 })
 
@@ -4412,18 +4392,11 @@ function bindPopoverTrigger(button, popover, place) {
   })
 }
 
-activeSessionToolsToggle.onclick = () => {
-  setSessionToolsExpanded(!sessionToolsExpanded, true)
-}
 document.addEventListener('click', event => {
-  if (sessionToolsExpanded && !activeSessionTools.contains(event.target) && !webChatCommandList.contains(event.target)) {
-    setSessionToolsExpanded(false, true)
-  }
   if (expandedChatActions && !event.target.closest?.('.chat-row-actions')) {
     collapseChatRowActions()
   }
 })
-bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
 bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
 bindPopoverTrigger(byId('schedule-attach'), webChatAddList, positionSettingsPopovers)
@@ -4505,7 +4478,6 @@ webChatModelList.addEventListener('scroll', () => {
 bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
 bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
 bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)
-bindPopoverTrigger(devSettingsButton, devSettingsPopover, positionSettingsPopovers)
 settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')
