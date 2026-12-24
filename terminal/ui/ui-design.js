@@ -230,6 +230,7 @@
 
     let currentBtn = null;
     let glideTimer = 0;
+    let scheduled = false;
 
     const getButtons = () => [...dock.querySelectorAll(':scope > button')];
     const getActive = () => getButtons().find(b =>
@@ -241,24 +242,36 @@
     ) || getButtons().find(b => !b.hidden);
 
     const place = (left, width, sy = 1) => {
-      pill.style.width = `${width}px`;
-      pill.style.transform = `translateX(${left}px) scaleY(${sy})`;
+      const nextW = `${width}px`;
+      const nextT = `translateX(${left}px) scaleY(${sy})`;
+      if (pill.style.width !== nextW) pill.style.width = nextW;
+      if (pill.style.transform !== nextT) pill.style.transform = nextT;
     };
 
     const syncButtons = () => {
-      for (const btn of getButtons()) btn.classList.add('ui-tab-btn');
+      for (const btn of getButtons()) {
+        if (!btn.classList.contains('ui-tab-btn')) btn.classList.add('ui-tab-btn');
+      }
+    };
+
+    const setGliding = on => {
+      if (on) {
+        if (!pill.classList.contains('gliding')) pill.classList.add('gliding');
+      } else if (pill.classList.contains('gliding')) {
+        pill.classList.remove('gliding');
+      }
     };
 
     const move = (target, instant) => {
       syncButtons();
       if (!target || target.offsetWidth === 0) {
-        pill.style.width = '0px';
+        if (pill.style.width !== '0px') pill.style.width = '0px';
         return;
       }
       clearTimeout(glideTimer);
       if (instant || !currentBtn || currentBtn === target || currentBtn.offsetWidth === 0) {
         if (instant) pill.style.transition = 'none';
-        pill.classList.remove('gliding');
+        setGliding(false);
         place(target.offsetLeft, target.offsetWidth, 1);
         if (instant) requestAnimationFrame(() => { pill.style.transition = ''; });
         currentBtn = target;
@@ -272,28 +285,53 @@
       const stretch = Math.min(dist * 0.45, 34);
       const midW = Math.max(fromW, toW) + stretch;
       const midL = toL > fromL ? fromL + dist * 0.30 : (fromL + fromW - dist * 0.30) - midW;
-      pill.classList.add('gliding');
+      setGliding(true);
       place(midL, midW, 0.91);
       glideTimer = setTimeout(() => {
-        pill.classList.remove('gliding');
+        setGliding(false);
         place(toL, toW, 1);
       }, 115);
       currentBtn = target;
     };
 
-    const obs = new MutationObserver(() => {
-      const next = getActive();
-      move(next, !currentBtn || currentBtn.offsetWidth === 0);
+    const scheduleSync = () => {
+      if (scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        const next = getActive();
+        move(next, !currentBtn || currentBtn.offsetWidth === 0);
+      });
+    };
+
+    syncButtons();
+
+    const obs = new MutationObserver(records => {
+      let relevant = false;
+      for (const rec of records) {
+        if (rec.target === pill) continue;
+        if (rec.type === 'childList') {
+          relevant = true;
+          break;
+        }
+        if (rec.type === 'attributes' && rec.target instanceof HTMLButtonElement && rec.target.parentNode === dock) {
+          relevant = true;
+          break;
+        }
+      }
+      if (relevant) scheduleSync();
     });
     obs.observe(dock, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-selected', 'aria-pressed', 'class', 'hidden'] });
 
     if (typeof ResizeObserver === 'function') {
-      const ro = new ResizeObserver(() => move(getActive(), true));
+      const ro = new ResizeObserver(() => {
+        const next = getActive();
+        if (next && next.offsetWidth > 0) move(next, true);
+      });
       ro.observe(dock);
     }
 
-    syncButtons();
-    requestAnimationFrame(() => move(getActive(), true));
+    scheduleSync();
   }
 
   /* -----------------------------------------------------------------------
@@ -387,11 +425,27 @@
 
   function init() {
     scan(document);
+    const pending = new Set();
+    let scanScheduled = false;
+    const flushScan = () => {
+      scanScheduled = false;
+      const nodes = [...pending];
+      pending.clear();
+      for (const node of nodes) {
+        if (node.isConnected) scan(node);
+      }
+    };
     const bodyObs = new MutationObserver(records => {
       for (const rec of records) {
         for (const node of rec.addedNodes) {
-          if (node instanceof Element) scan(node);
+          if (!(node instanceof Element)) continue;
+          if (node.closest('.ui-menu-wrap, .ui-menu-list, .ui-sl, .ui-tab-pill')) continue;
+          pending.add(node);
         }
+      }
+      if (pending.size && !scanScheduled) {
+        scanScheduled = true;
+        requestAnimationFrame(flushScan);
       }
     });
     if (document.body) bodyObs.observe(document.body, { childList: true, subtree: true });
