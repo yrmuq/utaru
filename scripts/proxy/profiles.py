@@ -89,29 +89,87 @@ def stream(f):
 def manual(f):
     protocol = f["protocol"]
     check(protocol in PROTOCOLS)
-    server = {"address": hostname(f["address"].strip("[]")), "port": int(f["port"])}
-    check(0 < server["port"] <= 65535)
+    settings = {"address": hostname(f["address"].strip("[]")), "port": int(f["port"])}
+    check(0 < settings["port"] <= 65535)
     secret = f.get("password", "")
     if protocol in ("vless", "vmess"):
         check(f.get("uuid"))
-        user = {"id": f["uuid"]}
+        settings["id"] = f["uuid"]
         if protocol == "vless":
-            user.update(flow=f.get("flow", ""), encryption=f.get("encryption") or "none")
+            settings.update(flow=f.get("flow", ""), encryption=f.get("encryption") or "none")
         else:
-            user.update(security=f.get("cipher") or "auto", alterId=int(f.get("aid") or 0))
-        server["users"] = [user]
-        settings = {"vnext": [server]}
+            int(f.get("aid") or 0)
+            settings["security"] = f.get("cipher") or "auto"
+    elif protocol in ("socks", "http"):
+        if f.get("username") or secret:
+            settings.update({"user": f.get("username", ""), "pass": secret})
     else:
-        if protocol in ("socks", "http"):
-            if f.get("username") or secret:
-                server["users"] = [{"user": f.get("username", ""), "pass": secret}]
-        else:
-            check(secret)
-            server["password"] = secret
-            if protocol == "shadowsocks":
-                server["method"] = f["cipher"]
-        settings = {"servers": [server]}
+        check(secret)
+        settings["password"] = secret
+        if protocol == "shadowsocks":
+            settings["method"] = f["cipher"]
     return {"protocol": protocol, "settings": settings, "streamSettings": stream(f)}
+
+
+def normalize_outbound(outbound):
+    if not isinstance(outbound, dict):
+        return outbound
+    settings = outbound.get("settings")
+    if not isinstance(settings, dict):
+        return outbound
+    protocol = (outbound.get("protocol") or "").lower()
+    if protocol in ("vless", "vmess") and isinstance(settings.get("vnext"), list):
+        vnext = settings["vnext"]
+        if len(vnext) != 1 or not isinstance(vnext[0], dict):
+            return outbound
+        server = vnext[0]
+        users = server.get("users")
+        if "address" not in server or "port" not in server or not isinstance(users, list) or len(users) != 1 or not isinstance(users[0], dict):
+            return outbound
+        user = users[0]
+        flat = {k: v for k, v in settings.items() if k != "vnext"}
+        flat.update(address=server["address"], port=server["port"])
+        if "id" in user:
+            flat["id"] = user["id"]
+        for key in ("level", "email"):
+            if key in user:
+                flat[key] = user[key]
+        if protocol == "vless":
+            for key in ("flow", "encryption", "seed", "reverse", "testpre", "testseed"):
+                if key in user:
+                    flat[key] = user[key]
+        else:
+            if "security" in user:
+                flat["security"] = user["security"]
+        return {**outbound, "settings": flat}
+    if protocol in ("trojan", "shadowsocks", "socks", "http") and isinstance(settings.get("servers"), list):
+        servers = settings["servers"]
+        if len(servers) != 1 or not isinstance(servers[0], dict):
+            return outbound
+        server = servers[0]
+        if "address" not in server or "port" not in server:
+            return outbound
+        flat = {k: v for k, v in settings.items() if k != "servers"}
+        flat.update(address=server["address"], port=server["port"])
+        for key in ("level", "email"):
+            if key in server:
+                flat[key] = server[key]
+        if protocol in ("socks", "http"):
+            if "headers" in server:
+                flat["headers"] = server["headers"]
+            users = server.get("users")
+            if isinstance(users, list) and len(users) == 1 and isinstance(users[0], dict):
+                user = users[0]
+                for key in ("user", "pass", "level", "email"):
+                    if key in user:
+                        flat[key] = user[key]
+        else:
+            if "password" in server:
+                flat["password"] = server["password"]
+            if protocol == "shadowsocks" and "method" in server:
+                flat["method"] = server["method"]
+        return {**outbound, "settings": flat}
+    return outbound
 
 
 def share(link):
@@ -152,20 +210,15 @@ def share(link):
 def _stored_secret(existing, protocol):
     if not existing:
         return ""
-    outbound = existing.get("outbound") or {}
+    outbound = normalize_outbound(existing.get("outbound") or {})
     old_proto = (outbound.get("protocol") or "").lower()
     settings = outbound.get("settings") or {}
     if protocol in ("vless", "vmess") and old_proto in ("vless", "vmess"):
-        vnext = settings.get("vnext") or []
-        users = (vnext[0].get("users") or []) if vnext else []
-        return users[0].get("id", "") if users else ""
+        return settings.get("id", "")
     if protocol in ("trojan", "shadowsocks") and old_proto in ("trojan", "shadowsocks"):
-        servers = settings.get("servers") or []
-        return servers[0].get("password", "") if servers else ""
+        return settings.get("password", "")
     if protocol in ("socks", "http") and old_proto in ("socks", "http"):
-        servers = settings.get("servers") or []
-        users = (servers[0].get("users") or []) if servers else []
-        return users[0].get("pass", "") if users else ""
+        return settings.get("pass", "")
     return ""
 
 
@@ -179,7 +232,7 @@ def _redact_json(value):
 
 
 def describe_profile(profile):
-    outbound = profile.get("outbound") or {}
+    outbound = normalize_outbound(profile.get("outbound") or {})
     protocol = (outbound.get("protocol") or "").lower()
     readonly = bool(profile.get("sub"))
     stream_cfg = outbound.get("streamSettings") or {}
@@ -190,30 +243,23 @@ def describe_profile(profile):
     if manual_ok:
         try:
             fields = {"protocol": protocol, "network": network, "security": security}
+            fields["address"] = str(settings["address"])
+            fields["port"] = str(settings["port"])
             if protocol in ("vless", "vmess"):
-                server = settings["vnext"][0]
-                user = server["users"][0]
-                fields["address"] = str(server["address"])
-                fields["port"] = str(server["port"])
-                has_secret = bool(user.get("id"))
+                has_secret = bool(settings.get("id"))
                 if protocol == "vless":
-                    fields["flow"] = user.get("flow", "")
-                    fields["encryption"] = user.get("encryption") or "none"
+                    fields["flow"] = settings.get("flow", "")
+                    fields["encryption"] = settings.get("encryption") or "none"
                 else:
-                    fields["cipher"] = user.get("security") or "auto"
-                    fields["aid"] = str(user.get("alterId") or 0)
+                    fields["cipher"] = settings.get("security") or "auto"
+                    fields["aid"] = str(settings.get("alterId") or 0)
+            elif protocol in ("socks", "http"):
+                fields["username"] = settings.get("user", "")
+                has_secret = bool(settings.get("pass"))
             else:
-                server = settings["servers"][0]
-                fields["address"] = str(server["address"])
-                fields["port"] = str(server["port"])
-                if protocol in ("socks", "http"):
-                    user = (server.get("users") or [{}])[0]
-                    fields["username"] = user.get("user", "")
-                    has_secret = bool(user.get("pass"))
-                else:
-                    has_secret = bool(server.get("password"))
-                    if protocol == "shadowsocks":
-                        fields["cipher"] = server.get("method", "")
+                has_secret = bool(settings.get("password"))
+                if protocol == "shadowsocks":
+                    fields["cipher"] = settings.get("method", "")
             if security == "tls":
                 tls = stream_cfg.get("tlsSettings") or {}
                 fields["sni"] = tls.get("serverName", "")
@@ -283,7 +329,7 @@ def parse_profile(source, existing=None):
             check(len(keys) == len(raw) and not keys.intersection({"inbounds", "proxysettings", "sendthrough"}))
             check(not re.search(r'"dialerproxy"\s*:', json.dumps(raw), re.I))
             check(raw["protocol"].lower() not in ("freedom", "direct", "blackhole", "block", "dns", "loopback"))
-            outbound = raw
+            outbound = normalize_outbound(raw)
         else:
             merged = dict(source)
             proto = merged.get("protocol")
@@ -295,7 +341,7 @@ def parse_profile(source, existing=None):
                     elif proto in ("trojan", "shadowsocks") and not merged.get("password"):
                         merged["password"] = saved
                     elif proto in ("socks", "http") and not merged.get("password") and (
-                        merged.get("username") or not (existing.get("outbound", {}).get("settings", {}).get("servers", [{}])[0].get("users") or [{}])[0].get("user")
+                        merged.get("username") or not (normalize_outbound(existing.get("outbound") or {}).get("settings") or {}).get("user")
                     ):
                         merged["password"] = saved
             outbound = manual(merged)

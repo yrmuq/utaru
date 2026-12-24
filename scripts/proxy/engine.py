@@ -15,7 +15,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from profiles import Fault, check, exceptions
+from profiles import Fault, check, exceptions, normalize_outbound
 
 ROOT = Path("/var/lib/utaru-proxy")
 UID = 19000
@@ -143,7 +143,7 @@ def tun():
 
 
 def config(profile, settings, proxy=None):
-    out = {"log": {"loglevel": "none"}, "outbounds": [profile["outbound"]]}
+    out = {"log": {"loglevel": "none"}, "outbounds": [normalize_outbound(profile["outbound"])]}
     if proxy:
         port, token = proxy
         out["inbounds"] = [{"listen": "127.0.0.1", "port": port, "protocol": "http",

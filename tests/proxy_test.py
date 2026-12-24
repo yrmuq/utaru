@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from engine import config, firewall
-from profiles import Fault, exceptions, parse_profile, subscription
+from profiles import Fault, describe_profile, exceptions, normalize_outbound, parse_profile, subscription
 from service import DEFAULT, Manager
 
 
@@ -68,15 +68,99 @@ class ProxyTest(unittest.TestCase):
                 "vmess://" + b64encode(json.dumps(dict(id=key, add="server.test", port=123)).encode()).decode()]
         entries = subscription(b64encode("\n".join(rows).encode()).decode())
         self.assertEqual(len(entries), 5)
-        self.assertEqual(entries[0]["outbound"]["settings"]["vnext"][0]["users"][0]["flow"], "xtls-rprx-vision")
+        self.assertEqual(entries[0]["outbound"]["settings"]["flow"], "xtls-rprx-vision")
+        self.assertNotIn("vnext", entries[0]["outbound"]["settings"])
         self.assertEqual(entries[0]["outbound"]["streamSettings"]["realitySettings"]["publicKey"], "key")
         self.assertEqual(entries[1]["outbound"]["streamSettings"]["xhttpSettings"]["path"], "/stream")
-        self.assertEqual(entries[3]["outbound"]["settings"]["servers"][0]["password"], "pass")
+        self.assertEqual(entries[2]["outbound"]["settings"]["password"], "demo")
+        self.assertNotIn("servers", entries[2]["outbound"]["settings"])
+        self.assertEqual(entries[3]["outbound"]["settings"]["password"], "pass")
+        self.assertEqual(entries[3]["outbound"]["settings"]["method"], "aes-256-gcm")
+        self.assertNotIn("servers", entries[3]["outbound"]["settings"])
+        self.assertEqual(entries[4]["outbound"]["settings"]["id"], key)
+        self.assertEqual(entries[4]["outbound"]["settings"]["security"], "auto")
+        self.assertNotIn("vnext", entries[4]["outbound"]["settings"])
+        self.assertNotIn("alterId", entries[4]["outbound"]["settings"])
         with self.assertRaises(Fault):
             parse_profile({"json": '{"protocol":"freedom"}'})
         with self.assertRaises(Fault):
             parse_profile({"link": "vless://invalid"})
         self.assertEqual(parse_profile({"json": '{"protocol":"wireguard","settings":{}}'})["outbound"]["tag"], "upstream")
+
+    def test_legacy_nested_outbounds_normalize_to_flat(self):
+        key = "12345678-1234-1234-1234-123456789abc"
+        legacy_profiles = [
+            {
+                "name": "legacy-vless",
+                "outbound": {
+                    "protocol": "vless",
+                    "tag": "upstream",
+                    "settings": {"vnext": [{"address": "v.test", "port": 443, "users": [
+                        {"id": key, "flow": "xtls-rprx-vision", "encryption": "none"}
+                    ]}]},
+                    "streamSettings": {"network": "raw", "security": "tls"},
+                },
+            },
+            {
+                "name": "legacy-vmess",
+                "outbound": {
+                    "protocol": "vmess",
+                    "tag": "upstream",
+                    "settings": {"vnext": [{"address": "m.test", "port": 443, "users": [
+                        {"id": key, "security": "auto", "alterId": 0}
+                    ]}]},
+                },
+            },
+            {
+                "name": "legacy-trojan",
+                "outbound": {
+                    "protocol": "trojan",
+                    "tag": "upstream",
+                    "settings": {"servers": [{"address": "t.test", "port": 443, "password": "pw"}]},
+                },
+            },
+            {
+                "name": "legacy-ss",
+                "outbound": {
+                    "protocol": "shadowsocks",
+                    "tag": "upstream",
+                    "settings": {"servers": [{"address": "s.test", "port": 8388, "method": "aes-256-gcm", "password": "pw"}]},
+                },
+            },
+            {
+                "name": "legacy-socks",
+                "outbound": {
+                    "protocol": "socks",
+                    "tag": "upstream",
+                    "settings": {"servers": [{"address": "k.test", "port": 1080, "users": [{"user": "u", "pass": "pw"}]}]},
+                },
+            },
+            {
+                "name": "legacy-http",
+                "outbound": {
+                    "protocol": "http",
+                    "tag": "upstream",
+                    "settings": {"servers": [{"address": "h.test", "port": 8080, "users": [{"user": "u", "pass": "pw"}]}]},
+                },
+            },
+        ]
+        for prof in legacy_profiles:
+            built = config(prof, DEFAULT)["outbounds"][0]["settings"]
+            self.assertNotIn("vnext", built)
+            self.assertNotIn("servers", built)
+            self.assertIn("address", built)
+            self.assertIn("port", built)
+            # Legacy profiles remain untouched on disk and still inspect without leaking secrets.
+            inspected = parse_profile({"json": json.dumps(prof["outbound"])})["outbound"]["settings"]
+            self.assertNotIn("vnext", inspected)
+            self.assertNotIn("servers", inspected)
+            desc = describe_profile(prof)
+            self.assertEqual(desc["mode"], "manual")
+            self.assertTrue(desc["hasSecret"])
+            self.assertNotIn(key, json.dumps(desc))
+            self.assertNotIn('"pw"', json.dumps(desc))
+        self.assertNotIn("alterId", normalize_outbound(legacy_profiles[1]["outbound"])["settings"])
+        self.assertIn("vnext", legacy_profiles[0]["outbound"]["settings"])
 
     def test_routes(self):
         with self.assertRaises(Fault):
@@ -184,7 +268,8 @@ class ProxyTest(unittest.TestCase):
         self.assertEqual(after["active"], pid)
         stored = self.manager.profile(pid)
         self.assertEqual(stored["name"], "XNode2")
-        self.assertEqual(stored["outbound"]["settings"]["vnext"][0]["users"][0]["id"], key)
+        self.assertEqual(stored["outbound"]["settings"]["id"], key)
+        self.assertNotIn("vnext", stored["outbound"]["settings"])
         self.assertEqual(stored["outbound"]["streamSettings"]["xhttpSettings"]["path"], "/x2")
         self.assertEqual(after["profiles"][-1]["latency"], 12)
 
