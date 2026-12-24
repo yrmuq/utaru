@@ -511,6 +511,8 @@ const assets = new Map([
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
+  ['/ui-design.css', 'terminal/ui-design.css'],
+  ['/ui/ui-design.js', 'terminal/ui/ui-design.js'],
   ['/manifest.webmanifest', 'terminal/manifest.webmanifest'],
   ['/sw.js', 'terminal/sw.js'],
   ['/favicon.ico', 'assets/favicon.ico'],

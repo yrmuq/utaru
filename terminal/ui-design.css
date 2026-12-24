@@ -1,0 +1,443 @@
+/* Utaru unified UI design system (Menu 6.1, Switch 4.12, Buttons 4.9, Input 4.5, Tabs 7, Slider 3.1.1) */
+:root {
+  --ui-accent: var(--link, var(--accent, #7aa2ff));
+  --ui-accent-fg: var(--link-fg, #0b1020);
+  --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 16%, transparent);
+  --ui-surface-2: var(--tab-bg, #242936);
+  --ui-menu-surface: var(--submenu-bg, var(--window-bg, #1b1e26));
+  --ui-text: var(--window-fg, var(--bar-fg, #eef1f7));
+  --ui-muted: var(--window-muted, var(--subtle, #939bb0));
+  --ui-border: var(--border, rgba(255, 255, 255, 0.14));
+  --ui-border-strong: color-mix(in srgb, var(--ui-text) 24%, var(--ui-border));
+  --ui-shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+}
+:root[data-theme="light"] {
+  --ui-accent-fg: var(--link-fg, #f4f7ff);
+  --ui-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+}
+
+/* =========================================================================
+   1. Buttons (4.9: Flat solid pill Primary/Danger, hollow outlined Secondary)
+   ========================================================================= */
+.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn) {
+  min-height: 36px;
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1.5px solid var(--ui-border-strong);
+  background: transparent;
+  color: var(--ui-text);
+  font-weight: 600;
+  transition: transform 0.14s ease, opacity 0.14s ease, background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ui-surface-2) 70%, transparent);
+  border-color: var(--ui-border-strong);
+}
+.action:not(#web-chat-composer .action):not(.ui-tab-btn):not(.sound-preview-btn):active:not(:disabled) {
+  transform: scale(0.96);
+  background: var(--ui-surface-2);
+}
+
+.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn) {
+  background: var(--ui-accent);
+  border-color: transparent;
+  color: var(--ui-accent-fg);
+}
+.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
+  background: var(--ui-accent);
+  border-color: transparent;
+  opacity: 0.9;
+}
+.action.primary:not(#web-chat-composer .action):not(.ui-tab-btn):active:not(:disabled) {
+  transform: scale(0.96);
+  opacity: 0.84;
+}
+
+.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn) {
+  background: var(--danger);
+  border-color: transparent;
+  color: var(--danger-fg, #2a070c);
+}
+.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn):hover:not(:disabled) {
+  background: var(--danger);
+  border-color: transparent;
+  opacity: 0.9;
+}
+.action.danger:not(#web-chat-composer .action):not(.ui-tab-btn):active:not(:disabled) {
+  transform: scale(0.96);
+  opacity: 0.84;
+}
+
+#active-session-bar .action {
+  min-height: 28px;
+  padding: 4px 12px;
+}
+
+/* =========================================================================
+   2. Text Inputs (4.5: Arc Soft Pill + Outline; 18px multiline; excl. composer)
+   ========================================================================= */
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not(#web-chat-composer input),
+textarea:not(#web-chat-input):not(#schedule-text) {
+  min-height: 36px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: var(--utaru-input, var(--ui-surface-2));
+  border: 1.5px solid var(--ui-border-strong);
+  color: var(--input-fg, var(--ui-text));
+  font-weight: 500;
+  outline: none;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+textarea:not(#web-chat-input):not(#schedule-text) {
+  border-radius: 18px;
+  padding: 10px 14px;
+}
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]):not(#web-chat-composer input):focus,
+textarea:not(#web-chat-input):not(#schedule-text):focus {
+  background: var(--ui-accent-soft);
+  border-color: var(--ui-accent);
+  outline: none;
+}
+
+/* =========================================================================
+   3. Pill Switch (4.12: Solid accent ON, hollow outlined OFF, liquid glide)
+      Replaces all UI checkboxes; keeps Markdown task lists untouched.
+   ========================================================================= */
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]) {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  width: 46px;
+  height: 26px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  background: transparent;
+  border: 2px solid var(--ui-border-strong);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.36s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox])::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--ui-muted);
+  transform: translate(0, -50%) scaleY(1);
+  transition:
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.36s ease,
+    background 0.36s ease;
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]).ui-gliding::after {
+  transition:
+    transform 0.12s cubic-bezier(0.4, 0, 0.6, 1),
+    width 0.12s cubic-bezier(0.4, 0, 0.6, 1),
+    height 0.12s ease,
+    background 0.24s ease;
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]):checked {
+  background: var(--ui-accent);
+  border-color: var(--ui-accent);
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]):checked::after {
+  width: 20px;
+  height: 20px;
+  transform: translate(19px, -50%) scaleY(1);
+  background: var(--ui-accent-fg);
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]):checked.ui-gliding::after {
+  width: 28px;
+  transform: translate(6px, -50%) scaleY(0.91);
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]):not(:checked).ui-gliding::after {
+  width: 28px;
+  transform: translate(8px, -50%) scaleY(0.91);
+}
+input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-native-checkbox]):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.settings-row > input[type="checkbox"] {
+  justify-self: end;
+}
+
+/* =========================================================================
+   4. Dropdown Menu (6.1: Soft Pill Compact; auto-width, no top label, no check)
+   ========================================================================= */
+.ui-select-native {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+.ui-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  min-width: 0;
+}
+.settings-row > .ui-menu-wrap,
+.settings-row > .appearance-trigger {
+  width: auto !important;
+  max-width: 100%;
+  justify-self: end;
+}
+.sound-picker-control {
+  justify-content: flex-end;
+}
+.sound-picker-control .appearance-trigger {
+  flex: 0 1 auto !important;
+  max-width: calc(100% - 34px);
+}
+.ui-menu-trigger,
+.appearance-trigger {
+  width: auto;
+  max-width: 100%;
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 13px 7px 16px;
+  border-radius: 999px !important;
+  background: var(--menu-bg, var(--ui-surface-2)) !important;
+  border: 1.5px solid transparent !important;
+  color: var(--menu-fg, var(--ui-text)) !important;
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.ui-menu-trigger .ui-menu-val {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.ui-menu-trigger svg {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  transition: transform 0.2s ease;
+}
+.appearance-trigger::after {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: none;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform 0.2s ease;
+}
+.ui-menu-wrap.open .ui-menu-trigger,
+.appearance-trigger[aria-expanded="true"] {
+  background: var(--ui-accent-soft) !important;
+  border-color: var(--ui-accent) !important;
+  color: var(--ui-accent) !important;
+}
+.ui-menu-wrap.open .ui-menu-trigger svg,
+.appearance-trigger[aria-expanded="true"]::after {
+  transform: rotate(180deg);
+}
+
+.ui-menu-list,
+.appearance-menu {
+  border-radius: 24px !important;
+  background: var(--ui-menu-surface) !important;
+  border: 1px solid var(--ui-border) !important;
+  padding: 7px !important;
+  box-shadow: var(--ui-shadow) !important;
+}
+.ui-menu-list {
+  margin: 0;
+  inset: auto;
+  position: fixed;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(320px, 60vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  z-index: 9999;
+}
+.ui-menu-list.open,
+.ui-menu-list:popover-open {
+  display: flex;
+}
+.ui-menu-opt,
+.appearance-menu button[data-value] {
+  border: 0 !important;
+  background: transparent;
+  color: var(--submenu-fg, var(--ui-text));
+  font: 500 13px/1.2 inherit;
+  text-align: left;
+  padding: 9px 15px !important;
+  border-radius: 999px !important;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.ui-menu-opt:hover:not(:disabled),
+.appearance-menu button[data-value]:hover:not(:disabled) {
+  background: var(--ui-surface-2);
+}
+.ui-menu-opt.selected,
+.appearance-menu [aria-checked="true"] {
+  background: var(--ui-accent) !important;
+  color: var(--ui-accent-fg) !important;
+  font-weight: 700 !important;
+}
+.ui-menu-opt:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* =========================================================================
+   5. Tabs (7: Arc Floating Dock — compact capsule + liquid gliding pill)
+   ========================================================================= */
+.ui-tab-dock {
+  position: relative !important;
+  display: inline-flex !important;
+  flex-wrap: nowrap !important;
+  align-items: center !important;
+  gap: 3px !important;
+  padding: 4px !important;
+  border-radius: 999px !important;
+  background: var(--ui-surface-2) !important;
+  border: 1px solid var(--ui-border) !important;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.ui-tab-dock::-webkit-scrollbar {
+  display: none;
+}
+.ui-tab-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--ui-accent);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    width 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ui-tab-pill.gliding {
+  transition:
+    transform 0.12s cubic-bezier(0.4, 0, 0.6, 1),
+    width 0.12s cubic-bezier(0.4, 0, 0.6, 1);
+}
+.ui-tab-dock > .ui-tab-btn {
+  position: relative;
+  z-index: 1;
+  border: 0 !important;
+  outline: none !important;
+  background: transparent !important;
+  color: var(--ui-muted) !important;
+  font-weight: 600 !important;
+  font-size: 12.5px;
+  line-height: 1.2;
+  padding: 7px 14px !important;
+  min-height: 0 !important;
+  border-radius: 999px !important;
+  cursor: pointer;
+  white-space: nowrap !important;
+  flex: 0 0 auto;
+  transition: color 0.18s ease;
+}
+.ui-tab-dock > .ui-tab-btn[aria-selected="true"],
+.ui-tab-dock > .ui-tab-btn[aria-pressed="true"],
+.ui-tab-dock > .ui-tab-btn.active {
+  color: var(--ui-accent-fg) !important;
+  font-weight: 700 !important;
+  background: transparent !important;
+  outline: none !important;
+}
+
+/* =========================================================================
+   6. Slider (3.1.1: 26px filled capsule + semi-transparent ball stretching right)
+   ========================================================================= */
+.ui-sl {
+  position: relative;
+  flex: 1;
+  min-width: 110px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  --p: 70;
+}
+.ui-sl > input[type="range"] {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  opacity: 0 !important;
+  cursor: pointer;
+  z-index: 2;
+}
+.ui-sl-track {
+  position: relative;
+  width: 100%;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--ui-surface-2);
+  border: 1px solid var(--ui-border);
+  overflow: hidden;
+  transition: transform 0.16s ease;
+}
+.ui-sl.dragging .ui-sl-track {
+  transform: scaleY(1.06);
+}
+.ui-sl-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: calc(24px + (100% - 24px) * var(--p) / 100);
+  background: var(--ui-accent);
+  border-radius: 999px;
+}
+.ui-sl-ball {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--ui-accent-fg);
+  opacity: 0.7;
+  transition:
+    width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    height 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.ui-sl.dragging-right .ui-sl-ball {
+  width: 23.5px;
+  height: 16px;
+}

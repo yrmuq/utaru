@@ -48,6 +48,7 @@
     code: { fg: '--code-fg', outline: '--code-outline' },
     agent_message: { fg: '--agent-fg', muted: '--agent-muted', outline: '--agent-outline' },
     accent: { fg: '--utaru-accent-fg', muted: '--utaru-accent-muted', outline: '--utaru-accent-outline' },
+    link: { fg: '--link-fg', muted: '--link-muted', outline: '--link-outline' },
     success: { fg: '--ok-fg', outline: '--ok-outline' },
     warning: { fg: '--warn-fg', outline: '--warn-outline' },
     error: { fg: '--danger-fg', outline: '--danger-outline' },
