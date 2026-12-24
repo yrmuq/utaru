@@ -15,7 +15,6 @@
     const setupCodeInput = id('web-auth-setup-code');
     const codeRow = id('web-auth-code-row');
     const codeInput = id('web-auth-code');
-    const toggleCode = id('web-auth-toggle-code');
     const submitBtn = id('web-auth-submit');
     const errorEl = id('web-auth-error');
     const langSelect = id('web-auth-lang');
@@ -100,7 +99,6 @@
       setupCodeRow.hidden = !needSetupCode;
       setupCodeInput.required = needSetupCode;
       codeRow.hidden = setup || !showTotpField;
-      toggleCode.hidden = setup || showTotpField;
       passInput.autocomplete = setup ? 'new-password' : 'current-password';
     }
 
@@ -121,12 +119,6 @@
 
     langSelect.value = localStorage.getItem('utaru.language') || 'auto';
     langSelect.onchange = () => onLanguage?.(langSelect.value);
-
-    toggleCode.onclick = () => {
-      showTotpField = true;
-      renderGate();
-      codeInput.focus();
-    };
 
     form.onsubmit = async event => {
       event.preventDefault();
