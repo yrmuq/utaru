@@ -452,6 +452,12 @@ export class Notifications {
     }
   }
 
+  #shouldSendWsNotification(ws, channel) {
+    if (channel === 'direct') return true
+    // Firebase only delivers to Android devices; non-Android native clients (e.g. Linux) keep WS alerts.
+    return channel === 'firebase' && Boolean(ws.isNativeEvents) && Boolean(ws.platform) && ws.platform !== 'android'
+  }
+
   async notify(payload) {
     const settings = this.#readRaw()
     this.broadcastStatus()
@@ -477,13 +483,12 @@ export class Notifications {
       timestamp: Date.now(),
     }
 
-    // Always broadcast live to connected direct mobile listeners so active app gets immediate event.
     const serialized = JSON.stringify(eventPacket)
     for (const res of this.#sseClients) {
       try { res.write(`event: notification\ndata: ${serialized}\n\n`) } catch { this.#sseClients.delete(res) }
     }
     for (const ws of this.#wsClients) {
-      if (ws.readyState === 1) ws.send(serialized)
+      if (ws.readyState === 1 && this.#shouldSendWsNotification(ws, settings.channel)) ws.send(serialized)
     }
 
     if (settings.channel === 'firebase') {
@@ -527,7 +532,7 @@ export class Notifications {
       try { res.write(`event: notification\ndata: ${serialized}\n\n`) } catch {}
     }
     for (const ws of this.#wsClients) {
-      if (ws.readyState === 1) ws.send(serialized)
+      if (ws.readyState === 1 && this.#shouldSendWsNotification(ws, settings.channel)) ws.send(serialized)
     }
     return { ok: true, channel: settings.channel }
   }

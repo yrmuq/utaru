@@ -213,6 +213,7 @@ export class NativeApi {
       this.sockets.handleUpgrade(request, socket, head, client => {
         heartbeat(client)
         client.deviceId = context.device.id
+        client.platform = context.device.platform
         const detach = track(context, () => client.close(4001, 'Session revoked'))
         let expiry
         const expire = () => {

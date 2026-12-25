@@ -336,6 +336,9 @@ export class Auth {
     const rawToken = (native ? 'utn_' : 'utd_') + randomBytes(32).toString('base64url')
     const id = (native ? 'v1_' : '') + randomBytes(16).toString('hex')
     const now = Date.now()
+    if (cleanFcm) {
+      this.db.prepare('UPDATE auth_devices SET fcm_token = NULL WHERE fcm_token = ?').run(cleanFcm)
+    }
     this.db.prepare(`INSERT INTO auth_devices (id, name, platform, token_hash, fcm_token, created_at, last_seen_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, cleanName, cleanPlatform, sha256Hex(rawToken), cleanFcm, now, now)
     return { id, name: cleanName, platform: cleanPlatform, token: rawToken, ...(native && { expiresAt: now + NATIVE_TTL_MS }) }
@@ -754,17 +757,29 @@ export class Auth {
 
   updateDevicePushToken(deviceId, fcmToken) {
     const clean = typeof fcmToken === 'string' && fcmToken.trim() ? fcmToken.trim().slice(0, 512) : null
+    if (clean) {
+      this.db.prepare('UPDATE auth_devices SET fcm_token = NULL WHERE fcm_token = ? AND id != ?').run(clean, deviceId)
+    }
     this.db.prepare('UPDATE auth_devices SET fcm_token = ?, last_seen_at = ? WHERE id = ?')
       .run(clean, Date.now(), deviceId)
   }
 
   fcmTargets() {
-    return this.db.prepare(`SELECT id, fcm_token FROM auth_devices WHERE fcm_token IS NOT NULL AND length(fcm_token) > 0
-      AND (id NOT GLOB 'v1_*' OR last_seen_at > ?)`).all(Date.now() - NATIVE_TTL_MS)
+    return this.db.prepare(`SELECT id, fcm_token FROM (
+      SELECT id, fcm_token, ROW_NUMBER() OVER (PARTITION BY fcm_token ORDER BY last_seen_at DESC, created_at DESC) AS rn
+      FROM auth_devices
+      WHERE fcm_token IS NOT NULL AND length(fcm_token) > 0
+        AND (id NOT GLOB 'v1_*' OR last_seen_at > ?)
+    ) WHERE rn = 1`).all(Date.now() - NATIVE_TTL_MS)
   }
 
   clearDeviceFcmToken(deviceId) {
-    this.db.prepare('UPDATE auth_devices SET fcm_token = NULL WHERE id = ?').run(deviceId)
+    const row = this.db.prepare('SELECT fcm_token FROM auth_devices WHERE id = ?').get(deviceId)
+    if (row?.fcm_token) {
+      this.db.prepare('UPDATE auth_devices SET fcm_token = NULL WHERE fcm_token = ?').run(row.fcm_token)
+    } else {
+      this.db.prepare('UPDATE auth_devices SET fcm_token = NULL WHERE id = ?').run(deviceId)
+    }
   }
 
   status(authContext) {

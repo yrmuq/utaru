@@ -428,3 +428,93 @@ test('quota alerts persist per profile, combine resets, apply the weekly floor a
   assert.match(emitted.at(-1).title, /исчерпан пятичасовой лимит/)
   assert.match(emitted.at(-1).body, /Обновление/)
 })
+
+test('Firebase channel skips Android WebSocket alerts and deduplicates FCM push tokens across device logins', async t => {
+  const db = new DatabaseSync(':memory:')
+  const auth = new Auth(db)
+  const tempDir = mkdtempSync(join(tmpdir(), 'utaru-fcm-dedup-'))
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
+  const fcmPath = join(tempDir, 'firebase.json')
+  writeFileSync(fcmPath, JSON.stringify({
+    project_id: 'demo-proj',
+    client_email: 'fcm@demo-proj.iam.gserviceaccount.com',
+    private_key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    app_id: '1:123:android:release',
+    api_key: 'AIzaTestKey',
+    sender_id: '123',
+  }))
+  const notifications = new Notifications(db, auth, { fcmConfigFile: fcmPath })
+  t.after(() => {
+    notifications.close()
+    db.close()
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  await auth.bootstrap('owner', 'StrongPass123!')
+  const req = mockRequest({ encrypted: true })
+  const login1 = await auth.login({ username: 'owner', password: 'StrongPass123!', deviceName: 'Phone 1', platform: 'android', fcmToken: 'tok-same' }, req, true)
+  const login2 = await auth.login({ username: 'owner', password: 'StrongPass123!', deviceName: 'Phone 2', platform: 'android', fcmToken: 'tok-same' }, req, true)
+  // Re-registering the same FCM token clears it from the older device row.
+  assert.deepEqual(auth.fcmTargets().map(r => ({ ...r })), [{ id: login2.device.id, fcm_token: 'tok-same' }])
+
+  // Even if legacy duplicate rows exist directly in SQLite, fcmTargets() returns only one target per token.
+  db.prepare('UPDATE auth_devices SET fcm_token = ? WHERE id = ?').run('tok-same', login1.device.id)
+  assert.equal(auth.fcmTargets().length, 1)
+
+  // Updating another device to the same token clears prior rows.
+  auth.updateDevicePushToken(login1.device.id, 'tok-same')
+  assert.deepEqual(auth.fcmTargets().map(r => ({ ...r })), [{ id: login1.device.id, fcm_token: 'tok-same' }])
+
+  // Check WS routing per channel and platform.
+  const makeWs = (platform) => {
+    const sent = []
+    return {
+      readyState: 1,
+      platform,
+      sent,
+      send(msg) { sent.push(JSON.parse(msg)) },
+      on() {},
+      close() {},
+      terminate() {},
+    }
+  }
+  const androidWs = makeWs('android')
+  const linuxWs = makeWs('linux')
+  const legacyAndroidWs = makeWs(undefined)
+  notifications.attachWs(androidWs, { native: true })
+  notifications.attachWs(linuxWs, { native: true })
+  notifications.attachWs(legacyAndroidWs, { native: false })
+
+  const origFetch = globalThis.fetch
+  const fcmCalls = []
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes('oauth2.googleapis.com')) {
+      return new Response(JSON.stringify({ access_token: 'ya29.test', expires_in: 3600 }), { status: 200 })
+    }
+    fcmCalls.push(JSON.parse(opts.body))
+    return new Response('{}', { status: 200 })
+  }
+  try {
+    notifications.update({ enabled: true, channel: 'firebase' })
+    await notifications.notify({ event: 'completed', accountLabel: 'Codex', project: 'demo', viewing: false })
+    assert.equal(fcmCalls.length, 1)
+    assert.equal(androidWs.sent.filter(m => m.type === 'notification').length, 0)
+    assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 0)
+    assert.equal(linuxWs.sent.filter(m => m.type === 'notification').length, 1)
+
+    await notifications.test('ru')
+    assert.equal(fcmCalls.length, 2)
+    assert.equal(androidWs.sent.filter(m => m.type === 'notification').length, 0)
+    assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 0)
+    assert.equal(linuxWs.sent.filter(m => m.type === 'notification').length, 2)
+
+    notifications.update({ enabled: true, channel: 'direct' })
+    await notifications.notify({ event: 'completed', accountLabel: 'Codex', project: 'demo', viewing: false })
+    assert.equal(fcmCalls.length, 2)
+    assert.equal(androidWs.sent.filter(m => m.type === 'notification').length, 1)
+    assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 1)
+    assert.equal(linuxWs.sent.filter(m => m.type === 'notification').length, 3)
+  } finally {
+    globalThis.fetch = origFetch
+  }
+})
