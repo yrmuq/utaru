@@ -1180,7 +1180,8 @@ class WebChat {
   async enqueueScheduled({ text, mode, model, effort, files: attachments = [], skills = [] }) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-    const raw = { text: typeof text === 'string' ? text.trim() : '', files: attachments, skills }
+    const cleanText = typeof text === 'string' && text.trim() ? text.replace(/^(?:\r?\n)+/, '').trimEnd() : ''
+    const raw = { text: cleanText, files: attachments, skills }
     const { payload, files } = await this.#preparePrompt(raw)
     if (this.busy) {
       this.#replaceQueue([...this.#queue, { ...this.#queuedPrompt(raw, payload), scheduled: true, mode, model, effort }])

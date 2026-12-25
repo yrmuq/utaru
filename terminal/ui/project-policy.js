@@ -59,21 +59,19 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
       general.addEventListener('invalid',showGeneral,true)
     }
     root.append(panel)
-    function show(key, hint, groups) {
-      const note = el('p','vault-empty',t(hint))
+    function show(key, groups) {
       const actions = el('div','bot-actions')
       const set = selected[key]
       const choose = yes => {
         for (const item of catalog[key]) yes ? set.add(item.key) : set.delete(item.key)
-        show(key,hint,groups)
+        show(key,groups)
       }
       actions.append(action(1110,() => choose(true)), action(1111,() => choose(false)))
       if (key === 'plugins' && project) actions.append(action(1164,() => plugins.projectSettings(project.name)))
-      const nodes = [note]
+      const nodes = []
       if (key === 'skills' || key === 'plugins') {
         const flagKey = key === 'skills' ? 'skillsWrite' : 'pluginsWrite'
         const labelId = key === 'skills' ? 1406 : 1408
-        const hintId = key === 'skills' ? 1407 : 1409
         const writeBox = el('div', 'policy-group')
         const writeLabel = el('label', 'bot-check')
         const writeCheck = el('input')
@@ -81,7 +79,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
         writeCheck.checked = writeFlags[flagKey]
         writeCheck.onchange = () => { writeFlags[flagKey] = writeCheck.checked }
         writeLabel.append(writeCheck, el('strong', '', t(labelId)))
-        writeBox.append(writeLabel, el('p', 'vault-empty', t(hintId)))
+        writeBox.append(writeLabel)
         nodes.push(writeBox)
       }
       nodes.push(actions)
@@ -104,7 +102,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
           group.append(label)
           master.onchange = () => {
             for (const item of items) master.checked ? set.add(item.key) : set.delete(item.key)
-            show(key,hint,groups)
+            show(key,groups)
           }
         }
         for (const item of items) {
@@ -133,13 +131,13 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
       }
     }
     const tools = [['github',t(846)],['mcp:','MCP'],['ssh:','SSH'],['secret:',t(847)]]
-    const categories = [['tools',1108,1112,tools],['skills',1109,1151],['plugins',960,1152]]
+    const categories = [['tools',1108,tools],['skills',1109],['plugins',960]]
     const initial = {}
-    categories.forEach(([key,label,hint,groups = [['']]]) => {
+    categories.forEach(([key,label,groups = [['']]]) => {
       const available = new Set(catalog[key].map(item => item.key))
       initial[key] = new Set(policy[key].filter(k => available.has(k)))
       selected[key] = new Set(initial[key])
-      tab(label,panel,() => show(key,hint,groups))
+      tab(label,panel,() => show(key,groups))
     })
     tabs.firstElementChild.click()
     const changed = () => Object.entries(selected).some(([key,set]) =>

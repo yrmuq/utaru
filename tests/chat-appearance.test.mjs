@@ -224,6 +224,28 @@ test('applies per-surface auto text/muted ink and conditional agent border acros
     assert.equal(vars.get('--utaru-accent-outline'), '#283042')
     assert.equal(attrs.has('data-agent-bordered'), true)
 
+    chatTheme.apply('custom:BorderlineSuccess', {
+      mode: 'dark',
+      colors: {
+        ...colors,
+        success: '#1b8a4b',
+        light_text: '#e4e6ed',
+        dark_text: '#20283a',
+      },
+    })
+    assert.equal(vars.get('--ok-fg'), '#e4e6ed')
+
+    chatTheme.apply('custom:LowContrastThemeText', {
+      mode: 'dark',
+      colors: {
+        ...colors,
+        success: '#22c55e',
+        light_text: '#77dd99',
+        dark_text: '#33aa55',
+      },
+    })
+    assert.equal(vars.get('--ok-fg'), '#111319')
+
     chatTheme.apply('custom:Blend', {
       mode: 'dark',
       colors: {

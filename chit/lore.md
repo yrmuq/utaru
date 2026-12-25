@@ -66,7 +66,7 @@
 - Show a single live status in each chat pane so scrolling and changes in transcript detail keep connection failures visible without repeating the current action.
 - Store pending prompts and their attachments per account, project and conversation. Recheck skill access at dispatch. Pause after stop, failure or restart so a reconnect cannot replay pending work.
 - Persist chat composer drafts (text and selected skills, including new-chat drafts) per account, project and conversation in SQLite with monotonic timestamps, clear-tombstone propagation across web and mobile clients, automatic clearing on prompt dispatch, and cleanup on project rename or deletion.
-- Scope the subagent panel to the current parent thread. A terminal status update from a child must never complete the parent. Display connection loss independently for each chat pane.
+- A terminal status update from a child subagent must never complete the parent. Display connection loss independently for each chat pane.
 - Queue scheduled messages in their original chat, reopening it if necessary, so a timer never steers the active turn. Retain attachments with the schedule until dispatch so editing or cancelling a timer leaves no uploaded copies.
 - Mark messages missed during downtime and show the clock warning instead of replaying overdue instructions.
 

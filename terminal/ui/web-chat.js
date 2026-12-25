@@ -437,7 +437,6 @@
     const phaseTime = node('time', 'web-work-time');
     const stepsBox = byId('steps');
     const btwBox = byId('btw');
-    const agentsBar = byId('agents');
     const attach = byId('attach');
     const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
     const scheduleButton = byId('schedule');
@@ -809,7 +808,6 @@
       const phaseStarted = phase?.startedAt ? Math.max(0, Date.now() - phase.startedAt) : 0;
       const render = () => {
         const delta = performance.now() - receivedAt;
-        if (agentsBar?.firstElementChild?.open) updateAgentTimes();
         if (!elapsed.hidden) {
           const total = taskSeconds(milliseconds + delta);
           const { hours, minutes, seconds } = durationParts(total);
@@ -980,7 +978,9 @@
       if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
         if (titleDetails) body.append(node('pre', '', item.title));
-        if (hasText) body.append(tool || item.role === 'error' ? node('pre', '', item.text) : window.UtaruChatMarkup(item.text, copy, active?.project));
+        if (hasText) body.append(tool || item.role === 'error'
+          ? node('pre', '', item.text)
+          : window.UtaruChatMarkup(item.text, copy, active?.project, { preserveLeadingWhitespace: item.role === 'user' }));
         result.append(body);
       }
       if (item.files?.length || item.skills?.length) {
@@ -1902,7 +1902,6 @@
       const previousLink = link;
       if (packet.info || packet.full) link = '';
       if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled || packet.steps || packet.phase !== undefined) current = { ...current, ...packet };
-      if (packet.agents) renderAgents();
       if (packet.scheduled) updateScheduleBadge(packet.scheduled);
       if (packet.steps !== undefined) renderSteps(packet.steps);
       if (packet.info || packet.phase !== undefined) {
@@ -2240,8 +2239,6 @@
       editingBar.hidden = true;
       active = session;
       link = session && !action ? 'connecting' : '';
-      agentData = openAgent = null;
-      agentKey = '';
       localAction = action;
       settingsWrite = undefined;
       wrapper.hidden = !session;
@@ -2261,7 +2258,6 @@
       btwState = null;
       renderBtw();
       renderSteps([]);
-      if (agentsBar) { agentsBar.hidden = true; agentsBar.replaceChildren(); }
       showElapsed(session?.status);
       updateScheduleBadge(null);
       if (!session) return;
@@ -2360,7 +2356,26 @@
     if (scheduleModelList && scheduleEffortTrigger && scheduleEffortList) {
       bindSubmenu(scheduleModelList, scheduleEffortTrigger, scheduleEffortList);
     }
+    const leadingInvisiblePattern = /(^|\n)([ \t\u00A0\u1680\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]+)/g;
+    function normalizeLeadingInvisible(text) {
+      return String(text || '').replace(leadingInvisiblePattern, (_, nl, ws) =>
+        nl + ws
+          .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' '));
+    }
     scheduleText?.addEventListener('input', () => {
+      fitScheduleText();
+      syncScheduleSubmit();
+    });
+    scheduleText?.addEventListener('paste', event => {
+      const rawText = event.clipboardData?.getData('text/plain');
+      if (!rawText) return;
+      const cleaned = normalizeLeadingInvisible(rawText);
+      if (cleaned === rawText) return;
+      event.preventDefault();
+      const start = scheduleText.selectionStart ?? scheduleText.value.length;
+      const end = scheduleText.selectionEnd ?? start;
+      scheduleText.setRangeText(cleaned, start, end, 'end');
       fitScheduleText();
       syncScheduleSubmit();
     });
@@ -2381,8 +2396,9 @@
         scheduleBusy = true;
         if (scheduleError) scheduleError.hidden = true;
         syncScheduleSubmit();
+        const rawScheduleText = normalizeLeadingInvisible(scheduleText.value);
         const payload = {
-          text: scheduleText.value.trim(),
+          text: rawScheduleText.trim() ? rawScheduleText.replace(/^(?:\r?\n)+/, '').trimEnd() : '',
           files: scheduleDraft.files,
           skills: scheduleDraft.skills.map(skill => skill.path),
           mode: scheduleModeBtn?.hidden ? null : (scheduleSelectedMode || null),
@@ -2581,7 +2597,16 @@
       const pasted = event.clipboardData?.files?.length
         ? [...event.clipboardData.files]
         : [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
-      if (pasted.length) { event.preventDefault(); void addFiles(pasted); }
+      if (pasted.length) { event.preventDefault(); void addFiles(pasted); return; }
+      const rawText = event.clipboardData?.getData('text/plain');
+      if (!rawText) return;
+      const cleaned = normalizeLeadingInvisible(rawText);
+      if (cleaned === rawText) return;
+      event.preventDefault();
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      input.setRangeText(cleaned, start, end, 'end');
+      inputChanged();
     });
     let dragDepth = 0;
     function setDropping(dropping) {
@@ -2783,73 +2808,6 @@
       if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
     }
 
-    let agentData, openAgent, agentKey;
-    function renderAgents(data, onOpenAgent) {
-      if (!agentsBar) return;
-      if (data) { agentData = data; openAgent = onOpenAgent; }
-      const agents = new Map((agentData?.subagents || []).map(item => [item.id, { ...item, saved: true }]));
-      for (const live of current?.agents || []) {
-        const saved = agents.get(live.id);
-        const status = saved && isBusy(saved.status) ? saved.status : live.status;
-        agents.set(live.id, { ...saved, ...live, status });
-      }
-      const subagents = [...agents.values()].sort((a, b) => Number(isBusy(b.status)) - Number(isBusy(a.status)));
-      const swarm = agentData?.swarm;
-      const key = JSON.stringify([subagents, swarm, document.documentElement.lang]);
-      if (agentKey === key) return;
-      agentKey = key;
-      if (!subagents.length && !swarm) {
-        agentsBar.hidden = true;
-        agentsBar.replaceChildren();
-        return;
-      }
-      const details = node('details', 'web-agents-details');
-      details.open = Boolean(agentsBar.firstElementChild?.open);
-      const activeCount = subagents.filter(item => isBusy(item.status)).length;
-      const parts = [];
-      if (subagents.length) parts.push(t(1329, { active: activeCount, total: subagents.length }));
-      if (subagents.some(item => item.status === 'waiting')) parts.push(t(1326));
-      if (swarm) parts.push(t(1282) + (swarm.goal ? `: ${String(swarm.goal).slice(0, 60)}` : ''));
-      details.append(node('summary', 'web-agents-summary', parts.join(' · ') || t(1277)));
-      const list = node('div', 'web-agents-list');
-      if (swarm && Array.isArray(swarm.groups)) {
-        for (const group of swarm.groups.slice(0, 6)) {
-          const row = node('div', 'web-agent-chip');
-          row.append(node('span', 'web-agent-status', group.status || '•'), node('span', '', group.title || group.name || ''));
-          list.append(row);
-        }
-      }
-      const states = { idle: 1330, working: 378, waiting: 1326, completed: 1331, failed: 1324, stopped: 1332 };
-      for (const item of subagents) {
-        const row = node('div', 'web-agent-row');
-        const label = item.title || item.role || item.id.slice(0, 8);
-        const chip = item.saved ? button('', () => openAgent?.(item), 'web-agent-chip') : node('span', 'web-agent-chip');
-        chip.append(activityDot(isBusy(item.status) ? item.status : 'idle'), node('span', 'web-agent-title', label));
-        chip.title = item.saved ? t(1333) : label;
-        row.append(chip, node('span', 'web-agent-status', [item.title && item.role, t(states[item.status] || 1330)].filter(Boolean).join(' · ')));
-        if (item.startedAt) {
-          const time = node('time');
-          time.dataset.start = item.startedAt;
-          if (item.finishedAt) time.dataset.end = item.finishedAt;
-          row.append(time);
-        }
-        for (const value of [item.task, item.result]) if (value) row.append(node('p', '', value));
-        list.append(row);
-      }
-      details.append(list);
-      agentsBar.replaceChildren(details);
-      agentsBar.hidden = false;
-      updateAgentTimes();
-    }
-
-    function updateAgentTimes() {
-      for (const time of agentsBar?.querySelectorAll('time') || []) {
-        const seconds = taskSeconds((Number(time.dataset.end) || Date.now()) - Number(time.dataset.start));
-        const text = t(1328, { seconds });
-        if (text !== time.textContent) time.textContent = text;
-      }
-    }
-
     function toggleThinking(next) {
       showThinking = typeof next === 'boolean' ? next : !showThinking;
       localStorage.setItem('utaru.showThinking', String(showThinking));
@@ -2867,7 +2825,7 @@
     }
 
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, connection, fitDraft, renderAgents, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, connection, fitDraft, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;
@@ -2880,7 +2838,6 @@
       if (active) {
         renderFiles();
         showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
-        renderAgents();
       }
       for (const [id, item] of records) {
         if (item.role !== 'boundary') elements.set(id, message(item));

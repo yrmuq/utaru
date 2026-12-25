@@ -73,19 +73,41 @@
     return { raw, parsed: undefined };
   }
 
-  function isDarkColor(hex) {
+  function relativeLuminance(hex) {
     if (typeof hex !== 'string' || !hexPattern.test(hex)) return null;
     const [r, g, b] = [1, 3, 5].map(offset => {
       const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
       return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
     });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrastRatio(hexA, hexB) {
+    const lumA = relativeLuminance(hexA);
+    const lumB = relativeLuminance(hexB);
+    if (lumA === null || lumB === null) return null;
+    const light = Math.max(lumA, lumB);
+    const dark = Math.min(lumA, lumB);
+    return (light + 0.05) / (dark + 0.05);
+  }
+
+  function isDarkColor(hex) {
+    const lum = relativeLuminance(hex);
+    return lum === null ? null : lum < 0.179;
   }
 
   function contrastInk(hex, lightInk = '#e4e6ed', darkInk = '#20283a') {
-    const dark = isDarkColor(hex);
-    if (dark === null) return null;
-    return dark ? lightInk : darkInk;
+    const lightRatio = contrastRatio(hex, lightInk);
+    const darkRatio = contrastRatio(hex, darkInk);
+    if (lightRatio === null || darkRatio === null) {
+      const dark = isDarkColor(hex);
+      return dark === null ? null : (dark ? lightInk : darkInk);
+    }
+    const bestThemeInk = lightRatio >= darkRatio ? lightInk : darkInk;
+    if (Math.max(lightRatio, darkRatio) >= 3) return bestThemeInk;
+    const whiteRatio = contrastRatio(hex, '#ffffff') ?? 0;
+    const blackRatio = contrastRatio(hex, '#111319') ?? 0;
+    return whiteRatio >= blackRatio ? '#ffffff' : '#111319';
   }
 
   try {
@@ -142,9 +164,11 @@
           if (target.muted) root.style.removeProperty(target.muted);
           root.style.removeProperty(target.outline);
         } else {
-          root.style.setProperty(target.fg, darkSurface ? lightText : darkText);
-          if (target.muted) root.style.setProperty(target.muted, darkSurface ? lightMuted : darkMuted);
-          root.style.setProperty(target.outline, darkSurface ? lightBorder : darkBorder);
+          const fg = contrastInk(surfaceColor, lightText, darkText);
+          const useLight = fg === lightText || fg === '#ffffff';
+          root.style.setProperty(target.fg, fg);
+          if (target.muted) root.style.setProperty(target.muted, useLight ? lightMuted : darkMuted);
+          root.style.setProperty(target.outline, useLight ? lightBorder : darkBorder);
         }
       }
       const barBg = colors?.windows ?? colors?.header;

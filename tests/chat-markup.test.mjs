@@ -91,4 +91,27 @@ test('renders rich chat markup and sanitizes HTML before inserting it', { skip: 
   assert.deepEqual(await page.locator('ol > li > ol.ru-letter-list .ru-letter-body').allTextContents(), ['⭐ Первый вариант', 'Второй вариант'])
   assert.equal(await page.locator('main > p').textContent(), 'А. С. Пушкин писал стихи.')
   assert.match(await page.locator('main pre code').textContent(), /А\. Внутри кода\nБ\. Не трогать/)
+
+  // User messages preserve YAML/compose indentation without turning 4+ spaces into indented code blocks.
+  await page.evaluate(() => {
+    const compose = [
+      '\uFEFF  services:',
+      '\u00A0\u00A0\u00A0\u00A0app:',
+      '      image: nginx',
+      '      ports:',
+      '        - "8080:80"',
+      '',
+      '1. Задача',
+      '   - Подпункт',
+    ].join('\n')
+    document.querySelector('main').replaceChildren(
+      window.UtaruChatMarkup(compose, () => document.createElement('button'), undefined, { preserveLeadingWhitespace: true }),
+    )
+  })
+  assert.equal(await page.locator('main pre').count(), 0)
+  assert.deepEqual(
+    await page.locator('main .web-indent').allTextContents(),
+    ['  ', '    ', '      ', '      ', '        '],
+  )
+  assert.equal(await page.locator('main ol > li > ul > li').textContent(), 'Подпункт')
 })

@@ -81,8 +81,60 @@
   const ruAlphabet = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ';
   const ruItemPattern = /^([ \t]*)([А-ЯЁ])\.[ \t]+(.*)$/;
   const listHeaderPattern = /^[ \t]*(?:\d+\.|[-*+])[ \t]+/;
+  const topListPattern = /^(?:\d+\.|[-*+])[ \t]+/;
+  const nestedListPattern = /^[ \t]+(?:\d+\.|[-*+]|[А-ЯЁ]\.)[ \t]+/;
+  const leadingWsPattern = /^([ \t\u00A0\u1680\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]+)(.*)$/;
   const ruMarkerPrefix = 'UTARURUMARKER';
   const ruMarkerPattern = /^UTARURUMARKER([А-ЯЁ])END\s?/;
+
+  function normalizeLeadingWs(ws) {
+    return ws
+      .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+      .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' ');
+  }
+
+  function encodeIndent(ws) {
+    let encoded = '';
+    for (let i = 0; i < ws.length; ) {
+      const ch = ws[i];
+      let j = i + 1;
+      while (j < ws.length && ws[j] === ch) j++;
+      encoded += (ch === '\t' ? 'T' : 'S') + String(j - i);
+      i = j;
+    }
+    return encoded;
+  }
+
+  function decodeIndent(encoded) {
+    return encoded.replace(/([ST])(\d+)/g, (_, kind, count) => (kind === 'T' ? '\t' : ' ').repeat(Number(count)));
+  }
+
+  function restoreIndents(fragment, tokenBase) {
+    if (!tokenBase) return;
+    const regex = new RegExp(`${tokenBase}((?:[ST]\\d+)+)END`, 'g');
+    const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+    const targets = [];
+    while (walker.nextNode()) {
+      if (walker.currentNode.nodeValue?.includes(tokenBase)) targets.push(walker.currentNode);
+    }
+    for (const textNode of targets) {
+      const value = textNode.nodeValue;
+      regex.lastIndex = 0;
+      const parts = [];
+      let last = 0;
+      let match;
+      while ((match = regex.exec(value))) {
+        if (match.index > last) parts.push(document.createTextNode(value.slice(last, match.index)));
+        const span = document.createElement('span');
+        span.className = 'web-indent';
+        span.textContent = decodeIndent(match[1]);
+        parts.push(span);
+        last = match.index + match[0].length;
+      }
+      if (last < value.length) parts.push(document.createTextNode(value.slice(last)));
+      if (parts.length) textNode.replaceWith(...parts);
+    }
+  }
 
   function isNextRuLetter(prev, next) {
     const i1 = ruAlphabet.indexOf(prev);
@@ -95,41 +147,49 @@
     return false;
   }
 
-  function preprocessChatMarkdown(source) {
+  function preprocessChatMarkdown(source, indentTokenBase = '') {
     if (typeof source !== 'string' || !source) return source;
     const lines = source.replace(/\r\n?/g, '\n').split('\n');
     const out = [];
     let fence = null;
     let blankRun = 0;
     let prevNonBlank = '';
+    let inList = false;
 
     for (let i = 0; i < lines.length; ) {
-      const line = lines[i];
-      const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+      const rawLine = lines[i];
+      const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(rawLine);
       if (fenceMatch) {
         const marker = fenceMatch[1];
         if (!fence) fence = { char: marker[0], len: marker.length };
-        else if (marker[0] === fence.char && marker.length >= fence.len && /^[ \t]*[`~]+[ \t]*$/.test(line)) fence = null;
+        else if (marker[0] === fence.char && marker.length >= fence.len && /^[ \t]*[`~]+[ \t]*$/.test(rawLine)) fence = null;
         blankRun = 0;
-        out.push(line);
-        prevNonBlank = line;
+        inList = false;
+        out.push(rawLine);
+        prevNonBlank = rawLine;
         i++;
         continue;
       }
       if (fence) {
-        out.push(line);
+        out.push(rawLine);
         i++;
         continue;
       }
+      let line = rawLine;
+      if (indentTokenBase) {
+        const wsMatch = leadingWsPattern.exec(line);
+        if (wsMatch) line = normalizeLeadingWs(wsMatch[1]) + wsMatch[2];
+      }
       if (!line.trim()) {
         blankRun++;
+        inList = false;
         if (blankRun <= 1) out.push('');
         i++;
         continue;
       }
 
       const startMatch = ruItemPattern.exec(line);
-      if (startMatch) {
+      if (startMatch && (!indentTokenBase || !startMatch[1] || inList)) {
         const run = [{ indent: startMatch[1], letter: startMatch[2], body: startMatch[3], blankBefore: false }];
         let j = i + 1;
         while (j < lines.length) {
@@ -164,6 +224,7 @@
             for (let p = 1; p < parts.length; p++) out.push(`${contIndent}${parts[p]}`);
           }
           blankRun = 0;
+          inList = true;
           prevNonBlank = lines[j - 1];
           i = j;
           continue;
@@ -171,7 +232,22 @@
       }
 
       blankRun = 0;
-      out.push(line);
+      if (indentTokenBase) {
+        const indentMatch = /^([ \t]+)(.*)$/.exec(line);
+        if (indentMatch) {
+          if (inList && nestedListPattern.test(line)) {
+            out.push(line);
+          } else {
+            inList = false;
+            out.push(`${indentTokenBase}${encodeIndent(indentMatch[1])}END${indentMatch[2]}`);
+          }
+        } else {
+          inList = topListPattern.test(line);
+          out.push(line);
+        }
+      } else {
+        out.push(line);
+      }
       prevNonBlank = line;
       i++;
     }
@@ -232,15 +308,19 @@
     return { text, embeds };
   }
 
-  window.UtaruChatMarkup = function (text, copy, project) {
+  window.UtaruChatMarkup = function (text, copy, project, options) {
     const { text: extracted, embeds } = extractEmbeds(text);
-    const prepared = preprocessChatMarkdown(extracted);
+    const indentTokenBase = options?.preserveLeadingWhitespace
+      ? `UTARUIND${Math.random().toString(36).slice(2, 10).toUpperCase()}`
+      : '';
+    const prepared = preprocessChatMarkdown(extracted, indentTokenBase);
     const markup = window.marked.parse(prepared, { gfm: true, breaks: true, walkTokens(token) {
       preserveCodePipes(token);
       if (token.type === 'link' || token.type === 'image') token.href = projectUrl(token.href, project);
     } });
     const fragment = window.DOMPurify.sanitize(markup, sanitization);
     styleRuLetterLists(fragment);
+    restoreIndents(fragment, indentTokenBase);
     if (embeds.length) {
       const byToken = new Map(embeds.map(item => [item.token, item]));
       for (const p of [...fragment.querySelectorAll('p')]) {

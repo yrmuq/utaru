@@ -382,6 +382,24 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
   background: transparent !important;
   outline: none !important;
 }
+.policy-editor > .bot-tabs,
+.policy-editor > .bot-tabs.ui-tab-dock {
+  display: flex !important;
+  width: 100%;
+  box-sizing: border-box;
+}
+.policy-editor > .bot-tabs > button,
+.policy-editor > .bot-tabs.ui-tab-dock > .ui-tab-btn {
+  flex: 1 1 0;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding-inline: 8px !important;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 /* =========================================================================
    6. Slider (3.1.1: 26px filled capsule + semi-transparent ball stretching right)

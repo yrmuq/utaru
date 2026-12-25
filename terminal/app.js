@@ -108,8 +108,6 @@ const voiceLanguageInput = byId('voice-language')
 const voiceApiKeyInput = byId('voice-api-key')
 const voiceSaveBtn = byId('voice-save')
 let voiceConfig = { engine: 'browser', url: '', model: 'whisper-1', language: '', hasApiKey: false }
-let lastAgentsKey = ''
-let agentsLoadSeq = 0
 let orchestratorProfileId = ''
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
@@ -308,6 +306,17 @@ function applyDevPreferences(values) {
   if (typeof webChat !== 'undefined') {
     webChat.fitDraft()
     webChat.sizeDock()
+  }
+  const modifiedDevCount = devInputs.filter(input =>
+    input.type === 'checkbox'
+      ? input.checked !== input.defaultChecked
+      : Number(input.value) !== Number(input.defaultValue)
+  ).length
+  settingsTabDev.classList.toggle('is-dev-modified', modifiedDevCount > 0)
+  const devBadge = byId('settings-dev-badge')
+  if (devBadge) {
+    devBadge.hidden = modifiedDevCount === 0
+    devBadge.textContent = modifiedDevCount > 0 ? String(modifiedDevCount) : ''
   }
 }
 
@@ -1574,34 +1583,6 @@ async function openInSplit(project, chat) {
   }
 }
 
-async function openAgentChat(item, session) {
-  if (!item || !session) return
-  const project = snapshot.projects.find(p => p.name === session.project) || { name: session.project }
-  await openInSplit(project, { id: item.id, profile: session.profile, title: item.title })
-}
-
-async function refreshChatAgents(session, force = false) {
-  if (!session || session.view !== 'utaru' || !session.project || !session.profile) {
-    lastAgentsKey = ''
-    return
-  }
-  const children = snapshot.projects.find(project => project.name === session.project)?.chats
-    ?.filter(item => item.profile === session.profile && item.parentChat === session.chat && item.subagent)
-  const key = JSON.stringify([session.id, session.chat, session.status, children,
-    snapshot.sessions.filter(other => children?.some(child => child.id === other.chat)).map(other => other.status),
-    session.status !== 'idle' && Math.floor(Date.now() / 15000)])
-  if (!force && key === lastAgentsKey) return
-  lastAgentsKey = key
-  const seq = ++agentsLoadSeq
-  try {
-    const params = new URLSearchParams({ profile: session.profile, project: session.project })
-    if (session.chat) params.set('chat', session.chat)
-    const data = await api('/chat/agents?' + params.toString())
-    if (seq !== agentsLoadSeq || active !== session.id) return
-    webChat.renderAgents(data, item => void openAgentChat(item, session))
-  } catch { if (seq === agentsLoadSeq) lastAgentsKey = '' }
-}
-
 async function openChatStatus() {
   const session = activeSession()
   if (!session || !chatStatusDialog) return
@@ -2649,9 +2630,6 @@ function render() {
   renderReleases()
   accountLogin.render()
   applyTheme()
-  if (session?.view === 'utaru' && session?.project && !appearanceDemo) {
-    void refreshChatAgents(session)
-  }
   if (pendingChatSwitch) {
     const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
     if (!queued) pendingChatSwitch = null
@@ -2864,7 +2842,6 @@ function selectSession(id, skipRender = false) {
   byId('empty').hidden = Boolean(id)
   if (styled) {
     connect(id)
-    void refreshChatAgents(session, true)
   } else if (id) {
     terminal = new window.Terminal({
       fontFamily: selectedFontFamily(),
@@ -4351,10 +4328,11 @@ function positionSettingsPopovers() {
 }
 
 settingsTabDev.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
+const settingsAboutLogo = byId('settings-about-logo')
 let logoClicks = 0
 let lastLogoClick = 0
 document.addEventListener('click', event => {
-  if (!brandLogo.contains(event.target)) {
+  if (!brandLogo.contains(event.target) && !(settingsAboutLogo && settingsAboutLogo.contains(event.target))) {
     logoClicks = 0
     return
   }

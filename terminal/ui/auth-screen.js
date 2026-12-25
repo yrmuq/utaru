@@ -209,6 +209,7 @@
       totpDisableBtn.hidden = !enabled;
       if (enabled) totpSetupBox.hidden = true;
 
+      const isRu = () => document.documentElement.lang === 'ru';
       const groups = new Map();
       for (const item of (list.sessions || []).sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)) || b.lastSeenAt - a.lastSeenAt)) {
         if (!groups.has(item.ip)) groups.set(item.ip, []);
@@ -223,6 +224,9 @@
           formatDate(item.lastSeenAt),
           item.current ? t(641) : '',
           item.current ? null : async btn => {
+            const label = item.userAgent || t(742);
+            const prompt = isRu() ? `Отключить сеанс «${label}»?` : `Disconnect session "${label}"?`;
+            if (!window.confirm(prompt)) return;
             btn.disabled = true;
             try {
               await api('/auth/sessions/revoke', { id: item.id });
@@ -246,6 +250,8 @@
             [dev.platform, formatDate(dev.lastSeenAt)].filter(Boolean).join(' · '),
             dev.hasPush ? 'FCM' : '',
             async btn => {
+              const prompt = isRu() ? `Отключить устройство «${dev.name}»?` : `Disconnect device "${dev.name}"?`;
+              if (!window.confirm(prompt)) return;
               btn.disabled = true;
               try {
                 await api('/auth/devices/revoke', { id: dev.id });
@@ -405,11 +411,19 @@
     };
 
     logoutBtn.onclick = async () => {
+      const prompt = document.documentElement.lang === 'ru'
+        ? 'Выйти из аккаунта на этом устройстве?'
+        : 'Sign out on this device?';
+      if (!window.confirm(prompt)) return;
       await api('/auth/logout', {});
       requireLogin();
     };
 
     logoutAllBtn.onclick = async () => {
+      const prompt = document.documentElement.lang === 'ru'
+        ? 'Завершить все сеансы и отключить все устройства?'
+        : 'Sign out everywhere and disconnect all devices?';
+      if (!window.confirm(prompt)) return;
       await api('/auth/logout-all', { includeDevices: true });
       requireLogin();
     };
