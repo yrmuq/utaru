@@ -807,7 +807,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
 .usage-identity { display: flex; align-items: center; gap: 6px; }
 .usage-name { font-size: 12px; font-weight: 650; max-width: 100px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .usage-meters { display: flex; gap: 9px; font-size: 10px; font-variant-numeric: tabular-nums; align-items: center; }
-.usage-meter { display: grid; gap: 3px; width: 68px; flex: 0 0 68px; }
+.usage-meter { display: grid; gap: 3px; width: 52px; flex: 0 0 52px; }
 .usage-meter-label { display: flex; gap: 4px; justify-content: space-between; white-space: nowrap; }
 .usage-meter-label > strong { text-align: right; }
 .usage-meter-label > span, .usage-reset, .usage-unavailable { color: var(--header-muted, var(--subtle)); }
