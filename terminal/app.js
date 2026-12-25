@@ -844,8 +844,10 @@ function renderUsage() {
       card.dataset.stale = ''
       identity.append(element('span', 'usage-stale', t(752)))
     } else if (data?.issue && card.querySelector('.usage-action')) return card
+    const windows = data?.windows ?? []
+    const weeklyEmpty = windows.some(w => /(?:w|d)$|^weekly$/i.test(String(w.label ?? '').trim()) && w.remaining <= 0)
     const meters = element('span', 'usage-meters')
-    for (const window of data?.windows ?? []) {
+    for (const window of windows) {
       const meter = element('span', 'usage-meter')
       const head = element('span', 'usage-meter-label')
       const duration = /^(\d+)([hwdm])$/.exec(window.label ?? '')
@@ -853,7 +855,8 @@ function renderUsage() {
       head.append(element('span', '', label), element('strong', '', window.remaining + '%'))
       const track = element('span', 'usage-track')
       const level = element('span', 'usage-level')
-      level.style.width = window.remaining + '%'
+      const isShort = /(?:h|m)$/i.test(String(window.label ?? '').trim())
+      level.style.width = (weeklyEmpty && isShort ? 0 : window.remaining) + '%'
       track.append(level)
       meter.append(head, track)
       if (window.resetAt) meter.append(element('span', 'usage-reset', resetTime(window.resetAt)))
