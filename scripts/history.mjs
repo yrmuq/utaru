@@ -117,6 +117,154 @@ function array(value) {
   }
 }
 
+function skipProtoVarint(buf, offset) {
+  let i = offset
+  let count = 0
+  while (i < buf.length && count < 10) {
+    const byte = buf[i++]
+    count++
+    if ((byte & 0x80) === 0) return i
+  }
+  return -1
+}
+
+function readProtoSmallVarint(buf, offset) {
+  let value = 0
+  let shift = 0
+  let i = offset
+  while (i < buf.length && shift <= 28) {
+    const byte = buf[i++]
+    value += (byte & 0x7f) * (2 ** shift)
+    if ((byte & 0x80) === 0) return [value, i]
+    shift += 7
+  }
+  return [null, -1]
+}
+
+function encodeProtoVarint(value) {
+  const bytes = []
+  let n = value >>> 0
+  while (n >= 0x80) {
+    bytes.push((n & 0x7f) | 0x80)
+    n >>>= 7
+  }
+  bytes.push(n)
+  return Buffer.from(bytes)
+}
+
+function rewriteProjectUri(text, oldRoot, newRoot) {
+  const path = pathFromUri(text)
+  if (!projectPath(path, oldRoot)) return null
+  const nextPath = newRoot + path.slice(oldRoot.length)
+  return text.startsWith('file://') ? pathToFileURL(nextPath).href : nextPath
+}
+
+function rewriteAnyProjectUri(text, newRoot) {
+  const path = pathFromUri(text)
+  const currentProject = projectOf(path)
+  if (!currentProject) return null
+  const oldRoot = join(PROJECTS, currentProject)
+  const nextPath = newRoot + path.slice(oldRoot.length)
+  return text.startsWith('file://') ? pathToFileURL(nextPath).href : nextPath
+}
+
+function rewriteProtoUris(raw, rewriteUri) {
+  if (!raw || typeof raw === 'string') return null
+  const buf = raw instanceof Uint8Array ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength) : Buffer.from(raw)
+  const marker = PROJECTS + '/'
+  if (!buf.includes(marker)) return null
+
+  const rewritePlain = slice => {
+    const text = slice.toString('utf8')
+    if (/[\x00-\x1f]/.test(text) || (!text.startsWith('file://') && !text.startsWith('/'))) return null
+    const next = rewriteUri(text)
+    return next !== null && next !== text ? Buffer.from(next, 'utf8') : null
+  }
+
+  const walk = input => {
+    const parts = []
+    let i = 0
+    let changed = false
+    while (i < input.length) {
+      const fieldStart = i
+      const [tag, afterTag] = readProtoSmallVarint(input, i)
+      if (tag === null || tag <= 0) return { buffer: input, changed: false, valid: false }
+      const num = Math.floor(tag / 8)
+      const wire = tag & 7
+      if (num <= 0) return { buffer: input, changed: false, valid: false }
+      if (wire === 0) {
+        const next = skipProtoVarint(input, afterTag)
+        if (next < 0) return { buffer: input, changed: false, valid: false }
+        parts.push(input.subarray(fieldStart, next))
+        i = next
+      } else if (wire === 1) {
+        if (afterTag + 8 > input.length) return { buffer: input, changed: false, valid: false }
+        parts.push(input.subarray(fieldStart, afterTag + 8))
+        i = afterTag + 8
+      } else if (wire === 5) {
+        if (afterTag + 4 > input.length) return { buffer: input, changed: false, valid: false }
+        parts.push(input.subarray(fieldStart, afterTag + 4))
+        i = afterTag + 4
+      } else if (wire === 2) {
+        const [len, start] = readProtoSmallVarint(input, afterTag)
+        if (len === null || len < 0 || start + len > input.length) return { buffer: input, changed: false, valid: false }
+        const payload = input.subarray(start, start + len)
+        let nextPayload = null
+        if (payload.includes(marker)) {
+          nextPayload = rewritePlain(payload)
+          if (!nextPayload) {
+            const nested = walk(payload)
+            if (nested.valid && nested.changed) nextPayload = nested.buffer
+          }
+        }
+        if (nextPayload) {
+          parts.push(input.subarray(fieldStart, afterTag), encodeProtoVarint(nextPayload.length), nextPayload)
+          changed = true
+        } else {
+          parts.push(input.subarray(fieldStart, start + len))
+        }
+        i = start + len
+      } else {
+        return { buffer: input, changed: false, valid: false }
+      }
+    }
+    return { buffer: changed ? Buffer.concat(parts) : input, changed, valid: true }
+  }
+
+  const parsed = walk(buf)
+  if (parsed.valid) return parsed.changed ? parsed.buffer : null
+  return rewritePlain(buf)
+}
+
+function rewriteAgyConversationDb(convPath, rewriteUri) {
+  if (!regular(convPath)) return
+  try {
+    if (!lstatSync(convPath).size) return
+    withDatabase(convPath, 'rename', convDb => {
+      if (!convDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'trajectory_metadata_blob'").get()) return
+      const rows = convDb.prepare('SELECT rowid, data FROM trajectory_metadata_blob WHERE data IS NOT NULL').all()
+      const update = convDb.prepare('UPDATE trajectory_metadata_blob SET data = ? WHERE rowid = ?')
+      for (const row of rows) {
+        const next = rewriteProtoUris(row.data, rewriteUri)
+        if (next) update.run(next, row.rowid)
+      }
+    })
+  } catch { /* Best-effort metadata blob update when conversation DB is absent or locked. */ }
+}
+
+function rewriteAgyFtsWorkspace(db, id, rewriteWorkspace) {
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()) return
+    const ftsRows = db.prepare("SELECT rowid, workspace FROM conversations_fts WHERE conversation_id = ? AND workspace != ''").all(id)
+    const update = db.prepare('UPDATE conversations_fts SET workspace = ? WHERE rowid = ?')
+    for (const ftsRow of ftsRows) {
+      const ws = String(ftsRow.workspace || '')
+      const nextWs = rewriteWorkspace(ws)
+      if (nextWs !== null && nextWs !== ws) update.run(nextWs, ftsRow.rowid)
+    }
+  } catch { /* Best-effort FTS workspace update. */ }
+}
+
 function protoVarint(buf, offset) {
   let value = 0
   let shift = 0
@@ -279,29 +427,29 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
         }
       } catch { /* Older DBs may not have conversation_parents. */ }
     }
-    if (action === 'list') {
-      let ftsWorkspaces = null
-      const lookupFtsWorkspace = conversationId => {
-        if (ftsWorkspaces === null) {
-          ftsWorkspaces = new Map()
-          const hasFts = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()
-          if (hasFts) {
-            try {
-              const query = "SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''"
-              const workspaces = lookup ? db.prepare(query + ' AND conversation_id = ?').all(lookup) : db.prepare(query).all()
-              for (const row of workspaces) {
-                const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
-                  ? projectOf(pathFromUri(row.workspace))
-                  : (validProject(row.workspace) ? row.workspace : null)
-                if (!candidate) continue
-                if (!ftsWorkspaces.has(row.conversation_id)) ftsWorkspaces.set(row.conversation_id, new Set())
-                ftsWorkspaces.get(row.conversation_id).add(candidate)
-              }
-            } catch { /* Ignore if FTS schema differs. */ }
-          }
+    let ftsWorkspaces = null
+    const hasFts = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get())
+    const lookupFtsWorkspace = conversationId => {
+      if (ftsWorkspaces === null) {
+        ftsWorkspaces = new Map()
+        if (hasFts) {
+          try {
+            const ftsQuery = "SELECT DISTINCT conversation_id, workspace FROM conversations_fts WHERE workspace != ''"
+            const workspaces = lookup ? db.prepare(ftsQuery + ' AND conversation_id = ?').all(lookup) : db.prepare(ftsQuery).all()
+            for (const row of workspaces) {
+              const candidate = row.workspace.startsWith('/') || row.workspace.startsWith('file://')
+                ? projectOf(pathFromUri(row.workspace))
+                : (validProject(row.workspace) ? row.workspace : null)
+              if (!candidate) continue
+              if (!ftsWorkspaces.has(row.conversation_id)) ftsWorkspaces.set(row.conversation_id, new Set())
+              ftsWorkspaces.get(row.conversation_id).add(candidate)
+            }
+          } catch { /* Ignore if FTS schema differs. */ }
         }
-        return ftsWorkspaces.get(conversationId) ?? new Set()
       }
+      return ftsWorkspaces.get(conversationId) ?? new Set()
+    }
+    if (action === 'list') {
       return rows.flatMap(row => {
         const projects = new Set(array(row.workspace_uris).map(uri => projectOf(pathFromUri(uri))).filter(Boolean))
         if (!projects.size) {
@@ -321,6 +469,17 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
       })
     }
 
+    const oldProject = oldRoot ? projectOf(oldRoot) : null
+    const newProject = newRoot ? projectOf(newRoot) : null
+    const rowMatchesProject = row => {
+      const uris = array(row.workspace_uris)
+      if (uris.some(uri => projectPath(pathFromUri(uri), oldRoot))) return true
+      if (!uris.some(uri => projectOf(pathFromUri(uri))) && oldProject) {
+        return lookupFtsWorkspace(row.conversation_id).has(oldProject)
+      }
+      return false
+    }
+
     if (chat?.expiredBefore) {
       const row = rows.find(row => row.conversation_id === chat.id)
       const updated = timestamp(row?.last_modified_time)
@@ -328,8 +487,7 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
       const path = join(dir, 'conversations', chat.id + '.db')
       if ([path, path + '-wal'].some(file => regular(file) && lstatSync(file).size && lstatSync(file).mtimeMs > chat.expiredBefore)) return 0
     }
-    if (chat && !rows.some(row => row.conversation_id === chat.id &&
-        array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))) return 0
+    if (chat && !rows.some(row => row.conversation_id === chat.id && rowMatchesProject(row))) return 0
     if (action === 'chat-title') {
       const path = join(dir, 'annotations', chat.id + '.pbtxt')
       const current = regular(path) ? readFileSync(path, 'utf8') : ''
@@ -347,20 +505,37 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
       return 1
     }
 
+    const hasRawSummary = sumCols.has('raw_summary')
     const update = db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?')
+    const updateRaw = hasRawSummary ? db.prepare('UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?') : null
     const remove = db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?')
-    const matching = rows.filter(row => (!chat || row.conversation_id === chat.id) &&
-      array(row.workspace_uris).some(uri => projectPath(pathFromUri(uri), oldRoot)))
+    const matching = rows.filter(row => (!chat || row.conversation_id === chat.id) && rowMatchesProject(row))
+    const renamedIds = []
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const row of matching) {
         const id = row.conversation_id
         if (action === 'rename') {
+          let replacedUri = false
           const uris = array(row.workspace_uris).map(uri => {
             const path = pathFromUri(uri)
-            return projectPath(path, oldRoot) ? pathToFileURL(newRoot + path.slice(oldRoot.length)).href : uri
+            if (!projectPath(path, oldRoot)) return uri
+            replacedUri = true
+            return pathToFileURL(newRoot + path.slice(oldRoot.length)).href
           })
+          if (!replacedUri) uris.push(pathToFileURL(newRoot).href)
           update.run(JSON.stringify(uris), id)
+          if (updateRaw && row.raw_summary) {
+            const nextRaw = rewriteProtoUris(row.raw_summary, text => rewriteProjectUri(text, oldRoot, newRoot))
+            if (nextRaw) updateRaw.run(nextRaw, id)
+          }
+          if (hasFts && oldProject && newProject) {
+            rewriteAgyFtsWorkspace(db, id, ws => {
+              if (ws === oldProject) return newProject
+              return rewriteProjectUri(ws, oldRoot, newRoot)
+            })
+          }
+          renamedIds.push(id)
         } else {
           rmSync(join(dir, 'conversations', id + '.db'), { force: true })
           rmSync(join(dir, 'conversations', id + '.db-wal'), { force: true })
@@ -368,12 +543,18 @@ function agyHistory(home, action, oldRoot, newRoot, chat, lookup) {
           rmSync(join(dir, 'annotations', id + '.pbtxt'), { force: true })
           archived.delete(id)
           remove.run(id)
+          if (hasFts) {
+            try { db.prepare('DELETE FROM conversations_fts WHERE conversation_id = ?').run(id) } catch {}
+          }
         }
       }
       if (action !== 'rename' && matching.length && regular(uiPath)) {
         atomicWrite(uiPath, JSON.stringify({ ...archive, archivedChats: Array.from(archived) }) + '\n')
       }
       db.exec('COMMIT')
+      for (const id of renamedIds) {
+        rewriteAgyConversationDb(join(dir, 'conversations', id + '.db'), text => rewriteProjectUri(text, oldRoot, newRoot))
+      }
       return matching.length
     } catch (error) {
       db.exec('ROLLBACK')
@@ -820,14 +1001,24 @@ function agyRecover(home, { id, project, kind }) {
       workspace_uris TEXT NOT NULL DEFAULT '[]',
       last_modified_time TEXT NOT NULL DEFAULT ''
     )`)
-    const workspaceUris = JSON.stringify([pathToFileURL(join(PROJECTS, project)).href])
-    const existing = db.prepare('SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?').get(id)
+    const newRoot = join(PROJECTS, project)
+    const workspaceUris = JSON.stringify([pathToFileURL(newRoot).href])
+    const columns = db.prepare('PRAGMA table_info(conversation_summaries)').all()
+    const hasRawSummary = columns.some(col => col.name === 'raw_summary')
+    const existing = db.prepare(
+      hasRawSummary
+        ? 'SELECT conversation_id, raw_summary FROM conversation_summaries WHERE conversation_id = ?'
+        : 'SELECT conversation_id FROM conversation_summaries WHERE conversation_id = ?'
+    ).get(id)
     if (existing) {
       db.prepare('UPDATE conversation_summaries SET workspace_uris = ? WHERE conversation_id = ?').run(workspaceUris, id)
+      if (hasRawSummary && existing.raw_summary) {
+        const nextRaw = rewriteProtoUris(existing.raw_summary, text => rewriteAnyProjectUri(text, newRoot))
+        if (nextRaw) db.prepare('UPDATE conversation_summaries SET raw_summary = ? WHERE conversation_id = ?').run(nextRaw, id)
+      }
     } else {
       const mtimeIso = new Date(lstatSync(convPath).mtimeMs || Date.now()).toISOString()
       const title = readAgyAnnotationTitle(dir, id) || ''
-      const columns = db.prepare('PRAGMA table_info(conversation_summaries)').all()
       const known = {
         conversation_id: id,
         title,
@@ -849,6 +1040,11 @@ function agyRecover(home, { id, project, kind }) {
       db.prepare(`INSERT INTO conversation_summaries (${insertCols.join(', ')}) VALUES (${insertCols.map(() => '?').join(', ')})`)
         .run(...insertVals)
     }
+    rewriteAgyFtsWorkspace(db, id, ws => {
+      if (validProject(ws)) return project
+      return rewriteAnyProjectUri(ws, newRoot)
+    })
+    rewriteAgyConversationDb(convPath, text => rewriteAnyProjectUri(text, newRoot))
     return { ok: true }
   } finally {
     db.close()
@@ -964,6 +1160,9 @@ function agyDeleteOrphan(home, { id }) {
       withDatabase(summaryPath, 'delete', db => {
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'").get()) {
           db.prepare('DELETE FROM conversation_summaries WHERE conversation_id = ?').run(id)
+        }
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversations_fts'").get()) {
+          try { db.prepare('DELETE FROM conversations_fts WHERE conversation_id = ?').run(id) } catch {}
         }
       })
     } catch { /* Best-effort index cleanup. */ }

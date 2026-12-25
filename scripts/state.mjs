@@ -915,7 +915,7 @@ export class State {
       }
     })
     issues.sort((a, b) => (b.updated || 0) - (a.updated || 0))
-    this.recovery = { scannedAt: Date.now(), issues }
+    this.recovery = { scannedAt: Date.now(), count: issues.length, issues }
     return { ...this.recovery, projects, projectList }
   }
 
@@ -1168,6 +1168,7 @@ export class State {
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)
         this.db.prepare('DELETE FROM operations WHERE id = ?').run(id)
         this.db.exec('COMMIT')
+        void this.scanRecovery().catch(() => {})
       } catch (error) {
         this.db.exec('ROLLBACK')
         throw error

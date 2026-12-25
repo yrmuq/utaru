@@ -139,6 +139,17 @@ test('Codex discovers rollout chats missing from a newer state SQLite and Antigr
   const agyChats = history('antigravity', 'list', {}, agyHome)
   assert.deepEqual(new Set(agyChats.map(item => item.id)), new Set([target, neighbor]))
   assert.ok(agyChats.every(item => item.project === 'demo'))
+
+  // Project rename, chat title/archive, and delete must also handle FTS-only chats with empty workspace_uris.
+  assert.equal(history('antigravity', 'rename', { oldName: 'demo', newName: 'renamed-demo' }, agyHome), 2)
+  const afterRename = history('antigravity', 'list', {}, agyHome)
+  assert.deepEqual(new Set(afterRename.map(item => item.id)), new Set([target, neighbor]))
+  assert.ok(afterRename.every(item => item.project === 'renamed-demo'))
+  assert.equal(history('antigravity', 'chat-title', { id: neighbor, oldName: 'renamed-demo', title: 'FTS renamed' }, agyHome), 1)
+  assert.equal(history('antigravity', 'chat-archive', { id: neighbor, oldName: 'renamed-demo', archived: true }, agyHome), 1)
+  assert.ok(history('antigravity', 'list', {}, agyHome).some(item => item.id === neighbor && item.title === 'FTS renamed' && item.archived))
+  assert.equal(history('antigravity', 'delete', { oldName: 'renamed-demo' }, agyHome), 2)
+  assert.equal(history('antigravity', 'list', {}, agyHome).length, 0)
 })
 
 test('diagnose and recover restore orphaned Antigravity conversations, corrupt terminal-ui.json, and unlinked Codex rollouts', t => {
@@ -401,4 +412,100 @@ test('antigravity detects modern summary-column subagents, extracts role titles,
 
   const issues = history('antigravity', 'diagnose', { projects: ['demo'] }, home)
   assert.equal(issues.some(item => item.id === orphanSubId), false)
+})
+
+test('antigravity rename and recover rewrite raw_summary, conversations_fts, and trajectory_metadata_blob protobufs', t => {
+  const home = tempHome(t)
+  const dir = join(home, '.gemini/antigravity-cli')
+  mkdirSync(join(dir, 'conversations'), { recursive: true })
+
+  const varint = n => {
+    const out = []
+    let v = n >>> 0
+    while (v >= 0x80) { out.push((v & 0x7f) | 0x80); v >>>= 7 }
+    out.push(v)
+    return Buffer.from(out)
+  }
+  const pbBytes = (num, bytes) => Buffer.concat([varint((num << 3) | 2), varint(bytes.length), bytes])
+  const pbStr = (num, str) => pbBytes(num, Buffer.from(str, 'utf8'))
+  const pbVarintRaw = (num, rawBytes) => Buffer.concat([varint((num << 3) | 0), Buffer.from(rawBytes)])
+
+  const makeMetaBlob = uri => Buffer.concat([
+    pbBytes(1, pbStr(1, uri)),
+    pbStr(7, uri),
+    // Include a 10-byte 64-bit negative varint to ensure large varints are preserved verbatim.
+    pbVarintRaw(12, [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]),
+  ])
+  const makeRawSummary = uri => Buffer.concat([
+    pbStr(1, 'Router setup'),
+    pbBytes(9, pbStr(1, uri)),
+    pbBytes(17, makeMetaBlob(uri)),
+  ])
+
+  const oldUri = 'file:///projects/keenetic'
+  const renamedUri = 'file:///projects/router-long-project-name'
+  const recoveredUri = 'file:///projects/rt'
+
+  const sumDb = new DatabaseSync(join(dir, 'conversation_summaries.db'))
+  sumDb.exec(`CREATE TABLE conversation_summaries(
+    conversation_id TEXT PRIMARY KEY,
+    title TEXT,
+    workspace_uris TEXT,
+    last_modified_time TEXT,
+    raw_summary BLOB
+  )`)
+  sumDb.exec('CREATE TABLE conversations_fts(conversation_id TEXT, workspace TEXT)')
+  sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)')
+    .run(target, 'Router setup', JSON.stringify([oldUri]), '2026-12-25T02:39:46Z', makeRawSummary(oldUri))
+  sumDb.prepare('INSERT INTO conversations_fts VALUES (?, ?)').run(target, 'keenetic')
+  sumDb.close()
+
+  const convPath = join(dir, 'conversations', `${target}.db`)
+  const convDb = new DatabaseSync(convPath)
+  convDb.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY, metadata BLOB, step_payload BLOB)')
+  convDb.exec('CREATE TABLE trajectory_metadata_blob(id TEXT PRIMARY KEY, data BLOB)')
+  convDb.prepare('INSERT INTO steps VALUES (?, ?, ?)').run(0, Buffer.from(''), Buffer.from('hello'))
+  convDb.prepare('INSERT INTO trajectory_metadata_blob VALUES (?, ?)').run('main', makeMetaBlob(oldUri))
+  convDb.close()
+
+  // 1. Project rename must update all 4 places even when new name has a very different byte length.
+  assert.equal(history('antigravity', 'rename', { oldName: 'keenetic', newName: 'router-long-project-name' }, home), 1)
+  {
+    const sdb = new DatabaseSync(join(dir, 'conversation_summaries.db'), { readOnly: true })
+    const row = sdb.prepare('SELECT workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(target)
+    const fts = sdb.prepare('SELECT workspace FROM conversations_fts WHERE conversation_id = ?').get(target)
+    sdb.close()
+    assert.deepEqual(JSON.parse(row.workspace_uris), [renamedUri])
+    assert.ok(Buffer.from(row.raw_summary).equals(makeRawSummary(renamedUri)))
+    assert.equal(fts.workspace, 'router-long-project-name')
+
+    const cdb = new DatabaseSync(convPath, { readOnly: true })
+    const meta = cdb.prepare('SELECT data FROM trajectory_metadata_blob WHERE id = ?').get('main')
+    cdb.close()
+    assert.ok(Buffer.from(meta.data).equals(makeMetaBlob(renamedUri)))
+  }
+
+  // 2. Recovery of a chat pointing to a missing project must also rewrite all 4 places cleanly.
+  const issues = history('antigravity', 'diagnose', { projects: ['rt', 'other'] }, home)
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0].id, target)
+  assert.equal(issues[0].reason, 'missing-project')
+  assert.equal(issues[0].previousProject, 'router-long-project-name')
+
+  history('antigravity', 'recover', { kind: 'chat', id: target, project: 'rt' }, home)
+  assert.deepEqual(history('antigravity', 'diagnose', { projects: ['rt', 'other'] }, home), [])
+  {
+    const sdb = new DatabaseSync(join(dir, 'conversation_summaries.db'), { readOnly: true })
+    const row = sdb.prepare('SELECT workspace_uris, raw_summary FROM conversation_summaries WHERE conversation_id = ?').get(target)
+    const fts = sdb.prepare('SELECT workspace FROM conversations_fts WHERE conversation_id = ?').get(target)
+    sdb.close()
+    assert.deepEqual(JSON.parse(row.workspace_uris), [recoveredUri])
+    assert.ok(Buffer.from(row.raw_summary).equals(makeRawSummary(recoveredUri)))
+    assert.equal(fts.workspace, 'rt')
+
+    const cdb = new DatabaseSync(convPath, { readOnly: true })
+    const meta = cdb.prepare('SELECT data FROM trajectory_metadata_blob WHERE id = ?').get('main')
+    cdb.close()
+    assert.ok(Buffer.from(meta.data).equals(makeMetaBlob(recoveredUri)))
+  }
 })
