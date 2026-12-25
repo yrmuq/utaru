@@ -634,3 +634,68 @@ test('every script and stylesheet in terminal/index.html is registered in script
     assert.ok(registered.has(asset), `Missing static asset registration in scripts/server.mjs: ${asset}`)
   }
 })
+
+test('chat drafts persist across restarts, reject stale writes, clear with tombstones, and follow project rename/delete', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-drafts-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const domains = []
+  const sandbox = {
+    createProfile: () => {},
+    assignAccess: () => {},
+    metadata: async () => [],
+  }
+  let state = new State(root, projects, sandbox, { forProject: () => false, list: () => [] })
+  state.onNativeChange = d => domains.push(d)
+  const acc = state.addProfile('antigravity', 'Main')
+  state.create('alpha', acc.id)
+  const chatUuid = '108c3875-3305-4591-aca9-623933b0d517'
+
+  // Empty initially
+  assert.deepEqual(state.readDraft({ profile: acc.id, project: 'alpha', chat: 'new' }), { text: '', skills: [], updatedAt: 0 })
+
+  // Save draft for new chat and existing UUID chat
+  const t1 = Date.now() - 10_000
+  const saved = state.saveDraft({
+    profile: acc.id, project: 'alpha', chat: chatUuid,
+    text: 'Draft started in web', skills: ['/skills/a', '/skills/a', '/skills/b'], updatedAt: t1,
+  })
+  assert.equal(saved.text, 'Draft started in web')
+  assert.deepEqual(saved.skills, ['/skills/a', '/skills/b'])
+  assert.equal(saved.updatedAt, t1)
+  assert.ok(domains.includes('drafts'))
+
+  // Stale older write does not overwrite newer draft
+  const stale = state.saveDraft({
+    profile: acc.id, project: 'alpha', chat: chatUuid,
+    text: 'Old stale text', skills: [], updatedAt: t1 - 5_000,
+  })
+  assert.equal(stale.text, 'Draft started in web')
+  assert.equal(stale.updatedAt, t1)
+
+  // Persists across server DB reopen (container restart)
+  state.db.close()
+  state = new State(root, projects, sandbox, { forProject: () => false, list: () => [] })
+  t.after(() => state.db.close())
+  assert.deepEqual(state.readDraft({ profile: acc.id, project: 'alpha', chat: chatUuid }), {
+    text: 'Draft started in web', skills: ['/skills/a', '/skills/b'], updatedAt: t1,
+  })
+
+  // Project rename moves drafts along with the project
+  await state.mutate('rename', 'alpha', 'beta')
+  assert.equal(state.readDraft({ profile: acc.id, project: 'alpha', chat: chatUuid }).text, '')
+  assert.equal(state.readDraft({ profile: acc.id, project: 'beta', chat: chatUuid }).text, 'Draft started in web')
+
+  // Clear writes a tombstone with a strictly newer updatedAt so other clients clear stale local copies
+  state.clearDraft({ profile: acc.id, project: 'beta', chat: chatUuid })
+  const cleared = state.readDraft({ profile: acc.id, project: 'beta', chat: chatUuid })
+  assert.equal(cleared.text, '')
+  assert.deepEqual(cleared.skills, [])
+  assert.ok(cleared.updatedAt > t1)
+
+  // Project delete removes drafts
+  state.saveDraft({ profile: acc.id, project: 'beta', chat: 'new', text: 'Temp', skills: [] })
+  await state.mutate('delete', 'beta', 'beta')
+  assert.deepEqual(state.readDraft({ profile: acc.id, project: 'beta', chat: 'new' }), { text: '', skills: [], updatedAt: 0 })
+})

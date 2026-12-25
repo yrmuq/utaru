@@ -83,6 +83,13 @@ export class State {
         project TEXT NOT NULL, conversation TEXT NOT NULL, items TEXT NOT NULL,
         PRIMARY KEY (profile, project, conversation)
       );
+      CREATE TABLE IF NOT EXISTS chat_drafts(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL,
+        text TEXT NOT NULL DEFAULT '', skills TEXT NOT NULL DEFAULT '[]',
+        updated_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (profile, project, conversation)
+      );
       CREATE TABLE IF NOT EXISTS scheduled_messages(
         id TEXT PRIMARY KEY,
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -522,6 +529,80 @@ export class State {
     return row ? JSON.parse(row.items) : []
   }
 
+  #normalizeDraftKey({ profile, project, chat }) {
+    if (!UUID.test(profile) || !validProject(project)) throw new Fault('UTR-036', 'The chat ID is invalid.')
+    this.profile(profile)
+    const conv = !chat || chat === 'new' ? 'new' : String(chat)
+    if (conv !== 'new' && !UUID.test(conv)) throw new Fault('UTR-036', 'The chat ID is invalid.')
+    return { profile, project, conversation: conv }
+  }
+
+  readDraft(target) {
+    const { profile, project, conversation } = this.#normalizeDraftKey(target)
+    const row = this.db.prepare(
+      'SELECT text, skills, updated_at FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
+    ).get(profile, project, conversation)
+    if (!row) return { text: '', skills: [], updatedAt: 0 }
+    let skills = []
+    try {
+      const parsed = JSON.parse(row.skills)
+      if (Array.isArray(parsed)) skills = parsed.filter(s => typeof s === 'string' && s)
+    } catch {}
+    return { text: row.text || '', skills, updatedAt: Number(row.updated_at) || 0 }
+  }
+
+  saveDraft({ profile, project, chat, text = '', skills = [], updatedAt } = {}) {
+    const { profile: profId, project: projName, conversation } = this.#normalizeDraftKey({ profile, project, chat })
+    if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) {
+      throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
+    }
+    const cleanSkills = Array.isArray(skills)
+      ? [...new Set(skills.filter(s => typeof s === 'string' && s.trim() && s.length <= 512).map(s => s.trim()))].slice(0, 32)
+      : []
+    const now = Date.now()
+    const ts = Number.isFinite(updatedAt) && updatedAt > 0 ? Math.min(Math.trunc(updatedAt), now + 60_000) : now
+    const existing = this.db.prepare(
+      'SELECT text, skills, updated_at FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
+    ).get(profId, projName, conversation)
+    if (existing && Number(existing.updated_at) > ts) {
+      let existingSkills = []
+      try {
+        const parsed = JSON.parse(existing.skills)
+        if (Array.isArray(parsed)) existingSkills = parsed.filter(s => typeof s === 'string' && s)
+      } catch {}
+      return { text: existing.text || '', skills: existingSkills, updatedAt: Number(existing.updated_at) || 0 }
+    }
+    this.db.prepare(
+      'INSERT OR REPLACE INTO chat_drafts(profile, project, conversation, text, skills, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(profId, projName, conversation, text, JSON.stringify(cleanSkills), ts)
+    // Prune stale cleared tombstones older than 7 days and keep total rows bounded.
+    this.db.prepare("DELETE FROM chat_drafts WHERE text = '' AND skills = '[]' AND updated_at < ?").run(now - 7 * 86_400_000)
+    this.db.exec('DELETE FROM chat_drafts WHERE rowid IN (SELECT rowid FROM chat_drafts ORDER BY updated_at DESC LIMIT -1 OFFSET 512)')
+    this.onNativeChange?.('drafts')
+    return { text, skills: cleanSkills, updatedAt: ts }
+  }
+
+  clearDraft({ profile, project, chat }) {
+    if (!profile || !project || !UUID.test(profile) || !validProject(project)) return
+    const now = Date.now()
+    const targets = new Set(['new'])
+    if (chat && UUID.test(chat)) targets.add(chat)
+    let changed = false
+    for (const conv of targets) {
+      if (conv === 'new' && chat && UUID.test(chat)) continue
+      const existing = this.db.prepare(
+        'SELECT text, skills FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
+      ).get(profile, project, conv)
+      if (existing && (existing.text || existing.skills !== '[]')) {
+        this.db.prepare(
+          "INSERT OR REPLACE INTO chat_drafts(profile, project, conversation, text, skills, updated_at) VALUES (?, ?, ?, '', '[]', ?)"
+        ).run(profile, project, conv, now)
+        changed = true
+      }
+    }
+    if (changed) this.onNativeChange?.('drafts')
+  }
+
   saveQueue({ profile, project, chat }, items) {
     if (!items.length) {
       this.db.prepare('DELETE FROM chat_queue WHERE profile=? AND project=? AND conversation=?').run(profile,project,chat)
@@ -588,6 +669,7 @@ export class State {
       this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM chat_preview WHERE profile = ? AND conversation = ?').run(owner.id, id)
+      this.db.prepare('DELETE FROM chat_drafts WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.markChatRead({ profile: owner.id, project, chat: id })
     }
   }
@@ -944,6 +1026,7 @@ export class State {
     this.db.prepare('DELETE FROM scheduled_messages WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM chat_queue WHERE profile = ? AND conversation = ?').run(owner.id, id)
     this.db.prepare('DELETE FROM chat_preview WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    this.db.prepare('DELETE FROM chat_drafts WHERE profile = ? AND conversation = ?').run(owner.id, id)
     return this.scanRecovery()
   }
 
@@ -1150,6 +1233,7 @@ export class State {
           this.db.prepare('UPDATE scheduled_messages SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE chat_queue SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare('UPDATE chat_preview SET project = ? WHERE project = ?').run(newName, oldName)
+          this.db.prepare('UPDATE chat_drafts SET project = ? WHERE project = ?').run(newName, oldName)
           this.db.prepare(`INSERT OR IGNORE INTO unread_chats(profile, project, conversation)
             SELECT profile, ?, conversation FROM unread_chats WHERE project = ?`).run(newName, oldName)
         } else {
@@ -1163,6 +1247,7 @@ export class State {
           this.db.prepare('DELETE FROM scheduled_messages WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM chat_queue WHERE project = ?').run(oldName)
           this.db.prepare('DELETE FROM chat_preview WHERE project = ?').run(oldName)
+          this.db.prepare('DELETE FROM chat_drafts WHERE project = ?').run(oldName)
         }
         this.db.prepare('DELETE FROM unread_chats WHERE project = ?').run(oldName)
         this.db.prepare('DELETE FROM projects WHERE name = ?').run(oldName)

@@ -479,6 +479,7 @@
     const cancel = byId('interrupt');
     const files = byId('files');
     const drafts = new Map();
+    const knownSkillNames = new Map();
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
@@ -490,6 +491,7 @@
     let programmaticScroll = false;
     let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
+    let draftSyncTimer = null, pendingDraftSync = null, lastDraftInputAt = 0;
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
@@ -1955,11 +1957,142 @@
       }
     }
 
+    function draftTarget(session) {
+      if (!session || localAction || !session.profile || !session.project) return null;
+      return { profile: session.profile, project: session.project, chat: session.chat || 'new' };
+    }
+
+    function draftMapKey(target) {
+      return `${target.profile}/${target.project}/${target.chat}`;
+    }
+
+    function draftStorageKey(target) {
+      return `utaru.draft.${target.profile}.${encodeURIComponent(target.project)}.${target.chat}`;
+    }
+
+    function skillObjectsFromPaths(paths) {
+      if (!Array.isArray(paths)) return [];
+      return paths.filter(p => typeof p === 'string' && p).map(p => ({
+        path: p,
+        name: knownSkillNames.get(p) || p.split('/').filter(Boolean).pop() || p,
+      }));
+    }
+
+    function readLocalDraft(target) {
+      try {
+        const raw = localStorage.getItem(draftStorageKey(target));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        return {
+          text: typeof parsed.text === 'string' ? parsed.text : '',
+          skills: skillObjectsFromPaths(parsed.skills),
+          updatedAt: Number(parsed.updatedAt) || 0,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    function writeLocalDraft(target, entry) {
+      if (!target || !entry) return;
+      try {
+        localStorage.setItem(draftStorageKey(target), JSON.stringify({
+          text: entry.text || '',
+          skills: (entry.skills || []).map(s => s.path).filter(Boolean),
+          updatedAt: entry.updatedAt || 0,
+        }));
+      } catch {}
+    }
+
+    function flushDraftSync(keepalive = false) {
+      clearTimeout(draftSyncTimer);
+      draftSyncTimer = null;
+      const pending = pendingDraftSync;
+      pendingDraftSync = null;
+      if (!pending) return;
+      const payload = {
+        profile: pending.target.profile,
+        project: pending.target.project,
+        chat: pending.target.chat,
+        text: pending.text,
+        skills: pending.skills,
+        updatedAt: pending.updatedAt,
+      };
+      if (keepalive) {
+        try {
+          void fetch('/api/chat/draft', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            keepalive: true,
+            credentials: 'same-origin',
+          }).catch(() => {});
+        } catch {}
+        return;
+      }
+      void api('/chat/draft', payload).catch(() => {});
+    }
+
+    function scheduleDraftSync(session, entry, immediate = false) {
+      if (queueEdit || !entry) return;
+      const target = draftTarget(session);
+      if (!target) return;
+      const now = Date.now();
+      entry.updatedAt = Math.max(now, (entry.updatedAt || 0) + 1);
+      writeLocalDraft(target, entry);
+      pendingDraftSync = {
+        target,
+        text: entry.text || '',
+        skills: (entry.skills || []).map(s => s.path).filter(Boolean),
+        updatedAt: entry.updatedAt,
+      };
+      clearTimeout(draftSyncTimer);
+      if (immediate) flushDraftSync(false);
+      else draftSyncTimer = setTimeout(() => flushDraftSync(false), 800);
+    }
+
+    async function pullRemoteDraft(session) {
+      const target = draftTarget(session);
+      if (!target || queueEdit) return;
+      const key = draftMapKey(target);
+      try {
+        const q = `profile=${encodeURIComponent(target.profile)}&project=${encodeURIComponent(target.project)}&chat=${encodeURIComponent(target.chat)}`;
+        const remote = await api('/chat/draft?' + q);
+        if (!remote || queueEdit || localAction) return;
+        const currentTarget = draftTarget(active);
+        if (!currentTarget || draftMapKey(currentTarget) !== key || !draft) return;
+        const remoteAt = Number(remote.updatedAt) || 0;
+        const localAt = Number(draft.updatedAt) || 0;
+        if (remoteAt > localAt) {
+          if (localAt > 0 && Date.now() - lastDraftInputAt < 1500) return;
+          draft.text = typeof remote.text === 'string' ? remote.text : '';
+          draft.skills = skillObjectsFromPaths(remote.skills);
+          draft.updatedAt = remoteAt;
+          writeLocalDraft(target, draft);
+          input.value = draft.text;
+          showCaret(Boolean(input.value));
+          renderFiles();
+          updateControls();
+          fitDraft();
+        } else if (localAt > remoteAt && (draft.text || draft.skills.length)) {
+          pendingDraftSync = {
+            target,
+            text: draft.text || '',
+            skills: (draft.skills || []).map(s => s.path).filter(Boolean),
+            updatedAt: localAt,
+          };
+          flushDraftSync(false);
+        }
+      } catch {}
+    }
+
     function renderFiles() {
       cards.render(files, draft?.files, draft?.skills, (kind, index) => {
         draft[kind].splice(index, 1);
         renderFiles();
         updateControls();
+        if (kind === 'skills') scheduleDraftSync(active, draft);
       });
     }
 
@@ -1997,7 +2130,11 @@
 
     function inputChanged() {
       showCaret(Boolean(input.value));
-      if (draft) draft.text = input.value;
+      if (draft) {
+        draft.text = input.value;
+        lastDraftInputAt = Date.now();
+        scheduleDraftSync(active, draft);
+      }
       fitDraft();
       updateControls();
     }
@@ -2021,6 +2158,7 @@
       if (name === 'diff' && onOpenDiff && active?.project) {
         saved.text = '';
         input.value = '';
+        scheduleDraftSync(active, saved, true);
         fitDraft();
         updateControls();
         onOpenDiff(active.project);
@@ -2029,6 +2167,7 @@
       if (name === 'thinking') {
         saved.text = '';
         input.value = '';
+        scheduleDraftSync(active, saved, true);
         fitDraft();
         updateControls();
         toggleThinking();
@@ -2039,6 +2178,7 @@
         if (!question) return;
         saved.text = '';
         input.value = '';
+        scheduleDraftSync(active, saved, true);
         fitDraft();
         updateControls();
         void askBtw(question);
@@ -2049,6 +2189,7 @@
         return;
       }
       const skills = saved.skills.map(skill => skill.path);
+      const sentTarget = draftTarget(active);
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
@@ -2060,6 +2201,15 @@
         saved.text = '';
         saved.files = [];
         saved.skills = [];
+        saved.updatedAt = Date.now();
+        if (sentTarget) {
+          if (pendingDraftSync && draftMapKey(pendingDraftSync.target) === draftMapKey(sentTarget)) {
+            clearTimeout(draftSyncTimer);
+            draftSyncTimer = null;
+            pendingDraftSync = null;
+          }
+          writeLocalDraft(sentTarget, saved);
+        }
         if (saved === draft) {
           input.value = '';
           showCaret(false);
@@ -2076,6 +2226,7 @@
     }
 
     function show(session, owner, action) {
+      flushDraftSync(false);
       commandList.hidePopover();
       modeList.hidePopover();
       effortList.hidePopover();
@@ -2115,9 +2266,18 @@
       updateScheduleBadge(null);
       if (!session) return;
       provider = owner?.provider;
-      const key = session.profile + '/' + (session.chat || session.id);
-      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [] });
+      const target = draftTarget(session);
+      const key = target ? draftMapKey(target) : (session.profile + '/' + (session.chat || session.id));
+      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [], updatedAt: 0 });
       draft = drafts.get(key);
+      if (target) {
+        const local = readLocalDraft(target);
+        if (local && local.updatedAt > (draft.updatedAt || 0)) {
+          draft.text = local.text;
+          draft.skills = local.skills;
+          draft.updatedAt = local.updatedAt;
+        }
+      }
       input.value = draft.text;
       input.placeholder = t(307);
       renderFiles();
@@ -2128,7 +2288,17 @@
       syncEnterHint();
       fitDraft();
       focusComposer();
+      if (target) void pullRemoteDraft(session);
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushDraftSync(true);
+      } else if (document.visibilityState === 'visible' && active && !localAction && !queueEdit) {
+        void pullRemoteDraft(active);
+      }
+    });
+    window.addEventListener('pagehide', () => flushDraftSync(true));
 
     input.addEventListener('input', inputChanged);
     input.addEventListener('blur', () => showCaret(false));
@@ -2277,6 +2447,53 @@
       const idx = ruListLetters.indexOf(ch);
       return idx >= 0 && idx + 1 < ruListLetters.length ? ruListLetters[idx + 1] : null;
     }
+    function nextEnListLetter(ch) {
+      const code = ch ? ch.charCodeAt(0) : 0;
+      return code >= 65 && code < 90 ? String.fromCharCode(code + 1) : null;
+    }
+    function advanceListMarker(kind, marker) {
+      if (kind === 'num') return String(Number(marker) + 1);
+      if (kind === 'ru') return nextRuListLetter(marker);
+      if (kind === 'en') return nextEnListLetter(marker);
+      return null;
+    }
+    function renumberFollowingListLines(after, indent, kind, expectedStart, targetStart) {
+      const firstNl = after.indexOf('\n');
+      if (firstNl < 0) return after;
+      const restOfLine = after.slice(0, firstNl);
+      const lines = after.slice(firstNl + 1).split('\n');
+      const regex = kind === 'num'
+        ? /^([ \t]*)(\d+)(\.[ \t]+.*)$/
+        : kind === 'ru'
+          ? /^([ \t]*)([А-ЯЁ])(\.[ \t]+.*)$/
+          : kind === 'en'
+            ? /^([ \t]*)([A-Z])(\.[ \t]+.*)$/
+            : null;
+      if (!regex) return after;
+      let expected = expectedStart;
+      let target = targetStart;
+      let changed = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line.trim()) break;
+        const m = regex.exec(line);
+        if (m && m[1] === indent) {
+          if (expected && target && m[2] === expected) {
+            lines[i] = `${m[1]}${target}${m[3]}`;
+            changed = true;
+            expected = advanceListMarker(kind, expected);
+            target = advanceListMarker(kind, target);
+            continue;
+          }
+          break;
+        }
+        if (line.startsWith(indent) && line.length > indent.length && (line[indent.length] === ' ' || line[indent.length] === '\t')) {
+          continue;
+        }
+        break;
+      }
+      return changed ? `${restOfLine}\n${lines.join('\n')}` : after;
+    }
     function autoContinueListOnEnter() {
       const start = input.selectionStart ?? input.value.length;
       const end = input.selectionEnd ?? start;
@@ -2285,6 +2502,11 @@
       const lineStart = before.lastIndexOf('\n') + 1;
       const currentLine = before.slice(lineStart);
       const restOfLine = after.split('\n', 1)[0];
+      let indent = '';
+      let kind = null;
+      let currentMarker = null;
+      let nextMarker = null;
+      let nextNextMarker = null;
       let nextPrefix = null;
       let isEmptyBody = false;
       const numMatch = /^([ \t]*)(\d+)\.[ \t]+(.*)$/.exec(currentLine);
@@ -2292,33 +2514,53 @@
       const enMatch = !numMatch && !ruMatch && /^([ \t]*)([A-Z])\.[ \t]+(.*)$/.exec(currentLine);
       const bulletMatch = !numMatch && !ruMatch && !enMatch && /^([ \t]*)-[ \t]+(.*)$/.exec(currentLine);
       if (numMatch) {
+        indent = numMatch[1];
+        kind = 'num';
+        currentMarker = numMatch[2];
+        nextMarker = String(Number(numMatch[2]) + 1);
+        nextNextMarker = String(Number(numMatch[2]) + 2);
         isEmptyBody = !numMatch[3].trim();
-        nextPrefix = `${numMatch[1]}${Number(numMatch[2]) + 1}. `;
+        nextPrefix = `${indent}${nextMarker}. `;
       } else if (ruMatch) {
+        indent = ruMatch[1];
+        kind = 'ru';
+        currentMarker = ruMatch[2];
+        nextMarker = nextRuListLetter(ruMatch[2]);
+        nextNextMarker = nextMarker ? nextRuListLetter(nextMarker) : null;
         isEmptyBody = !ruMatch[3].trim();
-        const next = nextRuListLetter(ruMatch[2]);
-        if (next) nextPrefix = `${ruMatch[1]}${next}. `;
+        if (nextMarker) nextPrefix = `${indent}${nextMarker}. `;
       } else if (enMatch) {
+        indent = enMatch[1];
+        kind = 'en';
+        currentMarker = enMatch[2];
+        nextMarker = nextEnListLetter(enMatch[2]);
+        nextNextMarker = nextMarker ? nextEnListLetter(nextMarker) : null;
         isEmptyBody = !enMatch[3].trim();
-        const code = enMatch[2].charCodeAt(0);
-        if (code < 90) nextPrefix = `${enMatch[1]}${String.fromCharCode(code + 1)}. `;
+        if (nextMarker) nextPrefix = `${indent}${nextMarker}. `;
       } else if (bulletMatch) {
+        indent = bulletMatch[1];
         isEmptyBody = !bulletMatch[2].trim();
-        nextPrefix = `${bulletMatch[1]}- `;
+        nextPrefix = `${indent}- `;
       } else {
         return false;
       }
       if (isEmptyBody) {
         if (restOfLine.trim()) return false;
-        const nextVal = input.value.slice(0, lineStart) + after;
+        const updatedAfter = kind && nextMarker && currentMarker
+          ? renumberFollowingListLines(after, indent, kind, nextMarker, currentMarker)
+          : after;
+        const nextVal = input.value.slice(0, lineStart) + updatedAfter;
         input.value = nextVal;
         input.selectionStart = input.selectionEnd = lineStart;
         inputChanged();
         return true;
       }
       if (!nextPrefix) return false;
+      const updatedAfter = kind && nextMarker && nextNextMarker
+        ? renumberFollowingListLines(after, indent, kind, nextMarker, nextNextMarker)
+        : after;
       const insert = '\n' + nextPrefix;
-      const nextVal = before + insert + after;
+      const nextVal = before + insert + updatedAfter;
       const nextPos = before.length + insert.length;
       input.value = nextVal;
       input.selectionStart = input.selectionEnd = nextPos;
@@ -2396,6 +2638,7 @@
         if (!addList.matches(':popover-open')) return;
         const destination = scheduleDialog.open ? scheduleDraft : draft;
         if (!destination) return;
+        skills.forEach(skill => { if (skill.path && skill.name) knownSkillNames.set(skill.path, skill.name); });
         skillsList.replaceChildren(...skills.map(skill => {
           const entry = button(skill.name, () => {
             if (!destination.skills.some(item => item.path === skill.path)) destination.skills.push(skill);
@@ -2407,6 +2650,7 @@
             }
             renderFiles();
             updateControls();
+            scheduleDraftSync(active, draft);
             focusComposer();
           }, 'web-menu-option');
           entry.title = skill.path;

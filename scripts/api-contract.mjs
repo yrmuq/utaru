@@ -39,6 +39,8 @@ const prompt = { text: str.max(200000).optional(), files: z.array(attachment).ma
 const clock = { ...prompt, kind: z.enum(['timer', 'time']), hour: int.optional(), minute: int.optional(),
   hours: int.optional(), minutes: int.optional(), model: str.nullish(), mode: str.nullish(), effort: str.nullish() }
 const schedule = z.object({ timezone: str, serverNow: int, serverWall: object, items: records })
+const draft = z.object({ text: str, skills: strings, updatedAt: int })
+const draftChatId = z.union([uuid, z.literal('new')])
 const chat = { project, profile: uuid, id: uuid }
 const message = z.looseObject({ id: str, role: str, text: str.optional(), files: records.optional(), final: bool.optional(),
   sentAt: int.optional(), durationMs: int.optional(), turnId: str.nullish() })
@@ -214,6 +216,8 @@ post('chat/settings', { ...session, kind: z.enum(['mode','effort','model','summa
 post('chat/answer', { ...session, request: str, answer: z.union([str, map]) })
 post('chat/history', session)
 post('chat/btw', { ...session, question: str.max(8000) }, z.object({ question: str, answer: str }))
+get('chat/draft', { ...owner, project, chat: draftChatId.optional() }, draft)
+post('chat/draft', { ...owner, project, chat: draftChatId.nullish(), text: str.max(200000), skills: z.array(str.max(512)).max(32).optional(), updatedAt: int.optional() }, draft)
 get('schedule', { ...scope, id: uuid.optional() }, z.union([schedule, z.looseObject({ files: records, skills: strings })]))
 post('schedule', { ...scope, ...clock }, schedule)
 post('schedule/update', { id: uuid, ...clock }, schedule)

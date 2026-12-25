@@ -940,6 +940,14 @@ const server = createServer(async (request, response) => {
       return json(response, 200, { subagents, swarm })
     }
     if (method === 'GET' && path === '/api/recovery') return json(response, 200, await state.scanRecovery())
+    if (method === 'GET' && path === '/api/chat/draft') {
+      const params = new URL(request.url, 'http://localhost').searchParams
+      return json(response, 200, state.readDraft({
+        profile: params.get('profile') || '',
+        project: params.get('project') || '',
+        chat: params.get('chat') || 'new',
+      }))
+    }
     if (method === 'GET' && path === '/api/schedule') {
       const params = new URL(request.url, 'http://localhost').searchParams
       const profile = params.get('profile') || ''
@@ -995,7 +1003,7 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      ['/api/bots', '/api/plugins','/api/policy','/api/projects'].includes(path) ? 512 * 1024
+      ['/api/bots', '/api/plugins','/api/policy','/api/projects','/api/chat/draft'].includes(path) ? 512 * 1024
         : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/chat/edit-queued' || path === '/api/voice/transcribe') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
@@ -1041,8 +1049,19 @@ const server = createServer(async (request, response) => {
     else if (/^\/api\/chat\/(prompt|edit|fork|cancel|cancel-queued|edit-queued|get-queued|send-queued|resume-queue|command|settings|answer|history)$/.test(path)) {
       const chat = webChats.get(payload.id)
       if (!chat) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
-      const outcome = await chat.act(path.split('/').at(-1), payload)
+      const actionName = path.split('/').at(-1)
+      const prevChatId = chat.info.chat
+      const outcome = await chat.act(actionName, payload)
+      if (actionName === 'prompt') {
+        state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: prevChatId || 'new' })
+        if (chat.info.chat && chat.info.chat !== prevChatId) {
+          state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: chat.info.chat })
+        }
+      }
       if (outcome && typeof outcome === 'object') result = outcome
+    }
+    else if (path === '/api/chat/draft') {
+      result = state.saveDraft(payload)
     }
     else if (path === '/api/chat/btw') {
       const chat = webChats.get(payload.id)
