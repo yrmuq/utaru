@@ -219,7 +219,7 @@
 .web-message-time[data-time="duration"] { margin-block-start: 6px; padding-inline-start: 2px; }
 .web-message-footer > .web-message-time[data-time="duration"] { margin-block-start: 0; padding-inline-start: 2px; }
 .web-message-footer > .web-message-copy + .web-message-time[data-time="duration"] { padding-inline-start: 0; }
-.web-message { min-width: 0; padding: 12px 14px; border-radius: 11px; overflow-wrap: anywhere; }
+.web-message { min-width: 0; padding: 15px 20px; border-radius: 11px; overflow-wrap: anywhere; }
 .web-message[data-role="user"] {
   inline-size: fit-content; max-inline-size: var(--chat-user-width, 75%); margin-inline-start: auto; margin-block-end: 10px;
   background: var(--chat-user); color: var(--utaru-accent-fg, var(--bar-fg));
@@ -249,7 +249,7 @@
 :root[data-agent-bordered] .web-message[data-role="agent"] { border: 1px solid var(--border); }
 .web-message[data-role="agent"], .web-work-group { inline-size: var(--chat-agent-width, 75%); }
 .web-message:is([data-role="tool"], [data-role="thought"], [data-role="plan"], [data-role="native"]) {
-  border: 1px solid var(--border); padding-block: 8px; color: var(--subtle);
+  border: 1px solid var(--border); padding: 8px 14px; color: var(--subtle);
 }
 .web-message[data-role="error"] { border: 1px solid var(--danger); color: var(--danger); }
 .web-message > :is(header, summary) { display: flex; align-items: center; gap: 8px; font-size: 1em; font-weight: 640; }

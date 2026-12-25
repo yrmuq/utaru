@@ -48,22 +48,40 @@
     return files
   }
 
-  function dropZone(element, receive, fail) {
+  function dropZone(element, receive, fail, onState) {
     const accepts = event => event.dataTransfer?.types.includes('Files')
+    let depth = 0
+    const show = () => {
+      element.classList.add('receiving')
+      onState?.(true)
+    }
+    const hide = () => {
+      depth = 0
+      element.classList.remove('receiving')
+      onState?.(false)
+    }
+    element.addEventListener('dragenter', event => {
+      if (!accepts(event)) return
+      event.preventDefault()
+      depth++
+      show()
+    })
     element.addEventListener('dragover', event => {
       if (!accepts(event)) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
-      element.classList.add('receiving')
+      show()
     })
     element.addEventListener('dragleave', event => {
-      if (!element.contains(event.relatedTarget)) element.classList.remove('receiving')
+      if (!accepts(event)) return
+      depth = Math.max(0, depth - 1)
+      if (depth === 0 || !element.contains(event.relatedTarget)) hide()
     })
     element.addEventListener('drop', event => {
       if (!accepts(event)) return
       event.preventDefault()
       event.stopPropagation()
-      element.classList.remove('receiving')
+      hide()
       void dropped(event.dataTransfer).then(receive).catch(fail)
     })
   }
@@ -119,7 +137,16 @@
     search.type = 'search'
     const notice = el('p', 'package-notice')
     notice.setAttribute('role', 'status')
-    const hint = el('div', 'package-drop')
+    const readOnlyNote = el('div', 'package-readonly')
+    readOnlyNote.hidden = true
+    const dropOverlay = el('div', 'package-drop-overlay')
+    dropOverlay.hidden = true
+    const dropBox = el('div', 'package-drop-box')
+    const dropPlus = el('span', 'package-drop-plus', '+')
+    dropPlus.setAttribute('aria-hidden', 'true')
+    const dropLabel = el('span', 'package-drop-label')
+    dropBox.append(dropPlus, dropLabel)
+    dropOverlay.append(dropBox)
     const noMatches = el('p', 'plugin-empty')
     const list = root.querySelector('.plugin-list')
     let items = [], readOnly = false, busy = false
@@ -138,8 +165,9 @@
       noMatches.hidden = !cards.length || cards.some(card => !card.hidden)
     }
     search.oninput = filter
-    bar.append(search, toolbar, hint, notice, noMatches)
+    bar.append(search, toolbar, readOnlyNote, notice, noMatches)
     root.prepend(bar)
+    root.append(dropOverlay)
     function modal(title, cls = '') {
       const dialog = el('dialog', 'package-dialog ' + cls)
       dialog.setAttribute('aria-label', title)
@@ -595,15 +623,31 @@
       search.placeholder = t(1345)
       search.setAttribute('aria-label', search.placeholder)
       noMatches.textContent = t(1347)
-      hint.textContent = readOnly ? t(1375) : t(skills ? 1343 : 1344)
-      hint.title = t(1399)
+      readOnlyNote.textContent = readOnly ? t(1375) : ''
+      readOnlyNote.hidden = !readOnly
+      dropLabel.textContent = document.documentElement.lang === 'ru' ? 'Перетащите сюда' : 'Drop here'
       toolbar.replaceChildren()
       if (!readOnly) toolbar.append(btn(t(skills ? 1337 : 1338), create, 'package-save'),
         btn(t(1339), () => picker(false, importLocal)), btn(t(1340), () => picker(true, importLocal)),
         btn(t(1341), importGitHub))
       toolbar.append(btn(t(1342), manageTrash))
     }
-    dropZone(root, importLocal, fail)
+    const syncOverlay = active => {
+      if (!active || readOnly) {
+        dropOverlay.hidden = true
+        return
+      }
+      const host = root.closest('#settings-dialog-body') || root
+      const rect = host.getBoundingClientRect()
+      const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--interface-scale')) || 1
+      dropOverlay.style.left = (rect.left / scale) + 'px'
+      dropOverlay.style.top = (rect.top / scale) + 'px'
+      dropOverlay.style.width = (rect.width / scale) + 'px'
+      dropOverlay.style.height = (rect.height / scale) + 'px'
+      dropLabel.textContent = document.documentElement.lang === 'ru' ? 'Перетащите сюда' : 'Drop here'
+      dropOverlay.hidden = false
+    }
+    dropZone(root, importLocal, fail, syncOverlay)
     return { configure, decorate, filter, list: () => call('list') }
   }
 })()

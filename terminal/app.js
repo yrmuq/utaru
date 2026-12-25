@@ -2082,7 +2082,10 @@ function renderChat(project, chat) {
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
-    button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
+    const ro = element('span', 'ro-badge', 'ro')
+    ro.title = t(31)
+    ro.setAttribute('aria-label', t(31))
+    button.append(ro)
   }
   const chatKey = `${project.name}/${chat.profile}/${chat.id}`
   const isOpen = expandedChatActions === chatKey

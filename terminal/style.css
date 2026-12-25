@@ -29,7 +29,7 @@
     #topbar, #sidebar, .modal-dialog { user-select: none; }
     #app { display: flex; flex-direction: column; width: 100%; height: var(--app-height, 100dvh); }
     #topbar, #usage-issue-popover, #sidebar, #sidebar-resizer, #active-session-bar, #oauth-callback,
-    #empty, #status, .sidebar-menu, #dev-settings-popover, dialog, .auth-bar, .clipboard-notice {
+    #empty, #status, .sidebar-menu, dialog, .auth-bar, .clipboard-notice {
       zoom: var(--interface-scale);
     }
 
@@ -89,16 +89,16 @@
     #sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
     :is(#sidebar-scroll, #web-chat-scroll) { scrollbar-gutter: stable; }
     /* Explicit scrollbar dimensions prevent overlay scrollbars from fading in and out. */
-    :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body, #dev-settings-popover,
+    :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body,
         .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
         #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
         .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog)::-webkit-scrollbar { width: 8px; height: 8px; }
-    :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body, #dev-settings-popover,
+    :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body,
         .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
         #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
         .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog)::-webkit-scrollbar-thumb { background: var(--tab-bg); border-radius: 8px; }
     @supports not selector(::-webkit-scrollbar) {
-      :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body, #dev-settings-popover,
+      :is(#sidebar-scroll, #web-chat-scroll, #theme-editor-colors, #settings-dialog-body,
           .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
           #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
           .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog) { scrollbar-width: thin; scrollbar-color: var(--tab-bg) transparent; }
@@ -359,7 +359,7 @@
   grid-column: 2; grid-row: 1 / -1; align-self: center;
   margin-inline: 4px 12px; padding-block: 4px; white-space: nowrap;
 }
-.sidebar-menu, #dev-settings-popover { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--window-fg, var(--bar-fg)); background: var(--window-bg, var(--bar-bg)); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
+.sidebar-menu { position: fixed; inset: auto; margin: 0; max-width: calc((100vw - 16px) / var(--interface-scale)); color: var(--window-fg, var(--bar-fg)); background: var(--window-bg, var(--bar-bg)); border: 1px solid var(--border); border-radius: 7px; box-shadow: 0 6px 20px #0005; }
 .sidebar-menu { padding: 4px; min-width: 160px; color: var(--submenu-fg, var(--bar-fg)); background: var(--submenu-bg, var(--utaru-input, var(--bar-bg))); }
 :is(#account-menu, #project-menu) { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
 .sidebar-menu :is(button, a) { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; text-decoration: none; }
@@ -367,8 +367,6 @@
 .sidebar-menu button.danger { color: var(--danger); }
 #project-remote-toggle:is([data-state="starting"], [data-state="stopping"]) { color: var(--warn); }
 #project-remote-toggle[data-state="failed"] { color: var(--danger); }
-#dev-settings-popover { width: 300px; padding: 10px; overflow: auto; scrollbar-width: thin; }
-#dev-settings-popover:popover-open { display: grid; gap: 8px; }
 .sidebar-header-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
 .sidebar-header-actions .icon-btn,
 .project-heading .icon-btn { width: 28px; height: 28px; }
@@ -587,6 +585,15 @@ input[type="range"]::-moz-range-thumb {
 .project-row .icon-btn, .account-header .icon-btn { font-size: 12px; }
 .project-children .project-no-chats { padding-inline-start: calc(var(--project-title-indent) + var(--tree-step)); }
 .chat-row-meta { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ro-badge {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  padding: 1px 5px; border-radius: 5px;
+  background: var(--tab-bg); color: var(--buttons-fg, var(--bar-fg));
+  border: 1px solid var(--border);
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 10px; font-weight: 600; line-height: 1.2;
+  margin-inline-start: 6px;
+}
 .chat-row-btn .avatar { width: 16px; height: 16px; }
 .chat-row-btn .activity-dot { margin-inline-end: 3px; }
 .project-children .chat-row { padding-inline-start: 0; }
@@ -963,11 +970,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   .chat-split-btn { display: none; }
   .chat-row-actions { opacity: 1; pointer-events: auto; }
   .auth-bar { flex-wrap: wrap; }
-  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu) {
+  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu) {
     max-width: calc((100vw - 24px) / var(--interface-scale));
   }
-  #dev-settings-popover { width: min(340px, calc((100vw - 24px) / var(--interface-scale))); }
-  :is(#dev-settings-popover, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu)::backdrop {
+  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu)::backdrop {
     background: #090a0d78;
   }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select {

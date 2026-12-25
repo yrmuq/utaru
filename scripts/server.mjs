@@ -545,7 +545,7 @@ assets.set('/bots.css', 'terminal/bots.css')
 assets.set('/ui/github-projects.js', 'terminal/ui/github-projects.js')
 assets.set('/github-projects.css', 'terminal/github-projects.css')
 assets.set('/ui/split-chat.js', 'terminal/ui/split-chat.js')
-for (let i=0; i<10; i++) assets.set('/avatars/bots/'+i+'.webp', 'terminal/avatars/bots/'+i+'.webp')
+// Bot avatars use Unicode emoji; portrait image assets were removed.
 for (const name of ['English', 'Russian']) assets.set(`/languages/${name}.ini`, `languages/${name}.ini`)
 function staticFile(path, response) {
   const file = assets.has(path) ? join(root, assets.get(path)) : null

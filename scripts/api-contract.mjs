@@ -69,7 +69,7 @@ const secret = { ...name, value: str.optional(), description: str.optional() }
 const kind = z.enum(['skills','plugins'])
 const policy = z.looseObject({ tools: strings.optional(), skills: strings.optional(), plugins: strings.optional(),
   skillsWrite: bool.optional(), pluginsWrite: bool.optional() })
-const botConfig = z.looseObject({ ...name, alias: str.optional(), avatar: int.optional(), instructions: str.optional(),
+const botConfig = z.looseObject({ ...name, alias: str.optional(), avatar: z.union([str, int]).nullish(), instructions: str.optional(),
   memory: int.optional(), retention: str.optional(), ttl: int.optional(), policy: z.enum(['wait','parallel','worktree']).optional(),
   weekly: int.optional(), five: int.optional(), accounts: strings.optional(), skills: strings.optional(), grants: strings.optional(),
   writable: bool.optional(), privateFiles: bool.optional(), webSearch: bool.optional(), alerts: strings.optional(), codex: str.optional(),

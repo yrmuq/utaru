@@ -45,13 +45,17 @@ window.UtaruBots = function ({
       cls,
     )
   const icon = (label, symbol, fn) => action(label, fn, 'icon-btn', symbol)
-  function avatar(n) {
-    const img = el('img')
-    img.alt = ''
-    img.src = '/avatars/bots/' + n + '.webp'
-    const frame = el('span', 'bot-avatar')
-    frame.dataset.portrait = n
-    frame.append(img)
+  const DEFAULT_BOT_AVATAR = '🤖'
+  function normalizeBotAvatar(value) {
+    if (typeof value === 'string') {
+      const clean = value.trim()
+      if (clean && !/^\d+$/.test(clean)) return clean
+    }
+    return DEFAULT_BOT_AVATAR
+  }
+  function avatar(value) {
+    const frame = el('span', 'bot-avatar emoji-avatar', normalizeBotAvatar(value))
+    frame.setAttribute('aria-hidden', 'true')
     return frame
   }
   function dialog(title) {
@@ -205,7 +209,6 @@ window.UtaruBots = function ({
         if (back && !i) return
         void move(bot.id,bots[back ? i-1 : i+2]?.id).catch(report)
       }
-      entry.querySelector('img').draggable = false
       list.append(entry)
     }
     root.append(list)
@@ -263,7 +266,8 @@ window.UtaruBots = function ({
         ),
       )
     }
-    btn.append(dots, avatar(bot.avatar), el('span', 'chat-row-title', bot.title))
+    if (dots.childElementCount) btn.append(dots)
+    btn.append(avatar(bot.avatar), el('span', 'chat-row-title', bot.title))
     if (bot.paused) btn.append(el('span', 'bot-muted', 'Ⅱ'))
     btn.oncontextmenu = (e) => {
       e.preventDefault()
@@ -597,19 +601,33 @@ window.UtaruBots = function ({
     const permissions = tab(820),
       alerts = tab(821)
     if (id) nav.append(action(806, () => tasks(id)))
-    const ids = Array.from({ length: 10 }, (_, i) => i)
-    const portraits = box('bot-portraits')
-    let picture = bot.avatar ?? ids.find((i) => !state().bots?.some((b) => b.avatar === i)) ?? 0
-    function choose(i) {
-      picture = i
-      Array.from(portraits.children).forEach((btn, n) => btn.setAttribute('aria-pressed', String(n === i)))
+    let picture = normalizeBotAvatar(bot.avatar)
+    const avatarRow = box('emoji-field-row')
+    const avatarPreview = el('span', 'emoji-pick-preview')
+    const avatarBtnLabel = el('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+    const pickAvatarBtn = el('button', 'emoji-pick-btn')
+    pickAvatarBtn.type = 'button'
+    const syncAvatarPreview = () => {
+      avatarPreview.replaceChildren(avatar(picture))
     }
-    for (const i of ids) {
-      const btn = icon(t(919) + ' ' + (i + 1), '', () => choose(i))
-      btn.append(avatar(i))
-      portraits.append(btn)
+    syncAvatarPreview()
+    pickAvatarBtn.append(avatarPreview, avatarBtnLabel)
+    pickAvatarBtn.onclick = () => {
+      window.UtaruEmojiPicker?.open({
+        current: picture,
+        lang: document.documentElement.lang,
+        onSelect: (emoji) => {
+          picture = normalizeBotAvatar(emoji)
+          syncAvatarPreview()
+        },
+      })
     }
-    choose(picture)
+    const clearAvatarBtn = control('×', t(27), () => {
+      picture = DEFAULT_BOT_AVATAR
+      syncAvatarPreview()
+    }, 'icon-btn')
+    avatarRow.append(pickAvatarBtn, clearAvatarBtn)
+    const avatarField = box('bot-field', el('span', '', t(919)), avatarRow)
     const title = input(bot.name || ''),
       alias = input(bot.alias || '', 'text', 'release-monitor')
     title.maxLength = 120
@@ -673,7 +691,7 @@ window.UtaruBots = function ({
     }
     policy.onchange()
     general.append(
-      portraits,
+      avatarField,
       box('bot-pair', field(823, title), field(824, alias)),
       field(825, instructions),
       box('bot-pair', field(826, memory), field(827, retention), field(828, ttl), field(829, policy)),

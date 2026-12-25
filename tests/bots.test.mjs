@@ -449,3 +449,17 @@ test('bot menus group variants and dispatch skips accounts without the chosen re
   assert.match(result().error, /^UTR-118/)
   assert.equal(calls.length, 1)
 })
+
+test('bot avatars use emoji, default to robot and migrate legacy portrait numbers', t => {
+  assert.equal(botConfig({ ...config }).avatar, '🤖')
+  assert.equal(botConfig({ ...config, avatar: 4 }).avatar, '🤖')
+  assert.equal(botConfig({ ...config, avatar: '🦊' }).avatar, '🦊')
+  assert.throws(() => botConfig({ ...config, avatar: 'not-an-emoji' }), { code: 'UTR-601' })
+  const { bots, state, id } = fixture(t, async () => ({ response: 'ok' }))
+  state.db.prepare("UPDATE bots SET config = json_set(config, '$.avatar', 7) WHERE id = ?").run(id)
+  assert.equal(bots.get(id).avatar, '🤖')
+  assert.equal(bots.summaries()[0].avatar, '🤖')
+  bots.save({ ...bots.get(id), avatar: '🚀' }, id)
+  assert.equal(bots.get(id).avatar, '🚀')
+  assert.equal(bots.summaries()[0].avatar, '🚀')
+})

@@ -6,8 +6,19 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     node.append(...nodes)
     return node
   }
-  const action = (label, fn, primary = false) => control(t(label), t(label), fn, 'action' + (primary ? ' primary' : ''))
-  const status = el('div', 'proxy-status')
+  const action = (label, fn, tone = '') => {
+    const cls = tone === true ? 'action primary' : tone ? 'action ' + tone : 'action'
+    return control(t(label), t(label), fn, cls)
+  }
+  const section = (label, headerAction = null, ...nodes) => {
+    const wrap = el('div', 'proxy-section')
+    const head = el('div', 'proxy-section-head')
+    head.append(el('span', 'proxy-section-title', label))
+    if (headerAction) head.append(headerAction)
+    wrap.append(head, ...nodes)
+    return wrap
+  }
+  const status = el('div', 'proxy-status-slot')
   status.setAttribute('role', 'status')
   const alert = el('p', 'plugin-error')
   alert.setAttribute('role', 'alert')
@@ -17,7 +28,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   const editorWrap = box('proxy-box', editor, editorError)
   editorWrap.hidden = true
   const heading = el('div', 'proxy-head')
-  root.replaceChildren(heading, status, alert, editorWrap, body)
+  root.replaceChildren(heading, alert, editorWrap, status, body)
   let state, timer, saving, signature
   const names = { off: 1006, connecting: 1007, online: 1008, failed: 1009 }
   const events = { connected: 1008, disconnected: 1006, lost: 1080, restored: 1081, switched: 1082,
@@ -47,11 +58,13 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   }
 
   function showEditor(name, save, connect, readonly = false) {
-    editor.replaceChildren(title(name))
+    const head = row(title(name), control('×', t(27), closeEditor, 'icon-btn'))
+    head.classList.add('proxy-editor-head')
+    editor.replaceChildren(head)
     editorError.textContent = ''
     editorWrap.hidden = false
     const form = el('div', 'proxy-form')
-    const footer = row(action(814, closeEditor))
+    const footer = box('proxy-editor-footer', action(814, closeEditor))
     if (!readonly) {
       footer.append(action(815, () => save(false), !connect))
       if (connect) footer.append(action(1004, () => save(true), true))
@@ -250,24 +263,27 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
       deleteBtn.disabled = true
       if (active || target) deleteBtn.title = t(1638)
     }
+    const nameEl = title(p.name)
+    if (active || target) nameEl.classList.add('proxy-card-active-name')
     const head = row(
       dot(active ? state.phase : p.failed ? 'failed' : p.checked ? 'online' : 'off'),
-      title(p.name),
+      nameEl,
       box('proxy-card-actions', checkBtn, editBtn, deleteBtn),
     )
     head.classList.add('proxy-card-head')
     card.append(head)
-    if (target) card.append(caption(t(1046)))
+    if (target) card.append(el('span', 'proxy-primary-tag', t(1046)))
     if (p.checked) card.append(caption(info(p)))
-    const footer = row()
+    const footer = box('proxy-card-footer')
     if (!active && !target) footer.append(action(1004, () => perform('connect', { id: p.id }), true))
-    const meta = box('proxy-card-meta', caption(p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
+    footer.append(el('span', 'proxy-proto-pill', p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
+    const reorder = box('proxy-card-meta')
     for (const [delta, sym, label] of [[-1, '↑', 974], [1, '↓', 975]]) {
-      const button = control(sym, t(label, { name: p.name }), () => move(index, index + delta))
+      const button = control(sym, t(label, { name: p.name }), () => move(index, index + delta), 'icon-btn')
       button.disabled = !state.profiles[index + delta]
-      meta.append(button)
+      reorder.append(button)
     }
-    footer.append(meta)
+    footer.append(reorder)
     card.append(footer)
     return card
   }
@@ -285,7 +301,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     body.replaceChildren()
     heading.replaceChildren()
     if (next.unavailable) {
-      heading.append(el('p', '', t(1001)))
+      heading.append(section('Xray', null, el('p', 'proxy-caption', t(1001))))
       return
     }
     const { profiles, subscriptions, version, previous, latest, phase, settings } = next
@@ -294,50 +310,91 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     const primary = profiles.find(p => p.id === next.desired)
     const current = active || primary
     const phaseNow = busy && (phase === 'connecting' || saving === 'connect') ? 'connecting' : phase
-    const main = row(dot(phaseNow), title(t(names[phaseNow])))
-    if (next.desired) main.append(action(1005, () => perform('disconnect')))
-    else if (profiles.length) main.append(action(1004, () => perform('connect', { id: profiles[0].id }), true))
-    status.append(main)
-    if (current) status.append(title(current.name), caption(info(current)))
-    if (next.problem) status.append(el('p', 'plugin-error', next.problem + ' · ' + t(TerminalI18n.errorId(next.problem))))
-    if (phase === 'failed') status.append(caption(t(settings.block ? 1049 : 1050)))
-    if (busy) status.append(caption(t(saving === 'install' ? 1051 : 1052)))
-    const core = row(title('Xray-core'), caption(version || t(1053)))
-    if (!version) {
-      core.append(action(1054, () => perform('install'), true))
-      body.append(core, caption(t(1055)))
-    } else {
-      core.append(action(1056, () => perform('checkVersion')))
-      if (latest && latest !== version) core.append(action(1057, () => perform('install'), true), caption(latest))
-      if (previous) core.append(action(1058, () => perform('rollback')), caption(previous))
-      const add = row(title(t(1059)), action(1002, () => profileEditor()), action(1033, policyEditor))
-      body.append(core, add, ...profiles.map(profileCard))
-      const subs = row(title(t(1060)), action(1030, subscriptionEditor))
-      body.append(subs)
-      for (const sub of subscriptions) {
-        const subRow = row(title(sub.name), action(1061, () => perform('refresh', { id: sub.id })),
-          action(1069, () => remove('unsubscribe', sub)))
-        body.append(box('proxy-card', subRow, caption(t(1062, { time: when(sub.next) })),
-          ...(sub.failed ? [el('span', 'plugin-error', t(1637))] : [])))
-      }
+    const isConnected = Boolean(next.desired || phase === 'online' || phase === 'connecting')
+
+    // 1. Xray-core & Status card (matching mobile layout)
+    const statusInfo = box('proxy-status-info', title(t(names[phaseNow])))
+    if (current) {
+      statusInfo.append(el('span', 'proxy-current-name', current.name))
+      const stats = info(current)
+      if (stats) statusInfo.append(caption(stats))
     }
+    const statusControls = box('proxy-status-controls')
+    if (isConnected) {
+      statusControls.append(action(1005, () => perform('disconnect'), 'danger'))
+    } else if (profiles.length) {
+      statusControls.append(action(1004, () => perform('connect', { id: profiles[0].id }), true))
+    }
+    statusControls.append(control('↻', t(1061), () => void refresh(), 'icon-btn'))
+    const main = box('proxy-status-top', dot(phaseNow), statusInfo, statusControls)
+
+    const coreNodes = [main]
+    if (next.problem) coreNodes.push(el('p', 'plugin-error', next.problem + ' · ' + t(TerminalI18n.errorId(next.problem))))
+    if (phase === 'failed') coreNodes.push(el('p', 'proxy-warn', t(settings.block ? 1049 : 1050)))
+    if (busy) coreNodes.push(caption(t(saving === 'install' ? 1051 : 1052)))
+    coreNodes.push(el('div', 'proxy-divider'))
+
+    const versionRow = box('proxy-version-row', el('span', 'proxy-version-cur', version || t(1053)))
+    if (latest && latest !== version) {
+      versionRow.append(el('span', 'proxy-version-new', '→ ' + latest))
+    }
+    coreNodes.push(versionRow)
+
+    if (!version) {
+      coreNodes.push(caption(t(1055)))
+      if (!busy) {
+        const select = field(box('proxy-init-type'), 1011, initialType, [['socks','SOCKS5'], ['http','HTTP'], ['xray','Xray']])
+        select.onchange = () => { initialType = select.value }
+        coreNodes.push(select.parentElement)
+      }
+      coreNodes.push(box('proxy-actions-row', action(1054, () => perform('install'), true)))
+    } else {
+      const actionsRow = box('proxy-actions-row', action(1056, () => perform('checkVersion')))
+      if (latest && latest !== version) actionsRow.append(action(1057, () => perform('install'), true))
+      if (previous) actionsRow.append(control(t(1058) + ' (' + previous + ')', t(1058), () => perform('rollback'), 'action'))
+      actionsRow.append(action(1033, policyEditor))
+      coreNodes.push(actionsRow)
+    }
+    status.append(section('Xray-core', null, ...coreNodes))
+
+    if (version) {
+      // 2. Profiles card
+      const addProfBtn = control('+ ' + t(1002), t(1002), () => profileEditor(), 'action primary')
+      const emptyProfText = document.documentElement.lang === 'ru' ? 'Профили не добавлены' : 'No profiles yet'
+      const profContent = profiles.length ? profiles.map(profileCard) : [caption(emptyProfText)]
+      body.append(section(t(1059), addProfBtn, ...profContent))
+
+      // 3. Subscriptions card
+      const addSubBtn = control('+ ' + t(1030), t(1030), subscriptionEditor, 'action')
+      const subCards = subscriptions.map(sub => {
+        const meta = box('proxy-sub-info', title(sub.name), caption(t(1062, { time: when(sub.next) })))
+        if (sub.failed) meta.append(el('span', 'plugin-error', t(1637)))
+        const subActions = box(
+          'proxy-card-actions',
+          control('↻', t(1061), () => perform('refresh', { id: sub.id }), 'icon-btn'),
+          control('×', t(1069), () => remove('unsubscribe', sub), 'icon-btn danger'),
+        )
+        return box('proxy-card', box('proxy-sub-row', meta, subActions))
+      })
+      body.append(section(t(1060), addSubBtn, ...subCards))
+    }
+
+    // 4. Logs card
     if (next.logs.length) {
-      const log = el('details')
+      const log = el('details', 'proxy-logs')
       log.open = logOpen
       log.ontoggle = () => { if (log.isConnected) logOpen = log.open }
-      log.append(el('summary', '', t(1068)))
+      log.append(el('summary', '', `${t(1068)} (${next.logs.length})`))
+      const list = el('div', 'proxy-log-list')
       for (const item of next.logs) {
-        log.append(el('p', 'proxy-caption', [when(item.at), t(events[item.kind] || 1009), item.name,
+        list.append(el('p', 'proxy-log-line', [when(item.at), t(events[item.kind] || 1009), item.name,
           item.code].filter(Boolean).join(' · ')))
       }
-      body.append(log)
+      log.append(list)
+      body.append(section(t(1068), null, log))
     }
     body.inert = !!busy
     editor.inert = !!saving
-    if (!version && !busy) {
-      const select = field(heading, 1011, initialType, [['socks','SOCKS5'], ['http','HTTP'], ['xray','Xray']])
-      select.onchange = () => { initialType = select.value }
-    }
   }
 
   let logOpen = false, initialType = 'socks', generation = 0

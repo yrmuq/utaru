@@ -1,5 +1,6 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import { Fault } from './fault.mjs'
+import { validEmoji } from './paths.mjs'
 import { pluginOverrides } from './plugins.mjs'
 import { idempotency } from './webhook.mjs'
 import { initializeBots, taskToken } from './bot-schema.mjs'
@@ -35,6 +36,16 @@ function percent(n) {
   if (!Number.isInteger(n) || n < 0 || n > 100) invalid()
   return n
 }
+const DEFAULT_BOT_AVATAR = '🤖'
+function botAvatar(value) {
+  if (value === undefined || value === null || value === '') return DEFAULT_BOT_AVATAR
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9) return DEFAULT_BOT_AVATAR
+  if (typeof value !== 'string') invalid()
+  const clean = value.trim()
+  if (!clean || /^[0-9]$/.test(clean)) return DEFAULT_BOT_AVATAR
+  if (!validEmoji(clean)) invalid()
+  return clean
+}
 export function botConfig(input) {
   const name = input.name?.trim(),
     alias = input.alias?.trim() || randomUUID()
@@ -43,10 +54,7 @@ export function botConfig(input) {
   const config = {
     name,
     alias,
-    avatar: choice(
-      input.avatar,
-      Array.from({ length: 10 }, (_, i) => i),
-    ),
+    avatar: botAvatar(input.avatar),
     instructions: String(input.instructions || '').slice(0, 32000),
     memory: choice(input.memory, [60, 0, 15, 30, 180, 360, 720, 1440, -1]),
     retention: choice(input.retention, ['6m', '1d', '7d', '1m', '3m', '12m', 'forever']),
@@ -100,6 +108,9 @@ function unpack(row) {
     settings.antigravityEffort ??= settings.effort
     delete settings.effort
   }
+  if (!saved.overrides && 'avatar' in saved) {
+    try { saved.avatar = botAvatar(saved.avatar) } catch { saved.avatar = DEFAULT_BOT_AVATAR }
+  }
   return { ...saved, ...info }
 }
 
@@ -149,7 +160,12 @@ export class Bots {
       FROM bots ORDER BY position`,
       )
       .all()
-      .map((row) => ({ ...row, tabs: JSON.parse(row.tabs), approval: [...this.approvals.values()].some((a) => a.bot === row.id) }))
+      .map((row) => ({
+        ...row,
+        avatar: (() => { try { return botAvatar(row.avatar) } catch { return DEFAULT_BOT_AVATAR } })(),
+        tabs: JSON.parse(row.tabs),
+        approval: [...this.approvals.values()].some((a) => a.bot === row.id),
+      }))
   }
 
   running(project) {
