@@ -328,8 +328,10 @@
 .account-sortable { margin-bottom: 0; }
 .account-dragging { opacity: .55; }
 .account:has(.account-children[hidden]) { min-height: 0; }
-.account-drop { height: 12px; border-block: 4px solid transparent; }
-.account-drop.active { background: var(--utaru-accent, var(--accent)) padding-box; border-radius: 6px; }
+.account-drop, .list-drop { height: 12px; border-block: 4px solid transparent; }
+.account-drop + .list-drop { margin-top: -12px; }
+#sidebar-scroll.dragging-account .list-drop, #sidebar-scroll.dragging-list .account-drop { pointer-events: none; }
+.account-drop.active, .list-drop.active { background: var(--utaru-accent, var(--accent)) padding-box; border-radius: 6px; }
 .project-block[data-drop-position] { position: relative; }
 .project-block[data-drop-position]::after { content: ''; position: absolute; inset-inline: 5px; height: 2px; background: var(--utaru-accent, var(--accent)); pointer-events: none; }
 .project-block[data-drop-position="before"]::after { top: -2px; }

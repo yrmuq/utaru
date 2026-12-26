@@ -766,7 +766,6 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 
   .web-queue-item { gap: 4px; padding-inline: 5px; }
   .web-queue-badge { display: none; }
-  #web-chat-send-controls .web-enqueue { padding-inline: 5px; font-size: 11px; }
   #web-chat-toolbar, #web-chat-queue, #web-chat-approvals { padding-inline: 9px; }
   #web-chat-files { padding-inline: 9px; }
   .web-message { padding: 10px 16px; }

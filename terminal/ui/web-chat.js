@@ -515,9 +515,6 @@
     const scheduleList = document.getElementById('schedule-list');
     const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
-    const enqueue = button('', () => void submit(true), 'action web-enqueue');
-    enqueue.hidden = true;
-    send.before(enqueue);
     let queueEdit = null;
     const editingBar = node('div', 'web-queue-item');
     editingBar.hidden = true;
@@ -1444,10 +1441,6 @@
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      enqueue.hidden = Boolean(queueEdit || provider !== 'codex' || !current?.info || current.info.status === 'idle' || native);
-      enqueue.title = t(1304);
-      enqueue.setAttribute('aria-label', enqueue.title);
-      enqueue.textContent = t(1304);
       const hasContent = Boolean(input.value.trim() || draft?.files.length || draft?.skills.length);
       const recording = send.dataset.recording === 'true';
       const transcribing = send.dataset.transcribing === 'true';
@@ -1459,7 +1452,6 @@
         label: voiceMode ? t(transcribing ? 1280 : recording ? 1256 : 1255) : t(queueEdit ? 1305 : 312),
         disabled: voiceMode ? (!active || sending || transcribing) : sendDisabled,
       });
-      enqueue.disabled = sendDisabled;
     }
 
     function finishQueueEdit() {

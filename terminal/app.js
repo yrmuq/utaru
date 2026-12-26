@@ -156,6 +156,7 @@ let chatSearchQuery = ''
 let chatSearchOpen = false
 const remoteRequests = new Set()
 let accountDrag
+let listDrag
 let projectDropTarget
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
@@ -1133,6 +1134,10 @@ function showListMenu(list, button) {
     if (selectedList === list.id) return
   }
   selectedList = list.id
+  const lists = snapshot.projectLists || []
+  const index = lists.findIndex(item => item.id === list.id)
+  byId('move-list-up').disabled = index < 1
+  byId('move-list-down').disabled = index < 0 || index === lists.length - 1
   const anchor = button.getBoundingClientRect()
   listMenu.showPopover()
   const { width, height } = listMenu.getBoundingClientRect()
@@ -1225,7 +1230,42 @@ function remoteEnabled(remote) {
   return remote?.status === 'enabled' || remote?.status === 'starting'
 }
 
+function projectSiblings(project) {
+  if (project.profile) return snapshot.projects.filter(item => item.profile === project.profile)
+  const validListIds = new Set((snapshot.projectLists || []).map(item => item.id))
+  if (project.list && validListIds.has(project.list)) {
+    return snapshot.projects.filter(item => !item.profile && item.list === project.list)
+  }
+  return snapshot.projects.filter(item => !item.profile && (!item.list || !validListIds.has(item.list)))
+}
+
+async function moveSelectedProject(offset) {
+  const project = currentProject()
+  projectMenu.hidePopover()
+  if (!project) return
+  const siblings = projectSiblings(project)
+  const index = siblings.findIndex(item => item.name === project.name)
+  const neighbor = siblings[index + offset]
+  if (index < 0 || !neighbor) return
+  const before = offset < 0 ? neighbor : siblings[index + 2]
+  const validListIds = new Set((snapshot.projectLists || []).map(item => item.id))
+  const assignedList = !project.profile && project.list && validListIds.has(project.list) ? project.list : null
+  try {
+    await api('/projects/reorder', {
+      name: project.name,
+      profile: project.profile ?? null,
+      list: assignedList,
+      before: before?.name ?? null,
+    })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
 function updateProjectMenu(project) {
+  const siblings = projectSiblings(project)
+  const index = siblings.findIndex(item => item.name === project.name)
+  byId('move-project-up').disabled = index < 1
+  byId('move-project-down').disabled = index < 0 || index === siblings.length - 1
   const remote = projectRemote(project.name)
   const enabled = remoteEnabled(remote)
   const label = t({ starting: 63, stopping: 76 }[remote?.status] ?? (enabled ? 62 : 61))
@@ -1274,6 +1314,8 @@ function projectAction(action) {
 }
 
 byId('project-settings').onclick = () => projectAction(project => projectOptions(project).catch(report))
+byId('move-project-up').onclick = () => void moveSelectedProject(-1)
+byId('move-project-down').onclick = () => void moveSelectedProject(1)
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
@@ -1793,6 +1835,7 @@ function moveSelectedAccount(offset) {
 
 function clearAccountDrag() {
   accountDrag = null
+  layout.classList.remove('dragging-account')
   layout.querySelectorAll('.account-drop.active').forEach(slot => slot.classList.remove('active'))
   layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
 }
@@ -1813,6 +1856,50 @@ function accountDrop(before) {
     const id = accountDrag
     clearAccountDrag()
     if (id !== before) void reorderAccount(id, before)
+  })
+  return slot
+}
+
+async function reorderList(id, before) {
+  try {
+    await api('/project-lists/reorder', { id, before })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
+function moveSelectedList(offset) {
+  const lists = snapshot.projectLists || []
+  const index = lists.findIndex(item => item.id === selectedList)
+  const neighbor = lists[index + offset]
+  listMenu.hidePopover()
+  if (index < 0 || !neighbor) return
+  const before = offset < 0 ? neighbor : lists[index + 2]
+  void reorderList(selectedList, before?.id ?? null)
+}
+
+function clearListDrag() {
+  listDrag = null
+  layout.classList.remove('dragging-list')
+  layout.querySelectorAll('.list-drop.active').forEach(slot => slot.classList.remove('active'))
+  layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
+}
+
+function listDrop(before) {
+  const slot = element('div', 'list-drop')
+  slot.setAttribute('aria-hidden', 'true')
+  slot.addEventListener('dragover', event => {
+    if (!listDrag) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    slot.classList.add('active')
+  })
+  slot.addEventListener('dragleave', () => slot.classList.remove('active'))
+  slot.addEventListener('drop', event => {
+    if (!listDrag) return
+    event.preventDefault()
+    const id = listDrag
+    clearListDrag()
+    if (id !== before) void reorderList(id, before)
   })
   return slot
 }
@@ -2210,7 +2297,7 @@ const projectTargets = new WeakMap()
 
 function wireProjectDrag(row, project) {
   row.addEventListener('pointerdown', start => {
-    if (!start.isPrimary || start.button !== 0 || drag || accountDrag) return
+    if (!start.isPrimary || start.button !== 0 || drag || accountDrag || listDrag) return
     const { pointerId, clientX, clientY } = start
     const touch = start.pointerType === 'touch'
     let preview, x = clientX, y = clientY, frame, target
@@ -2218,7 +2305,7 @@ function wireProjectDrag(row, project) {
     const { signal } = controller
     const hold = touch && setTimeout(begin, 400)
     function begin() {
-      if (!row.isConnected || drag || accountDrag) return finish()
+      if (!row.isConnected || drag || accountDrag || listDrag) return finish()
       drag = project
       projectMenu.hidePopover()
       listMenu.hidePopover()
@@ -2314,6 +2401,27 @@ function renderList(list, projects) {
     syncProjectMenu()
   }))
   if (projects.length) group.dataset.hasProjects = ''
+  const query = chatSearchQuery.trim()
+  const lists = snapshot.projectLists || []
+  if (!query && lists.length > 1) {
+    group.classList.add('account-sortable')
+    header.draggable = true
+    header.addEventListener('dragstart', event => {
+      listDrag = list.id
+      accountMenu.hidePopover()
+      listMenu.hidePopover()
+      projectMenu.hidePopover()
+      layout.classList.add('dragging-list')
+      group.classList.add('account-dragging')
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-utaru-list', list.id)
+      event.dataTransfer.setDragImage(header, 12, 12)
+    })
+    header.addEventListener('dragend', () => {
+      clearListDrag()
+      render()
+    })
+  }
   const identity = control('', list.name, event => showListMenu(list, event.currentTarget), 'account-identity list-identity')
   identity.dataset.list = list.id
   identity.setAttribute('aria-controls', 'list-menu')
@@ -2324,7 +2432,6 @@ function renderList(list, projects) {
   add.setAttribute('aria-haspopup', 'dialog')
   header.append(add)
   group.append(header)
-  const query = chatSearchQuery.trim()
   if (query) children.hidden = false
   if (!projects.length && !query) children.append(element('p', 'account-empty', t(38)))
   let renderedCount = 0
@@ -2370,6 +2477,7 @@ function renderAccount(account, projects) {
         accountMenu.hidePopover()
         listMenu.hidePopover()
         projectMenu.hidePopover()
+        layout.classList.add('dragging-account')
         group.classList.add('account-dragging')
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('application/x-utaru-account', account.id)
@@ -2527,7 +2635,7 @@ function render() {
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
-  if (!drag && !accountDrag && !botUi.dragging()) {
+  if (!drag && !accountDrag && !listDrag && !botUi.dragging()) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
     const query = chatSearchQuery.trim()
@@ -2544,14 +2652,17 @@ function render() {
     }
     if (reorderable) actions.push(accountDrop(null))
     const lists = snapshot.projectLists || []
+    const listReorderable = !query && lists.length > 1
     const validListIds = new Set(lists.map(item => item.id))
     for (const list of lists) {
       const rendered = renderList(list, snapshot.projects.filter(project => !project.profile && project.list === list.id))
       if (rendered) {
+        if (listReorderable) actions.push(listDrop(list.id))
         actions.push(rendered)
         matchedGroups++
       }
     }
+    if (listReorderable) actions.push(listDrop(null))
     const purgatory = snapshot.projects.filter(project => !project.profile && (!project.list || !validListIds.has(project.list)))
     if (purgatory.length) {
       const rendered = renderAccount(null, purgatory)
@@ -3628,6 +3739,8 @@ byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')
 byId('edit-list').onclick = () => listAction('edit')
+byId('move-list-up').onclick = () => moveSelectedList(-1)
+byId('move-list-down').onclick = () => moveSelectedList(1)
 byId('delete-list').onclick = () => listAction('delete')
 byId('project-diff-close').onclick = () => projectDiffDialog?.close()
 byId('project-diff-refresh').onclick = () => { if (diffState.project) void openProjectDiff(diffState.project) }
