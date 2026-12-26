@@ -137,14 +137,14 @@
   }
 
   function readFile(file, attachments) {
-    const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
-    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= 16_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
-    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 16_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
-    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 16_000_000 &&
+    const imageMime = attachments?.image && file.size <= 16_000_000 ? detectImageMime(file) : '';
+    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= 32_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
+    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 32_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
+    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 32_000_000 &&
       ((file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
     const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
       /\.(md|txt|json|yaml|yml|xml|csv|tsv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 16_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
+    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 32_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
     if (!imageMime && !audioMime && !videoMime && !isPdf && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -330,23 +330,55 @@
         const answers = new Map();
         for (const [index, question] of approval.questions.entries()) {
           const group = node('fieldset');
-          group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
+          group.append(node('legend', '', question.title || t(748)), node('span', '', question.text || ''));
+          const isRequired = question.required !== false;
+          const allowOther = question.allowOther !== false;
           const field = node('input');
           field.type = question.secret ? 'password' : 'text';
           field.maxLength = 4096;
-          field.required = true;
-          field.setAttribute('aria-label', question.text || t(747));
+          field.required = isRequired;
+          field.setAttribute('aria-label', question.text || question.title || t(747));
           const options = question.secret ? [] : question.options || [];
-          if (options.length) {
+          if (question.multi && options.length) {
             field.disabled = field.hidden = true;
-            for (const option of [...options, null]) {
+            field.required = false;
+            const checks = [];
+            let otherCheck = null;
+            for (const option of [...options, ...(allowOther ? [null] : [])]) {
+              const label = node('label', 'web-answer');
+              const box = node('input');
+              box.type = 'checkbox';
+              if (option) {
+                checks.push({ box, value: option.value ?? option.label });
+              } else {
+                otherCheck = box;
+                box.onchange = () => {
+                  field.disabled = field.hidden = !box.checked;
+                  field.required = box.checked && isRequired;
+                  if (box.checked) field.focus();
+                };
+              }
+              const text = node('span', '', option?.label || t(747));
+              if (option?.description) text.append(node('small', '', option.description));
+              label.append(box, text);
+              group.append(label);
+            }
+            answers.set(question.id, () => {
+              const picked = checks.filter(item => item.box.checked).map(item => item.value);
+              if (otherCheck?.checked && field.value.trim()) picked.push(field.value.trim());
+              return picked;
+            });
+          } else if (options.length) {
+            field.disabled = field.hidden = true;
+            for (const option of [...options, ...(allowOther ? [null] : [])]) {
               const label = node('label', 'web-answer');
               const radio = node('input');
               radio.type = 'radio';
               radio.name = 'question-' + index;
-              radio.required = true;
+              radio.required = isRequired;
               radio.onchange = () => {
                 field.disabled = field.hidden = Boolean(option);
+                field.required = !option && isRequired;
                 if (!option) field.focus();
               };
               const text = node('span', '', option?.label || t(747));
@@ -354,21 +386,36 @@
               label.append(radio, text);
               group.append(label);
             }
+            answers.set(question.id, () => {
+              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
+              if (selected < 0) return '';
+              return options[selected] ? (options[selected].value ?? options[selected].label) : field.value;
+            });
+          } else {
+            answers.set(question.id, () => field.value);
           }
           group.append(field);
-          answers.set(question.id, () => {
-            const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
-            return options[selected]?.label ?? field.value;
-          });
           box.append(group);
         }
-        const submit = node('button', 'action', t(312));
+        const submit = node('button', 'action primary', t(312));
         submit.type = 'submit';
         actions.append(submit);
+        if (approval.cancellable) {
+          const dismiss = button(t(27), () => {
+            submit.disabled = dismiss.disabled = true;
+            void action('answer', { request: approval.id, answer: '__cancel__' })
+              .finally(() => { submit.disabled = dismiss.disabled = false; });
+          });
+          actions.append(dismiss);
+        }
         box.onsubmit = event => {
           event.preventDefault();
+          const payload = Object.fromEntries([...answers].map(([id, read]) => [id, read()]));
+          for (const q of approval.questions) {
+            if (q.multi && q.required !== false && (!Array.isArray(payload[q.id]) || !payload[q.id].length)) return;
+          }
           submit.disabled = true;
-          void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
+          void action('answer', { request: approval.id, answer: payload })
             .finally(() => { submit.disabled = false; });
         };
       }
@@ -491,6 +538,21 @@
     let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let draftSyncTimer = null, pendingDraftSync = null, lastDraftInputAt = 0;
+    let stopArmed = false, stopArmTimer = null;
+    function setStopArmed(armed) {
+      clearTimeout(stopArmTimer);
+      stopArmTimer = null;
+      stopArmed = Boolean(armed && !cancel.hidden);
+      if (stopArmed) {
+        cancel.dataset.armed = 'true';
+        cancel.setAttribute('aria-label', t(313));
+        stopArmTimer = setTimeout(() => setStopArmed(false), 4000);
+      } else {
+        delete cancel.dataset.armed;
+        cancel.setAttribute('aria-label', t(355));
+      }
+      requestAnimationFrame(() => sizeDock(false));
+    }
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
@@ -795,7 +857,9 @@
       clearInterval(taskTimer);
       const running = isBusy(status);
       cancel.hidden = !running;
-      elapsed.hidden = !running || !Number.isFinite(milliseconds);
+      if (!running && stopArmed) setStopArmed(false);
+      elapsed.hidden = !running;
+      const baseMs = Number.isFinite(milliseconds) ? milliseconds : 0;
       const label = phaseBaseLabel || (running ? t(378) : '');
       if (statusLabel.textContent !== label) statusLabel.textContent = statusLabel.title = label;
       phaseTime.hidden = !running || Boolean(link) || navigator.onLine === false || !phase?.startedAt;
@@ -809,7 +873,7 @@
       const render = () => {
         const delta = performance.now() - receivedAt;
         if (!elapsed.hidden) {
-          const total = taskSeconds(milliseconds + delta);
+          const total = taskSeconds(baseMs + delta);
           const { hours, minutes, seconds } = durationParts(total);
           const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
           if (elapsed.textContent !== duration) {
@@ -2112,7 +2176,7 @@
         if (destination.files.length >= 8) break;
         if (outcome.status === 'fulfilled') {
           const bytes = destination.files.reduce((sum, f) => sum + (f.data?.length || 0), 0);
-          if (bytes + outcome.value.data.length > 32 * 1024 * 1024 - 4096) {
+          if (bytes + outcome.value.data.length > 64 * 1024 * 1024 - 4096) {
             report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
             continue;
           }
@@ -2128,6 +2192,7 @@
     }
 
     function inputChanged() {
+      if (stopArmed) setStopArmed(false);
       showCaret(Boolean(input.value));
       if (draft) {
         draft.text = input.value;
@@ -2258,6 +2323,7 @@
       btwState = null;
       renderBtw();
       renderSteps([]);
+      setStopArmed(false);
       showElapsed(session?.status);
       updateScheduleBadge(null);
       if (!session) return;
@@ -2426,7 +2492,11 @@
         }
       };
     }
-    document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
+    document.addEventListener('pointerdown', event => {
+      showCaret(event.target === input);
+      if (stopArmed && !cancel.contains(event.target)) setStopArmed(false);
+    }, { capture: true, passive: true });
+    input.addEventListener('focus', () => { if (stopArmed) setStopArmed(false); });
     window.addEventListener('focus', () => focusComposer());
     window.addEventListener('resize', () => {
       syncEnterHint();
@@ -2697,7 +2767,15 @@
       history.disabled = true;
       void action('history').finally(() => { history.disabled = false; });
     };
-    cancel.onclick = () => void action('cancel');
+    cancel.onclick = () => {
+      if (stopArmed) {
+        setStopArmed(false);
+        void action('cancel');
+      } else {
+        setStopArmed(true);
+      }
+    };
+    cancel.addEventListener('transitionend', () => sizeDock(false));
     jump.onclick = () => jumpToLatest();
     resizer.onpointerdown = event => {
       if (event.button !== 0 || !event.isPrimary) return;

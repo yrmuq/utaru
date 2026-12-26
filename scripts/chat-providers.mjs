@@ -846,7 +846,7 @@ export class AntigravityChat {
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     const result = await this.rpc.request('initialize', {
       protocolVersion: 1,
-      clientCapabilities: { mcpCapabilities: { http: true } },
+      clientCapabilities: { mcpCapabilities: { http: true }, elicitation: { form: {} } },
       clientInfo: { name: 'utaru', title: 'Utaru', version: '1' },
     })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
@@ -1194,7 +1194,121 @@ export class AntigravityChat {
     }
   }
 
+  #parseElicitationQuestions(params) {
+    const schema = params?.requestedSchema
+    const props = schema && typeof schema.properties === 'object' && schema.properties ? schema.properties : {}
+    const requiredSet = new Set(Array.isArray(schema?.required) ? schema.required : [])
+    const entries = Object.entries(props)
+    const questions = []
+    const specs = new Map()
+    const extractChoices = node => {
+      if (!node || typeof node !== 'object') return []
+      const variants = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null
+      if (variants) {
+        return variants
+          .filter(item => item && typeof item === 'object' && item.const !== undefined)
+          .map(item => ({
+            label: String(item.title || item.const),
+            description: typeof item.description === 'string' ? item.description : '',
+            value: String(item.const),
+          }))
+      }
+      if (Array.isArray(node.enum)) {
+        const names = Array.isArray(node.enumNames) ? node.enumNames : []
+        return node.enum.map((val, idx) => ({
+          label: names[idx] !== undefined ? String(names[idx]) : String(val),
+          description: '',
+          value: String(val),
+        }))
+      }
+      return []
+    }
+    for (const [fieldId, prop] of entries) {
+      if (!prop || typeof prop !== 'object') continue
+      const type = prop.type
+      const required = requiredSet.has(fieldId)
+      const secret = prop.format === 'password'
+      const title = typeof prop.title === 'string' && prop.title.trim() ? prop.title.trim() : fieldId
+      const text = typeof prop.description === 'string' && prop.description.trim()
+        ? prop.description.trim()
+        : (entries.length === 1 && typeof params?.message === 'string' ? params.message.trim() : '')
+      let options = []
+      let multi = false
+      let kind = 'string'
+      let allowOther = true
+      if (type === 'array') {
+        options = extractChoices(prop.items)
+        multi = true
+        kind = 'array'
+      } else if (type === 'boolean') {
+        options = [
+          { label: 'Yes', description: '', value: 'true' },
+          { label: 'No', description: '', value: 'false' },
+        ]
+        kind = 'boolean'
+        allowOther = false
+      } else {
+        options = extractChoices(prop)
+        if (type === 'number' || type === 'integer') kind = type
+      }
+      questions.push({ id: fieldId, title, text, secret, multi, required, allowOther, options })
+      specs.set(fieldId, { kind, multi, required })
+    }
+    return { questions, specs }
+  }
+
   request(method, params, id) {
+    if (method === 'elicitation/create') {
+      if (params?.sessionId && params.sessionId !== this.session) {
+        return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
+      }
+      if (params?.mode && params.mode !== 'form') {
+        return this.rpc.reply(id, { action: 'decline' })
+      }
+      const { questions, specs } = this.#parseElicitationQuestions(params)
+      if (!questions.length) {
+        return this.context.approve(id, {
+          title: params?.title || '',
+          text: typeof params?.message === 'string' ? params.message : '',
+          options: [
+            { id: 'accept', label: 'allow', kind: 'allow_once' },
+            { id: 'decline', label: 'deny', kind: 'reject_once' },
+            { id: 'cancel', label: 'cancel', kind: 'cancel' },
+          ],
+        }, optionId => this.rpc.reply(id, { action: optionId }),
+        () => this.rpc.reply(id, { action: 'cancel' }))
+      }
+      return this.context.approve(id, {
+        title: params?.title || '',
+        ...(questions.length > 1 && typeof params?.message === 'string' && params.message.trim() ? { text: params.message.trim() } : {}),
+        questions,
+        cancellable: true,
+      }, answer => {
+        if (answer === '__cancel__') return this.rpc.reply(id, { action: 'cancel' })
+        const content = {}
+        for (const [fieldId, spec] of specs) {
+          const val = answer?.[fieldId]
+          if (spec.multi) {
+            const arr = Array.isArray(val) ? val.map(v => String(v)).filter(Boolean)
+              : (typeof val === 'string' && val.trim() ? [val.trim()] : [])
+            if (arr.length || spec.required) content[fieldId] = arr
+          } else if (spec.kind === 'boolean') {
+            if (val === 'true' || val === true) content[fieldId] = true
+            else if (val === 'false' || val === false) content[fieldId] = false
+          } else if (spec.kind === 'number' || spec.kind === 'integer') {
+            const raw = String(val ?? '').trim()
+            if (raw) {
+              const num = Number(raw)
+              content[fieldId] = Number.isFinite(num) ? (spec.kind === 'integer' ? Math.trunc(num) : num) : raw
+            }
+          } else {
+            const raw = String(val ?? '')
+            if (raw.trim() || spec.required) content[fieldId] = raw
+          }
+        }
+        return this.rpc.reply(id, { action: 'accept', content })
+      }, () => this.rpc.reply(id, { action: 'cancel' }))
+    }
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }

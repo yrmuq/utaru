@@ -13,7 +13,7 @@ const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'
 const audioTypes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/webm', 'audio/flac', 'audio/aac'])
 const videoTypes = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
 const messageDigest = text => createHash('sha256').update((text ?? '').trim()).digest('hex')
-export const promptLimit = 32 * 1024 * 1024
+export const promptLimit = 64 * 1024 * 1024
 
 export function promptInput(payload, attachments) {
   const { text = '', files = [] } = payload
@@ -24,21 +24,21 @@ export function promptInput(payload, attachments) {
     if (!validUploadName(file?.name) || file.name.length > 240) throw invalid()
     const { name, mime, data, kind, text } = file
     if (typeof text === 'string' && attachments?.text && text.length <= 200_000) return { name, text, bytes: Buffer.from(text) }
-    if (typeof data !== 'string' || data.length > 22_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
+    if (typeof data !== 'string' || data.length > 44_000_000 || data.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) throw invalid()
     const bytes = Buffer.from(data, 'base64')
-    if (attachments?.audio && (kind === 'audio' || audioTypes.has(mime)) && audioTypes.has(mime) && bytes.length > 0 && bytes.length <= 16_000_000) {
+    if (attachments?.audio && (kind === 'audio' || audioTypes.has(mime)) && audioTypes.has(mime) && bytes.length > 0 && bytes.length <= 32_000_000) {
       return { name, kind: 'audio', mime: mime === 'audio/mp3' ? 'audio/mpeg' : mime, data, bytes }
     }
-    if (attachments?.video && (kind === 'video' || videoTypes.has(mime)) && videoTypes.has(mime) && bytes.length > 0 && bytes.length <= 16_000_000) {
+    if (attachments?.video && (kind === 'video' || videoTypes.has(mime)) && videoTypes.has(mime) && bytes.length > 0 && bytes.length <= 32_000_000) {
       return { name, kind: 'video', mime, data, bytes }
     }
-    if (attachments?.pdf && mime === 'application/pdf' && /\.pdf$/i.test(name) && bytes.length > 0 && bytes.length <= 16_000_000) {
+    if (attachments?.pdf && mime === 'application/pdf' && /\.pdf$/i.test(name) && bytes.length > 0 && bytes.length <= 32_000_000) {
       return { name, kind: 'pdf', mime: 'application/pdf', data, bytes }
     }
-    if (kind === 'file' && attachments?.text && bytes.length && bytes.length <= 16_000_000 &&
+    if (kind === 'file' && attachments?.text && bytes.length && bytes.length <= 32_000_000 &&
         /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(name)) return { name, bytes }
     if (kind === 'text' && attachments?.text && bytes.length <= 200_000) return { name, text: new TextDecoder().decode(bytes), bytes }
-    if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 5_000_000) return { name, mime, data, bytes }
+    if (attachments?.image && imageTypes.has(mime) && bytes.length > 0 && bytes.length <= 16_000_000) return { name, mime, data, bytes }
     throw invalid()
   }).map((file, i) => {
     const range = files[i].range
@@ -758,10 +758,25 @@ class WebChat {
   answer({ request, answer }) {
     const approval = this.#approvals.get(request)
     if (!approval) throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
-    const { options, questions } = approval.public
+    const { options, questions, cancellable } = approval.public
+    if (cancellable && answer === '__cancel__') {
+      approval.respond('__cancel__')
+      this.resolved(request)
+      return
+    }
     if (options && !options.some(option => option.id === answer)) throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
-    if (questions && (!answer || typeof answer !== 'object' || questions.some(question =>
-      typeof answer[question.id] !== 'string' || !answer[question.id].trim() || answer[question.id].length > 4096))) {
+    if (questions && (!answer || typeof answer !== 'object' || questions.some(question => {
+      const req = question.required !== false
+      const val = answer[question.id]
+      if (question.multi) {
+        if (val === undefined) return req
+        if (!Array.isArray(val) || val.length > 64) return true
+        if (val.some(v => typeof v !== 'string' || v.length > 4096)) return true
+        return req && !val.some(v => v.trim())
+      }
+      if (val === undefined || val === '') return req
+      return typeof val !== 'string' || val.length > 4096 || (req && !val.trim())
+    }))) {
       throw new Fault('UTR-248', 'This confirmation is no longer available.', 409)
     }
     approval.respond(answer)

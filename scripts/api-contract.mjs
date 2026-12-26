@@ -12,6 +12,7 @@ const strings = z.array(str)
 const object = z.looseObject({})
 const records = z.array(object)
 const map = z.record(str, str)
+const questionAnswer = z.record(str, z.union([str, strings]))
 const id = { id: str.min(1) }
 const session = { id: uuid }
 const scope = { project, profile: uuid, chat: uuid }
@@ -34,7 +35,7 @@ const state = z.looseObject({ profiles: z.array(z.looseObject({ ...id, label: st
   projects: z.array(z.looseObject({ ...name, profile: str.nullable(), chats: z.array(z.looseObject({ ...id, ...owner })) })),
   sessions: z.array(summary), bots: records, projectLists: records, preferences: object, security: object })
 const attachment = z.strictObject({ ...name, kind: str.optional(), mime: str.optional(), range: str.optional(),
-  text: str.max(200000).optional(), data: str.max(22000000).optional() })
+  text: str.max(200000).optional(), data: str.max(44000000).optional() })
 const prompt = { text: str.max(200000).optional(), files: z.array(attachment).max(8).optional(), skills: strings.optional() }
 const clock = { ...prompt, kind: z.enum(['timer', 'time']), hour: int.optional(), minute: int.optional(),
   hours: int.optional(), minutes: int.optional(), model: str.nullish(), mode: str.nullish(), effort: str.nullish() }
@@ -213,7 +214,7 @@ post('chat/send-queued', { ...queued, interrupt: bool.optional(), turnId: str.nu
 post('chat/resume-queue', { ...session, itemId: str.optional() })
 post('chat/command', { ...session, name: str, text: str })
 post('chat/settings', { ...session, kind: z.enum(['mode','effort','model','summary']), value: str })
-post('chat/answer', { ...session, request: str, answer: z.union([str, map]) })
+post('chat/answer', { ...session, request: str, answer: z.union([str, questionAnswer]) })
 post('chat/history', session)
 post('chat/btw', { ...session, question: str.max(8000) }, z.object({ question: str, answer: str }))
 get('chat/draft', { ...owner, project, chat: draftChatId.optional() }, draft)

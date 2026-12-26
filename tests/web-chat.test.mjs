@@ -1117,6 +1117,44 @@ test('nonblocking Codex questions survive completion until answered without star
   assert.deepEqual(calls.at(-1).result, { answers: { choice: { answers: ['Yes'] } } })
 })
 
+test('Antigravity ACP advertises form elicitation and handles structured questions, multi-select, and cancel', async t => {
+  const { child, calls } = fixture('antigravity')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, { markChatRead() {} })
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'antigravity' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const initCall = calls.find(c => c.method === 'initialize')
+  assert.deepEqual(initCall.params.clientCapabilities.elicitation, { form: {} })
+
+  chat.working()
+  chat.agent.request('elicitation/create', {
+    sessionId: chatId,
+    mode: 'form',
+    message: 'Pick deployment options',
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        env: { type: 'string', title: 'Environment', oneOf: [{ const: 'prod', title: 'Production', description: 'Live' }, { const: 'dev', title: 'Dev' }] },
+        features: { type: 'array', title: 'Features', items: { enum: ['metrics', 'traces'] } },
+        confirm: { type: 'boolean', title: 'Proceed?' },
+        note: { type: 'string', title: 'Optional note' },
+      },
+      required: ['env', 'features', 'confirm'],
+    },
+  }, 201)
+  await chat.act('answer', { request: '201', answer: { env: 'prod', features: ['metrics', 'traces'], confirm: 'true', note: '' } })
+  assert.deepEqual(calls.at(-1).result, { action: 'accept', content: { env: 'prod', features: ['metrics', 'traces'], confirm: true } })
+
+  chat.agent.request('elicitation/create', {
+    sessionId: chatId,
+    mode: 'form',
+    message: 'Pick one',
+    requestedSchema: { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] },
+  }, 202)
+  await chat.act('answer', { request: '202', answer: '__cancel__' })
+  assert.deepEqual(calls.at(-1).result, { action: 'cancel' })
+})
+
 test('only explicit quota failures identify exhausted usage in task alerts', async t => {
   const { child } = fixture('codex')
   const events = []
