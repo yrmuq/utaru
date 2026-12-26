@@ -1,5 +1,5 @@
 (function () {
-  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
   const versionOrder = new Intl.Collator('en', { numeric: true });
   const weakTier2 = /\b(?:nano|lite|mini|micro|haiku)\b/i;
   const weakTier1 = /\b(?:flash|fast|spark)\b/i;

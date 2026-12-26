@@ -1750,7 +1750,7 @@ async function openOrchestratorDialog(profileId, models = [], efforts = []) {
   const pEffort = byId('orchestrator-planner-effort')
   const eModel = byId('orchestrator-executor-model')
   const eEffort = byId('orchestrator-executor-effort')
-  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 }
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407, persistent: 1675 }
   const sortedModels = (window.UtaruSortModels ? window.UtaruSortModels(models) : models)
     .filter(item => !/orchestrator/i.test(item.id) && !/orchestrator/i.test(item.label || ''))
 

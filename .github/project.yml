@@ -7,6 +7,7 @@ formats: [docker]
 versions: [VERSION]
 inputs:
   - Dockerfile
+  - dependencies/os-refresh.txt
   - .dockerignore
   - compose.yaml
   - package.json
@@ -33,6 +34,7 @@ commands:
     gradle -p android --no-daemon assembleRelease
     cp android/app/build/outputs/apk/release/app-release-unsigned.apk client.bin
 docker:
+  refresh_input: dependencies/os-refresh.txt
   license: GPL-3.0
   node: 26.15.0
   variants:

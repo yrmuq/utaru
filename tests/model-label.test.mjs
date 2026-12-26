@@ -41,8 +41,10 @@ test('sorts models and reasoning levels from strongest at top to weakest at bott
   const sortedEfforts = globalThis.UtaruSortEfforts([
     { id: 'low', label: 'low' },
     { id: 'high', label: 'high' },
+    { id: 'persistent', label: 'persistent' },
+    { id: 'ultra', label: 'ultra' },
     { id: 'medium', label: 'medium' },
     { id: 'xhigh', label: 'xhigh' },
   ])
-  assert.deepEqual(sortedEfforts.map(e => e.id), ['xhigh', 'high', 'medium', 'low'])
+  assert.deepEqual(sortedEfforts.map(e => e.id), ['persistent', 'ultra', 'xhigh', 'high', 'medium', 'low'])
 })

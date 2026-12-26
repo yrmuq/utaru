@@ -6,6 +6,7 @@ RUN bash /tmp/install-node.sh "$TARGETARCH"
 WORKDIR /build
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+RUN PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright ./node_modules/.bin/playwright-core install --no-shell chromium
 RUN set -eu; \
     npm install --prefix /opt/npm --no-save --ignore-scripts --no-audit --no-fund npm@12.2.3; \
     npm install --prefix /opt/npm-tar --no-save --ignore-scripts --no-audit --no-fund tar@7.5.24; \
@@ -33,11 +34,20 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev l
 COPY scripts/landlock.c /tmp/landlock.c
 RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS tools
+ARG TARGETARCH
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+COPY scripts/install-agent-tools.sh /tmp/
+RUN mkdir /out && bash /tmp/install-agent-tools.sh "$TARGETARCH" /out
+
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 ARG TARGETARCH
-RUN set -eu; \
+RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
+    set -eu; \
     case "$TARGETARCH" in amd64|arm64) ;; *) exit 1 ;; esac; \
-    apt-get update && apt-get install -y --no-install-recommends \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update && apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends \
       acl apache2-utils bash build-essential ca-certificates curl dbus bind9-dnsutils dos2unix fd-find file fonts-liberation \
       fzf gh git git-lfs gnome-keyring gnupg imagemagick iproute2 jpegoptim jq less libatomic1 libcap2-bin librsvg2-bin \
       libsecret-tools locales lsof nano netcat-openbsd nftables ninja-build openssh-client optipng pkg-config poppler-utils procps \
@@ -64,8 +74,8 @@ COPY LICENSE /usr/local/share/doc/utaru/GPL-3.0.txt
 WORKDIR /opt/utaru
 COPY VERSION ./VERSION
 COPY --from=web /build/node_modules ./node_modules
-COPY scripts/install-agent-tools.sh scripts/
-RUN bash scripts/install-agent-tools.sh "$TARGETARCH" /usr/local/bin
+COPY --from=tools /out/ /usr/local/bin/
+COPY --from=web /usr/local/share/ms-playwright /usr/local/share/ms-playwright
 COPY scripts/ scripts/
 COPY --chmod=0755 scripts/reset-2fa.mjs /usr/local/bin/utaru-reset-2fa
 COPY terminal/ terminal/
@@ -85,7 +95,6 @@ RUN set -eu; \
     ln -s /opt/utaru/node_modules/.bin/chrome-devtools-mcp /usr/local/bin/chrome-devtools-mcp; \
     ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright; \
     ln -s /opt/utaru/node_modules/.bin/playwright-core /usr/local/bin/playwright-core; \
-    /usr/local/bin/playwright install --no-shell chromium; \
     chrome_bin=$(node -e "console.log(require('playwright-core').chromium.executablePath())"); \
     test -x "$chrome_bin"; \
     ln -s "$chrome_bin" /usr/local/bin/chromium; \

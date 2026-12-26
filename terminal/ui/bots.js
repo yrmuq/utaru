@@ -799,7 +799,7 @@ window.UtaruBots = function ({
     dlg.showModal()
   }
 
-  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 }
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407, persistent: 1675 }
 
   function modelPickers(container, settings, bot, project) {
     const values = {}
