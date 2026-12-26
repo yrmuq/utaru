@@ -61,12 +61,20 @@ export function projectFile(request, response, path, state, shared, options = {}
   response.setHeader('Cache-Control', 'private, no-store')
   response.setHeader('Cross-Origin-Resource-Policy', 'same-origin')
   const download = options.download || url.searchParams.has('download')
+  const raw = url.searchParams.has('raw')
   const source = request.headers['x-utaru-preview'] === 'source'
   if (!download && !source && ['htm', 'html'].includes(ext)) {
     closeSync(fd)
     response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self' 'unsafe-inline' data:; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'self'; frame-src 'self' about:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
     response.setHeader('Content-Type', 'text/html; charset=utf-8')
     response.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Utaru</title><style>body{margin:0}iframe{display:block;width:100%;height:100dvh;border:0}</style><script defer src="/ui/i18n.js"></script><script defer src="/ui/preview.js"></script><body><iframe sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>')
+    return
+  }
+  if (!download && !raw && !source && ['md', 'markdown'].includes(ext)) {
+    closeSync(fd)
+    response.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+    response.setHeader('Content-Type', 'text/html; charset=utf-8')
+    response.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Utaru</title><link rel="stylesheet" href="/md-preview.css"><script defer src="/vendor/marked.js"></script><script defer src="/vendor/purify.js"></script><script defer src="/ui/chat-theme.js"></script><script defer src="/ui/md-preview.js"></script><body><main id="md-app"></main>')
     return
   }
   const type = types.get(ext) || (text.test(ext) ? 'text/plain; charset=utf-8' : 'application/octet-stream')

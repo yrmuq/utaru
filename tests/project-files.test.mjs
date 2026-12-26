@@ -25,6 +25,7 @@ async function fixture(t) {
   writeFileSync(join(folder, 'style.css'), 'button{color:rgb(100, 50, 23)}')
   writeFileSync(join(folder, 'тест 1.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=', 'base64'))
   writeFileSync(join(folder, 'данные.txt'), '<script>example</script>')
+  writeFileSync(join(folder, 'notes.md'), '# Report\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```js\nconsole.log(1)\n```\n\n<script>window.__xss = 1</script><img src="тест 1.png">')
   writeFileSync(join(folder, 'file.zip'), 'archive')
   writeFileSync(join(folder, '.env'), 'private')
   symlinkSync(join(folder, '.env'), join(folder, 'link'))
@@ -37,9 +38,21 @@ async function fixture(t) {
   } }
   const server = createServer((request, response) => {
     const path = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-    if (path === '/ui/preview.js' || path === '/ui/i18n.js') {
+    if (path === '/ui/preview.js' || path === '/ui/i18n.js' || path === '/ui/md-preview.js' || path === '/ui/chat-theme.js') {
       response.setHeader('Content-Type', 'text/javascript')
       return response.end(readFileSync('terminal' + path))
+    }
+    if (path === '/md-preview.css') {
+      response.setHeader('Content-Type', 'text/css')
+      return response.end(readFileSync('terminal/md-preview.css'))
+    }
+    if (path === '/vendor/marked.js') {
+      response.setHeader('Content-Type', 'text/javascript')
+      return response.end(readFileSync('node_modules/marked/lib/marked.umd.js'))
+    }
+    if (path === '/vendor/purify.js') {
+      response.setHeader('Content-Type', 'text/javascript')
+      return response.end(readFileSync('node_modules/dompurify/dist/purify.min.js'))
     }
     try { projectFile(request, response, path, state, { exchange: folder, uploads: { root: projects } }) }
     catch (error) { response.writeHead(404).end(error.code) }
@@ -95,4 +108,41 @@ test('interactive HTML can load local CSS, JS and images without inheriting the 
     assert.equal(await button.evaluate(el => getComputedStyle(el).color), 'rgb(100, 50, 23)')
     assert.equal(await preview.locator('img').evaluate(el => el.naturalWidth), 1)
   }
+})
+
+test('markdown files render formatted sanitized preview while preserving raw and download access', async t => {
+  const base = await fixture(t)
+  const mdUrl = new URL('/shared/public/notes.md', base).href
+
+  const viewer = await fetch(mdUrl)
+  assert.equal(viewer.status, 200)
+  assert.match(viewer.headers.get('content-type'), /text\/html/)
+  assert.match(await viewer.text(), /\/ui\/md-preview\.js/)
+
+  const raw = await fetch(mdUrl + '?raw')
+  assert.match(raw.headers.get('content-type'), /text\/plain/)
+  assert.match(await raw.text(), /^# Report/)
+
+  const dl = await fetch(mdUrl + '?download')
+  assert.match(dl.headers.get('content-disposition'), /^attachment/)
+  assert.match(await dl.text(), /^# Report/)
+
+  const src = await fetch(mdUrl, { headers: { 'X-Utaru-Preview': 'source' } })
+  assert.match(src.headers.get('content-disposition'), /^attachment/)
+  assert.match(await src.text(), /^# Report/)
+
+  if (!executablePath) return
+  const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(4000)
+  await page.goto(mdUrl)
+  await page.waitForSelector('.md-body h1')
+  assert.equal(await page.evaluate(() => window.__xss), undefined)
+  assert.match(await page.locator('.md-body h1').textContent(), /^Report/)
+  assert.equal(await page.locator('.md-body table td').count(), 2)
+  assert.equal(await page.locator('.md-code-block pre code').textContent(), 'console.log(1)\n')
+  assert.equal(await page.locator('.md-body img').evaluate(el => el.naturalWidth), 1)
+  await page.locator('.md-actions button').first().click()
+  assert.equal(await page.locator('.md-raw').isVisible(), true)
 })
