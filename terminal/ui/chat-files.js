@@ -118,7 +118,7 @@ window.UtaruChatFiles = function (t) {
     container.hidden = !files.length && !skills.length
     function add(kind, i, name, tile) {
       if (remove) {
-        const close = node('button', 'icon-btn', '×')
+        const close = node('button', 'icon-btn danger', '×')
         close.type = 'button'
         close.setAttribute('aria-label', t(331, { name }))
         close.onclick = () => remove(kind, i)

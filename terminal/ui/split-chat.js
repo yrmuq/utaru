@@ -73,7 +73,7 @@
     const cancelBtn = btn('', '', () => {
       if (!active) return;
       void api('/chat/cancel', { id: active.id }).catch(report);
-    }, 'action split-chat-cancel');
+    }, 'action danger split-chat-cancel');
     cancelBtn.hidden = true;
     const sendBtn = node('button', 'action split-chat-send');
     sendBtn.type = 'submit';

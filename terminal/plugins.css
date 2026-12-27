@@ -60,7 +60,6 @@
 .package-bar, .package-review, .package-trash { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .package-actions, .package-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .package-actions .action { max-width: 100%; text-decoration: none; overflow-wrap: anywhere; }
-.package-actions .package-danger { color: var(--danger); }
 .package-save.action { color: var(--link); border-color: var(--link); }
 .package-save:disabled { opacity: .6; }
 .package-notice { color: var(--link); }

@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import vm from 'node:vm'
+import { chromium } from 'playwright-core'
 
 test('ui-design.js does not enter a MutationObserver loop when classList mutations always notify (Firefox Gecko behavior)', () => {
   const source = readFileSync(new URL('../terminal/ui/ui-design.js', import.meta.url), 'utf8')
@@ -194,4 +195,33 @@ test('ui-design.js does not enter a MutationObserver loop when classList mutatio
   assert.ok(pill, 'gliding pill should be mounted in tab dock')
   assert.equal(pill.style.transform, 'translateX(90px) scaleY(1)')
   assert.ok(observerCallbacks <= 4, `expected <= 4 observer callbacks, got ${observerCallbacks}`)
+})
+
+test('destructive buttons stay red with white labels when the theme uses pink for accents and errors', async t => {
+  const executablePath = [chromium.executablePath(), '/usr/local/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(existsSync)
+  if (!executablePath) return t.skip('Chromium unavailable')
+  const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const read = path => readFileSync(new URL('../terminal/' + path, import.meta.url), 'utf8')
+  await page.route('**/*', route => route.abort())
+  await page.setContent(read('index.html').replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ''))
+  for (const file of ['style.css', 'proxy.css', 'plugins.css', 'ui-design.css']) {
+    await page.addStyleTag({ content: read(file) })
+  }
+  await page.addStyleTag({ content: ':root { --danger: pink; --link: pink; --danger-fg: black } * { transition: none !important }' })
+  for (const theme of ['dark', 'light', 'silver']) {
+    const failures = await page.evaluate(theme => {
+      document.documentElement.dataset.theme = theme
+      const isRed = id => {
+        const style = getComputedStyle(document.getElementById(id))
+        return style.backgroundColor === 'rgb(204, 25, 25)' && style.color === 'rgb(255, 255, 255)'
+      }
+      const destructive = ['security-logout-btn', 'security-logout-all-btn', 'logout-account', 'github-disconnect',
+        'delete-project', 'delete-account', 'delete-list', 'reset-permissions', 'reset-dev-settings', 'security-totp-disable-btn']
+      const regular = ['dialog-cancel', 'security-totp-enable-btn', 'schedule-cancel-edit']
+      return [...destructive.filter(id => !isRed(id)), ...regular.filter(isRed)]
+    }, theme)
+    assert.deepEqual(failures, [], theme)
+  }
 })

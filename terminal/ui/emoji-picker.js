@@ -86,7 +86,7 @@
     };
 
     if (current) {
-      const clearBtn = el('button', 'action emoji-picker-clear', isRu ? 'Убрать' : 'Clear');
+      const clearBtn = el('button', 'action danger emoji-picker-clear', isRu ? 'Убрать' : 'Clear');
       clearBtn.type = 'button';
       clearBtn.onclick = () => { onSelect(null); close(); };
       actions.append(clearBtn);

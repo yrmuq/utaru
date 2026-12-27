@@ -324,6 +324,7 @@
           choice.disabled = true;
           void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
         });
+        if (decision === 'deny' || option.kind?.startsWith('reject')) choice.classList.add('danger');
         actions.append(choice);
       }
       if (approval.questions) {
@@ -447,6 +448,7 @@
       field.value = item.text;
       edit.querySelector('[data-text="751"]').hidden = !item.files?.length;
       const submit = edit.querySelector('button[type=submit]');
+      submit.classList.toggle('danger', Boolean(item.editTurn));
       submit.disabled = false;
       edit.querySelector('form').onsubmit = async event => {
         event.preventDefault();
@@ -540,6 +542,7 @@
       clearTimeout(stopArmTimer);
       stopArmTimer = null;
       stopArmed = Boolean(armed && !cancel.hidden);
+      cancel.classList.toggle('danger', stopArmed);
       if (stopArmed) {
         cancel.dataset.armed = 'true';
         cancel.setAttribute('aria-label', t(313));
@@ -1502,11 +1505,11 @@
         const text = node('span', 'web-queue-text', preview);
         text.title = preview;
         row.append(node('span', 'web-queue-badge', t(692)), text);
-        function control(symbol, label, fn) {
+        function control(symbol, label, fn, danger = false) {
           const btn = button(symbol, async () => {
             btn.disabled = true;
             try { await fn(); } finally { btn.disabled = false; }
-          }, 'icon-btn');
+          }, danger ? 'icon-btn danger' : 'icon-btn');
           btn.title = t(label);
           btn.setAttribute('aria-label', btn.title);
           btn.disabled = Boolean(item.locked || queueEdit);
@@ -1516,8 +1519,8 @@
         if (!current.info?.connecting) control('↑', item.interrupt ? 1310 : 1309, () => {
           if (item.interrupt && !confirm(t(1311))) return;
           return action('send-queued', { itemId: item.id, interrupt: item.interrupt, turnId: current.turnId });
-        });
-        control('×', 27, () => action('cancel-queued', { itemId: item.id }));
+        }, item.interrupt);
+        control('×', 29, () => action('cancel-queued', { itemId: item.id }), true);
         queueBox.append(row);
       }
     }

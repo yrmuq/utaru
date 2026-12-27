@@ -1030,7 +1030,7 @@ function accountForm(account) {
   pickAvatarBtn.type = 'button'
   const avatarPreview = element('span', 'emoji-pick-preview')
   const avatarBtnLabel = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
-  const clearAvatarBtn = element('button', 'action', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  const clearAvatarBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
   clearAvatarBtn.type = 'button'
   const syncAvatarPreview = () => {
     const val = avatarHidden.value.trim()
@@ -1161,7 +1161,7 @@ function listForm(list = null) {
   pickBtn.type = 'button'
   const preview = element('span', 'emoji-pick-preview')
   const labelSpan = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
-  const clearBtn = element('button', 'action', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  const clearBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
   clearBtn.type = 'button'
   const syncEmoji = () => {
     const val = emojiHidden.value.trim()
@@ -1269,6 +1269,7 @@ function updateProjectMenu(project) {
   const remote = projectRemote(project.name)
   const enabled = remoteEnabled(remote)
   const label = t({ starting: 63, stopping: 76 }[remote?.status] ?? (enabled ? 62 : 61))
+  projectRemoteToggle.classList.toggle('danger', enabled)
   projectRemoteToggle.textContent = label
   projectRemoteToggle.title = remote?.displayName ? `${label} · ${remote.displayName}` : label
   projectRemoteToggle.dataset.state = remote?.status ?? 'disabled'
@@ -3894,7 +3895,7 @@ function renderPermissionsProjects(projects) {
         permissionsError.textContent = errorText(error)
         permissionsError.hidden = false
       }
-    }, 'icon-btn')
+    }, 'icon-btn danger')
     row.append(reset)
     return row
   }))
@@ -4444,8 +4445,17 @@ settingsTabDev.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
 const settingsAboutLogo = byId('settings-about-logo')
 let logoClicks = 0
 let lastLogoClick = 0
+brandLogo.addEventListener('click', () => {
+  if (appearanceDemo) closeAppearanceDemo()
+  setSidebarMode('chats')
+  botUi.close()
+  accountLogin.close()
+  selectSession(null)
+  if (narrow.matches) setSidebar(true)
+  render()
+})
 document.addEventListener('click', event => {
-  if (!brandLogo.contains(event.target) && !(settingsAboutLogo && settingsAboutLogo.contains(event.target))) {
+  if (!settingsAboutLogo || !settingsAboutLogo.contains(event.target)) {
     logoClicks = 0
     return
   }

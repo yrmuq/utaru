@@ -1,5 +1,7 @@
 ## Required Behavior
 
+- Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
+
 - Give Linux and Android the same owner API for conversations and administration. Keep browser cookies, legacy device tokens, agent credentials and webhook tokens separate from native credentials so no protocol can silently grant access to another.
 - Require HTTPS and WSS for native owner traffic. Keep shell, terminal input and browser session exchange outside the native contract. Preserve existing web and Android routes during migration.
 - Keep sync cursors free of payloads. Reset cached state after a server restart and reserve submission IDs before dispatch to avoid repeating work after a lost response.

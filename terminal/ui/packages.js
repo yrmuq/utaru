@@ -205,7 +205,7 @@
             const actions = el('div', 'package-actions')
             actions.append(btn(t(1353), () => load('restore', item.ticket)), btn(t(1354), () => {
               if (confirm(t(1355, { name: item.id }))) void load('purge', item.ticket)
-            }, 'package-danger'))
+            }, 'danger'))
             actions.hidden = readOnly
             row.append(el('strong', '', item.id), el('small', 'plugin-dim', t(1357, { date })), actions)
             rows.append(row)
@@ -335,7 +335,7 @@
         title.textContent = key || t(1380)
         fileTools.replaceChildren()
         if (!readOnly && key && key !== manifest) {
-          fileTools.append(btn(t(1366), rename), btn(t(29), remove, 'package-danger'))
+          fileTools.append(btn(t(1366), rename), btn(t(29), remove, 'danger'))
         }
         if (!readOnly && current) {
           const flag = el('input')
@@ -344,7 +344,7 @@
           flag.onchange = () => { item.executable = flag.checked; modified() }
           const mode = el('label', 'plugin-check')
           mode.append(flag, t(1397))
-          fileTools.append(btn(t(1374), () => picker(false, picked => upload(picked, key), false)), mode)
+          fileTools.append(btn(t(1374), () => picker(false, picked => upload(picked, key), false), 'danger'), mode)
         }
         if (current) {
           pane.insertBefore(fileTools, display)
@@ -555,9 +555,17 @@
           if (count) {
             feedback(t(1362, { count }))
             await refresh()
+            updateOverwriteWarning()
           }
         }
       }, 'package-save')
+      function updateOverwriteWarning() {
+        const overwrites = rows.some(({ check, name }) =>
+          check.checked && !check.disabled && items.some(item => item.id === name.value.trim()))
+        install.classList.toggle('danger', overwrites)
+      }
+      list.addEventListener('input', updateOverwriteWarning)
+      updateOverwriteWarning()
       dialog.append(el('p', '', t(1377)), el('p', 'plugin-hint', t(1389)), list, status, install)
     }
 
@@ -614,7 +622,7 @@
       download.href = '/api/packages/export?' + new URLSearchParams({ kind, id: entry.id })
       download.download = leaf(entry.id) + '.zip'
       actions.append(btn(t(readOnly ? 1386 : 597), () => open(entry.id)), download)
-      if (!readOnly) actions.append(btn(t(1351), () => remove(entry.id), 'package-danger'))
+      if (!readOnly) actions.append(btn(t(1351), () => remove(entry.id), 'danger'))
       card.append(el('span', 'plugin-dim', access), actions)
     }
     function configure(data) {

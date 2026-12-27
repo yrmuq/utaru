@@ -84,7 +84,6 @@
       background: transparent; color: inherit; cursor: pointer; font-size: 13px; flex-shrink: 0;
     }
     .icon-btn:hover { background: var(--tab-active-bg); border-color: var(--border); color: var(--selected-fg, var(--bar-fg)); }
-    .icon-btn.danger:hover { border-color: var(--danger); color: var(--danger); }
 
     #sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; }
     :is(#sidebar-scroll, #web-chat-scroll) { scrollbar-gutter: stable; }
@@ -366,7 +365,6 @@
 :is(#account-menu, #project-menu) { max-height: calc((100dvh - 16px) / var(--interface-scale)); overflow-y: auto; }
 .sidebar-menu :is(button, a) { display: block; width: 100%; padding: 7px 9px; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; font-size: 12px; text-decoration: none; }
 .sidebar-menu :is(button:not(:disabled), a):hover { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
-.sidebar-menu button.danger { color: var(--danger); }
 #project-remote-toggle:is([data-state="starting"], [data-state="stopping"]) { color: var(--warn); }
 #project-remote-toggle[data-state="failed"] { color: var(--danger); }
 .sidebar-header-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
@@ -702,7 +700,6 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
 .action:hover:not(:disabled) { background: color-mix(in srgb, var(--tab-bg) 88%, var(--buttons-fg, #fff)); border-color: var(--border); }
 :is(.appearance-trigger, #web-chat-commands):hover:not(:disabled) { background: color-mix(in srgb, var(--menu-bg, var(--tab-bg)) 88%, var(--menu-fg, #fff)); border-color: var(--border); }
 .action.primary { border-color: var(--border); }
-.action.danger { color: var(--danger); border-color: var(--danger); }
 #workspace {
   --session-bar-height: 40px;
   min-width: 0; flex: 1; position: relative; display: flex; flex-direction: column;

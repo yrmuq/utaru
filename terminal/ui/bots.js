@@ -306,7 +306,7 @@ window.UtaruBots = function ({
           await call('clear', id)
           if (id === active) open(id)
         }
-      }),
+      }, true),
       item(
         810,
         async () => {
@@ -501,7 +501,7 @@ window.UtaruBots = function ({
             el('pre', '', req.text),
             box(
               'bot-actions',
-              action(915, () => grant('deny')),
+              action(915, () => grant('deny'), 'action danger'),
               action(916, () => grant('once')),
               action(917, () => grant('always')),
             ),
@@ -557,7 +557,7 @@ window.UtaruBots = function ({
             await call('cancel', id, { jobId: job.id })
             card.remove()
             await refresh()
-          }),
+          }, 'action danger'),
         )
       body.append(card)
     }
@@ -625,7 +625,7 @@ window.UtaruBots = function ({
     const clearAvatarBtn = control('×', t(27), () => {
       picture = DEFAULT_BOT_AVATAR
       syncAvatarPreview()
-    }, 'icon-btn')
+    }, 'icon-btn danger')
     avatarRow.append(pickAvatarBtn, clearAvatarBtn)
     const avatarField = box('bot-field', el('span', '', t(919)), avatarRow)
     const title = input(bot.name || ''),
@@ -1012,7 +1012,7 @@ window.UtaruBots = function ({
       row.append(
         name,
         comment,
-        icon(933, '×', () => row.remove()),
+        action(933, () => row.remove(), 'icon-btn danger', '×'),
       )
       repositories.append(row)
     }
@@ -1046,7 +1046,7 @@ window.UtaruBots = function ({
           showHook()
           await updated()
         }
-      }))
+      }, 'action danger'))
     }
     showHook()
     body.append(field(892, message), variables,enableHook,hook,advanced)
