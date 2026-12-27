@@ -75,6 +75,7 @@
 ## Compatibility Workarounds
 
 - Build actionlint from source with a patched Go toolchain because the upstream v1.7.12 binaries embed an outdated standard library. Reconsider using prebuilt binaries once both architectures pass the release scan.
+- Keep Ubuntu's bundled Pebble out of the runtime image. Utaru starts Node directly and does not need a second service manager with its own embedded Go library.
 
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.

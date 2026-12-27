@@ -19,15 +19,15 @@ ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
 RUN set -eu; \
     case "$TARGETARCH" in \
-      amd64) sha=7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840 ;; \
-      arm64) sha=3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92 ;; \
+      amd64) sha=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
+      arm64) sha=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb ;; \
       *) exit 1 ;; \
     esac; \
-    curl -fsSL --retry 3 "https://go.dev/dl/go1.27.4.linux-$TARGETARCH.tar.gz" -o /tmp/go.tgz; \
+    curl -fsSL --retry 3 "https://go.dev/dl/go1.27.5.linux-$TARGETARCH.tar.gz" -o /tmp/go.tgz; \
     echo "$sha  /tmp/go.tgz" | sha256sum --check; \
     tar -xzf /tmp/go.tgz -C /usr/local; \
     CGO_ENABLED=0 GOTOOLCHAIN=local GOBIN=/out /usr/local/go/bin/go install -trimpath github.com/rhysd/actionlint/cmd/actionlint@v1.7.12; \
-    /usr/local/go/bin/go version -m /out/actionlint | grep -F 'go1.27.4'
+    /usr/local/go/bin/go version -m /out/actionlint | grep -F 'go1.27.5'
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS isolation
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
@@ -57,6 +57,7 @@ RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.
       libnspr4 libnss3 libpango-1.0-0 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2 \
       fonts-noto-core grim libglib2.0-bin libwayland-dev libxkbcommon-dev libxkbcommon-x11-0 sway wtype x11-utils xvfb wlrctl \
     && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/bin/pebble \
     && if getent passwd ubuntu >/dev/null; then \
         usermod -l coder -d /core -s /usr/bin/zsh ubuntu && groupmod -n coder ubuntu; \
       else \

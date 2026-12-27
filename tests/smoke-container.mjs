@@ -465,6 +465,7 @@ try {
   console.log('Verified public exchange, private file isolation and authenticated viewer restrictions.')
 
   const toolChecks = [
+    'test ! -e /usr/bin/pebble',
     'actionlint -version',
     "test \"$(printf 'tool: utaru\\n' | yq -r '.tool')\" = utaru",
     "printf '%s\\n' '---' 'tool: utaru' | yamllint -",
