@@ -183,11 +183,12 @@ export class CodexChat {
   constructor(sandbox, profile, context) {
     this.sandbox = sandbox
     this.context = context
-    this.rpc = new CodexRPC(sandbox, profile, {
+    this.createRpc = (notify, respond) => new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
       authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
       experimental: true, // Include the decisions offered for each command approval.
-    }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
+    }, notify, respond)
+    this.rpc = this.createRpc((method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
   async open(chat, saved) {
@@ -323,17 +324,24 @@ export class CodexChat {
 
   async fork(lastTurnId = null) {
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
-    const result = await this.rpc.request('thread/fork', {
-      threadId: this.thread,
-      cwd: this.context.cwd,
-      ...(this.model && { model: this.model }),
-      approvalPolicy,
-      approvalsReviewer,
-      ...(lastTurnId ? { lastTurnId } : {}),
-    }, 45_000)
-    const id = result?.thread?.id
-    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
-    return id
+    // Codex holds the fork's writer lock even after unsubscribe. Release it before the new session resumes.
+    const worker = this.createRpc()
+    try {
+      await worker.ready
+      const result = await worker.request('thread/fork', {
+        threadId: this.thread,
+        cwd: this.context.cwd,
+        ...(this.model && { model: this.model }),
+        approvalPolicy,
+        approvalsReviewer,
+        ...(lastTurnId ? { lastTurnId } : {}),
+      }, 45_000)
+      const id = result?.thread?.id
+      if (!id || id === this.thread) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+      return id
+    } finally {
+      await worker.close()
+    }
   }
 
   async revert(beforeTurnId) {
@@ -369,6 +377,7 @@ export class CodexChat {
         if (item.type === 'collabAgentToolCall') this.agents(item, true)
         const rendered = this.item(item)
         if (!rendered) return []
+        if (rendered.role === 'agent') rendered.forkTurn = turn.id
         if (rendered.role === 'user') {
           rendered.sentAt = item.startedAtMs ?? item.completedAtMs ?? (firstUser && turn.startedAt != null
             ? turn.startedAt * 1000 : undefined)
@@ -525,9 +534,11 @@ export class CodexChat {
     } else if (method === 'item/started' || method === 'item/completed') {
       if (params.item?.type === 'collabAgentToolCall') this.agents(params.item)
       const item = this.item(params.item)
-      if (this.paginated && item?.role === 'user' && this.turn) {
+      const turnId = params.turnId ?? this.turn
+      if (item?.role === 'agent') item.forkTurn = turnId
+      if (this.paginated && item?.role === 'user' && turnId) {
         this.firstUserId ??= params.item.id
-        if (params.item.id === this.firstUserId) item.editTurn = this.turn
+        if (params.item.id === this.firstUserId) item.editTurn = turnId
       }
       if (method === 'item/started' && item?.role === 'tool') {
         this.context.setPhase?.(item.kind === 'execute' ? 'command' :
@@ -538,7 +549,7 @@ export class CodexChat {
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
       this.context.setPhase?.('responding')
-      this.context.append(params.itemId, 'agent', params.delta)
+      this.context.append(params.itemId, 'agent', params.delta, { forkTurn: params.turnId ?? this.turn })
     } else if (method === 'item/reasoning/summaryTextDelta') {
       this.context.setPhase?.('thinking')
       this.context.append(params.itemId, 'thought', params.delta)
@@ -643,10 +654,11 @@ export class CodexChat {
     const status = result?.turn?.status
     if (status && status !== 'inProgress') {
       this.#finishTurn(status === 'completed', result?.turn?.error?.message, result?.turn?.error?.codexErrorInfo)
-      return
+      return status === 'completed'
     }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
     if (this.turn && this.cancelRequested) await this.cancel()
+    return Boolean(result?.turn?.id)
   }
 
   async command(name, text = '') {

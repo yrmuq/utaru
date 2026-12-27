@@ -425,7 +425,7 @@
     }));
   };
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent, onOpenDiff, onOpenFork, onOpenOrchestrator, getVoiceConfig }) {
+  window.UtaruWebChat = function ({ t, api, report, errorText, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent, onOpenDiff, onOpenFork, onOpenOrchestrator, getVoiceConfig }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
     const cards = window.UtaruChatFiles(t);
@@ -439,6 +439,7 @@
     const jump = byId('jump');
     const input = byId('input');
     const edit = byId('edit');
+    const editError = edit.querySelector('[role=alert]');
     edit.querySelector('button[type=button]').onclick = () => edit.close();
     function editMessage(item) {
       if (current?.info?.status !== 'idle') return;
@@ -446,17 +447,32 @@
       const latest = [...records.keys()].at(-1);
       const field = edit.querySelector('textarea');
       field.value = item.text;
+      field.readOnly = false;
+      editError.hidden = true;
       edit.querySelector('[data-text="751"]').hidden = !item.files?.length;
       const submit = edit.querySelector('button[type=submit]');
       submit.classList.toggle('danger', Boolean(item.editTurn));
       submit.disabled = false;
-      edit.querySelector('form').onsubmit = async event => {
+      const form = edit.querySelector('form');
+      form.onsubmit = async function sendEdit(event) {
         event.preventDefault();
         if (submit.disabled || !field.value.trim() || active?.id !== session) return;
-        submit.disabled = true;
-        edit.close();
-        const res = await action('edit', { itemId: item.id, text: field.value, latest }, session);
-        if (res && typeof res === 'object' && res.forked) onOpenFork?.(res);
+        submit.disabled = field.readOnly = true;
+        editError.hidden = true;
+        try {
+          const res = await api('/chat/edit', { id: session, itemId: item.id, text: field.value, latest });
+          if (active?.id !== session || form.onsubmit !== sendEdit) return;
+          if (res.forked && provider === 'antigravity') await onOpenFork(res, session);
+          else if (!res.ok) throw Object.assign(new Error(t(437)), { code: 'UTR-337' });
+          if (form.onsubmit === sendEdit) edit.close();
+        } catch (error) {
+          if (!edit.open || form.onsubmit !== sendEdit) return report(error);
+          field.readOnly = false;
+          submit.disabled = ['UTR-034', 'UTR-337', 'UTR-338', 'UTR-680'].includes(error.code);
+          editError.textContent = errorText(error);
+          editError.hidden = false;
+          field.focus();
+        }
       };
       edit.showModal();
       field.focus();
@@ -1091,7 +1107,7 @@
         return element;
       }
       if (item.role === 'agent') {
-        const canForkHere = current?.settings?.canFork && Boolean(item.turnId || item.acpMessageId);
+        const canForkHere = current?.settings?.canFork && Boolean(item.forkTurn || item.acpMessageId);
         if (!copyAction && !time && !canForkHere) return result;
         const row = node('div', 'web-message-row');
         const footer = node('div', 'web-message-footer');
@@ -1101,8 +1117,7 @@
             if (current?.info?.status !== 'idle') return;
             forkBtn.disabled = true;
             try {
-              const res = await action('fork', { itemId: item.id });
-              if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
+              await forkChat(item.id);
             } finally {
               forkBtn.disabled = false;
             }
@@ -2875,10 +2890,13 @@
       });
     }
 
-    async function forkChat() {
+    async function forkChat(itemId) {
       if (!active || current?.info?.status !== 'idle' || !current?.settings?.canFork) return;
-      const res = await action('fork', {});
-      if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
+      const session = active.id;
+      const res = await action('fork', { itemId });
+      if (res?.chat && active?.id === session) {
+        try { await onOpenFork(res, session); } catch (error) { report(error); }
+      }
     }
 
     function toggleThinking(next) {

@@ -148,6 +148,7 @@ class WebChat {
   }
 
   get inUse() { return this.#clients.size > 0 }
+  get editing() { return this.#editing }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
   get busy() { return !this.loaded || this.#editing || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
   get idle() { return !this.#closed && !this.inUse && !this.busy && !this.#approvals.size }
@@ -920,8 +921,8 @@ class WebChat {
     let boundary = null
     if (itemId) {
       const target = this.#items.get(itemId)
-      if (!target) throw new Fault('UTR-338', 'This message can no longer be edited.', 409)
-      boundary = this.provider === 'codex' ? (target.turnId ?? null) : (target.acpMessageId ?? null)
+      boundary = this.provider === 'codex' ? target?.forkTurn : target?.acpMessageId
+      if (!boundary) throw new Fault('UTR-338', 'This message can no longer be edited.', 409)
     }
     await this.#flushPendingSettings()
     const chat = await this.agent.fork(boundary)
@@ -952,6 +953,7 @@ class WebChat {
     promptInput({ text }, this.#settings.attachments)
     this.#editing = true
     try {
+      await this.#prepareTurn({ text })
       let cursor
       try {
         cursor = await this.agent.revert(target.editTurn)
@@ -973,7 +975,14 @@ class WebChat {
       if (cursor) {
         try { await this.agent.history(cursor) } catch { /* The history button retains the cursor for retry. */ }
       }
-      await this.#startTurn('prompt', { text }, [])
+      // The old prompt is gone. Confirm that Codex accepted the replacement before dismissing the editor.
+      if (this.#closed) throw new Fault('UTR-680', 'Could not confirm the replacement message.', 502)
+      this.working()
+      this.setPhase('sending')
+      const accepted = await this.agent.prompt(text, []).catch(() => false)
+      if (accepted) return
+      if (!this.#closed && this.info.status !== 'idle') this.finish(false)
+      throw new Fault('UTR-680', 'Could not confirm the replacement message.', 502)
     } finally {
       this.#editing = false
       this.refreshIfIdle()
@@ -1121,7 +1130,7 @@ class WebChat {
     }
   }
 
-  async #startTurn(action, payload, files, dequeue) {
+  async #prepareTurn(payload) {
     if (this.state.bots?.running(this.info.project)?.policy === 'wait') {
       throw new Fault('UTR-602','Wait for the bot to finish its work.',409)
     }
@@ -1131,6 +1140,10 @@ class WebChat {
       throw new Fault('UTR-339', 'Choose available shared skills.')
     await this.#flushPendingSettings()
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
+  }
+
+  async #startTurn(action, payload, files, dequeue) {
+    await this.#prepareTurn(payload)
     this.#upload(files)
     dequeue?.()
     this.working()

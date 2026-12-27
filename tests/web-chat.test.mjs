@@ -1102,6 +1102,63 @@ test('editing a paginated Codex request reverts the provider turn before resubmi
   await assert.rejects(chat.act('edit', edit), { code: 'UTR-249' })
 })
 
+test('Codex edits check blockers before reverting and hold the web session until the new prompt is accepted', async t => {
+  const { child, calls } = fixture('codex', { paginated: true })
+  const sandbox = { shared: { projects: '/projects' }, spawnCli: () => child }
+  const sessions = new Sessions(sandbox)
+  t.after(() => sessions.close())
+  let bot = { policy: 'wait' }
+  const chats = sessions.web = new WebChats(sandbox, { bots: { running: () => bot } })
+  const profile = { id: 'a', provider: 'codex' }
+  const info = await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const edit = { itemId: 'old-user', latest: 'old-answer', text: 'Replacement' }
+  await assert.rejects(chat.act('edit', edit), { code: 'UTR-602' })
+  assert.ok(!calls.some(call => call.method === 'thread/revert'))
+  bot = null
+  const revert = Promise.withResolvers()
+  const start = Promise.withResolvers()
+  t.mock.method(chat.agent, 'revert', () => revert.promise)
+  t.mock.method(chat.agent.rpc, 'request', (method, params) => {
+    assert.equal(method, 'turn/start')
+    assert.equal(params.input[0].text, edit.text)
+    return start.promise
+  })
+  const result = chat.act('edit', edit)
+  await until(() => chat.agent.revert.mock.callCount())
+  await assert.rejects(sessions.switchChat(info.id, profile, 'cli'), { code: 'UTR-249' })
+  revert.resolve(null)
+  await until(() => chat.agent.rpc.request.mock.callCount())
+  assert.equal(chat.editing, true)
+  start.reject(new Error('Rejected by provider'))
+  await assert.rejects(result, { code: 'UTR-680' })
+  assert.equal(chat.editing, false)
+  assert.equal(info.view, 'utaru')
+  assert.equal(info.status, 'idle')
+})
+
+test('Codex edits and forks use provider turn IDs for live messages and saved history', async t => {
+  const { child } = fixture('codex', { paginated: true })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const agent = chat.agent
+  t.mock.method(agent, 'fork', async id => id)
+  assert.equal((await chat.act('fork', { itemId: 'old-answer' })).chat, 'old-turn')
+  agent.event('turn/started', { threadId: chatId, turn: { id: 'provider-turn' } })
+  const params = { threadId: chatId, turnId: 'provider-turn' }
+  agent.event('item/completed', { ...params, item: { id: 'q', type: 'userMessage', content: [{ type: 'text', text: 'Hi' }] } })
+  agent.event('item/agentMessage/delta', { ...params, itemId: 'a', delta: 'Hello' })
+  agent.event('turn/completed', { threadId: chatId, turn: { id: params.turnId, status: 'completed' } })
+  assert.equal((await chat.act('fork', { itemId: 'a' })).chat, 'provider-turn')
+  const latest = chat.snapshot().items.at(-1).id
+  t.mock.method(agent, 'revert', async () => { throw new Error('Rejected') })
+  await assert.rejects(chat.act('edit', { itemId: 'q', latest, text: 'New' }), { code: 'UTR-337' })
+  assert.deepEqual(agent.revert.mock.calls[0].arguments, ['provider-turn'])
+  assert.equal(chat.snapshot().items.find(item => item.id === 'q').text, 'Hi')
+})
+
 test('nonblocking Codex questions survive completion until answered without starting a fake turn', async t => {
   const { child, calls } = fixture('codex')
   const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, { markChatRead() {} })

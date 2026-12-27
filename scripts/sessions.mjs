@@ -425,7 +425,7 @@ export class Sessions {
       throw new Fault('UTR-250', 'Open a saved chat before switching views.', 409)
     }
     if ((info.view ?? 'cli') === view) return info
-    if (info.connecting || info.status !== 'idle' || current.switching || current.setting) {
+    if (info.connecting || info.status !== 'idle' || current.switching || current.setting || current.editing) {
       throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     }
     current.switching = true

@@ -28,6 +28,7 @@ let interfaceScaleValue = scaleChoices.includes(localStorage.getItem('utaru.inte
 const topbar = byId('topbar')
 const brandLogo = byId('brand-logo')
 const webChatPane = byId('web-chat')
+const webChatEdit = byId('web-chat-edit')
 const headerHeightInput = byId('header-height')
 const logoSizeInput = byId('brand-logo-size')
 const dialog = byId('dialog')
@@ -492,7 +493,7 @@ byId('bot-layout').onchange = event => {
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
   changed: () => { render(); sendChatViewing() }, refresh })
-const webChat = window.UtaruWebChat({ api, t, report, activityDot,
+const webChat = window.UtaruWebChat({ api, t, report, errorText, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityValue,
   viewing: () => !accountLogin.profile() && !projectsUi.active() && document.visibilityState === 'visible' && document.hasFocus(),
@@ -500,20 +501,16 @@ const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   onSoundEvent: session => chatSounds.notify(session),
   onOpenDiff: project => void openProjectDiff(project),
   getVoiceConfig: () => voiceConfig,
-  onOpenFork: async ({ chat, profile: ownerId, project, text }) => {
-    try {
-      const started = await api('/sessions/start', {
-        profile: ownerId,
-        project,
-        mode: chat ? 'resume' : 'new',
-        ...(chat ? { chat } : {}),
-      })
-      showSession(started)
-      await refresh()
-      if (text && started?.id) {
-        await api('/chat/prompt', { id: started.id, text, files: [], skills: [] })
-      }
-    } catch (error) { report(error) }
+  onOpenFork: async ({ chat, profile: ownerId, project, text }, source) => {
+    const started = await api('/sessions/start', {
+      profile: ownerId, project, view: 'utaru',
+      mode: chat ? 'resume' : 'new',
+      ...(chat ? { chat } : {}),
+    })
+    if (started.view !== 'utaru') throw Object.assign(new Error(t(1679)), { code: 'UTR-679' })
+    if (text) await api('/chat/prompt', { id: started.id, text, files: [], skills: [] })
+    if (active === source) showSession(started)
+    await refresh()
   } })
 const splitChat = window.UtaruSplitChat({
   pane: byId('split-chat-pane'),
@@ -2633,7 +2630,7 @@ function render() {
   botUi.sync()
   splitChat.sync(snapshot.sessions)
   integrationsUi.checkCallback()
-  if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
+  if (active && switchingChat !== active && !webChatEdit.open && !activeSession()) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
   if (!drag && !accountDrag && !listDrag && !botUi.dragging()) {
@@ -2745,7 +2742,7 @@ function render() {
   if (pendingChatSwitch) {
     const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
     if (!queued) pendingChatSwitch = null
-    else if (queued.status === 'idle' && !switchingChat) {
+    else if (queued.status === 'idle' && !switchingChat && !webChatEdit.open) {
       const { view, id, remember } = pendingChatSwitch
       pendingChatSwitch = null
       void switchChat(view, id, remember)
@@ -3065,6 +3062,13 @@ async function switchChat(view, id = active, remember = true) {
     render()
   }
 }
+
+webChatEdit.addEventListener('beforetoggle', event => {
+  if (event.newState === 'open' && pendingChatSwitch?.id === active) pendingChatSwitch = null
+})
+webChatEdit.addEventListener('close', () => {
+  if (active && !activeSession() && !switchingChat) selectSession(null)
+})
 
 function showSession(session) {
   snapshot.sessions = snapshot.sessions.filter(item => item.id !== session.id).concat(session)

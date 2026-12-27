@@ -238,4 +238,5 @@
 | `UTR-676` | The request does not match the native API schema, contains repeated or unknown query fields, or has an invalid submission key. |
 | `UTR-677` | The native API request rate, concurrency or socket limit was reached. Wait before reconnecting. |
 | `UTR-678` | This device already submitted the request ID. Refresh the affected state to check the outcome. |
-| `UTR-679` | The conversation is already open in CLI mode. Close that session before opening it in a native client. |
+| `UTR-679` | The conversation is already open in CLI mode. Close that session before opening the chat in Utaru. |
+| `UTR-680` | Codex reverted the conversation but did not confirm the replacement prompt. Check the latest messages before sending again. |
