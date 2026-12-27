@@ -319,6 +319,7 @@ try {
     'UTARU_UPLOADS_OK')
 
   const toolChecks = [
+    'test ! -e /usr/bin/pebble',
     'actionlint -version',
     "test \"$(printf 'tool: utaru\\n' | yq -r '.tool')\" = utaru",
     "printf '%s\\n' '---' 'tool: utaru' | yamllint -",
