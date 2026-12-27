@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { importBuilds, initializeBuildStorage } from '../scripts/builds.mjs'
+import { startingResponse } from '../scripts/startup.mjs'
+
+function fixture(t, type = 'ext4') {
+  const dir = mkdtempSync(join(tmpdir(), 'boot-'))
+  const shared = { utilities: join(dir, 'tools') }
+  const root = join(dir, 'builds')
+  mkdirSync(root)
+  mkdirSync(shared.utilities)
+  const readMounts = () => [root, shared.utilities].map(p => '10 9 0:1 / ' + p + ' rw - ' + type + ' disk rw').join('\n')
+  t.after(() => {
+    shared.toolPublisher?.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  return { dir, shared, root, readMounts }
+}
+
+test('build import keeps the startup page responsive without accepting work', async t => {
+  const { dir, shared, root, readMounts } = fixture(t)
+  const db = new DatabaseSync(':memory:')
+  t.after(() => db.close())
+  db.exec("CREATE TABLE projects(name,profile); CREATE TABLE profiles(id,uid); INSERT INTO projects VALUES('demo','p'); INSERT INTO profiles VALUES('p',20001)")
+  const state = { db, profiles: () => [{ uid: 20001, folder: 'codex-1' }, { deleting: true }] }
+  const script = join(dir, 'slow.py')
+  writeFileSync(script, `import json, sys, time
+from pathlib import Path
+base = Path(__file__).parent
+data = json.load(sys.stdin)
+assert data == {'profiles':[{'uid':20001,'folder':'codex-1'}], 'assignments': {'demo':20001}}
+(base / 'copying').touch()
+for _ in range(500):
+    if (base / 'finish').exists():
+        (base / 'builds/.imported-v1').touch()
+        sys.exit(0)
+    time.sleep(.01)
+sys.exit(1)
+`)
+  const server = createServer((request, response) => startingResponse(request, response, request.url))
+  server.listen(0, '127.0.0.1')
+  t.after(() => server.close())
+  await once(server, 'listening')
+  const url = 'http://127.0.0.1:' + server.address().port
+  const ready = initializeBuildStorage(shared, dir, state, { root, readMounts, migrate: s => importBuilds(s, script) })
+  try {
+    for (let i = 0; i < 300 && !existsSync(join(dir,'copying')); ++i) await sleep(10)
+    assert.ok(existsSync(join(dir, 'copying')))
+    for (const [language, phrase] of [['ru-RU', 'запускается'], ['en', 'starting']]) {
+      const page = await fetch(url, { headers: { 'Accept-Language': language } })
+      assert.equal(page.status, 503)
+      assert.match(await page.text(), new RegExp(phrase))
+    }
+    const response = await fetch(url + '/api/v1/chat/prompt', { method: 'POST' })
+    assert.equal(response.status, 503)
+    assert.equal(response.headers.get('retry-after'), '5')
+    assert.equal((await response.json()).code, 'UTR-690')
+    assert.equal(existsSync(join(root, '.imported-v1')), false)
+  } finally {
+    writeFileSync(join(dir,'finish'), '')
+    await ready
+  }
+  assert.ok(existsSync(join(root, '.imported-v1')))
+})
+
+test('temporary and already imported volumes do not move existing data', async t => {
+  for (const type of ['tmpfs','ramfs','ext4']) {
+    const { dir, shared, root, readMounts } = fixture(t, type)
+    if (type === 'ext4') writeFileSync(join(root, '.imported-v1'), '')
+    let runs = 0
+    await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { runs++ } })
+    assert.equal(runs, 0)
+    assert.ok(shared.builds && shared.toolPublisher)
+  }
+})
+
+test('unavailable builds, conflicting tools and an interrupted copy do not abort startup', async t => {
+  for (const conflict of ['apps','versions','import']) {
+    const { dir, shared, root, readMounts } = fixture(t)
+    const path = join(conflict === 'versions' ? shared.utilities : root, conflict)
+    writeFileSync(path, 'keep')
+    let runs = 0
+    await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => {
+      runs++
+      throw new Error('test copy failed')
+    } })
+    assert.equal(runs, Number(conflict === 'import'))
+    assert.equal(Boolean(shared.buildsUnavailable), conflict === 'apps')
+    assert.equal(Boolean(shared.toolPublisher), conflict === 'import')
+    assert.equal(existsSync(join(root, '.imported-v1')), false)
+    assert.equal(readFileSync(path, 'utf8'), 'keep')
+  }
+})

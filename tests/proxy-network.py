@@ -9,7 +9,7 @@ import threading
 import time
 
 sys.path.insert(0, "/opt/utaru/scripts/proxy")
-from engine import Engine, apply, run, stop
+from engine import Engine, PROBE_UID, apply, run, stop
 from profiles import parse_profile
 from service import DEFAULT
 
@@ -67,6 +67,10 @@ def network():
         apply("tunnel", settings)
         assert request() == b"via-tun\n"
         assert ("198.51.100.5", 8090) in seen
+        # Probe connections must go through the TUN even if DNS returned a bypassed address.
+        assert run(["curl", "-qsSf", "--max-time", "5", "http://203.0.113.1:443/"],
+                   user=PROBE_UID, group=PROBE_UID, extra_groups=[]) == b"via-tun\n"
+        assert ("203.0.113.1", 443) in seen
         assert rejected() == 0
         engine.child.kill()
         engine.child.wait()

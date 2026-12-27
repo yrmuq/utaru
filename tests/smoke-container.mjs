@@ -153,8 +153,10 @@ try {
         { uid: 20001, gid: 1000 })
     `)
   console.log('Verified shared skill access on a read-only bind mount.')
-  const openOrigin = startContainer(openContainer)
+  const openOrigin = startContainer(openContainer, '-v', '/builds', '-v', '/utilities', '-e', 'UTARU_PROXY=true')
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
+  assert.equal((await (await fetch(openOrigin + '/livez')).json()).ready, true)
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
   const runtime = docker('exec', openContainer, 'node', '--version')
   assert.equal(runtime, readFileSync('scripts/install-node.sh', 'utf8').match(/^version=(v[\d.]+)$/m)?.[1])
   console.log('Verified container Node.js', runtime)
@@ -172,7 +174,18 @@ try {
   const openCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0]
   assert.ok(openCookie.startsWith('utaru_session='))
   assert.equal((await fetch(openOrigin + '/api/state', { headers: { Cookie: openCookie } })).status, 200)
+  const createProfile = await fetch(openOrigin + '/api/profiles', {
+    method: 'POST', headers: { Cookie: openCookie, Origin: openOrigin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Upgrade test', provider: 'codex' }),
+  })
+  assert.equal(createProfile.status, 200)
+  const upgrade = await createProfile.json()
+  assert.equal(upgrade.folder, 'codex-1')
+  assert.ok(Number.isInteger(upgrade.uid))
   docker('exec', openContainer, 'sh', '-ec', `
+    mkdir -p /core/codex-1/.npm/_cacache
+    printf 'preserved' > /core/codex-1/.npm/_cacache/data
+    unlink /builds/.imported-v1
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -182,6 +195,10 @@ try {
   docker('restart', openContainer)
   const restartedOrigin = 'http://' + docker('port', openContainer, '7681/tcp')
   await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
+  assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
+  assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
+  console.log('Verified persistent build and tool volumes on first launch and restart with an existing account.')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   const cookie = { headers: { Cookie: openCookie } }
@@ -192,7 +209,7 @@ try {
   assert.match(docker('exec', openContainer, 'sh', '-ec',
     "printf 'RESET\\n' | script -qec utaru-reset-2fa /dev/null"), /2FA disabled/)
   assert.equal((await fetch(restartedOrigin + '/api/state', cookie)).status, 401)
-  docker('rm', '-f', openContainer)
+  docker('rm', '-fv', openContainer)
   origin = startContainer(name, '--tmpfs', '/terminal:mode=0755', '--tmpfs', '/builds:mode=0755,exec',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
@@ -1081,5 +1098,5 @@ EOF`)
   process.exitCode = 1
 } finally {
   try { docker('rm', '-f', name) } catch {}
-  try { docker('rm', '-f', openContainer) } catch {}
+  try { docker('rm', '-fv', openContainer) } catch {}
 }

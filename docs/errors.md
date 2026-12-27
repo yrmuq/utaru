@@ -202,7 +202,7 @@
 | `UTR-633` | Could not download or verify the official Xray-core release. |
 | `UTR-634` | Install Xray-core or select an available version. |
 | `UTR-635` | Xray-core rejected the client configuration or could not start. |
-| `UTR-636` | The connection did not pass the network check. |
+| `UTR-636` | The proxy connection failed its network check. Inspect the reported reason for a timeout, name resolution, TLS, invalid response or connection failure. |
 | `UTR-637` | Could not refresh the HTTPS subscription. The previous list was kept. |
 | `UTR-638` | Disconnect before changing the active connection or core version. |
 | `UTR-639` | Another proxy operation is in progress. |
@@ -248,3 +248,5 @@
 | `UTR-686` | The selected clock time occurs twice on this date. Use a timer to choose the exact occurrence. |
 | `UTR-687` | No registered device accepted the test notification. |
 | `UTR-688` | This scheduled message has already started sending and cannot be changed or cancelled. |
+| `UTR-689` | Could not store the Utaru update check. The server will retry. |
+| `UTR-690` | The server is preparing data during startup. Retry after the interval in the response. |

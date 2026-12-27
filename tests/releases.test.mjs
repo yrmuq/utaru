@@ -50,6 +50,53 @@ test('a failed release check preserves the last known release and reports the fa
   } finally { db.close() }
 })
 
+test('release checks survive locked storage before and after the network request and recover after restart', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-release-lock-'))
+  const path = join(root, 'state.sqlite')
+  let db = new DatabaseSync(path)
+  const writer = new DatabaseSync(path)
+  t.after(() => {
+    writer.close()
+    db.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+  const warnings = t.mock.method(console, 'warn', () => {})
+  db.exec(`CREATE TABLE app_release(slot INTEGER PRIMARY KEY, checked_at INTEGER NOT NULL, latest_tag TEXT);
+    INSERT INTO app_release VALUES(1, 0, 'v0.7.0')`)
+  let calls = 0
+  const fetchLatest = async () => {
+    calls++
+    if (calls <= 2) writer.exec('BEGIN IMMEDIATE')
+    if (calls === 2) throw new Error('test network error')
+    return Response.json({ tag_name: 'v0.8.0' })
+  }
+  const check = new AppRelease(db, '0.6.0', fetchLatest)
+  const now = 86_400_000
+  writer.exec('BEGIN IMMEDIATE')
+  await check.check(now)
+  writer.exec('ROLLBACK')
+  assert.equal(calls, 0)
+  await check.check(now)
+  writer.exec('ROLLBACK')
+  assert.equal(calls, 1)
+  assert.equal(check.status().update.version, '0.7.0')
+  db.close()
+  db = new DatabaseSync(path)
+  const restarted = new AppRelease(db, '0.6.0', fetchLatest)
+  await restarted.check(now + 59_999)
+  assert.equal(calls, 1)
+  await restarted.check(now + 60_000)
+  writer.exec('ROLLBACK')
+  assert.equal(calls, 2)
+  assert.equal(restarted.status().update.version, '0.7.0')
+  await restarted.check(now + 120_000)
+  await restarted.check(now + 180_000)
+  assert.equal(calls, 3)
+  assert.equal(restarted.status().update.version, '0.8.0')
+  assert.equal(warnings.mock.callCount(), 3)
+  for (const call of warnings.mock.calls) assert.match(call.arguments.join(' '), /^UTR-689: [^/]+$/)
+})
+
 test('reports installer progress through version verification and clears it when the update ends', async () => {
   const installation = Promise.withResolvers()
   const verification = Promise.withResolvers()

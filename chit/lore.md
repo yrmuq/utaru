@@ -1,5 +1,9 @@
 ## Required Behavior
 
+- Serve only startup status and a waiting page while preparing data. Use `/livez` for process liveness and `/healthz` for readiness. Refuse requests and socket upgrades until account initialization and offline migration finish.
+- Keep the server running if optional build or tool storage fails. Block project moves and deletion if a mounted build store is unavailable. Revalidate each exchange path before granting access.
+- Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.
+
 - Keep build cleanup disabled by default. Expire only managed inactive output. Preserve live sessions, recent reads and writes, caches and tools. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
 - Import recognized ignored builds and supported caches only on persistent build storage. Verify each copy before removing the source. Never execute installers or project code as the server during import.
 

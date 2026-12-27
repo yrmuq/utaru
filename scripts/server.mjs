@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { spawnSync } from 'node:child_process'
-import { Builds, startToolPublisher } from './builds.mjs'
+import { initializeBuildStorage } from './builds.mjs'
+import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
@@ -670,7 +670,9 @@ const server = createServer(async (request, response) => {
     } catch { throw new Fault('UTR-005', 'This page or asset could not be found.', 404) }
     const method = request.method
     webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
+    if (method === 'GET' && path === '/livez') return json(response, 200, { ok: true, ready: healthy })
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
+    if (!healthy) return startingResponse(request, response, path)
     if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
     if (webhookRequest) {
       const botToken = (request.headers.authorization || '').match(/^Bearer\s+bot_/i) || request.headers['x-webhook-token']?.startsWith('bot_')
@@ -1334,6 +1336,7 @@ function markWsAlive(client) {
 }
 
 server.on('upgrade', (request, socket, head) => {
+  if (!healthy) return socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n')
   if (fromContainer(request)) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
@@ -1399,30 +1402,16 @@ try {
   const setupCode = auth.initSetupCode()
   if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
+  // Only startup status is served while offline data preparation is in progress.
+  server.listen(7681, '0.0.0.0')
   Object.assign(shared, prepareExchange('/shared'))
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
   await sandbox.refreshSharedPackageAccess()
   void packages.prune()
   setInterval(() => void packages.prune(), 3600_000).unref()
-  // Older deployments without the new persistent mount must never move files
-  // into a disposable container layer.
-  const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
-  const mount = path => mounts.find(line => line.split(' ')[4] === path)
-  const persistent = path => mount(path) && !/ - (?:tmpfs|ramfs) /.test(mount(path))
-  if (mount('/builds')) shared.builds = new Builds('/builds')
   await state.initializeAccounts()
-  if (shared.builds) shared.toolPublisher = await startToolPublisher(shared.utilities, runtime)
-  if (persistent('/builds') && persistent('/utilities') && !existsSync('/builds/.imported-v1')) {
-    const profiles = state.profiles().filter(p => !p.deleting).map(({ uid, folder }) => ({ uid, folder }))
-    const assignments = Object.fromEntries(state.db.prepare(
-      'SELECT projects.name, profiles.uid FROM projects JOIN profiles ON projects.profile = profiles.id'
-    ).all().map(row => [row.name, row.uid]))
-    const imported = spawnSync('/usr/bin/python3', ['-I', join(root, 'migration/builds.py')], {
-      input: JSON.stringify({ profiles, assignments }), env: { PATH: '/usr/bin:/bin' },
-    })
-    if (imported.status !== 0) console.warn('UTR-682: Build import incomplete. Retrying on restart.')
-  }
+  await initializeBuildStorage(shared, runtime, state)
   await state.scanRecovery().catch(() => {})
   scheduler.start()
   setInterval(() => policy.prune(), 3600000).unref()
@@ -1446,7 +1435,6 @@ void pollUsage()
 const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy')) : null
 const usageTimer = setInterval(pollUsage, 60_000)
 usageTimer.unref()
-server.listen(7681, '0.0.0.0')
 for (const provider of PROVIDERS) void releases.check(provider)
 void appRelease.check()
 setInterval(() => void appRelease.check(), 60_000).unref()

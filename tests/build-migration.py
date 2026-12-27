@@ -44,6 +44,18 @@ with tempfile.TemporaryDirectory() as test:
     link.symlink_to(projects)
     put(projects / 'pip/keep')
     args = (core, builds, tools, projects, profiles, {'demo': 20001})
+    with patch.object(storage.shutil, 'disk_usage') as space:
+        space.return_value.free = 1024
+        try:
+            storage.migrate(*args)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError('Expected to defer copying on a nearly full disk')
+        assert not (builds / '.imported-v1').exists()
+        assert not (builds / 'cache/npm/20001/_cacache').exists()
+        assert (core / 'codex-1/.npm/_cacache/example').is_file()
+        assert (projects / 'demo/valid/target').is_dir()
     with patch.object(storage, 'same', return_value=False):
         try:
             storage.migrate(*args)

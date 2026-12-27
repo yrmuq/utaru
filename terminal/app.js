@@ -119,7 +119,7 @@ usageIssueCopy.id = 'usage-issue-copy'
 usageIssueCopy.hidden = false
 usageIssuePopover.prepend(usageIssueCopy)
 const usageIssueRetry = byId('usage-issue-retry')
-const usagePolicy = import('/ui/usage-policy.js')
+const usagePolicy = import('/ui/usage-policy.js').catch(() => null)
 const dark = matchMedia('(prefers-color-scheme: dark)')
 const narrow = matchMedia('(max-width: 680px)')
 const coarse = matchMedia('(pointer: coarse)')
@@ -369,8 +369,25 @@ async function api(path, body, signal) {
   return value
 }
 
+// Only retry startup reads. Never replay a login, setup or chat request.
+async function startupRead(url, attempts = 6) {
+  for (let delay = 1000; ; delay = Math.min(delay * 2, 10_000)) {
+    let response
+    try {
+      response = await fetch(url, { signal: AbortSignal.timeout(15_000), cache: 'no-store' })
+      if (response.ok) return await response.text()
+    } catch (error) {
+      if (!(error instanceof TypeError) && !['TimeoutError', 'NetworkError'].includes(error.name)) throw error
+    }
+    if (--attempts <= 0 || (response && !response.ok && ![408, 429, 500, 502, 503, 504].includes(response.status))) {
+      throw new Error('Could not connect to Utaru.')
+    }
+    await new Promise(resolve => setTimeout(resolve, delay))
+  }
+}
+
 const authUi = window.UtaruAuthUi({
-  t, api, errorText,
+  t, api, errorText, startupRead,
   onLanguage: value => {
     languageValue = value
     languagePicker.select(value)
@@ -392,7 +409,6 @@ const authUi = window.UtaruAuthUi({
   onAuthenticated: async () => {
     await Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
     if (authUi.isAuthenticated() && activeSession() && !socket) reconnectActiveSocket()
-    handleDeepLink()
   },
 })
 
@@ -545,7 +561,8 @@ async function refresh() {
   clearTimeout(statePollTimer)
   loading = true
   try {
-    const next = await api('/state')
+    const next = await api('/state', undefined, AbortSignal.timeout(30_000))
+    if (!authUi.isAuthenticated()) return
     const key = JSON.stringify(next)
     if (key !== snapshotKey) {
       snapshotKey = key
@@ -566,6 +583,7 @@ async function refresh() {
       refreshUsage(snapshot)
       syncActiveWebChat(snapshot)
     }
+    handleDeepLink()
   } catch (error) {
     if (error.code === 'UTR-006') return
     if (error instanceof TypeError) refreshUsage(snapshot)
@@ -712,10 +730,11 @@ async function loadQuota(account, force = false) {
     const data = await api('/usage/' + account.id + (force ? '?refresh=1' : ''), undefined, AbortSignal.timeout(35_000))
     if (quotaRequests.get(account.id) === request) quotas.set(account.id, data)
   } catch (error) {
-    const { usageFailure } = await usagePolicy
+    const policy = await usagePolicy
     const issue = error instanceof TypeError || ['TimeoutError', 'NetworkError'].includes(error.name) ? 'network' :
       error instanceof SyntaxError ? 'invalid-response' : 'unknown'
-    if (quotaRequests.get(account.id) === request) quotas.set(account.id, { ...usageFailure(old, issue), windows: old?.windows ?? [] })
+    const failure = policy?.usageFailure(old, issue) ?? { at: Date.now(), issue, unavailable: true, retryAt: Date.now() + 60_000 }
+    if (quotaRequests.get(account.id) === request) quotas.set(account.id, { ...failure, windows: old?.windows ?? [] })
   } finally {
     if (quotaRequests.get(account.id) === request) {
       quotaRequests.delete(account.id)
@@ -3493,14 +3512,22 @@ async function loadThemeCatalog() {
   applyTheme()
 }
 
-async function applyLanguage() {
+async function applyLanguage(startup = false) {
   const request = ++languageRequest
   const selected = languageValue
   const russian = selected === 'ru' || (selected === 'auto' && navigator.language.toLowerCase().startsWith('ru'))
-  english ??= window.TerminalI18n.parseCatalog(await fetch('/languages/English.ini').then(response => response.text()))
-  if (russian) russianCatalog ??= window.TerminalI18n.parseCatalog(await fetch('/languages/Russian.ini').then(response => response.text()))
+  const loadCatalog = async (file, code, attempts) => {
+    const result = window.TerminalI18n.parseCatalog(await startupRead('/languages/' + file + '.ini', attempts))
+    if (result.code !== code) throw new Error('Invalid language.')
+    return result
+  }
+  english ??= await loadCatalog('English', 'en', startup ? 6 : 1)
+  if (russian) russianCatalog ??= await loadCatalog('Russian', 'ru', 1).catch(error => {
+    if (!startup) throw error
+    return null
+  })
   if (request !== languageRequest) return
-  catalog = russian ? russianCatalog : english
+  catalog = russian && russianCatalog ? russianCatalog : english
   document.documentElement.lang = catalog.code
   if (settingsDialog.open && !skillPanel.hidden) void globalSkills.load()
   if (settingsDialog.open && !pluginPanel.hidden) void globalPlugins.load()
@@ -4826,14 +4853,13 @@ settingsObserver.observe(byId('sidebar-footer'))
 applyMobileViewport()
 setSidebar(sidebarOpen)
 applyTheme()
-void Promise.all([applyLanguage(), usagePolicy])
+authUi.refreshLanguage()
+void applyLanguage(true)
   .then(() => authUi.checkStatus())
   .then(status => {
     if (!status.authenticated) return
-    return Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()]).then(() => {
-      handleDeepLink()
-    })
+    return Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
   })
-  .catch(report)
+  .catch(error => { if (!authUi.startupError()) report(error) })
 setInterval(() => { if (authUi.isAuthenticated()) void syncAccountTheme() }, 3000)
 setInterval(() => { if (authUi.isAuthenticated()) renderUsage() }, 60_000)

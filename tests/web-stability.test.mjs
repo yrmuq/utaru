@@ -83,6 +83,76 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('startup retries transient responses without showing a login form or reloading', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    let checks = 0
+    let navigations = 0
+    page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++ })
+    handlers['/auth/status'] = () => {
+      if (++checks === 1) return { status: 503, json: { code: 'UTR-690' } }
+      if (checks === 2) return { status: 502, contentType: 'text/html', body: 'Bad Gateway' }
+      return { json: { authenticated: true } }
+    }
+    await page.route('**/languages/English.ini', route => route.abort(), { times: 1 })
+    await page.route('**/ui/usage-policy.js', route => route.abort(), { times: 1 })
+    await page.reload()
+    await page.locator('#web-auth-gate').waitFor()
+    assert.equal(await page.locator('#web-auth-form').isVisible(), false)
+    await page.waitForFunction(() => snapshot.sessions.length === 3)
+    assert.equal(await page.locator('#app').isVisible(), true)
+    assert.equal(await page.locator('#web-auth-gate').isVisible(), false)
+    assert.equal(checks, 3)
+    assert.equal(navigations, 1)
+    assert.equal(posts.some(post => post.endpoint.startsWith('/auth/')), false)
+  })
+
+  await t.test('a failed status read after login never replays credentials', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    let checks = 0
+    handlers['/auth/status'] = () => {
+      if (++checks === 1) return { json: { authenticated: false } }
+      if (checks === 2) return { status: 503, json: { code: 'UTR-690' } }
+      return { json: { authenticated: true } }
+    }
+    await page.reload()
+    await page.locator('#web-auth-user').fill('sample')
+    await page.locator('#web-auth-pass').fill('sample')
+    await page.locator('#web-auth-submit').click()
+    await page.waitForFunction(() => snapshot.sessions.length === 3)
+    assert.equal(checks, 3)
+    assert.equal(posts.filter(post => post.endpoint === '/auth/login').length, 1)
+  })
+
+  await t.test('missing translations and permanent startup errors offer a manual refresh', async t => {
+    const { page, handlers } = await setup(browser, t)
+    let checks = 0
+    handlers['/auth/status'] = () => ++checks === 1 ? { status: 403, json: {} } : { json: { authenticated: true } }
+    await page.route('**/languages/Russian.ini', route => route.fulfill({ status: 404 }), { times: 1 })
+    await page.reload()
+    const retry = page.getByRole('button', { name: 'Refresh', exact: true })
+    await retry.waitFor()
+    assert.equal(await page.evaluate(() => document.documentElement.lang), 'en')
+    assert.equal(await page.locator('#web-auth-form').isVisible(), false)
+    await page.route('**/languages/English.ini', route => route.fulfill({ status: 404 }), { times: 1 })
+    await Promise.all([page.waitForEvent('load'), retry.click()])
+    await retry.waitFor()
+    assert.equal(await page.locator('#web-auth-heading').textContent(), 'Could not connect to Utaru.')
+    assert.equal(checks, 1)
+    await Promise.all([page.waitForEvent('load'), retry.click()])
+    await page.waitForFunction(() => snapshot.sessions.length === 3)
+    assert.equal(checks, 2)
+  })
+
+  await t.test('a temporary state outage preserves links to running chats', async t => {
+    const { page, handlers, state, posts } = await setup(browser, t)
+    let snapshots = 0
+    handlers['/state'] = () => ++snapshots === 1 ? { status: 503, json: { code: 'UTR-690' } } : { json: state }
+    await page.goto('http://test.invalid/?project=sample&chat=B&profile=one')
+    await page.waitForFunction(() => active === 'B')
+    assert.equal(await page.evaluate(() => location.search), '')
+    assert.equal(posts.some(post => post.endpoint === '/sessions/start'), false)
+  })
+
   await t.test('delayed schedules, scoped deletes, multi-day edit and daylight saving errors', async t => {
     const { page, handlers, posts } = await setup(browser, t)
     const old = delayed()

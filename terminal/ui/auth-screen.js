@@ -1,7 +1,7 @@
 'use strict';
 
 (function () {
-  window.UtaruAuthUi = function ({ t, api, errorText, onAuthenticated, onSignedOut, onLanguage }) {
+  window.UtaruAuthUi = function ({ t, api, errorText, startupRead, onAuthenticated, onSignedOut, onLanguage }) {
     const id = name => document.getElementById(name);
     const gate = id('web-auth-gate');
     const app = id('app');
@@ -76,7 +76,7 @@
     const notifStatus = id('notif-status-msg');
     const notifError = id('notif-error-msg');
 
-    let authStatus = { setupRequired: false, authenticated: false };
+    let authStatus = null;
     let showTotpField = false;
 
     function showAlert(el, message) {
@@ -86,11 +86,16 @@
     }
 
     function renderGate() {
-      const setup = Boolean(authStatus.setupRequired);
-      const authed = Boolean(authStatus.authenticated);
+      const authed = Boolean(authStatus?.authenticated);
       gate.hidden = authed;
       app.hidden = !authed;
       if (authed) return;
+      form.hidden = langSelect.hidden = !authStatus;
+      if (!authStatus) {
+        heading.textContent = t(1320) || 'Reconnecting to Utaru…';
+        return;
+      }
+      const setup = Boolean(authStatus.setupRequired);
       heading.textContent = t(setup ? 619 : 620);
       submitBtn.textContent = t(setup ? 299 : 37);
       confirmRow.hidden = !setup;
@@ -103,10 +108,24 @@
     }
 
     async function checkStatus() {
-      const response = await fetch('/api/auth/status', { cache: 'no-store' });
-      authStatus = await response.json();
+      authStatus = null;
+      renderGate();
+      const status = JSON.parse(await startupRead('/api/auth/status'));
+      if (typeof status?.authenticated !== 'boolean') throw new Error('Invalid authentication status.');
+      authStatus = status;
       renderGate();
       return authStatus;
+    }
+
+    function startupError() {
+      if (authStatus) return false;
+      heading.textContent = t(13) || 'Could not connect to Utaru.';
+      const retry = document.createElement('button');
+      retry.className = 'action primary';
+      retry.textContent = t(1061) || 'Refresh';
+      retry.onclick = () => location.reload();
+      form.after(retry);
+      return true;
     }
 
     function requireLogin() {
@@ -122,7 +141,7 @@
 
     form.onsubmit = async event => {
       event.preventDefault();
-      if (submitBtn.disabled) return;
+      if (!authStatus || submitBtn.disabled) return;
       showAlert(errorEl, '');
       const username = userInput.value.trim();
       const password = passInput.value;
@@ -145,6 +164,7 @@
         await checkStatus();
         if (authStatus.authenticated) await onAuthenticated?.();
       } catch (error) {
+        if (startupError()) return;
         if (error.code === 'UTR-552') {
           showTotpField = true;
           renderGate();
@@ -519,8 +539,9 @@
 
     return {
       checkStatus,
+      startupError,
       requireLogin,
-      isAuthenticated: () => Boolean(authStatus.authenticated),
+      isAuthenticated: () => Boolean(authStatus?.authenticated),
       refreshLanguage() {
         renderGate();
         if (secTabActive()) void loadSecurity().catch(() => {});

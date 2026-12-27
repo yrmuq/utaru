@@ -35,9 +35,25 @@ def ensure(path, uid=None, mode=0o700):
 
 def same(source, destination):
     # Check file contents, relative names, types and link destinations, not timestamps.
-    check = subprocess.run(['rsync', '-rlcni', '--delete', '--', str(source) + '/', destination],
-                           stdout=subprocess.PIPE, check=True)
-    return not check.stdout
+    with subprocess.Popen(['rsync', '-rlcni', '--delete', '--', str(source) + '/', destination],
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as check:
+        if check.stdout.read(1):
+            check.terminate()
+            return False
+        return check.wait() == 0
+
+
+def check_space(source, scratch):
+    # Keep room for the account database when data and builds share a filesystem.
+    size = subprocess.run(['du', '-sb', '--', source], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, check=True, timeout=120)
+    if int(size.stdout.split(maxsplit=1)[0]) + 128 * 1024**2 > shutil.disk_usage(scratch).free:
+        raise OSError('Insufficient free space for a verified copy')
+
+
+def prefix(path, limit):
+    with path.open('rb') as handle:
+        return handle.read(limit)
 
 
 def transfer(source, target, uid, scratch, *, link=False, public=False):
@@ -49,6 +65,7 @@ def transfer(source, target, uid, scratch, *, link=False, public=False):
         if not public or not directory(target) or not same(source, target):
             return False
     else:
+        check_space(source, scratch)
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             stage = Path(tmp) / 'data'
             options = ['-rlHt', '--no-specials', '--no-devices']
@@ -58,7 +75,7 @@ def transfer(source, target, uid, scratch, *, link=False, public=False):
                 options += ['--chmod=Du=rwx,Fu=rwX,go=']
             if os.getuid() == 0:
                 options += ['-og', '--chown=' + str(uid) + ':1000']
-            subprocess.run(['rsync', *options, '--', str(source) + '/', stage], check=True)
+            subprocess.run(['rsync', *options, '--', str(source) + '/', stage], check=True, stderr=subprocess.DEVNULL)
             if not same(source, stage):
                 raise ValueError('Incomplete copy')
             if not public:
@@ -99,7 +116,7 @@ def ignored(repo, relative, uid):
 def candidates(repo, uid):
     cargo = repo / 'target'
     if (regular(repo / 'Cargo.toml') and directory(cargo) and regular(cargo / 'CACHEDIR.TAG')
-            and regular(cargo / '.rustc_info.json') and (cargo / 'CACHEDIR.TAG').read_bytes()[:43]
+            and regular(cargo / '.rustc_info.json') and prefix(cargo / 'CACHEDIR.TAG', 43)
             == b'Signature: 8a477f597d28d172789f06886806bc55'
             and set(os.listdir(cargo)) <= {'debug', 'release', 'tmp', 'CACHEDIR.TAG', '.rustc_info.json',
                                            '.future-incompat-report.json'}
@@ -160,12 +177,12 @@ def known_tools(home):
             manifest = path / 'lib/rustlib/multirust-channel-manifest.toml'
             if not directory(path) or not regular(manifest) or not regular(path / 'bin/rustc'):
                 continue
-            match = re.search(rb'\[pkg\.rust\]\s+version = "([0-9.]+) ', manifest.read_bytes()[:2_000_000])
+            match = re.search(rb'\[pkg\.rust\]\s+version = "([0-9.]+) ', prefix(manifest, 2_000_000))
             if match:
                 yield path, 'rust', match[1].decode()
     for path in (home / 'jdk', home / 'android/jdk'):
         if regular(path / 'release') and regular(path / 'bin/java'):
-            match = re.search(r'^JAVA_VERSION="([0-9.+_-]+)"', (path / 'release').read_text(), re.M)
+            match = re.search(r'^JAVA_VERSION="([0-9.+_-]+)"', prefix(path / 'release', 65536).decode(), re.M)
             if match:
                 yield path, 'java', match[1]
     for base in (home / 'android', home / 'android/sdk', home / 'Android/Sdk'):
@@ -174,7 +191,7 @@ def known_tools(home):
                 continue
             for path in (base / family).iterdir():
                 if directory(path) and regular(path / 'source.properties'):
-                    match = re.search(r'^Pkg\.Revision\s*=\s*([0-9.]+)', (path / 'source.properties').read_text(), re.M)
+                    match = re.search(r'^Pkg\.Revision\s*=\s*([0-9.]+)', prefix(path / 'source.properties', 65536).decode(), re.M)
                     if match and re.fullmatch(r'[A-Za-z0-9_.-]+', path.name):
                         yield path, 'android-' + family, path.name + '-' + match[1]
 

@@ -4,6 +4,7 @@ import { PROVIDERS } from './paths.mjs'
 const releaseRepository = 'yrmuq/utaru'
 const stableTag = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/
 const releaseInterval = 24 * 60 * 60 * 1000
+const checkLease = 60_000
 
 function isNewer(latest, current) {
   if (!latest || !current) return false
@@ -17,17 +18,22 @@ export class AppRelease {
     this.current = current
     this.fetchLatest = fetchLatest
     db.exec(`CREATE TABLE IF NOT EXISTS app_release(
-      slot INTEGER PRIMARY KEY CHECK(slot = 1), checked_at INTEGER NOT NULL, latest_tag TEXT
+      slot INTEGER PRIMARY KEY CHECK(slot = 1), checked_at INTEGER NOT NULL, latest_tag TEXT,
+      check_failed INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0
     )`)
-    if (!db.prepare('PRAGMA table_info(app_release)').all().some(col => col.name === 'check_failed')) {
+    const columns = db.prepare('PRAGMA table_info(app_release)').all().map(col => col.name)
+    if (!columns.includes('check_failed')) {
       db.exec('ALTER TABLE app_release ADD COLUMN check_failed INTEGER NOT NULL DEFAULT 0')
     }
+    if (!columns.includes('pending')) db.exec('ALTER TABLE app_release ADD COLUMN pending INTEGER NOT NULL DEFAULT 0')
     this.read = db.prepare('SELECT latest_tag, check_failed FROM app_release WHERE slot = 1')
-    this.failed = db.prepare('UPDATE app_release SET check_failed = 1 WHERE slot = 1 AND checked_at = ?')
-    this.claim = db.prepare(`INSERT INTO app_release(slot, checked_at) VALUES (1, ?)
-      ON CONFLICT(slot) DO UPDATE SET checked_at = excluded.checked_at
-      WHERE app_release.checked_at <= excluded.checked_at - ? RETURNING slot`)
-    this.save = db.prepare('UPDATE app_release SET latest_tag = ?, check_failed = 0 WHERE slot = 1 AND checked_at = ?')
+    this.failed = db.prepare('UPDATE app_release SET check_failed = 1, pending = 0 WHERE slot = 1 AND checked_at = ?')
+    // Only a completed check counts toward the daily limit. Interrupted writes expire on the next poll.
+    this.claim = db.prepare(`INSERT INTO app_release(slot, checked_at, pending) VALUES (1, ?, 1)
+      ON CONFLICT(slot) DO UPDATE SET checked_at = excluded.checked_at, pending = 1
+      WHERE app_release.checked_at <= excluded.checked_at - CASE WHEN app_release.pending THEN ? ELSE ? END
+      RETURNING slot`)
+    this.save = db.prepare('UPDATE app_release SET latest_tag = ?, check_failed = 0, pending = 0 WHERE slot = 1 AND checked_at = ?')
   }
 
   status() {
@@ -40,19 +46,30 @@ export class AppRelease {
   }
 
   async check(now = Date.now()) {
-    if (!this.claim.get(now, releaseInterval)) return
+    try {
+      if (!this.claim.get(now, checkLease, releaseInterval)) return
+      const tag = await this.#latestTag()
+      if (tag === undefined) this.failed.run(now)
+      else this.save.run(tag, now)
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') throw error
+      console.warn('UTR-689: Could not store the Utaru update check. Retrying shortly.')
+    }
+  }
+
+  async #latestTag() {
     try {
       const response = await this.fetchLatest(`https://api.github.com/repos/${releaseRepository}/releases/latest`, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Utaru' }, signal: AbortSignal.timeout(8000),
       })
-      if (response.status === 404) this.save.run(null, now)
-      else if (response.ok) {
+      if (response.status === 404) return null
+      if (response.ok) {
         const release = await response.json()
         if (typeof release.tag_name === 'string' && stableTag.test(release.tag_name) && !release.draft && !release.prerelease) {
-          this.save.run(release.tag_name, now)
-        } else this.failed.run(now)
-      } else this.failed.run(now)
-    } catch { this.failed.run(now) }
+          return release.tag_name
+        }
+      }
+    } catch { return undefined }
   }
 }
 

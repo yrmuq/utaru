@@ -2,7 +2,7 @@ import { createServer } from 'node:net'
 import { once } from 'node:events'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { rmSync, chmodSync, chownSync, lstatSync, mkdirSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { rmSync, chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -108,6 +108,7 @@ export class Builds extends ProjectDirectories {
 export async function startToolPublisher(utilities, runtime) {
   const versions = join(utilities, 'versions')
   const socket = join(runtime, 'tools.sock')
+  let server
   try {
     const uid = process.getuid() === 0 ? 65534 : process.getuid()
     if (mkdirSync(versions, { recursive: true })) {
@@ -116,7 +117,7 @@ export async function startToolPublisher(utilities, runtime) {
     }
     const meta = lstatSync(versions)
     if (!meta.isDirectory() || meta.uid !== uid) throw new Error('Unmanaged tool directory')
-    const server = createServer({ pauseOnConnect: true }, client => {
+    server = createServer({ pauseOnConnect: true }, client => {
       client.on('error', () => client.destroy())
       const worker = spawn('/usr/bin/python3', ['-I', new URL('./utaru-tool.py', import.meta.url).pathname, '--receive'], {
         ...(process.getuid() === 0 ? { uid, gid: 65534 } : {}), cwd: versions,
@@ -129,10 +130,63 @@ export async function startToolPublisher(utilities, runtime) {
     rmSync(socket, { force: true })
     server.listen(socket)
     await once(server, 'listening')
+    server.on('error', () => console.warn('UTR-684: Shared tool installation unavailable.'))
     if (process.getuid() === 0) chownSync(socket, 0, 1000)
     chmodSync(socket, 0o660)
     return server.unref()
   } catch {
+    if (server?.listening) server.close()
     throw new Fault('UTR-684', 'Could not open the shared tool store.', 503)
+  }
+}
+
+export async function importBuilds(state, script = new URL('../migration/builds.py', import.meta.url).pathname) {
+  const profiles = state.profiles().filter(p => !p.deleting).map(({ uid, folder }) => ({ uid, folder }))
+  const assignments = Object.fromEntries(state.db.prepare(
+    'SELECT projects.name, profiles.uid FROM projects JOIN profiles ON projects.profile = profiles.id'
+  ).all().map(row => [row.name, row.uid]))
+  const payload = JSON.stringify({ profiles, assignments })
+  const child = spawn('/usr/bin/python3', ['-IB', script], {
+    env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'ignore', 'ignore'],
+  })
+  const closed = once(child, 'close')
+  let failed = false
+  child.stdin.on('error', () => { failed = true })
+  child.stdin.end(payload)
+  const [code] = await closed
+  if (code !== 0 || failed) throw new Error('Build import incomplete')
+}
+
+// Keep the importer offline while allowing the HTTP listener to answer startup probes.
+export async function initializeBuildStorage(shared, runtime, state, {
+  root = '/builds', readMounts = () => readFileSync('/proc/self/mountinfo', 'utf8'), migrate = importBuilds,
+} = {}) {
+  let mounts
+  try {
+    mounts = new Map(readMounts().trim().split('\n').map(line => [line.split(' ')[4], line]))
+    if (!mounts.has(root)) return
+    shared.builds = new Builds(root)
+  } catch {
+    shared.buildsUnavailable = true
+    console.warn('UTR-681: Build storage unavailable. Check the mount and permissions before moving projects.')
+    return
+  }
+  try {
+    shared.toolPublisher = await startToolPublisher(shared.utilities, runtime)
+  } catch {
+    console.warn('UTR-684: Shared tool installation unavailable. Skipping import.')
+    return
+  }
+  const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
+  if (!persistent(root) || !persistent(shared.utilities) || existsSync(join(root, '.imported-v1'))) return
+  console.log('Preparing build storage. Existing files are verified before moving.')
+  const progress = setInterval(() => console.log('Build storage import is still running.'), 60_000)
+  try {
+    await migrate(state)
+    console.log('Build storage ready.')
+  } catch {
+    console.warn('UTR-682: Build import incomplete. Retrying on restart.')
+  } finally {
+    clearInterval(progress)
   }
 }

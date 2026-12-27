@@ -111,5 +111,5 @@ RUN set -eu; \
     chmod -R a+rX /usr/local/share/ms-playwright; \
     printf '\nsource /opt/utaru/scripts/shell-status.zsh\n' >> /etc/zsh/zshrc
 EXPOSE 7681
-HEALTHCHECK --interval=10s --timeout=4s --retries=5 CMD curl -fsS http://127.0.0.1:7681/healthz || exit 1
+HEALTHCHECK --interval=10s --timeout=4s --retries=5 CMD curl -fsS http://127.0.0.1:7681/livez || exit 1
 ENTRYPOINT ["/usr/local/bin/node", "/opt/utaru/scripts/server.mjs"]

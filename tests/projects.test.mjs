@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
-import { migrateExchange, PrivateFiles } from '../scripts/exchange.mjs'
+import { migrateExchange, PrivateFiles, PublicFiles } from '../scripts/exchange.mjs'
 import { ProjectUploads } from '../scripts/uploads.mjs'
 
 test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
@@ -141,6 +141,34 @@ test('persists project order by account through migration, rename and reassignme
   assert.deepEqual(await order(second), ['alpha', 'other'])
 })
 
+test('an unavailable build mount prevents moving projects and retrying an unfinished move', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-build-mount-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const shared = { buildsUnavailable: true }
+  const state = new State(root, projects, { shared, metadata: async () => [] }, { list: () => [], forProject: () => false })
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  await state.initializeAccounts()
+  state.create('one', null)
+  const profile = state.addProfile('codex', 'One')
+  await state.bind('one', profile.id)
+  const blocked = { code: 'UTR-681', status: 503 }
+  await assert.rejects(state.mutate('rename', 'one', 'two'), blocked)
+  await assert.rejects(state.mutate('delete', 'one', 'one'), blocked)
+  assert.deepEqual((await state.list()).pending, [])
+  state.db.prepare("INSERT INTO operations VALUES (?, 'rename', 'one', 'two')").run('retry-id')
+  await assert.rejects(state.retry('retry-id'), blocked)
+  assert.deepEqual(readdirSync(projects), ['one'])
+  assert.equal((await state.list()).pending.length, 1)
+  shared.buildsUnavailable = false
+  await state.retry('retry-id')
+  assert.deepEqual(readdirSync(projects), ['two'])
+  assert.deepEqual((await state.list()).pending, [])
+})
+
 test('assigns a project once and recovers a cross-account rename before deleting it', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-state-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
@@ -255,6 +283,36 @@ test('exchange migration retains private folders, avoids collisions and runs onc
   assert.equal(readFileSync(join(root, 'late'), 'utf8'), 'keep')
   assert.equal(readFileSync(join(privateDir, 'key'), 'utf8'), 'hidden')
   assert.deepEqual(readdirSync(publicDir).sort(), ['nested', 'report', 'report (1)'])
+})
+
+test('conflicting exchange files block only the affected project grants across restarts', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-exchange-start-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  for (const project of ['homepage', 'other', 'working']) mkdirSync(join(projects, project), { recursive: true })
+  const { publicDir, privateDir } = migrateExchange(join(root, 'shared'))
+  const shared = { projects, exchange: publicDir, publicFiles: new PublicFiles(publicDir), privateFiles: new PrivateFiles(privateDir) }
+  const args = project => filesystemArgs({ shared, project, writable: true })
+  writeFileSync(join(publicDir, 'homepage'), 'untouched')
+  symlinkSync(publicDir, join(privateDir, 'other'))
+  const warn = t.mock.method(console, 'warn', () => {})
+  for (let i = 0; i < 2; i++) {
+    const state = new State(root, projects, { shared }, {})
+    try { await state.initializeAccounts() }
+    finally { state.db.close() }
+    assert.ok(args('working').includes(join(publicDir, 'working')))
+    assert.ok(args('working').includes(join(privateDir, 'working')))
+    assert.throws(() => args('homepage'), { code: 'UTR-655' })
+    assert.throws(() => args('other'), { code: 'UTR-656' })
+    assert.equal(readFileSync(join(publicDir, 'homepage'), 'utf8'), 'untouched')
+    assert.deepEqual(readdirSync(join(privateDir, 'homepage')), [])
+    assert.deepEqual(readdirSync(join(publicDir, 'other')), [])
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]).sort(), ['UTR-655', 'UTR-655', 'UTR-656', 'UTR-656'])
+  rmSync(join(publicDir, 'homepage'))
+  rmSync(join(privateDir, 'other'))
+  assert.ok(args('homepage').includes(join(publicDir, 'homepage')))
+  assert.ok(args('other').includes(join(privateDir, 'other')))
 })
 
 test('migration and private grants reject directory symlinks and can retry', t => {

@@ -29,8 +29,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   editorWrap.hidden = true
   const heading = el('div', 'proxy-head')
   root.replaceChildren(heading, alert, editorWrap, status, body)
-  let state, timer, saving, signature
+  let state, timer, saving, signature, editorRevision = 0, refreshRevision = 0
   const names = { off: 1006, connecting: 1007, online: 1008, failed: 1009 }
+  const problems = { timeout: 1425, dns: 1426, tls: 1427, response: 1428, network: 1429 }
+  const problemText = kind => Object.hasOwn(problems, kind) ? t(problems[kind]) : ''
   const events = { connected: 1008, disconnected: 1006, lost: 1080, restored: 1081, switched: 1082,
     subscription: 1083, update: 1084, failed: 1009, install: 1063, rollback: 1064, refreshed: 1065 }
   const when = seconds => new Date(seconds * 1000).toLocaleString(document.documentElement.lang)
@@ -58,6 +60,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   }
 
   function showEditor(name, save, connect, readonly = false) {
+    editorRevision++
     const head = row(title(name), control('×', t(27), closeEditor, 'icon-btn'))
     head.classList.add('proxy-editor-head')
     editor.replaceChildren(head)
@@ -74,18 +77,20 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     return form
   }
   function closeEditor() {
+    editorRevision++
     editorWrap.hidden = true
     editor.replaceChildren()
     editorError.textContent = ''
   }
 
   async function openProfileEditor(id) {
+    const revision = ++editorRevision
     alert.textContent = ''
     try {
       const existing = await request('inspect', { id })
-      profileEditor(id, existing)
+      if (revision === editorRevision) profileEditor(id, existing)
     } catch (e) {
-      alert.textContent = errorText(e)
+      if (revision === editorRevision) alert.textContent = errorText(e)
     }
   }
 
@@ -98,8 +103,14 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
       const profile = { name: name.value.trim() }
       for (const [key, node] of Object.entries(inputs)) profile[key] = node.value
       if (type.value !== 'xray') profile.protocol = type.value
+      const previous = new Set(state.profiles.map(p => p.id))
       const result = await perform('save', { id, profile }, true)
-      if (connect && result) await perform('connect', { id: id || result.profiles.at(-1).id })
+      if (connect && result) {
+        const added = result.profiles.filter(p => !previous.has(p.id))
+        const target = id || result.savedId || (added.length === 1 && added[0].id)
+        if (target && result.profiles.some(p => p.id === target)) await perform('connect', { id: target })
+        else alert.textContent = t(1631)
+      }
     }, !readonly && !isActive, readonly)
     const type = field(form, 1011, existing ? existing.type : initialType, [['socks', 'SOCKS5'], ['http', 'HTTP'], ['xray', 'Xray']])
     const name = field(form, 823, existing?.name || '')
@@ -248,7 +259,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
 
   function info(p) {
     if (!p?.checked) return ''
-    return [p.failed ? t(1009) : [p.ip, p.country, t(1045, { ms: p.latency })].filter(Boolean).join(' · '),
+    return [p.failed ? problemText(p.problemKind) || t(1009) : [p.ip, p.country, t(1045, { ms: p.latency })].filter(Boolean).join(' · '),
       when(p.checked)].join(' · ')
   }
 
@@ -275,7 +286,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     if (target) card.append(el('span', 'proxy-primary-tag', t(1046)))
     if (p.checked) card.append(caption(info(p)))
     const footer = box('proxy-card-footer')
-    if (!active && !target) footer.append(action(1004, () => perform('connect', { id: p.id }), true))
+    if (!active && (!target || state.phase === 'failed')) footer.append(action(1004, () => perform('connect', { id: p.id }), true))
     footer.append(el('span', 'proxy-proto-pill', p.protocol === 'socks' ? 'SOCKS5' : p.protocol.toUpperCase()))
     const reorder = box('proxy-card-meta')
     for (const [delta, sym, label] of [[-1, '↑', 974], [1, '↓', 975]]) {
@@ -316,7 +327,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     const statusInfo = box('proxy-status-info', title(t(names[phaseNow])))
     if (current) {
       statusInfo.append(el('span', 'proxy-current-name', current.name))
-      const stats = info(current)
+      const stats = next.problem && current.failed ? when(current.checked) : info(current)
       if (stats) statusInfo.append(caption(stats))
     }
     const statusControls = box('proxy-status-controls')
@@ -329,7 +340,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     const main = box('proxy-status-top', dot(phaseNow), statusInfo, statusControls)
 
     const coreNodes = [main]
-    if (next.problem) coreNodes.push(el('p', 'plugin-error', next.problem + ' · ' + t(TerminalI18n.errorId(next.problem))))
+    if (next.problem) {
+      const detail = problemText(next.problemKind)
+      coreNodes.push(el('p', 'plugin-error', next.problem + ' · ' + (detail || t(TerminalI18n.errorId(next.problem)))))
+    }
     if (phase === 'failed') coreNodes.push(el('p', 'proxy-warn', t(settings.block ? 1049 : 1050)))
     if (busy) coreNodes.push(caption(t(saving === 'install' ? 1051 : 1052)))
     coreNodes.push(el('div', 'proxy-divider'))
@@ -404,15 +418,19 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     alert.textContent = editorError.textContent = ''
     render(state, true)
     const revision = ++generation
+    const scope = editorRevision
     try {
       const result = await request(action, fields)
       if (revision !== generation) return
-      if (fromEditor) closeEditor()
       if (result.profiles) state = result
+      if (fromEditor) {
+        if (scope !== editorRevision) return
+        closeEditor()
+      }
       if (action === 'install' && !state.profiles.length) profileEditor()
       return result
     } catch (e) {
-      if (revision === generation) (fromEditor ? editorError : alert).textContent = errorText(e)
+      if (revision === generation) (fromEditor && scope === editorRevision ? editorError : alert).textContent = errorText(e)
     } finally {
       if (revision === generation) {
         saving = null
@@ -425,15 +443,16 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   async function refresh() {
     clearTimeout(timer)
     if (root.hidden || !root.closest('dialog[open]')) return
+    const attempt = ++refreshRevision
     const revision = generation
     try {
       const result = await request('status')
-      if (revision === generation) {
+      if (revision === generation && attempt === refreshRevision) {
         if (!state) alert.textContent = ''
         render(result)
       }
     } catch (e) {
-      if (revision !== generation) return
+      if (revision !== generation || attempt !== refreshRevision) return
       state = signature = null
       heading.replaceChildren()
       body.replaceChildren()
@@ -441,8 +460,10 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
       alert.textContent = errorText(e)
       editor.inert = true
     } finally {
-      clearTimeout(timer)
-      timer = setTimeout(refresh, 3000)
+      if (attempt === refreshRevision) {
+        clearTimeout(timer)
+        timer = setTimeout(refresh, 3000)
+      }
     }
   }
 

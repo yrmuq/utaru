@@ -58,6 +58,10 @@ Check `unavailable` for account IDs skipped during a recovery scan. Batch recove
 
 A `github/projects` overview can include `actionsError` when GitHub cannot return runs. Keep showing issues and pull requests, flag Actions as unavailable, and retain the last successful check time. A successful response with no runs omits this field.
 
+During startup, HTTP requests may receive `503 UTR-690` with a `Retry-After` delay in seconds. Keep the device credentials and wait before refreshing state. The chat and event sockets accept connections once the server is ready.
+
+Proxy status and per-profile results may contain `problemKind` with `timeout`, `dns`, `tls`, `response` or `network` for a failed connection check. A successful proxy profile save includes `savedId`. Use it when connecting the saved profile.
+
 ## Downloads and retries
 
 Map local chat links under `/projects/`, `/uploads/` and `/shared/public/` to `/api/v1/files` plus the original path. Encode individual components and preserve directory separators. File downloads use attachment disposition, including HTML. Private exchange directories are unavailable. Image thumbnails use `uploads/{project}/{file}`. Resolve font, sound, theme image and avatar links under `assets/`. Never attach an owner token to an external URL.

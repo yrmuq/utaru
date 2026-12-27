@@ -939,8 +939,14 @@ export class State {
     const privateFiles = this.sandbox.shared?.privateFiles
     if (publicFiles || privateFiles) {
       for (const { name } of this.#workspaceProjects(this.#operations())) {
-        publicFiles?.ensure(name)
-        privateFiles?.ensure(name)
+        // A conflicting entry blocks its own grant. Sessions still validate each path before use.
+        for (const store of [publicFiles, privateFiles]) {
+          try { store?.ensure(name) }
+          catch (error) {
+            if (!(error instanceof Fault) || !['UTR-655', 'UTR-656'].includes(error.code)) throw error
+            console.warn(error.code, error.message)
+          }
+        }
       }
     }
     for (const profile of this.profiles()) {
@@ -1270,9 +1276,16 @@ export class State {
     this.db.prepare('DELETE FROM chat_drafts WHERE project = ?').run(name)
   }
 
+  #ensureBuildStorage() {
+    if (this.sandbox.shared?.buildsUnavailable) {
+      throw new Fault('UTR-681', 'Could not open build storage. Check its location and permissions.', 503)
+    }
+  }
+
   async mutate(action, oldName, newName) {
     this.project(oldName)
     this.ensureAvailable(oldName)
+    this.#ensureBuildStorage()
     await this.#ensureFree(oldName, { closeIdleChats: action === 'rename' })
     if (action === 'rename') {
       if (!validProject(newName)) throw new Fault('UTR-013', 'Enter a valid project folder name.')
@@ -1300,6 +1313,7 @@ export class State {
   }
 
   async finish(operation) {
+    this.#ensureBuildStorage()
     const { id, action, oldName, newName } = operation
     const source = join(this.projects, oldName)
     const target = join(this.projects, newName || `.utaru-deleting-${id}`)
