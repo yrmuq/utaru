@@ -275,7 +275,7 @@ export class Bots {
     }
   }
 
-  async api({ action, id, profile, project, config, message, task, taskId, requestId, decision, before, jobId }) {
+  async api({ action, id, profile, project, config, message, task, taskId, requestId, decision, before, jobId, idempotencyKey }) {
     if (action === 'models') {
       const account = this.state.profile(profile)
       if (this.sessions.updating?.has(account.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
@@ -309,7 +309,7 @@ export class Bots {
       return { bot: { id, name, project: selected?.project, avatar, updated, paused, memory },
         tabs, selected, jobs: rows.reverse(), requests }
     }
-    if (action === 'send') return this.enqueue(this.effective(id,taskId), message, 'user')
+    if (action === 'send') return this.enqueue(this.effective(id,taskId), message, 'user', null, idempotency({}, idempotencyKey))
     if (action === 'jobs')
       return this.db
         .prepare(
@@ -403,7 +403,13 @@ export class Bots {
     if (action === 'save') {
       this.save(config, id)
       for (const task of this.tasks(id)) this.retry.delete(task.id)
-    } else if (action === 'clear') this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND finished IS NOT NULL').run(id)
+    } else if (action === 'clear' || action === 'clearTask') {
+      if (action === 'clearTask' && !taskId) missing()
+      if (taskId != null) {
+        if (!this.db.prepare('SELECT 1 FROM bot_tasks WHERE id=? AND bot=?').get(taskId, id)) missing()
+        this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND task=? AND finished IS NOT NULL').run(id, taskId)
+      } else this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND finished IS NOT NULL').run(id)
+    }
     else if (action === 'delete') this.transaction(() => {
       for (const task of this.tasks(id)) this.archive(task.id,true)
       this.db.prepare('DELETE FROM bots WHERE id=?').run(id)
@@ -423,7 +429,8 @@ export class Bots {
   addTask(bot, config, current) {
     const id = current?.id || randomUUID()
     const old = current && unpack(current)
-    const reuse = old?.service === 'github' && old.kind === config.kind
+    const filters = ['service', 'kind', 'labels', 'omitBots', 'omitDraft', 'branch', 'author', 'prerelease', 'filter', 'ignore', 'repos']
+    const reuse = old?.service === 'github' && filters.every(key => JSON.stringify(old[key]) === JSON.stringify(config[key]))
     const next = config.enabled && config.trigger !== 'webhook' ? nextRun(config, Date.now()) : null
     const clean = { ...config }
     for (const key of ['id','project','token','archived','unread','suspended','next','checked','result']) delete clean[key]
@@ -768,6 +775,8 @@ export class Bots {
         event: event === 'quota' ? 'failed' : event,
         botQuota: event === 'quota',
         chat: job.task,
+        botId: job.bot,
+        taskId: job.task,
         project: bot.project,
         accountLabel: bot.name + ' · ' + bot.taskName,
         profile: job.profile,

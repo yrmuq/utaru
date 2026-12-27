@@ -463,3 +463,32 @@ test('bot avatars use emoji, default to robot and migrate legacy portrait number
   assert.equal(bots.get(id).avatar, '🚀')
   assert.equal(bots.summaries()[0].avatar, '🚀')
 })
+
+test('clearing one bot task never clears another and retried sends are deduplicated', async t => {
+  const { bots, id, state } = fixture(t)
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  const other = bots.addTask(id, taskConfig({ ...github, name: 'Other', trigger: 'webhook' }))
+  const request = { action: 'send', id, taskId, message: 'one', idempotencyKey: crypto.randomUUID() }
+  const first = await bots.api(request)
+  assert.equal((await bots.api(request)).jobId, first.jobId)
+  await bots.api({ action: 'send', id, taskId: other, message: 'two' })
+  await until(() => state.db.prepare('SELECT count(*) AS n FROM bot_jobs WHERE finished IS NOT NULL').get().n === 2)
+  await assert.rejects(bots.api({action:'clearTask', id}))
+  await bots.api({action:'clearTask', id, taskId})
+  assert.deepEqual(state.db.prepare('SELECT task FROM bot_jobs').all().map(row => row.task), [other])
+  await bots.api({action:'clear', id, taskId})
+  assert.equal((await bots.api({action:'read', id, taskId:other})).jobs.length, 1)
+})
+
+test('widening bot filters does not treat old GitHub issues as new jobs', async t => {
+  const { bots, id, state } = fixture(t)
+  const config = { ...github, kind:'issues', labels:'urgent', events:['opened'] }
+  const taskId = bots.addTask(id, taskConfig(config))
+  bots.monitor = new GitHubMonitor({token:async () => 'fixture'}, async () => Response.json([{id:1,state:'open',labels:[],title:'old'}]))
+  await bots.check(taskId,id,true)
+  const previous = state.db.prepare('SELECT * FROM bot_tasks WHERE id=?').get(taskId)
+  assert.ok(previous.checkpoint)
+  bots.addTask(id, taskConfig({...config,labels:''}), previous)
+  await bots.check(taskId,id,true)
+  assert.equal((await bots.api({action:'read',id,taskId})).jobs.length,0)
+})

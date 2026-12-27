@@ -1604,3 +1604,55 @@ test('WebChats evicts oldest idle chats beyond cap and after 1h timeout while ke
   assert.equal(chats.get(c5.info.id), undefined)
   assert.ok(chats.get(pinned.info.id))
 })
+
+test('overlapping prompt requests reserve one turn and a failed send stays paused, including after idle eviction', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-turn-'))
+  const sandbox = { shared: { projects: root }, spawnCli: () => fixture('codex').child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('codex', 'Retry')
+  state.create('fixture', profile.id)
+  const chats = sessions.web = new WebChats(sandbox, state)
+  t.after(() => { sessions.close(); state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const open = async () => chats.get((await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })).id)
+  const chat = await open()
+  const gate = Promise.withResolvers()
+  const starts = []
+  chat.agent.prompt = text => { starts.push(text); return gate.promise }
+  await Promise.all(['one', 'two'].map(text => chat.act('prompt', { text, queue: true })))
+  assert.deepEqual(starts, ['one'])
+  assert.deepEqual(chat.snapshot().queued.map(row => row.text), ['two'])
+  assert.deepEqual(state.readQueue(chat.info).map(row => row.text), ['one', 'two'])
+  gate.reject(new Error('Provider refused to start'))
+  await until(() => chat.snapshot().queuePaused)
+  assert.deepEqual(chat.snapshot().queued.map(row => row.text), ['one', 'two'])
+  assert.equal(sessions.isBusy(chat.info), false)
+  chats.reap(Date.now() + 3_700_000)
+  await until(() => !chats.get(chat.info.id))
+  const reopened = await open()
+  assert.equal(reopened.snapshot().queuePaused, true)
+  assert.deepEqual(reopened.snapshot().queued.map(row => row.text), ['one', 'two'])
+})
+
+test('timer hands a durable copy to the queue before the provider can reject it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-outbox-'))
+  const sandbox = { shared: { projects: root }, spawnCli: () => fixture('codex').child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('codex', 'Timers')
+  state.create('fixture', profile.id)
+  const chats = sessions.web = new WebChats(sandbox, state)
+  t.after(() => { sessions.close(); state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const info = await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  chat.agent.prompt = async () => false
+  const timer = state.addScheduled({ ...info, text: 'keep me', runAt: Date.now() + 10_000 })
+  const claim = state.claimDueScheduled(timer.runAt)
+  await chat.enqueueScheduled(claim, claim.id)
+  await until(() => chat.snapshot().queuePaused)
+  assert.equal(state.getScheduled(timer.id), null)
+  assert.deepEqual(state.readQueue(info).map(x => x.text), ['keep me'])
+  chat.agent.prompt = async () => true
+  await chat.act('resume-queue', {})
+  await until(() => !state.readQueue(info).length)
+})

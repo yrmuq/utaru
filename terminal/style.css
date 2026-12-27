@@ -825,6 +825,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
   background: var(--window-bg, var(--bar-bg)); color: var(--window-fg, var(--bar-fg)); font: inherit; font-size: 12px; line-height: 1.4;
   box-shadow: 0 5px 16px #0005;
 }
+#usage-issue-copy { float: right; margin-inline-start: 8px; width: 32px; height: 32px; }
 #usage-issue-detail {
   margin-top: 4px; font-family: "JetBrains Mono", monospace; font-size: 11px;
   color: var(--window-muted, var(--subtle)); overflow-wrap: anywhere; white-space: pre-wrap;
@@ -970,10 +971,11 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .recovery-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 10px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; }
 .recovery-meta { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
 .recovery-title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.recovery-controls { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; max-width: 100%; }
-.recovery-project-select { max-width: 170px; font-size: 12px; }
+.recovery-controls { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.recovery-project-select, .recovery-controls .ui-menu-wrap { max-width: min(170px, 100%); font-size: 12px; }
 .recovery-footer { margin-top: 12px; }
-#recovery-dialog-error { color: var(--danger); margin: 8px 0 0; }
+#recovery-dialog-error { color: var(--danger); margin: 8px 0 0; max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
+#recovery-dialog-error > span { display: block; }
 #vault-modal-title { margin: 0; font-size: 16px; }
 #vault-modal details > summary { cursor: pointer; font-size: 12px; color: var(--link, var(--accent)); padding-block: 2px; }
 .vault-form { display: grid; gap: 8px; }

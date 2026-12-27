@@ -699,3 +699,74 @@ test('chat drafts persist across restarts, reject stale writes, clear with tombs
   await state.mutate('delete', 'beta', 'beta')
   assert.deepEqual(state.readDraft({ profile: acc.id, project: 'beta', chat: 'new' }), { text: '', skills: [], updatedAt: 0 })
 })
+
+test('sent revisions, future clocks and deleted or renamed projects cannot overwrite a newer draft', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-draft-'))
+  const state = new State(root, root, { metadata: async () => [] }, { list: () => [], forProject: () => false })
+  t.after(() => { state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const profile = state.addProfile('codex', 'Drafts').id
+  for (const name of ['alpha', 'beta']) state.create(name, profile)
+  const key = { profile, project: 'alpha', chat: 'new' }
+  const now = Date.now()
+  state.clearDraft(key, now)
+  assert.equal(state.saveDraft({ ...key, text: 'late', updatedAt: now }).text, '')
+  state.saveDraft({ ...key, text: 'next', updatedAt: now + 30_000 })
+  state.clearDraft(key, now + 15_000)
+  assert.equal(state.readDraft(key).text, 'next')
+  state.clearDraft(key, now + 30_000)
+  assert.ok(state.readDraft(key).updatedAt > now + 30_000)
+  assert.equal(state.saveDraft({ ...key, text: 'previous', updatedAt: now + 15_000 }).text, '')
+  await state.mutate('rename', 'alpha', 'moved')
+  assert.throws(() => state.saveDraft({ ...key, text: 'arrived after rename' }), { code: 'UTR-014' })
+  state.db.prepare("INSERT INTO chat_drafts VALUES(?, 'alpha', 'new', 'legacy', '[]', ?)").run(profile, now)
+  state.saveDraft({ ...key, project: 'beta', text: 'keep this' })
+  await state.mutate('rename', 'beta', 'alpha')
+  assert.equal(state.readDraft(key).text, 'keep this')
+  assert.equal(state.db.prepare('SELECT text FROM retired_drafts').get().text, 'legacy')
+  assert.equal((await state.list()).pending.length, 0)
+  state.db.exec('BEGIN')
+  for (let i = 0; i < 513; i++) state.saveDraft({ ...key, chat: crypto.randomUUID(), text: 'other', updatedAt: now + 60_000 })
+  state.db.exec('COMMIT')
+  assert.equal(state.readDraft(key).text, 'keep this')
+})
+
+test('recovery moves related chat data together, reports partial failures and scans only once per batch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-recovery-'))
+  let scans = 0, moves = 0
+  const sandbox = { metadata: async (account, action, payload) => {
+    if (action === 'diagnose') {
+      scans++
+      if (account.label === 'Unavailable') throw new Error('test failure')
+    }
+    if (action === 'recover') {
+      moves++
+      if (payload.project === 'bad') throw new Error('test failure')
+    }
+    return []
+  } }
+  const state = new State(root, root, sandbox, { list: () => [], forProject: () => false })
+  t.after(() => { state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const profile = state.addProfile('codex', 'Main').id
+  const offline = state.addProfile('codex', 'Unavailable').id
+  for (const name of ['a','b','bad']) state.create(name, profile)
+  const id = crypto.randomUUID()
+  const old = { profile, project: 'a', chat: id }
+  const dest = { ...old, project: 'b' }
+  state.saveDraft({ ...old, text: 'writing' })
+  state.saveQueue(old, [{ text: 'queued' }])
+  state.addScheduled({ ...old, text: 'scheduled', runAt: Date.now() + 60_000 })
+  const failed = crypto.randomUUID()
+  const result = await state.recoverAll([{ profile, project: 'b', id }, { profile, project: 'bad', id: failed }])
+  assert.equal(scans, 2)
+  assert.deepEqual(result.unavailable, [offline])
+  assert.deepEqual(result.failures, [{ profile, id: failed, code: 'UTR-018' }])
+  assert.equal(state.readDraft(dest).text, 'writing')
+  assert.equal(state.readQueue(dest)[0].text, 'queued')
+  assert.equal(state.listScheduled(dest)[0].text, 'scheduled')
+  assert.equal(state.listScheduled(old).length, 0)
+  state.saveDraft({ ...old, text: 'conflict' })
+  await assert.rejects(state.recoverChat({ profile, id, project: 'a' }), { code: 'UTR-017' })
+  assert.equal(moves, 2)
+  assert.equal(state.readDraft(dest).text, 'writing')
+  assert.equal(state.readDraft(old).text, 'conflict')
+})

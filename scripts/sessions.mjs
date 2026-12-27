@@ -44,7 +44,7 @@ export class Sessions {
   isBusy(sessionOrId) {
     const id = typeof sessionOrId === 'string' ? sessionOrId : sessionOrId?.id
     const chat = this.web?.get(id)
-    if (chat) return chat.busy
+    if (chat) return chat.activeWork ?? chat.busy
     const native = this.#running.get(id)
     if (native) {
       this.#refresh(native)

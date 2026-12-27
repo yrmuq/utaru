@@ -33,6 +33,23 @@ test('shares the stable release check across restarts and compares versions nume
   } finally { db.close() }
 })
 
+test('a failed release check preserves the last known release and reports the failure after restart', async () => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    let response = Response.json({ tag_name: 'v0.7.0' })
+    const releases = new AppRelease(db, '0.6.0', async () => response)
+    await releases.check(1)
+    response = new Response('', { status: 500 })
+    await releases.check(86_400_001)
+    const status = new AppRelease(db, '0.6.0').status()
+    assert.equal(status.update.version, '0.7.0')
+    assert.equal(status.checkFailed, true)
+    response = Response.json({ tag_name: 'v0.6.0' })
+    await releases.check(172_800_001)
+    assert.deepEqual(releases.status(), { current: '0.6.0', update: null })
+  } finally { db.close() }
+})
+
 test('reports installer progress through version verification and clears it when the update ends', async () => {
   const installation = Promise.withResolvers()
   const verification = Promise.withResolvers()

@@ -114,6 +114,10 @@ const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
 const usageIssuePopover = byId('usage-issue-popover')
+const usageIssueCopy = copyStatusButton.cloneNode(true)
+usageIssueCopy.id = 'usage-issue-copy'
+usageIssueCopy.hidden = false
+usageIssuePopover.prepend(usageIssueCopy)
 const usageIssueRetry = byId('usage-issue-retry')
 const usagePolicy = import('/ui/usage-policy.js')
 const dark = matchMedia('(prefers-color-scheme: dark)')
@@ -139,7 +143,7 @@ const chatNativeFallback = new Set()
 let pollRequested = false
 let loading = false
 let statePollTimer
-let statusCopyTimer, statusMessage, statusError
+let statusMessage, statusError
 let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
@@ -378,6 +382,7 @@ const authUi = window.UtaruAuthUi({
     botUi.close(true)
     splitChat?.close()
     clearTimeout(statePollTimer)
+    clearSocketTimers()
     clearTimeout(reconnect)
     socket?.close()
     socket = null
@@ -386,6 +391,7 @@ const authUi = window.UtaruAuthUi({
   },
   onAuthenticated: async () => {
     await Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
+    if (authUi.isAuthenticated() && activeSession() && !socket) reconnectActiveSocket()
     handleDeepLink()
   },
 })
@@ -469,7 +475,10 @@ const botUi = window.UtaruBots({
   pluginUi,
   api, t, report, errorText, element, control, activityDot, refresh, render,
   state: () => snapshot, quota: id => quotas.get(id),
-  activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
+  activate: () => {
+    if (selectSession(null) === false) return false
+    if (narrow.matches) setSidebar(false)
+  },
 })
 byId('build-days').onchange = event => {
   const buildDays = Number(event.target.value)
@@ -501,7 +510,7 @@ const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel
 const webChat = window.UtaruWebChat({ api, t, report, errorText, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityValue,
-  viewing: () => !accountLogin.profile() && !projectsUi.active() && document.visibilityState === 'visible' && document.hasFocus(),
+  viewing: () => chatVisible(webChatPane),
   serverChanged: () => void refresh(),
   onSoundEvent: session => chatSounds.notify(session),
   onOpenDiff: project => void openProjectDiff(project),
@@ -523,7 +532,8 @@ const splitChat = window.UtaruSplitChat({
   t, api, report, activityDot, avatar,
   getTitle: session => sessionLabel(session, true),
   getScale: interfaceScale,
-  onPromote: id => { splitChat.close(); selectSession(id) },
+  onPromote: id => selectSession(id),
+  viewing: chatVisible,
   onClose: () => { render(); webChat.sizeDock() },
 })
 
@@ -717,6 +727,11 @@ async function loadQuota(account, force = false) {
 function refreshUsage(previous) {
   const now = Date.now()
   for (const profile of snapshot.profiles) {
+    if (profile.provider === 'codex' && profile.signedIn === false) {
+      quotas.delete(profile.id)
+      quotaRequests.delete(profile.id)
+      continue
+    }
     const quota = quotas.get(profile.id)
     if (quota?.unavailable) {
       const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
@@ -740,7 +755,7 @@ function recoverVisibleQuotas() {
   if (document.visibilityState === 'visible') snapshot.profiles.forEach(recoverQuota)
 }
 
-const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272 }
+const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272, network: 1682 }
 
 function positionUsageIssue() {
   const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
@@ -773,6 +788,7 @@ function positionUsageIssue() {
 
 function closeUsageIssue() {
   clearTimeout(usageIssueTimer)
+  delete usageIssueCopy.dataset.copied
   usageStrip.querySelector('[aria-expanded="true"]')?.setAttribute('aria-expanded', 'false')
   usageIssuePopover.hidePopover()
   openUsageIssue = null
@@ -830,7 +846,9 @@ function renderUsage() {
   usageStrip.hidden = !snapshot.profiles.length
   const cards = snapshot.profiles.map(account => {
     const data = quotas.get(account.id)
-    const card = data?.unavailable ? element('div', 'usage-card') :
+    const needsLogin = account.provider === 'codex' && account.signedIn === false
+    const card = needsLogin ? control('', t(88, { name: account.label }), () => chooseLogin(account), 'usage-card') :
+      data?.unavailable ? element('div', 'usage-card') :
       control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
     if (!data?.unavailable) card.removeAttribute('title')
     card.dataset.usageAccount = account.id
@@ -849,7 +867,7 @@ function renderUsage() {
       if (!ready) nextReady = Math.min(nextReady, data.retryAt)
       card.append(reload)
     }
-    if (data?.issue && data.issue !== 'setup' && data.issue !== 'network') {
+    if (data?.issue && data.issue !== 'setup') {
       if (data.issue === 'unknown' && now < data.retryAt) nextReady = Math.min(nextReady, data.retryAt)
       card.append(usageIssueButton(account, data.issue))
     }
@@ -875,7 +893,7 @@ function renderUsage() {
       if (window.resetAt) meter.append(element('span', 'usage-reset', resetTime(window.resetAt)))
       meters.append(meter)
     }
-    if (!meters.childElementCount) meters.append(element('span', 'usage-unavailable', data ? t(52) : '…'))
+    if (!meters.childElementCount) meters.append(element('span', 'usage-unavailable', needsLogin ? t(37) : data ? t(52) : '…'))
     card.append(meters)
     return card
   })
@@ -1013,14 +1031,15 @@ function ask(title, fields, action, { main = t(14), danger = false, accountForm 
   dialog.toggleAttribute('data-account-form', accountForm)
   dialogCancel.hidden = accountForm
   dialogClose.hidden = !accountForm
-  dialogAction = action
+  dialogAction = form => action(form)
+  dialogSave.disabled = dialogClose.disabled = false
   dialog.showModal()
   dialog.querySelector('input, select')?.focus()
 }
 
 function accountForm(account) {
   const providerField = account ? null : field('provider', t(15), {
-    values: [['antigravity', 'Antigravity'], ['codex', 'Codex']],
+    values: [['antigravity', 'Antigravity'], ['codex', 'ChatGPT (Codex)']],
   })
   const provider = providerField?.querySelector('select')
   const avatars = element('fieldset', 'account-form-group')
@@ -1615,10 +1634,13 @@ async function openInSplit(project, chat) {
     return
   }
   if (existing && existing.id === main.id) return
+  if (existing && existing.view !== 'utaru') return report({ code: 'UTR-679' })
   try {
     const target = existing?.view === 'utaru'
       ? existing
       : await api('/sessions/start', { profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'utaru', preview: true })
+    if (target.view !== 'utaru') return report({ code: 'UTR-679' })
+    if (active !== main.id || narrow.matches) return
     if (!snapshot.sessions.some(item => item.id === target.id)) {
       snapshot.sessions = snapshot.sessions.concat(target)
     }
@@ -2796,11 +2818,17 @@ function positionTerminalAuth() {
   terminalAuth.style.top = `${offset}px`
 }
 
+function chatVisible(pane) {
+  return authUi.isAuthenticated() && !appearanceDemo && !accountLogin.profile() && !projectsUi.active() &&
+    document.visibilityState === 'visible' && document.hasFocus() && Boolean(pane.getClientRects().length)
+}
+
 function sendChatViewing() {
   if (socket?.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify({ viewing: !appearanceDemo && !accountLogin.profile() &&
-      document.visibilityState === 'visible' && document.hasFocus() }))
+    const pane = activeSession()?.view === 'utaru' ? webChatPane : workspace
+    socket.send(JSON.stringify({ viewing: chatVisible(pane) }))
   }
+  splitChat.sendViewing()
 }
 
 function clearSocketTimers() {
@@ -2922,12 +2950,16 @@ function connect(id) {
 }
 
 function selectSession(id, skipRender = false) {
+  if (!skipRender && id !== active && !webChat.canLeave()) return false
   botUi.close()
   const session = snapshot.sessions.find(session => session.id === id)
   if (session?.mode === 'login' && session.view === 'utaru') return chooseLogin(profile(session.profile))
   if (!skipRender) accountLogin.close()
   if (!skipRender && narrow.matches && session) setSidebar(false)
-  if (id === active) return
+  if (id === active) {
+    if (id && !socket && authUi.isAuthenticated()) reconnectActiveSocket(id)
+    return
+  }
   hideThemeMenus()
   appearanceDemo?.close()
   appearanceDemo = null
@@ -3041,6 +3073,7 @@ async function switchChat(view, id = active, remember = true) {
     render()
     return
   }
+  if (id === active && !webChat.canLeave()) return
   switchingChat = id
   render()
   try {
@@ -3856,14 +3889,22 @@ byId('oauth-callback').onsubmit = async event => {
     await refresh()
   } catch (error) { report(error) } finally { submit.disabled = false }
 }
-copyStatusButton.onclick = async () => {
-  const text = statusText.textContent
-  if (!text || !(await window.TerminalClipboard.copy(text, copyStatusButton))) return
-  if (statusText.textContent !== text || copyStatusButton.hidden) return
-  clearTimeout(statusCopyTimer)
-  copyStatusButton.dataset.copied = 'true'
-  statusCopyTimer = setTimeout(() => delete copyStatusButton.dataset.copied, 1500)
+function bindErrorCopy(button, getText) {
+  let timer
+  button.onclick = async () => {
+    const text = getText()
+    if (!text || !(await window.TerminalClipboard.copy(text, button))) return
+    if (getText() !== text || button.hidden) return
+    clearTimeout(timer)
+    button.dataset.copied = 'true'
+    timer = setTimeout(() => delete button.dataset.copied, 1500)
+  }
 }
+bindErrorCopy(copyStatusButton, () => statusText.textContent)
+bindErrorCopy(usageIssueCopy, () => {
+  const quota = quotas.get(openUsageIssue?.id)
+  return quota?.issue ? [quota.issue, byId('usage-issue-text').textContent, quota.detail].filter(Boolean).join('\n') : ''
+})
 byId('dismiss-status').onclick = () => status()
 dialogCancel.onclick = () => dialog.close()
 dialogClose.onclick = () => dialog.close()
@@ -3933,7 +3974,13 @@ const recoveryEmpty = byId('recovery-dialog-empty')
 const recoveryError = byId('recovery-dialog-error')
 const recoveryRescanBtn = byId('recovery-rescan-btn')
 const recoveryFixAllBtn = byId('recovery-fix-all-btn')
-let recoveryState = { issues: [], projects: [] }
+const recoverySummary = byId('recovery-summary')
+const recoveryRetryBtn = byId('recovery-retry-btn')
+const recoveryKey = item => item.profile + '/' + item.id
+
+function recoveryBusy(busy) {
+  recoveryRescanBtn.disabled = recoveryList.inert = recoveryRetryBtn.disabled = recoveryFixAllBtn.disabled = busy
+}
 let recoveryPromptCheckedFor = ''
 
 function recoveryReasonText(issue) {
@@ -3967,9 +4014,9 @@ function recoveryProjectLabel(item) {
   return `${item.name} · ${t(17)}`
 }
 
-function renderRecoveryDialog(data) {
+function renderRecoveryDialog(data, choices = new Map()) {
   const projectList = recoveryProjectOptions(data)
-  recoveryState = {
+  const recoveryState = {
     issues: Array.isArray(data?.issues) ? data.issues : [],
     projects: projectList.map(item => item.name),
     projectList,
@@ -3978,7 +4025,24 @@ function renderRecoveryDialog(data) {
   recoveryList.replaceChildren()
   const hasIssues = recoveryState.issues.length > 0
   recoveryIntro.hidden = !hasIssues
-  recoveryEmpty.hidden = hasIssues
+  const unavailable = data?.unavailable ?? []
+  const failures = data?.failures ?? []
+  const failed = new Set(failures.map(recoveryKey))
+  const checked = Math.max(0, snapshot.profiles.filter(item => !item.deleting).length - unavailable.length)
+  const summary = t(1416, { checked, skipped: unavailable.length }) +
+    (unavailable.length ? ' ' + unavailable.map(id => profile(id)?.label || id).join(', ') : '')
+  recoverySummary.hidden = false
+  recoverySummary.textContent = summary
+  recoveryEmpty.hidden = hasIssues || unavailable.length > 0 || failures.length > 0
+  if (failures.length) {
+    const issues = new Map(recoveryState.issues.map(issue => [recoveryKey(issue), issue]))
+    recoveryError.replaceChildren(...failures.map(failure => {
+      const issue = issues.get(recoveryKey(failure))
+      const name = [profile(failure.profile)?.label || failure.profile, issue?.title || failure.id].join(' · ')
+      return element('span', '', t(1418, { name, error: errorText(failure) }))
+    }))
+    recoveryError.hidden = false
+  }
   const selects = new Map()
   for (const issue of recoveryState.issues) {
     const row = element('div', 'recovery-row')
@@ -4004,20 +4068,21 @@ function renderRecoveryDialog(data) {
         option.textContent = recoveryProjectLabel(projectItem)
         select.append(option)
       }
-      if (issue.suggestedProject && recoveryState.projects.includes(issue.suggestedProject)) {
-        select.value = issue.suggestedProject
-      }
+      const chosen = choices.get(recoveryKey(issue)) ?? issue.suggestedProject
+      if (chosen && recoveryState.projects.includes(chosen)) select.value = chosen
       selects.set(issue, select)
       controls.append(select)
     }
     const fixBtn = element('button', 'action primary', t(705))
     fixBtn.type = 'button'
     const syncBtn = () => {
-      if (select) fixBtn.disabled = !select.value
+      fixBtn.disabled = Boolean(select && !select.value)
+      if (select) choices.set(recoveryKey(issue), select.value)
       syncFixAll()
     }
     if (select) select.onchange = syncBtn
     fixBtn.onclick = async () => {
+      recoveryBusy(true)
       fixBtn.disabled = true
       recoveryError.hidden = true
       try {
@@ -4027,12 +4092,14 @@ function renderRecoveryDialog(data) {
           kind: issue.kind || 'chat',
           ...(select ? { project: select.value } : {}),
         })
-        renderRecoveryDialog(next)
+        renderRecoveryDialog(next, choices)
         await refresh()
       } catch (error) {
         recoveryError.textContent = errorText(error)
         recoveryError.hidden = false
         syncBtn()
+      } finally {
+        recoveryBusy(false)
       }
     }
     controls.append(fixBtn)
@@ -4047,7 +4114,7 @@ function renderRecoveryDialog(data) {
           recoveryError.hidden = true
           try {
             const next = await api('/recovery/delete', { profile: issue.profile, id: issue.id })
-            renderRecoveryDialog(next)
+            renderRecoveryDialog(next, choices)
             await refresh()
           } catch (error) {
             recoveryError.textContent = errorText(error)
@@ -4069,37 +4136,56 @@ function renderRecoveryDialog(data) {
     const project = selects.get(issue)?.value
     return project ? [{ profile: issue.profile, id: issue.id, kind: 'chat', project }] : []
   })
+  const retryable = item => failed.has(recoveryKey(item))
   const syncFixAll = () => {
     const items = collectFixable()
-    recoveryFixAllBtn.hidden = items.length < 2
-    recoveryFixAllBtn.disabled = !items.length
+    recoveryRetryBtn.hidden = !items.some(retryable)
+    recoveryFixAllBtn.hidden = items.length < 2 || items.every(retryable)
   }
   syncFixAll()
-  recoveryFixAllBtn.onclick = async () => {
-    const items = collectFixable()
+  recoveryFixAllBtn.onclick = () => void runBatch(collectFixable())
+  recoveryRetryBtn.onclick = () => void runBatch(collectFixable().filter(retryable))
+
+  async function runBatch(items) {
     if (!items.length) return
-    recoveryFixAllBtn.disabled = true
+    recoveryBusy(true)
     recoveryError.hidden = true
+    let next
+    const failures = []
+    const progress = done => { recoverySummary.textContent = t(1417, { done, total: items.length }) }
+    progress(0)
     try {
-      const next = await api('/recovery/fix-all', { items })
-      renderRecoveryDialog(next)
+      for (let i = 0; i < items.length; i += 100) {
+        const batch = items.slice(i, i + 100)
+        next = await api('/recovery/fix-all', { items: batch })
+        failures.push(...(next.failures || []))
+        progress(i + batch.length)
+      }
+      renderRecoveryDialog({ ...next, failures }, choices)
       await refresh()
     } catch (error) {
-      recoveryError.textContent = errorText(error)
+      // Keep completed batches visible if a later request failed.
+      if (next) renderRecoveryDialog({ ...next, failures }, choices)
+      else recoverySummary.textContent = summary
+      if (recoveryError.hidden) recoveryError.replaceChildren()
+      recoveryError.append(element('span', '', errorText(error)))
       recoveryError.hidden = false
-      syncFixAll()
+    } finally {
+      recoveryBusy(false)
     }
   }
 }
 
 async function openRecoveryDialog({ rescan = true } = {}) {
-  recoveryError.hidden = true
   if (!recoveryDialog.open) recoveryDialog.showModal()
+  if (recoveryRescanBtn.disabled) return
+  recoveryError.hidden = true
   if (!rescan) {
-    renderRecoveryDialog({ issues: snapshot.recovery?.issues ?? [], projects: snapshot.projects.map(p => p.name) })
+    renderRecoveryDialog({ ...snapshot.recovery, projects: snapshot.projects.map(p => p.name) })
     return
   }
-  recoveryRescanBtn.disabled = true
+  recoveryBusy(true)
+  recoveryEmpty.hidden = recoverySummary.hidden = true
   try {
     const data = await api('/recovery')
     renderRecoveryDialog(data)
@@ -4107,7 +4193,7 @@ async function openRecoveryDialog({ rescan = true } = {}) {
     recoveryError.textContent = errorText(error)
     recoveryError.hidden = false
   } finally {
-    recoveryRescanBtn.disabled = false
+    recoveryBusy(false)
   }
 }
 
@@ -4115,7 +4201,7 @@ function maybePromptStartupRecovery(next) {
   const gen = next?.usageGeneration || 'boot'
   if (recoveryPromptCheckedFor === gen) return
   const issues = next?.recovery?.issues ?? []
-  if (!issues.length) {
+  if (!issues.length && !next?.recovery?.unavailable?.length) {
     recoveryPromptCheckedFor = gen
     return
   }
@@ -4149,19 +4235,20 @@ byId('dialog-form').onsubmit = async event => {
   if (dialogSave.disabled) return
   const message = byId('dialog-error')
   const form = new FormData(event.currentTarget, event.submitter)
+  const action = dialogAction
   dialogSave.disabled = true
   dialogClose.disabled = true
   message.hidden = true
   try {
-    await dialogAction(form)
-    dialog.close()
+    await action(form)
+    if (dialogAction === action) dialog.close()
   } catch (error) {
+    if (dialogAction !== action || !dialog.open) return report(error)
     message.textContent = errorText(error)
     message.hidden = false
     if (['UTR-020', 'UTR-076'].includes(error.code)) void refresh()
   } finally {
-    dialogSave.disabled = false
-    dialogClose.disabled = false
+    if (dialogAction === action) dialogSave.disabled = dialogClose.disabled = false
   }
 }
 byId('sidebar-resizer').onpointerdown = event => {

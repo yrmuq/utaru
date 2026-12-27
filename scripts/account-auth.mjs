@@ -6,9 +6,10 @@ export class AccountAuth {
   #checks = new Map()
   #epochs = new Map()
 
-  constructor(sandbox, usage) {
+  constructor(sandbox, usage, onChange) {
     this.sandbox = sandbox
     this.usage = usage
+    this.onChange = onChange
   }
 
   #epoch(id) {
@@ -73,6 +74,7 @@ export class AccountAuth {
           signedIn: signedIn ?? saved?.signedIn ?? false,
           conclusive: signedIn !== undefined,
         })
+        if (signedIn !== undefined && signedIn !== (saved?.signedIn ?? false)) this.onChange?.()
       }
       return signedIn
     }).finally(() => {

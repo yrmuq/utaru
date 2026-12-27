@@ -139,3 +139,51 @@ test('GitHubProjects backs off cleanly with UTR-608 when GitHub rate limit is ex
   await assert.rejects(() => projects.api({ action: 'repos' }), { code: 'UTR-608' })
   assert.equal(hits, 1)
 })
+
+test('GitHub continues beyond five repo pages and skips PR-only issue pages without hiding Actions outages', async () => {
+  const page = (rows, more) => makeResponse(rows, { headers: more ? {link: '<next>; rel="next"'} : {} })
+  let broken = false
+  const api = new GitHubProjects({ token: async () => 'test' }, async url => {
+    const u = new URL(url)
+    const n = Number(u.searchParams.get('page') || 1)
+    if (u.pathname === '/user') return makeResponse({ login: 'example' })
+    if (u.pathname === '/user/repos') return page(Array.from({ length: 100 }, (_,i) => ({ full_name: 'owner/repo-' + n + '-' + i })), n < 6)
+    if (u.pathname.endsWith('/actions/runs')) return broken ? makeResponse(null, {status:500}) : makeResponse({workflow_runs:[]})
+    if (u.pathname.endsWith('/pulls')) return page([])
+    if (u.pathname.endsWith('/issues')) return n === 1 ? page([{ number: 1, pull_request: {} }], true) : page([{ number: 2, title:'Found' }])
+    throw new Error(url)
+  })
+  assert.equal((await api.repos()).repos.length, 600)
+  assert.equal((await api.overview('owner/name')).issues[0].number, 2)
+  broken = true
+  const partial = await api.overview('owner/name', {refresh:true})
+  assert.equal(partial.actionsError, 'UTR-609')
+  assert.equal(partial.issues[0].number, 2)
+  assert.equal((await api.overview('owner/name')).actionsError, 'UTR-609')
+  await assert.rejects(api.items('owner/name', 'actions'), {code:'UTR-609'})
+})
+
+test('a late failed refresh cannot restore the preceding GitHub account’s cached list', async () => {
+  let token = 'first'
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  let pause = false
+  const api = new GitHubProjects({ token: async () => token }, async url => {
+    if (url.endsWith('/user')) return makeResponse({ login: token })
+    if (pause) {
+      started.resolve()
+      return gate.promise
+    }
+    return makeResponse([{ full_name: token + '/repo' }])
+  })
+  await api.repos()
+  pause = true
+  const stale = api.repos({refresh: true})
+  await started.promise
+  pause = false
+  token = 'second'
+  assert.equal((await api.repos()).repos[0].fullName, 'second/repo')
+  gate.resolve(makeResponse(null, {status: 500}))
+  await assert.rejects(stale, { code: 'UTR-607' })
+  assert.equal((await api.repos()).repos[0].fullName, 'second/repo')
+})

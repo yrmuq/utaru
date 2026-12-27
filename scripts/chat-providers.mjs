@@ -499,6 +499,7 @@ export class CodexChat {
     }
     this.context.touch?.()
     if (method === 'turn/started') {
+      this.context.confirmPrompt?.()
       this.#clearIdleGrace()
       this.reportedError = null
       this.turn = params.turn?.id
@@ -1098,6 +1099,7 @@ export class AntigravityChat {
     this.context.touch?.()
     const update = params.update
     const type = update.sessionUpdate
+    if (!this.replaying && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(type)) this.context.confirmPrompt?.()
     const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
     if (role) {
       if (this.suppressReplay) return
@@ -1324,6 +1326,7 @@ export class AntigravityChat {
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }
+    this.context.confirmPrompt?.()
     const rawOptions = params.options ?? []
     const allowOnce = rawOptions.find(option => option.kind === 'allow_once')
     if (this.turbo && allowOnce) {

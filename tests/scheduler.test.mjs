@@ -221,3 +221,111 @@ test('MessageScheduler queues due messages without interrupting active turns, ap
   assert.equal(blocks.at(-1)[1].text, 'note.txt:\nhi')
   assert.equal(state.getScheduled(pending.id), null)
 })
+
+test('clock gaps and repeated clock hours require an explicit duration', () => {
+  for (const [month, day, code] of [[2, 29, 'UTR-685'], [9, 25, 'UTR-686']]) {
+    const now = Date.UTC(2026, month, day, 0)
+    assert.throws(() => computeNextTimeMs(2, 30, now, 'Europe/Berlin'), { code })
+    assert.equal(computeTimerMs(1, 0, now), now + 3_600_000)
+  }
+  assert.throws(() => computeNextTimeMs(2, 15, Date.UTC(2026, 9, 3, 14), 'Australia/Lord_Howe'), { code: 'UTR-685' })
+})
+
+test('timer edits keep exact dates, reject mismatched chats and refuse cancellation after dispatch starts', t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-schedule-change-'))
+  const state = new State(root, root, {}, {})
+  t.after(() => { state.db.close(); rmSync(root, { force: true, recursive: true }) })
+  const profile = state.addProfile('codex','Timer').id
+  state.create('project', profile)
+  const target = { profile, project: 'project', chat: chatId }
+  const runAt = Date.now() + 3 * 86_400_000
+  const { id } = state.addScheduled({ ...target, text: 'later', runAt, assets: { skills: ['one'] } })
+  assert.throws(() => state.scheduledForChange({ ...target, id, chat: crypto.randomUUID() }), { code: 'UTR-257' })
+  assert.equal(state.scheduledForChange({ ...target, id }).runAt, runAt)
+  const saved = state.updateScheduled({ id, text: 'keep date', originalRunAt: runAt, assets: { files: [], skills: [] } })
+  assert.equal(saved.runAt, runAt)
+  assert.deepEqual(state.scheduledAssets(id).skills, [])
+  assert.throws(() => state.updateScheduled({ id, text: 'stale', originalRunAt: runAt - 1 }), { code: 'UTR-257' })
+  assert.equal(state.claimDueScheduled(runAt).id, id)
+  assert.throws(() => state.deleteScheduled(id), { code: 'UTR-688' })
+  assert.throws(() => state.scheduledForChange({ ...target, id }), { code: 'UTR-688' })
+  assert.throws(() => state.updateScheduled({ id, text: 'too late', runAt }), { code: 'UTR-688' })
+})
+
+test('scheduler isolates delayed chats, keeps order, and recovers after a failed storage read', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-schedule-wait-'))
+  const state = new State(root, root, {}, {})
+  t.after(() => { state.db.close(); rmSync(root, { force: true, recursive: true }) })
+  const profile = state.addProfile('codex','Timer').id
+  state.create('test', profile)
+  const key = { profile, project: 'test', chat: chatId }
+  const runAt = Date.now() + 100_000
+  state.addScheduled({ ...key, text: 'first', runAt })
+  state.addScheduled({ ...key, text: 'second', runAt: runAt+1 })
+  state.addScheduled({ ...key, chat: crypto.randomUUID(), text: 'third', runAt: runAt+2 })
+  const gate = Promise.withResolvers()
+  const sent = []
+  const use = id => ({ loaded: true, notifyScheduledChanged() {}, async enqueueScheduled({text}) {
+    if (id === chatId) await gate.promise
+    sent.push(text)
+  } })
+  const scheduler = new MessageScheduler({ state, webChats: { findByChat: (p, name, id) => use(id) } })
+  const claim = state.claimDueScheduled
+  state.claimDueScheduled = () => { throw new Error('test disk error') }
+  await scheduler.tick(runAt+3)
+  state.claimDueScheduled = claim
+  const first = scheduler.tick(runAt+3)
+  await until(() => sent.length > 0)
+  assert.deepEqual(sent, ['third'])
+  assert.deepEqual(state.listScheduled(key).map(m => m.text), ['second'])
+  const late = state.addScheduled({ ...key, chat: crypto.randomUUID(), text: 'fourth', runAt: runAt+4 })
+  await scheduler.tick(late.runAt)
+  assert.deepEqual(sent, ['third', 'fourth'])
+  gate.resolve()
+  await first
+  assert.deepEqual(sent, ['third', 'fourth', 'first', 'second'])
+})
+
+test('scheduler retries startup recovery before delivery and keeps its original cutoff', async t => {
+  const cutoffs = []
+  let claims = 0
+  const scheduler = new MessageScheduler({ state: {
+    markOverdueScheduled(cutoff) {
+      cutoffs.push(cutoff)
+      if (cutoffs.length < 3) throw new Error('test disk error at startup')
+    },
+    claimDueScheduled() { claims++; return null },
+  }, intervalMs: 60_000 })
+  t.after(() => scheduler.stop())
+  scheduler.start()
+  scheduler.start()
+  await scheduler.tick(Date.now()+1_000)
+  assert.equal(claims, 0)
+  await sleep(5)
+  await scheduler.tick(Date.now()+2_000)
+  await scheduler.tick(Date.now()+3_000)
+  assert.ok(claims > 0)
+  assert.ok(Number.isInteger(cutoffs[0]))
+  assert.deepEqual(cutoffs, Array(3).fill(cutoffs[0]))
+})
+
+test('slow open times out with a missed timer and never delivers after the late response', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-schedule-timeout-'))
+  const state = new State(root, root, {}, {})
+  t.after(() => { state.db.close(); rmSync(root, { force: true, recursive: true }) })
+  const profile = state.addProfile('codex','Timer').id
+  state.create('test', profile)
+  const key = { profile, project: 'test', chat: chatId }
+  const item = state.addScheduled({ ...key, text: 'slow', runAt: Date.now()+1000 })
+  const gate = Promise.withResolvers()
+  let calls = 0
+  const scheduler = new MessageScheduler({ state, webChats: {
+    findByChat() { return null },
+    get() { calls++; return null },
+  }, openChat: () => gate.promise, timeoutMs: 20 })
+  await scheduler.tick(item.runAt)
+  assert.equal(state.getScheduled(item.id).status, 'missed')
+  gate.resolve({ id: chatId })
+  await sleep(20)
+  assert.equal(calls, 0)
+})

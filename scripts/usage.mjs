@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
 import { CodexRPC } from './codex-rpc.mjs'
 import { Fault } from './fault.mjs'
 import { usageFailure } from '../terminal/ui/usage-policy.js'
@@ -7,7 +8,7 @@ const cacheTime = 5 * 60 * 1000
 
 export function explicitlySignedOut(error) {
   return /\bnot (?:logged in|signed in|authenticated)\b|\b(?:authentication|sign.in) required\b|\bplease (?:log|sign) in\b/i
-    .test(error.stderr || error.stdout || error.message)
+    .test([error.message, error.stderr, error.stdout].filter(Boolean).join('\n'))
 }
 
 function quotaIssue(error) {
@@ -39,7 +40,11 @@ export function usageErrorDetail(error) {
   if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) {
     return 'CLI timed out'
   }
-  const candidates = [error.stderr, error.message, error.stdout, error.rpcData]
+  // A Codex request can fail after unrelated startup warnings on stderr.
+  const sources = error.rpcMethod && error.code < 0
+    ? [error.message, error.rpcData, error.stderr]
+    : [error.stderr, error.message, error.stdout, error.rpcData]
+  const candidates = sources
     .filter(value => typeof value === 'string' && value.trim())
     .flatMap(value => value.split(/\r?\n/))
     .map(line => scrubDetail(line))
@@ -48,7 +53,7 @@ export function usageErrorDetail(error) {
   if (!line && error.code != null) {
     line = typeof error.code === 'number' ? `exit ${error.code}` : String(error.code)
   } else if (line && typeof error.code === 'number' && error.code !== 0 && !line.startsWith(`exit ${error.code}`)) {
-    line = `exit ${error.code}: ${line}`
+    line = `${error.rpcMethod && error.code < 0 ? 'RPC' : 'exit'} ${error.code}: ${line}`
   }
   if (line.length > 180) line = line.slice(0, 179).trimEnd() + '…'
   return line
@@ -198,12 +203,23 @@ export class Usage {
     if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
     const cached = this.#entries.get(profile.id)
     const now = Date.now()
-    if (cached?.unavailable && (cached.retryAt === null || now < cached.retryAt || (cached.manualOnly && !force))) return cached
+    const signedInSinceSetup = profile.provider === 'codex' && !checkingSignIn && cached?.issue === 'setup'
+    if (!signedInSinceSetup && cached?.unavailable && (cached.retryAt === null || now < cached.retryAt || (cached.manualOnly && !force))) return cached
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
     const resets = cached?.windows?.some(window => window.resetAt && cached.at < window.resetAt && window.resetAt <= now)
     if (cached && !cached.unavailable && (force ? now - cached.at < 10_000 : !resets && now - cached.at < cacheTime)) return cached
     const generation = this.#generation(profile.id)
+    let previous = cached
     const pending = this.#query(profile)
+      .catch(async error => {
+        // Give a fresh Codex login one short retry within the five-attempt budget.
+        if ((cached && !signedInSinceSetup) || error.rpcMethod !== 'account/rateLimits/read' ||
+            error.code !== -32603 || quotaIssue(error) !== 'network' || Date.now() - now > 5000) throw error
+        await delay(1000)
+        if (this.#generation(profile.id) !== generation) throw error
+        previous = usageFailure(cached, 'network')
+        return this.#query(profile)
+      })
       .catch(error => {
         const issue = quotaIssue(error)
         const detail = error instanceof SyntaxError ? 'Invalid CLI JSON' : usageErrorDetail(error)
@@ -221,7 +237,8 @@ export class Usage {
           ? { at, windows, unavailable: false, retryAt: null, signedIn: true,
             ...(availableResets !== undefined && { availableResets }),
             ...(spend && { spend }) }
-          : { ...usageFailure(cached, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn,
+          : { ...usageFailure(previous, issue ?? 'no-quota', at), windows: cached?.windows ?? [], signedIn: signedIn ?? cached?.signedIn,
+            ...(cached?.windows?.length && { lastSuccessAt: cached.lastSuccessAt ?? cached.at }),
             ...(spend && { spend }),
             ...(detail && { detail }) }
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {

@@ -268,6 +268,7 @@
                       data-label="320" hidden></button>
                     <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
                       data-label="308" hidden></button>
+                    <button type="button" class="action" id="web-chat-enqueue" hidden data-label="1304" data-title="1413" data-text="1304"></button>
                     <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
                   </div>
                 </div>
@@ -884,11 +885,13 @@
       <button type="button" class="icon-btn" id="recovery-dialog-close" data-title="27">×</button>
     </div>
     <p id="recovery-dialog-intro" class="vault-item-sub" data-text="703"></p>
+    <p id="recovery-summary" class="vault-item-sub" role="status" hidden></p>
     <div id="recovery-dialog-list" class="recovery-list"></div>
     <p id="recovery-dialog-empty" class="vault-item-sub" data-text="704" hidden></p>
     <p id="recovery-dialog-error" role="alert" hidden></p>
     <div class="vault-form-actions recovery-footer">
       <button type="button" class="action" id="recovery-rescan-btn" data-text="707"></button>
+      <button type="button" class="action" id="recovery-retry-btn" data-text="1421" hidden></button>
       <button type="button" class="action primary" id="recovery-fix-all-btn" data-text="706" hidden></button>
     </div>
   </dialog>
@@ -1141,6 +1144,7 @@
             <input id="schedule-timer-minutes" type="text" inputmode="numeric" pattern="[0-9]*" value="0" data-label="719">
           </div>
         </div>
+        <span id="schedule-edit-date" class="schedule-server-clock" hidden></span>
         <div class="schedule-composer">
           <div id="schedule-files" class="attachment-strip" hidden></div>
           <input type="file" id="schedule-picker" multiple hidden>

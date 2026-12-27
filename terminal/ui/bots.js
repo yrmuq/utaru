@@ -228,7 +228,6 @@ window.UtaruBots = function ({
   function close(all = false, silent = false) {
     if (all) document.querySelectorAll('.bot-dialog').forEach((d) => d.close())
     if (!active) return
-    if (taskId) drafts.set(taskId,draft.value)
     active = activeBot = last = loading = taskId = null
     clearInterval(timer)
     view.replaceChildren()
@@ -328,16 +327,22 @@ window.UtaruBots = function ({
   }
 
   function open(id, selected = remembered.get(id)) {
-    activate()
+    if (activate() === false) return
     active = id
     const listed = state().bots?.find((b) => b.id === id)
     activeBot = listed ? { ...listed, name: listed.title } : null
     taskId = selected
     last = null
     older = []
+    history = []
     more = true
     feed = box('bot-feed')
-    draft = input(drafts.get(taskId) || '', 'textarea', t(1146))
+    draft = input(drafts.get(taskId)?.text || '', 'textarea', t(1146))
+    draft.oninput = () => {
+      if (!taskId) return
+      if (draft.value) drafts.set(taskId, { text: draft.value })
+      else drafts.delete(taskId)
+    }
     draft.setAttribute('aria-label', t(912))
     const send = action(
       913,
@@ -346,10 +351,12 @@ window.UtaruBots = function ({
         if (!message.trim()) return
         const target = taskId
         if (!target) return
+        const sent = drafts.get(target)
         await call('send', id, { message,taskId:target })
-        drafts.delete(target)
+        const unchanged = drafts.get(target) === sent
+        if (unchanged) drafts.delete(target)
         if (active !== id || target !== taskId) return
-        if (draft.value === message) draft.value = ''
+        if (unchanged && draft.value === message) draft.value = ''
         await load()
         feed.scrollTop = feed.scrollHeight
         void refresh()
@@ -397,13 +404,31 @@ window.UtaruBots = function ({
       const { bot, jobs, requests, tabs, selected } = data
       taskProject = bot.project
       if (taskId !== selected?.id) {
-        if (taskId) drafts.set(taskId,draft.value)
         older = []
+        history = []
         more = true
         taskId = selected?.id
-        draft.value = drafts.get(taskId) || ''
+        draft.value = drafts.get(taskId)?.text || ''
       }
       if (taskId) remembered.set(id,taskId)
+      if ((older.length || !more) && jobs.length === 100 && history.length) {
+        const first = jobs[0].cursor
+        let page = jobs
+        const gap = []
+        // Cursors are shared across bots. Fetch earlier pages until one overlaps the loaded range.
+        while (page.length === 100 && page[0].cursor > history.at(-1).cursor) {
+          const before = page[0].cursor
+          page = (await call('read', id, { taskId, before })).jobs
+          if (active !== id || loading !== key) return
+          if (!page.length || page[0].cursor >= before) break
+          gap.unshift(...page)
+        }
+        const byCursor = new Map([...older, ...history, ...gap].map(job => [job.cursor, job]))
+        older = [...byCursor.values()].filter(job => job.cursor < first).sort((a, b) => a.cursor - b.cursor)
+      } else if (jobs.length < 100) {
+        older = []
+        more = true
+      }
       const boundary = bot.memory < 0 ? 0 : Date.now() - 60000 * bot.memory
       const signature = JSON.stringify([
         tabs, taskId, bot.updated,
@@ -454,14 +479,15 @@ window.UtaruBots = function ({
       if (more && jobs.length === 100)
         nodes.push(
           action(914, async () => {
+            const target = feed
             const { jobs: previous } = await call('read', id, { before: history[0].cursor, taskId:currentTask })
-            if (id !== active || currentTask !== taskId) return
+            if (id !== active || currentTask !== taskId || target !== feed) return
             const height = feed.scrollHeight
             older.unshift(...previous)
             more = previous.length === 100
             last = ''
             await load()
-            feed.scrollTop = feed.scrollHeight - height
+            if (target === feed) feed.scrollTop = feed.scrollHeight - height
           }),
         )
       if (bot.paused) nodes.push(el('p', 'bot-muted', t(947)))
@@ -511,7 +537,7 @@ window.UtaruBots = function ({
       feed.replaceChildren(...nodes)
       feed.scrollTop = nearEnd || requests.length ? feed.scrollHeight : y
     } catch (e) {
-      if (id === active) {
+      if (id === active && loading === key) {
         report(e)
         if (e.code === 'UTR-600') close()
       }

@@ -82,6 +82,8 @@ class WebChat {
   // Only an editor that paused dispatch may resume it. A later stop replaces its ID with true.
   #queuePaused = false
   #dispatching = null
+  #starting = false
+  #sending = null
   #urgent = null
   #steps = []
   #phase = null
@@ -150,8 +152,13 @@ class WebChat {
   get inUse() { return this.#clients.size > 0 }
   get editing() { return this.#editing }
   get viewing() { return [...this.#viewers].some(client => client.readyState === 1) }
-  get busy() { return !this.loaded || this.#editing || Boolean(this.switching || this.setting || this.#recovering || this.#queue.length || this.info.status !== 'idle') }
-  get idle() { return !this.#closed && !this.inUse && !this.busy && !this.#approvals.size }
+  get activeWork() {
+    return !this.loaded || this.#editing || Boolean(this.switching || this.setting || this.#recovering ||
+      this.#starting || this.#sending || this.#dispatching || this.#urgent || this.info.status !== 'idle' ||
+      (this.#queue.length && !this.#queuePaused))
+  }
+  get busy() { return this.activeWork || Boolean(this.#queue.length) }
+  get idle() { return !this.#closed && !this.inUse && !this.activeWork && !this.#approvals.size }
 
   id() { return randomUUID() }
 
@@ -479,10 +486,10 @@ class WebChat {
     if (Object.keys(patch).length) this.saveSettings(patch)
   }
 
-  #replaceQueue(next) {
+  #replaceQueue(next, scheduledId) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (next.length > 20) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
-    this.state.saveQueue?.(this.info, next)
+    this.state.saveQueue?.(this.info, this.#sending ? [this.#sending, ...next] : next, scheduledId)
     this.#queue = next
     if (!next.length) this.#queuePaused = false
     this.#publish()
@@ -502,7 +509,7 @@ class WebChat {
   }
 
   #drainQueue() {
-    if (!this.loaded || this.#closed || this.#dispatching || this.#recovering || this.setting || this.#editing || this.info.status !== 'idle') return
+    if (!this.loaded || this.#closed || this.#starting || this.#sending || this.#dispatching || this.#recovering || this.setting || this.#editing || this.info.status !== 'idle') return
     const next = this.#urgent || (!this.#queuePaused && this.#queue[0])
     if (next) void this.#dispatch(next, false).catch(error => {
       if (!this.#closed) this.error(error.message, error.rpcData)
@@ -517,16 +524,15 @@ class WebChat {
       const prepared = item.action === 'prompt'
         ? await this.#preparePrompt({ ...item, skills: item.skills.map(skill => skill.path) })
         : { payload: item, files: [] }
-      const remove = () => this.#replaceQueue(this.#queue.filter(row => row !== item))
       if (this.#closed || this.#cancelled) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
       if (steer && this.#canSteer(item)) {
         this.#upload(prepared.files)
         await this.agent.steer(prepared.payload.text, prepared.files, prepared.payload.skills)
-        remove()
+        this.#replaceQueue(this.#queue.filter(row => row !== item))
       } else {
         if (this.info.status !== 'idle' || this.#recovering) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
         this.#applyScheduledSettings(item)
-        await this.#startTurn(item.action, prepared.payload, prepared.files, remove)
+        await this.#startTurn(item, prepared.payload, prepared.files)
       }
     } catch (error) {
       this.#queuePaused = true
@@ -539,7 +545,7 @@ class WebChat {
   }
 
   async #queueAction(action, payload) {
-    if (this.#dispatching || this.#urgent || this.#cancelled) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    if (this.#starting || this.#dispatching || this.#urgent || this.#cancelled) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (action === 'resume-queue') {
       if (payload.itemId && this.#queuePaused !== payload.itemId) return
       this.#queuePaused = false
@@ -615,6 +621,7 @@ class WebChat {
   }
 
   finish(completed) {
+    this.#settleSend(completed || this.#cancelled)
     clearTimeout(this.#cancelTimer)
     this.#cancelTimer = undefined
     this.#clearWatchdog()
@@ -992,7 +999,7 @@ class WebChat {
 
   async act(action, payload) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
-    const canQueue = this.info.connecting && ['prompt', 'cancel-queued', 'get-queued', 'edit-queued', 'answer'].includes(action)
+    const canQueue = this.info.connecting && ['prompt', 'cancel-queued', 'get-queued', 'edit-queued', 'resume-queue', 'answer'].includes(action)
     if (!this.loaded && !canQueue) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     if (this.switching) throw new Fault('UTR-246', 'Wait for the chat to finish switching views.', 409)
     if (this.#editing) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
@@ -1068,7 +1075,7 @@ class WebChat {
       this.#replaceQueue([...this.#queue, entry])
       return
     }
-    if (!this.#dispatching && !this.#queue.length && this.#canSteer(entry) && !raw.queue) {
+    if (!this.#starting && !this.#dispatching && !this.#queue.length && this.#canSteer(entry) && !raw.queue) {
       this.#upload(files)
       try {
         await this.agent.steer(payload.text ?? '', files, payload.skills)
@@ -1078,11 +1085,11 @@ class WebChat {
         if (this.agent.turn) throw error
       }
     }
-    if (this.info.status !== 'idle' || this.setting || this.#recovering || this.#dispatching || this.#queue.length) {
+    if (this.activeWork || this.#queue.length) {
       this.#replaceQueue([...this.#queue, entry])
       return
     }
-    await this.#startTurn(action, payload, files)
+    await this.#startTurn(entry, payload, files)
   }
 
   async #flushPendingSettings() {
@@ -1142,19 +1149,55 @@ class WebChat {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
   }
 
-  async #startTurn(action, payload, files, dequeue) {
-    await this.#prepareTurn(payload)
-    this.#upload(files)
-    dequeue?.()
-    this.working()
-    this.setPhase(action === 'command' ? 'command' : 'sending')
-    // A turn outlives the HTTP request and the browser tab that started it.
-    const start = () => action === 'prompt' ? this.agent.prompt(payload.text ?? '', files, payload.skills) : this.agent.command(payload.name, payload.text)
-    void Promise.resolve().then(start).catch(error => {
-      if (this.#closed) return
-      this.error(error.message, error.rpcData)
-      this.finish(false)
-    })
+  confirmPrompt() { this.#settleSend(true) }
+
+  #settleSend(accepted) {
+    const item = this.#sending
+    if (!item || this.#closed) return
+    this.#sending = null
+    if (accepted) {
+      try {
+        this.state.saveQueue?.(this.info, this.#queue)
+        return
+      } catch (error) {
+        console.error('UTR-258', error.message)
+      }
+    }
+    // The durable copy is already at the front. Never replay an uncertain send automatically.
+    this.#queue.unshift(item)
+    this.#queuePaused = true
+    this.#publish()
+  }
+
+  async #startTurn(entry, payload, files) {
+    if (this.#starting || this.#sending) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+    this.#starting = true
+    try {
+      await this.#prepareTurn(payload)
+      if (this.info.status !== 'idle' || this.#recovering) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
+      this.#upload(files)
+      const next = this.#queue.filter(row => row !== entry)
+      this.state.saveQueue?.(this.info, [entry, ...next])
+      this.#sending = entry
+      this.#queue = next
+      if (!next.length) this.#queuePaused = false
+      this.working()
+      this.setPhase(entry.action === 'command' ? 'command' : 'sending')
+      const task = this.#taskId
+      const start = () => entry.action === 'prompt' ? this.agent.prompt(payload.text ?? '', files, payload.skills) : this.agent.command(payload.name, payload.text)
+      void Promise.resolve().then(start).then(accepted => {
+        if (this.#closed || this.#sending !== entry) return
+        if (accepted === false) this.finish(false)
+        else this.#settleSend(true)
+      }).catch(error => {
+        if (this.#closed || this.#taskId !== task) return
+        this.error(error.message, error.rpcData)
+        this.finish(false)
+      })
+    } finally {
+      this.#starting = false
+      this.#drainQueue()
+    }
   }
 
   disconnected() {
@@ -1205,18 +1248,16 @@ class WebChat {
     files.forEach((file, index) => { file.path = paths[index]; delete file.bytes })
   }
 
-  async enqueueScheduled({ text, mode, model, effort, files: attachments = [], skills = [] }) {
+  async enqueueScheduled({ text, mode, model, effort, files: attachments = [], skills = [] }, scheduledId, signal) {
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     if (!this.loaded) throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     const cleanText = typeof text === 'string' && text.trim() ? text.replace(/^(?:\r?\n)+/, '').trimEnd() : ''
     const raw = { text: cleanText, files: attachments, skills }
-    const { payload, files } = await this.#preparePrompt(raw)
-    if (this.busy) {
-      this.#replaceQueue([...this.#queue, { ...this.#queuedPrompt(raw, payload), scheduled: true, mode, model, effort }])
-      return
-    }
-    this.#applyScheduledSettings({ mode, model, effort })
-    await this.#startTurn('prompt', payload, files)
+    const { payload } = await this.#preparePrompt(raw)
+    signal?.throwIfAborted()
+    const item = { ...this.#queuedPrompt(raw, payload), scheduled: true, mode, model, effort }
+    this.#replaceQueue([...this.#queue, item], scheduledId)
+    this.#drainQueue()
   }
 
   close(openError) {

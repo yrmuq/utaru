@@ -507,8 +507,9 @@
       showAlert(notifStatus, '');
       notifTestBtn.disabled = true;
       try {
-        await api('/notifications/test', { language: notifLang.value });
-        showAlert(notifStatus, t(690));
+        const result = await api('/notifications/test', { language: notifLang.value });
+        if (result?.sent === 0) showAlert(notifError, t(1687));
+        else showAlert(notifStatus, result?.sent ? t(1424, { count: result.sent }) : t(690));
       } catch (err) {
         showAlert(notifError, errorText(err));
       } finally {

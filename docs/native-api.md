@@ -36,7 +36,7 @@ For account sign-in, start `profiles/login` and poll the profile login endpoint.
 1. Open `/ws/v1/events` with the device header. Save the initial `ready.cursor`, buffer later events while fetching `GET state`, and apply pending invalidations afterwards. The socket also delivers `status`, `notification` and `ping`. The socket accepts no application data. Let the WebSocket library answer protocol pings.
 2. On `changed`, refresh the indicated domains and related views. Domain names are the leading API route group. For example, project changes require refreshing the sidebar from `state`. Persist a cursor only after applying the corresponding changes.
 3. On reconnect, subscribe first and call `GET changes?since=<saved-cursor>`. A reset means to reload all active views and discard stale session IDs. Otherwise refresh each returned domain once. The server remembers the latest change per domain, not the contents of prior requests. Cursors reset on server restart. Recheck visible data on app resume, including external provider status, quotas and files that can change outside Utaru.
-4. Scope local caches by server and owner, and conversations by profile, project and saved chat UUID. Keep per-device drafts separate. Never store Vault credentials, authorization challenges or private notification configuration in ordinary caches.
+4. Scope local caches by server and owner, and conversations by profile, project and saved chat UUID. Keep local drafts scoped by server and sync only the matching profile, project and saved chat or new-chat editor. Never store Vault credentials, authorization challenges or private notification configuration in ordinary caches.
 
 ## Chat protocol
 
@@ -46,7 +46,17 @@ Connect to `/ws/v1/chat/{id}`. Each pane uses its own socket. A `web-chat` packe
 
 Send one control per text frame, either `{"viewing":true}`, `{"viewing":false}`, `{"ping":true}` or `{"sync":true}`. Use `viewing` only for a visible focused pane. Sync requests a full packet. `GET chat/snapshot?id=<id>` provides the same snapshot over HTTP. Request older turns via `POST chat/history` while `settings.history` is present. A `web-chat-closed` event ends the live stream. Close the local socket to detach from a running task. `POST sessions/stop` closes the shared session.
 
-Use `POST chat/prompt` with the live ID, text, file descriptors, shared skill paths and optional `queue: true` to prevent steering an active turn. Send up to eight attachments with inline text or Base64 data, file name, kind, MIME type and optional range. Use `chat/answer` with the pending request ID. For queue edits, `chat/get-queued` can pause dispatch. Preserve attachments and the returned resume flag on save. On cancellation use `chat/resume-queue` with the item ID when resume was true. Immediate dispatch via `chat/send-queued` may require explicit interruption and the current turn ID. For timers use the saved chat ID and the server time zone.
+Use `POST chat/prompt` with the live ID, text, file descriptors, shared skill paths and optional `queue: true` to prevent steering an active turn. Send up to eight attachments with inline text or Base64 data, file name, kind, MIME type and optional range. Use `chat/answer` with the pending request ID. For queue edits, `chat/get-queued` can pause dispatch. Preserve attachments and the returned resume flag on save. On cancellation use `chat/resume-queue` with the item ID when resume was true. Immediate dispatch via `chat/send-queued` may require explicit interruption and the current turn ID. A paused queue can outlive a session. Review the most recent messages before resuming after an interrupted send.
+
+Send the submitted revision from `chat/draft` as `draftUpdatedAt` on `chat/prompt`. Include `draftChat: "new"` for a new-chat draft. Omit the revision when the sender does not own the draft. Reserve the next millisecond for the server's acknowledgement. Advance edits by at least two milliseconds, including clears made offline. A successful response can mean that the message has been stored in the queue. After an interrupted response check the snapshot before resending.
+
+Include the saved chat scope (`profile`, `project`, `chat`) with the timer `id` on `schedule/update` and `schedule/delete`. For text-only edits send the unchanged `originalRunAt` from the saved timer and both attachment lists, using empty arrays to remove all files or skills. Resolve new wall times in the server zone. Use a relative timer if a clock change skips or repeats the selected time. A timer that is already sending cannot be cancelled.
+
+Use `bots` action `clearTask` with `id` and `taskId` to clear completed jobs for one task. The `clear` action without a task applies to the whole bot. Use the same `idempotencyKey` on retries of a bot message. Open bot notifications using `botId` and `taskId`. Match Firebase `deviceId` to the stored server before navigation. The Firebase test response counts submissions accepted by the service in `sent`.
+
+Check `unavailable` for account IDs skipped during a recovery scan. Batch recovery returns per-chat `failures` with profile, ID and error code alongside the final scan.
+
+A `github/projects` overview can include `actionsError` when GitHub cannot return runs. Keep showing issues and pull requests, flag Actions as unavailable, and retain the last successful check time. A successful response with no runs omits this field.
 
 ## Downloads and retries
 

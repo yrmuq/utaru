@@ -249,7 +249,7 @@ function scheduleResponse(scope) {
     items,
   }
 }
-const accountAuth = new AccountAuth(sandbox, usage)
+const accountAuth = new AccountAuth(sandbox, usage, () => native.changes.change('state'))
 const logins = new Map()
 sessions.onClosed = session => {
   native.changes.change('state')
@@ -475,6 +475,7 @@ function loginProgress(id) {
   const meta = { view: login.view, loginMethod: login.loginMethod, attempt: login.attempt }
   if (login.view === 'utaru' && login.stage === 'ready') {
     if (accountAuth.status(profile, true)) {
+      if (!login.closedAt && profile.provider === 'codex') usage.forget(id)
       login.stage = 'complete'
       void sessions.stopAndWait(login.session.id)
     } else {
@@ -1006,7 +1007,7 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      ['/api/bots', '/api/plugins','/api/policy','/api/projects','/api/chat/draft'].includes(path) ? 512 * 1024
+      ['/api/bots', '/api/plugins','/api/policy','/api/projects','/api/chat/draft','/api/recovery/fix-all'].includes(path) ? 512 * 1024
         : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/chat/edit-queued' || path === '/api/voice/transcribe') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
@@ -1055,16 +1056,14 @@ const server = createServer(async (request, response) => {
       const actionName = path.split('/').at(-1)
       const prevChatId = chat.info.chat
       const outcome = await chat.act(actionName, payload)
-      if (actionName === 'prompt') {
-        state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: prevChatId || 'new' })
-        if (chat.info.chat && chat.info.chat !== prevChatId) {
-          state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: chat.info.chat })
-        }
+      if (actionName === 'prompt' && Number.isSafeInteger(payload.draftUpdatedAt) && payload.draftUpdatedAt >= 0) {
+        const draftChat = payload.draftChat === 'new' ? 'new' : prevChatId || 'new'
+        state.clearDraft({ ...chat.info, chat: draftChat }, payload.draftUpdatedAt, payload.text)
       }
       if (outcome && typeof outcome === 'object') result = outcome
     }
     else if (path === '/api/chat/draft') {
-      result = state.saveDraft(payload)
+      result = await state.serial(() => state.saveDraft(payload))
     }
     else if (path === '/api/chat/btw') {
       const chat = webChats.get(payload.id)
@@ -1200,20 +1199,24 @@ const server = createServer(async (request, response) => {
       result = scheduleResponse({ profile: created.profile, project: created.project, chat: created.chat })
     }
     else if (path === '/api/schedule/update') {
-      const runAt = resolveScheduledRunAt(payload)
+      state.scheduledForChange(payload)
+      const assets = payload.files || payload.skills ? await scheduleAssets(payload) : undefined
+      state.scheduledForChange(payload)
       const updated = state.updateScheduled({
-        assets: payload.files || payload.skills ? await scheduleAssets({ ...payload,project:state.getScheduled(payload.id)?.project }) : undefined,
+        assets,
+        originalRunAt: payload.originalRunAt,
         id: payload.id,
         text: payload.text,
         mode: payload.mode ?? null,
         model: payload.model ?? null,
         effort: payload.effort ?? null,
-        runAt,
+        runAt: payload.originalRunAt === undefined ? resolveScheduledRunAt(payload) : undefined,
       })
       scheduler.notifyChat(updated.profile, updated.project, updated.chat)
       result = scheduleResponse({ profile: updated.profile, project: updated.project, chat: updated.chat })
     }
     else if (path === '/api/schedule/delete') {
+      state.scheduledForChange(payload)
       const removed = state.deleteScheduled(payload.id)
       scheduler.notifyChat(removed.profile, removed.project, removed.chat)
       result = scheduleResponse({ profile: removed.profile, project: removed.project, chat: removed.chat })
@@ -1272,11 +1275,7 @@ const server = createServer(async (request, response) => {
           result = await state.deleteRecoveryChat(payload)
           break
         case '/api/recovery/fix-all': {
-          const items = Array.isArray(payload.items) ? payload.items : []
-          for (const item of items) {
-            try { await state.recoverChat(item) } catch {}
-          }
-          result = await state.scanRecovery()
+          result = await state.recoverAll(Array.isArray(payload.items) ? payload.items : [])
           break
         }
         case '/api/projects/retry': await state.retry(payload.id); break

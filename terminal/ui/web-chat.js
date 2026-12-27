@@ -136,15 +136,17 @@
     return ext && Object.hasOwn(table, ext) ? table[ext] : '';
   }
 
+  const limits = { count: 8, image: 16, text: 200, other: 32, total: 64 };
+
   function readFile(file, attachments) {
-    const imageMime = attachments?.image && file.size <= 16_000_000 ? detectImageMime(file) : '';
-    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= 32_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
-    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 32_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
-    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 32_000_000 &&
+    const imageMime = attachments?.image && file.size <= limits.image * 1_000_000 ? detectImageMime(file) : '';
+    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= limits.other * 1_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
+    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= limits.other * 1_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
+    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= limits.other * 1_000_000 &&
       ((file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
-    const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
+    const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= limits.text * 1_000 && ((file.type || '').startsWith('text/') ||
       /\.(md|txt|json|yaml|yml|xml|csv|tsv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 32_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
+    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= limits.other * 1_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
     if (!imageMime && !audioMime && !videoMime && !isPdf && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -431,7 +433,6 @@
     const cards = window.UtaruChatFiles(t);
     const scheduledFiles = document.getElementById('schedule-files');
     const schedulePicker = document.getElementById('schedule-picker');
-    let scheduleReads = 0;
     let scheduleDraft = { files: [], skills: [] };
     const scroll = byId('scroll');
     const dock = byId('dock');
@@ -509,6 +510,7 @@
     const scheduleDialog = document.getElementById('schedule-dialog');
     const scheduleClose = document.getElementById('schedule-dialog-close');
     const scheduleClock = document.getElementById('schedule-server-clock');
+    const scheduleDate = document.getElementById('schedule-edit-date');
     const scheduleForm = document.getElementById('schedule-form');
     const scheduleTabTime = document.getElementById('schedule-tab-time');
     const scheduleTabTimer = document.getElementById('schedule-tab-timer');
@@ -533,7 +535,8 @@
     const scheduleList = document.getElementById('schedule-list');
     const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
-    let queueEdit = null;
+    const enqueue = byId('enqueue');
+    let queueEdit = null, queueLoading = false;
     const editingBar = node('div', 'web-queue-item');
     editingBar.hidden = true;
     byId('input-panel').prepend(editingBar);
@@ -552,7 +555,8 @@
     let programmaticScroll = false;
     let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
-    let draftSyncTimer = null, pendingDraftSync = null, lastDraftInputAt = 0;
+    let draftSyncTimer = null;
+    const pendingDrafts = new Map();
     let stopArmed = false, stopArmTimer = null;
     function setStopArmed(armed) {
       clearTimeout(stopArmTimer);
@@ -571,6 +575,7 @@
     }
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
+    let scheduleView = null;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
     let scheduleSelectedMode = '', scheduleSelectedModel = '', scheduleSelectedEffort = '';
     const scheduleExpanded = new Set();
@@ -600,7 +605,7 @@
     let voiceRecorder = null;
     let voiceRecognition = null;
     let voiceStream = null;
-    let voiceChunks = [];
+    let voiceToken = null;
     let voiceTargetBtn = null;
     let voiceTargetInput = null;
     let btwState = null;
@@ -664,6 +669,7 @@
     }
 
     function stopVoice() {
+      voiceToken = null;
       if (voiceRecognition) {
         try { voiceRecognition.stop(); } catch {}
         voiceRecognition = null;
@@ -679,6 +685,7 @@
       for (const btn of [send, scheduleSubmit]) {
         if (!btn) continue;
         delete btn.dataset.recording;
+        delete btn.dataset.transcribing;
       }
       voiceTargetBtn = null;
       voiceTargetInput = null;
@@ -711,7 +718,16 @@
         stopVoice();
         return;
       }
-      if (voiceTargetBtn && voiceTargetBtn !== targetBtn) stopVoice();
+      if (voiceTargetBtn) stopVoice();
+      const token = {};
+      voiceToken = token;
+      const owner = targetInput === scheduleText ? scheduleDraft : draft;
+      function deliver(text) {
+        if (!text?.trim()) return;
+        const currentOwner = targetInput === scheduleText ? (scheduleDialog.open && scheduleDraft) : draft;
+        if (voiceToken === token && active && owner === currentOwner) appendVoiceText(text, targetInput);
+        else if (active) window.prompt(t(1423), text);
+      }
       voiceTargetBtn = targetBtn;
       voiceTargetInput = targetInput;
       const cfg = getVoiceConfig?.() || { engine: 'browser' };
@@ -721,22 +737,30 @@
           return;
         }
         try {
-          voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          if (voiceToken !== token) {
+            for (const track of stream.getTracks()) track.stop();
+            return;
+          }
+          voiceStream = stream;
           const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
             : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
-          voiceChunks = [];
-          voiceRecorder = new MediaRecorder(voiceStream, mime ? { mimeType: mime } : undefined);
-          voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
-          voiceRecorder.onstop = async () => {
-            const chunks = voiceChunks;
-            const recMime = voiceRecorder?.mimeType || 'audio/webm';
-            const btn = targetBtn;
-            const field = targetInput;
-            stopVoice();
+          const chunks = [];
+          const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+          voiceRecorder = recorder;
+          recorder.ondataavailable = event => { if (event.data?.size) chunks.push(event.data); };
+          recorder.onstop = async () => {
+            const recMime = recorder.mimeType || 'audio/webm';
+            for (const track of stream.getTracks()) track.stop();
+            if (voiceToken === token) {
+              if (!chunks.length) return stopVoice();
+              voiceRecorder = voiceStream = null;
+              delete targetBtn.dataset.recording;
+              targetBtn.dataset.transcribing = 'true';
+              updateControls();
+              syncScheduleSubmit();
+            }
             if (!chunks.length) return;
-            btn.dataset.transcribing = 'true';
-            updateControls();
-            syncScheduleSubmit();
             try {
               const blob = new Blob(chunks, { type: recMime });
               const dataUrl = await new Promise((resolve, reject) => {
@@ -747,13 +771,11 @@
               });
               const audio = dataUrl.split(',')[1] || '';
               const res = await api('/voice/transcribe', { audio, mime: recMime, language: cfg.language || '' });
-              appendVoiceText(res?.text || '', field);
+              deliver(res?.text);
             } catch (error) {
               report(error);
             } finally {
-              delete btn.dataset.transcribing;
-              updateControls();
-              syncScheduleSubmit();
+              if (voiceToken === token) stopVoice();
             }
           };
           voiceRecorder.start();
@@ -761,6 +783,7 @@
           updateControls();
           syncScheduleSubmit();
         } catch (error) {
+          if (voiceToken !== token) return;
           stopVoice();
           report(error);
         }
@@ -780,13 +803,14 @@
         for (let i = event.resultIndex; i < event.results.length; i++) {
           if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || '';
         }
-        if (transcript) appendVoiceText(transcript, targetInput);
+        deliver(transcript);
       };
       rec.onerror = event => {
+        if (voiceToken !== token) return;
         if (event.error !== 'aborted' && event.error !== 'no-speech') report(new Error(event.error || t(1257)));
         stopVoice();
       };
-      rec.onend = () => stopVoice();
+      rec.onend = () => { if (voiceToken === token) stopVoice(); };
       voiceRecognition = rec;
       targetBtn.dataset.recording = 'true';
       updateControls();
@@ -847,14 +871,15 @@
     async function askBtw(question) {
       if (!active?.id || !question.trim()) return;
       const id = active.id;
-      btwState = { question: question.trim(), loading: true, answer: '', error: '' };
+      const request = { question: question.trim(), loading: true, answer: '', error: '' };
+      btwState = request;
       renderBtw();
       try {
         const res = await api('/chat/btw', { id, question: btwState.question });
-        if (active?.id !== id) return;
+        if (active?.id !== id || btwState !== request) return;
         btwState = { question: res.question || btwState.question, loading: false, answer: res.answer || '', error: '' };
       } catch (error) {
-        if (active?.id !== id) return;
+        if (active?.id !== id || btwState !== request) return;
         btwState = { question: btwState.question, loading: false, answer: '', error: error.message || String(error) };
       }
       renderBtw();
@@ -1449,7 +1474,7 @@
       modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
-      attach.title = t(1335);
+      attach.title = t(1335, limits);
       const chatId = current?.info?.chat || active?.chat;
       if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
       const native = !queueEdit && slash(input.value);
@@ -1462,13 +1487,17 @@
       const hasContent = Boolean(input.value.trim() || draft?.files.length || draft?.skills.length);
       const recording = send.dataset.recording === 'true';
       const transcribing = send.dataset.transcribing === 'true';
-      const voiceMode = recording || transcribing || (!queueEdit && !hasContent && voiceSupported());
-      const sendDisabled = !active || sending || Boolean(needsCli) || !hasContent;
+      const voiceMode = recording || transcribing || (!draft?.reads && !queueEdit && !hasContent && voiceSupported());
+      const reading = draft?.reads > 0;
+      form.inert = Boolean(queueEdit && sending);
+      const sendDisabled = reading || !active || sending || Boolean(needsCli) || !hasContent;
+      enqueue.hidden = Boolean(queueEdit || localAction || native) || provider !== 'codex' || !isBusy(current?.info?.status);
+      enqueue.disabled = voiceMode || sendDisabled;
       applyActionButton(send, {
         voiceMode,
-        symbol: queueEdit ? '✓' : '↑',
-        label: voiceMode ? t(transcribing ? 1280 : recording ? 1256 : 1255) : t(queueEdit ? 1305 : 312),
-        disabled: voiceMode ? (!active || sending || transcribing) : sendDisabled,
+        symbol: reading ? '…' : queueEdit ? '✓' : '↑',
+        label: reading ? t(1414) : voiceMode ? t(transcribing ? 1280 : recording ? 1256 : 1255) : t(queueEdit ? 1305 : 312),
+        disabled: voiceMode ? (!active || sending || transcribing || reading) : sendDisabled,
       });
     }
 
@@ -1484,18 +1513,40 @@
       renderQueue();
     }
 
+    function cancelQueueEdit() {
+      if (!queueEdit || sending) return;
+      if (queueEdit.resume) void action('resume-queue', { itemId: queueEdit.itemId });
+      finishQueueEdit();
+    }
+
+    function canLeave() {
+      if (!queueEdit) return true;
+      if (sending) {
+        window.alert(t(1422));
+        return false;
+      }
+      if (!window.confirm(t(1415))) return false;
+      cancelQueueEdit();
+      return true;
+    }
+
     async function editQueued(item) {
+      if (queueLoading || queueEdit || sending) return;
       const session = active;
+      queueLoading = true;
       const data = await action('get-queued', { itemId: item.id });
-      if (!data || active !== session || queueEdit) return;
+      queueLoading = false;
+      if (!data) return;
+      if (active !== session || sending) {
+        if (data.resume) void action('resume-queue', { itemId: item.id }, session.id, null);
+        return;
+      }
+      stopVoice();
       queueEdit = { original: draft, itemId: item.id, resume: data.resume };
       draft = { text: data.text, files: data.files, skills: data.skills };
       input.value = draft.text;
       editingBar.hidden = false;
-      editingBar.replaceChildren(node('strong', 'web-queue-text', t(1306)), button(t(1307), () => {
-        if (queueEdit?.resume) void action('resume-queue', { itemId: queueEdit.itemId });
-        finishQueueEdit();
-      }));
+      editingBar.replaceChildren(node('strong', 'web-queue-text', t(1306)), button(t(1307), cancelQueueEdit));
       renderFiles();
       renderQueue();
       fitDraft();
@@ -1571,6 +1622,52 @@
       const info = current?.info || active;
       if (!info?.profile || !info?.project || !info?.chat) return null;
       return { profile: info.profile, project: info.project, chat: info.chat };
+    }
+
+    function currentSchedule(view) {
+      const scope = scheduleScope();
+      return view && view === scheduleView && scheduleDialog.open && scope &&
+        scope.profile === view.profile && scope.project === view.project && scope.chat === view.chat;
+    }
+
+    function unchangedTime() {
+      if (!scheduleEditingId || scheduleKind !== 'time') return null;
+      const item = scheduleItems.find(entry => entry.id === scheduleEditingId);
+      return item?.status === 'pending' && item.wall?.hour === Number(scheduleHour.value) &&
+        item.wall.minute === Number(scheduleMinute.value) ? item : null;
+    }
+
+    function showScheduleDate(valid) {
+      scheduleDate.hidden = !scheduleMeta || !valid;
+      if (scheduleDate.hidden) return;
+      const { timezone, serverNow, fetchedAt } = scheduleMeta;
+      const now = serverNow + Math.max(0, Date.now() - fetchedAt);
+      let format;
+      try {
+        format = new Intl.DateTimeFormat('en-CA', {
+          timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+        });
+      } catch {
+        // A browser may have older time zone data than the server.
+        const wall = unchangedTime()?.wall;
+        scheduleDate.hidden = !wall;
+        if (wall) scheduleDate.textContent = wall.isoDate + ' ' + wall.time + ' · ' + timezone;
+        return;
+      }
+      const original = unchangedTime();
+      const duration = scheduleKind === 'timer' ? Number(scheduleTimerHours.value) * 60 + Number(scheduleTimerMinutes.value) : 0;
+      const instant = original?.runAt ?? (now + duration * 60_000);
+      const parts = Object.fromEntries(format.formatToParts(instant).map(part => [part.type, Number(part.value)]));
+      let { year, month, day, hour, minute } = parts;
+      if (!original && scheduleKind === 'time') {
+        const currentMinute = hour * 60 + minute;
+        hour = Number(scheduleHour.value);
+        minute = Number(scheduleMinute.value);
+        if (hour * 60 + minute <= currentMinute) day++;
+      }
+      const date = new Date(Date.UTC(year, month - 1, day)).toISOString().slice(0, 10);
+      scheduleDate.textContent = date + ' ' + padTime(hour) + ':' + padTime(minute) + ' · ' + timezone;
     }
 
     function setScheduleKind(kind) {
@@ -1748,17 +1845,19 @@
         const m = Number(scheduleTimerMinutes?.value || 0);
         validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
       }
+      showScheduleDate(validWhen);
+      scheduleForm.inert = scheduleBusy;
       const recording = scheduleSubmit.dataset.recording === 'true';
       const transcribing = scheduleSubmit.dataset.transcribing === 'true';
-      const voiceMode = recording || transcribing || (!scheduleEditingId && !hasText && voiceSupported());
+      const voiceMode = recording || transcribing || (!scheduleDraft.reads && !scheduleEditingId && !hasText && voiceSupported());
       const submitLabel = voiceMode
         ? t(transcribing ? 1280 : recording ? 1256 : 1255)
         : t(scheduleEditingId ? 723 : 722);
       applyActionButton(scheduleSubmit, {
         voiceMode,
-        symbol: '↑',
-        label: submitLabel,
-        disabled: voiceMode ? (scheduleBusy || transcribing) : (scheduleBusy || scheduleReads > 0 || !hasText || !validWhen),
+        symbol: scheduleDraft.reads ? '…' : '↑',
+        label: scheduleDraft.reads ? t(1414) : submitLabel,
+        disabled: scheduleBusy || !scheduleMeta || scheduleDraft.reads > 0 || (voiceMode ? transcribing : !hasText || !validWhen),
       });
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
     }
@@ -1791,6 +1890,7 @@
     }
 
     function resetScheduleForm(preserveKind = false) {
+      if (voiceTargetInput === scheduleText) stopVoice();
       scheduleEditingId = null;
       scheduleDraft = { files: [], skills: [] };
       renderScheduledFiles();
@@ -1825,6 +1925,7 @@
     }
 
     function renderScheduleItems(data) {
+      const view = scheduleView;
       if (data) {
         scheduleMeta = {
           timezone: data.timezone || 'UTC',
@@ -1872,23 +1973,27 @@
         const actions = node('div', 'schedule-item-actions');
         if (item.labels?.length) main.append(node('div', 'schedule-item-meta', item.labels.join(' · ')));
         const editBtn = button('✎', async () => {
-          if (scheduleBusy) return;
+          if (!currentSchedule(view) || scheduleBusy) return;
           scheduleBusy = true;
           syncScheduleSubmit();
           try {
-            const scope = scheduleScope();
-            const assets = await api('/schedule?' + new URLSearchParams({ ...scope, id: item.id }));
-            if (!scheduleDialog.open || scope.chat !== scheduleScope()?.chat) return;
+            const assets = await api('/schedule?' + new URLSearchParams({ ...view, id: item.id }));
+            if (!currentSchedule(view)) return;
+            if (voiceTargetInput === scheduleText) stopVoice();
             scheduleDraft = { files: assets.files || [], skills: (assets.skills || []).map((path, i) =>
               ({ path, name: assets.labels[i].slice(7) })) };
             renderScheduledFiles();
           } catch (error) {
-            scheduleError.hidden = false;
-            scheduleError.textContent = error.message;
+            if (currentSchedule(view)) {
+              scheduleError.hidden = false;
+              scheduleError.textContent = errorText(error);
+            }
             return;
           } finally {
-            scheduleBusy = false;
-            syncScheduleSubmit();
+            if (currentSchedule(view)) {
+              scheduleBusy = false;
+              syncScheduleSubmit();
+            }
           }
           scheduleEditingId = item.id;
           setScheduleKind('time');
@@ -1922,18 +2027,25 @@
         expandBtn.title = expandLabel;
         expandBtn.setAttribute('aria-label', expandLabel);
         const delBtn = button('×', async () => {
-          delBtn.disabled = true;
+          if (!currentSchedule(view) || scheduleBusy) return;
+          scheduleBusy = delBtn.disabled = true;
+          syncScheduleSubmit();
           if (scheduleError) scheduleError.hidden = true;
           try {
-            const next = await api('/schedule/delete', { id: item.id });
+            const next = await api('/schedule/delete', { ...view, id: item.id });
+            if (!currentSchedule(view)) return;
             scheduleExpanded.delete(item.id);
             if (scheduleEditingId === item.id) resetScheduleForm(true);
             renderScheduleItems(next);
           } catch (error) {
+            if (!currentSchedule(view)) return;
             delBtn.disabled = false;
-            if (scheduleError) {
-              scheduleError.textContent = error.message || String(error);
-              scheduleError.hidden = false;
+            scheduleError.textContent = errorText(error);
+            scheduleError.hidden = false;
+          } finally {
+            if (currentSchedule(view)) {
+              scheduleBusy = false;
+              syncScheduleSubmit();
             }
           }
         }, 'icon-btn danger');
@@ -1948,6 +2060,14 @@
     async function openScheduleDialog() {
       const scope = scheduleScope();
       if (!scope || !scheduleDialog) return;
+      scheduleView = scope;
+      scheduleItems = [];
+      scheduleMeta = null;
+      scheduleBusy = true;
+      scheduleExpanded.clear();
+      scheduleList.replaceChildren();
+      scheduleEmpty.hidden = true;
+      scheduleClock.textContent = '';
       if (scheduleError) scheduleError.hidden = true;
       resetScheduleForm(false);
       if (scheduleText) scheduleText.placeholder = t(727);
@@ -1956,15 +2076,23 @@
       if (!scheduleDialog.open) scheduleDialog.showModal();
       fitScheduleText();
       clearInterval(scheduleClockTimer);
-      scheduleClockTimer = setInterval(renderScheduleClock, 15_000);
+      scheduleClockTimer = setInterval(() => {
+        renderScheduleClock();
+        syncScheduleSubmit();
+      }, 15_000);
       try {
         const query = new URLSearchParams(scope).toString();
         const data = await api('/schedule?' + query);
-        renderScheduleItems(data);
+        if (currentSchedule(scope)) renderScheduleItems(data);
       } catch (error) {
-        if (scheduleError) {
-          scheduleError.textContent = error.message || String(error);
+        if (currentSchedule(scope)) {
+          scheduleError.textContent = errorText(error);
           scheduleError.hidden = false;
+        }
+      } finally {
+        if (currentSchedule(scope)) {
+          scheduleBusy = false;
+          syncScheduleSubmit();
         }
       }
     }
@@ -2080,55 +2208,52 @@
 
     function flushDraftSync(keepalive = false) {
       clearTimeout(draftSyncTimer);
-      draftSyncTimer = null;
-      const pending = pendingDraftSync;
-      pendingDraftSync = null;
-      if (!pending) return;
-      const payload = {
-        profile: pending.target.profile,
-        project: pending.target.project,
-        chat: pending.target.chat,
-        text: pending.text,
-        skills: pending.skills,
-        updatedAt: pending.updatedAt,
-      };
-      if (keepalive) {
-        try {
-          void fetch('/api/chat/draft', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(payload),
-            keepalive: true,
-            credentials: 'same-origin',
-          }).catch(() => {});
-        } catch {}
-        return;
+      for (const [key, pending] of pendingDrafts) {
+        if (pending.sending && !keepalive) continue;
+        pending.sending = true;
+        const { payload } = pending;
+        const request = keepalive ? fetch('/api/chat/draft', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          keepalive: true,
+          credentials: 'same-origin',
+        }).then(response => response.ok) : api('/chat/draft', payload).then(() => true);
+        void request.catch(() => false).then(ok => {
+          pending.sending = false;
+          if (ok && pendingDrafts.get(key) === pending) pendingDrafts.delete(key);
+        });
       }
-      void api('/chat/draft', payload).catch(() => {});
+    }
+
+    function queueDraft(target, entry, immediate) {
+      const payload = {
+        ...target,
+        text: entry.text || '',
+        skills: (entry.skills || []).map(s => s.path).filter(Boolean),
+        updatedAt: entry.updatedAt,
+      };
+      pendingDrafts.set(draftMapKey(target), { payload });
+      clearTimeout(draftSyncTimer);
+      if (immediate) flushDraftSync();
+      else draftSyncTimer = setTimeout(() => flushDraftSync(), 800);
     }
 
     function scheduleDraftSync(session, entry, immediate = false) {
       if (queueEdit || !entry) return;
       const target = draftTarget(session);
       if (!target) return;
-      const now = Date.now();
-      entry.updatedAt = Math.max(now, (entry.updatedAt || 0) + 1);
+      // The server reserves the next millisecond for a successful send.
+      entry.updatedAt = Math.max(Date.now(), (entry.updatedAt || 0) + 2);
       writeLocalDraft(target, entry);
-      pendingDraftSync = {
-        target,
-        text: entry.text || '',
-        skills: (entry.skills || []).map(s => s.path).filter(Boolean),
-        updatedAt: entry.updatedAt,
-      };
-      clearTimeout(draftSyncTimer);
-      if (immediate) flushDraftSync(false);
-      else draftSyncTimer = setTimeout(() => flushDraftSync(false), 800);
+      queueDraft(target, entry, immediate);
     }
 
     async function pullRemoteDraft(session) {
       const target = draftTarget(session);
       if (!target || queueEdit) return;
       const key = draftMapKey(target);
+      const initialVersion = draft?.updatedAt;
       try {
         const q = `profile=${encodeURIComponent(target.profile)}&project=${encodeURIComponent(target.project)}&chat=${encodeURIComponent(target.chat)}`;
         const remote = await api('/chat/draft?' + q);
@@ -2138,7 +2263,9 @@
         const remoteAt = Number(remote.updatedAt) || 0;
         const localAt = Number(draft.updatedAt) || 0;
         if (remoteAt > localAt) {
-          if (localAt > 0 && Date.now() - lastDraftInputAt < 1500) return;
+          if (draft.updatedAt !== initialVersion) return;
+          pendingDrafts.delete(key);
+          draft.revision = (draft.revision || 0) + 1;
           draft.text = typeof remote.text === 'string' ? remote.text : '';
           draft.skills = skillObjectsFromPaths(remote.skills);
           draft.updatedAt = remoteAt;
@@ -2148,14 +2275,8 @@
           renderFiles();
           updateControls();
           fitDraft();
-        } else if (localAt > remoteAt && (draft.text || draft.skills.length)) {
-          pendingDraftSync = {
-            target,
-            text: draft.text || '',
-            skills: (draft.skills || []).map(s => s.path).filter(Boolean),
-            updatedAt: localAt,
-          };
-          flushDraftSync(false);
+        } else if (localAt > remoteAt && !pendingDrafts.get(key)?.sending) {
+          queueDraft(target, draft, true);
         }
       } catch {}
     }
@@ -2179,14 +2300,27 @@
 
     async function addFiles(list, destination = draft) {
       if (!destination) return;
-      const count = 8 - destination.files.length;
+      destination.reads = (destination.reads || 0) + 1;
+      if (destination === draft) updateControls();
+      if (destination === scheduleDraft) syncScheduleSubmit();
+      try {
+        await readAttachments(list, destination);
+      } finally {
+        destination.reads--;
+        if (destination === draft) updateControls();
+        if (destination === scheduleDraft) syncScheduleSubmit();
+      }
+    }
+
+    async function readAttachments(list, destination) {
+      const count = limits.count - destination.files.length;
       if (list.length > count) report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       const result = await Promise.allSettled([...list].slice(0, count).map(file => readFile(file, current?.settings?.attachments)));
       for (const outcome of result) {
-        if (destination.files.length >= 8) break;
+        if (destination.files.length >= limits.count) break;
         if (outcome.status === 'fulfilled') {
           const bytes = destination.files.reduce((sum, f) => sum + (f.data?.length || 0), 0);
-          if (bytes + outcome.value.data.length > 64 * 1024 * 1024 - 4096) {
+          if (bytes + outcome.value.data.length > limits.total * 1024 * 1024 - 4096) {
             report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
             continue;
           }
@@ -2206,7 +2340,7 @@
       showCaret(Boolean(input.value));
       if (draft) {
         draft.text = input.value;
-        lastDraftInputAt = Date.now();
+        draft.revision = (draft.revision || 0) + 1;
         scheduleDraftSync(active, draft);
       }
       fitDraft();
@@ -2262,31 +2396,43 @@
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
       }
-      const skills = saved.skills.map(skill => skill.path);
       const sentTarget = draftTarget(active);
+      const sentAt = saved.updatedAt || 0;
+      const revision = saved.revision;
+      const sentSkills = new Set(saved.skills);
+      const sentFiles = new Map(saved.files.map(file => [file, { ...file }]));
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text, files: saved.files, skills, queue }, id));
+        action('prompt', {
+          text, files: [...sentFiles.values()], skills: [...sentSkills].map(skill => skill.path), queue,
+          draftUpdatedAt: sentAt, ...(sentTarget?.chat === 'new' ? { draftChat: 'new' } : {}),
+        }, id));
       sending = false;
-      if (accepted && saved.text === text) {
-        saved.text = '';
-        saved.files = [];
-        saved.skills = [];
-        saved.updatedAt = Date.now();
-        if (sentTarget) {
-          if (pendingDraftSync && draftMapKey(pendingDraftSync.target) === draftMapKey(sentTarget)) {
-            clearTimeout(draftSyncTimer);
-            draftSyncTimer = null;
-            pendingDraftSync = null;
+      if (accepted) {
+        const clearText = saved.text === text && saved.revision === revision;
+        const oldSkillCount = saved.skills.length;
+        if (clearText) saved.text = '';
+        saved.files = saved.files.filter(file => !sentFiles.has(file) || sentFiles.get(file).range !== file.range);
+        saved.skills = saved.skills.filter(skill => !sentSkills.has(skill));
+        if (sentTarget && (clearText || saved.skills.length !== oldSkillCount)) {
+          const key = draftMapKey(sentTarget);
+          if (!name && saved.updatedAt === sentAt) {
+            pendingDrafts.delete(key);
+            saved.updatedAt = sentAt ? sentAt + 1 : Date.now();
+            const local = readLocalDraft(sentTarget);
+            if (!local || local.updatedAt <= sentAt) writeLocalDraft(sentTarget, saved);
+          } else {
+            saved.updatedAt = Math.max(Date.now(), saved.updatedAt + 2);
+            writeLocalDraft(sentTarget, saved);
+            queueDraft(sentTarget, saved, true);
           }
-          writeLocalDraft(sentTarget, saved);
         }
         if (saved === draft) {
-          input.value = '';
-          showCaret(false);
+          input.value = saved.text;
+          showCaret(Boolean(saved.text));
           renderFiles();
           fitDraft();
         }
@@ -2309,6 +2455,7 @@
       addList.hidePopover();
       edit.close();
       if (scheduleDialog.open) scheduleDialog.close();
+      cancelQueueEdit();
       showCaret(false);
       queueEdit = null;
       editingBar.hidden = true;
@@ -2370,6 +2517,7 @@
         void pullRemoteDraft(active);
       }
     });
+    window.addEventListener('online', () => flushDraftSync());
     window.addEventListener('pagehide', () => flushDraftSync(true));
 
     input.addEventListener('input', inputChanged);
@@ -2378,6 +2526,10 @@
     if (scheduleClose) scheduleClose.onclick = () => scheduleDialog?.close();
     if (scheduleDialog) {
       scheduleDialog.addEventListener('close', () => {
+        if (scheduleDialog.open) return;
+        scheduleView = null;
+        scheduleMeta = null;
+        scheduleBusy = false;
         clearInterval(scheduleClockTimer);
         scheduleClockTimer = null;
         addList.hidePopover();
@@ -2458,7 +2610,7 @@
     for (const field of [scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
       field?.addEventListener('input', () => {
         const digits = field.value.replace(/\D+/g, '');
-        const next = digits.length > 2 ? digits.slice(-2) : digits;
+        const next = digits.slice(field === scheduleTimerHours ? -3 : -2);
         if (field.value !== next) field.value = next;
         syncScheduleSubmit();
       });
@@ -2467,8 +2619,8 @@
       scheduleForm.onsubmit = async event => {
         event.preventDefault();
         if (scheduleSubmit?.disabled || scheduleSubmit?.dataset.voiceMode === 'true') return;
-        const scope = scheduleScope();
-        if (!scope) return;
+        const scope = scheduleView;
+        if (!currentSchedule(scope) || scheduleBusy) return;
         scheduleBusy = true;
         if (scheduleError) scheduleError.hidden = true;
         syncScheduleSubmit();
@@ -2486,19 +2638,24 @@
             : { hours: Number(scheduleTimerHours.value || 0), minutes: Number(scheduleTimerMinutes.value || 0) }),
         };
         try {
+          const original = unchangedTime();
+          if (original) payload.originalRunAt = original.runAt;
           const data = scheduleEditingId
-            ? await api('/schedule/update', { id: scheduleEditingId, ...payload })
+            ? await api('/schedule/update', { ...scope, id: scheduleEditingId, ...payload })
             : await api('/schedule', { ...scope, ...payload });
+          if (!currentSchedule(scope)) return;
           resetScheduleForm(true);
           renderScheduleItems(data);
         } catch (error) {
-          if (scheduleError) {
-            scheduleError.textContent = error.message || String(error);
+          if (currentSchedule(scope)) {
+            scheduleError.textContent = errorText(error);
             scheduleError.hidden = false;
           }
         } finally {
-          scheduleBusy = false;
-          syncScheduleSubmit();
+          if (currentSchedule(scope)) {
+            scheduleBusy = false;
+            syncScheduleSubmit();
+          }
         }
       };
     }
@@ -2723,26 +2880,22 @@
       dragDepth = 0;
       setDropping(false);
     });
+    enqueue.onclick = () => void submit(true);
     form.onsubmit = event => { event.preventDefault(); void submit(); };
     byId('add-file').onclick = () => {
       addList.hidePopover();
       (scheduleDialog.open ? schedulePicker : picker).click();
     };
     schedulePicker.onchange = () => {
-      scheduleReads++;
-      syncScheduleSubmit();
-      void addFiles(schedulePicker.files, scheduleDraft).finally(() => {
-        scheduleReads--;
-        syncScheduleSubmit();
-      });
+      void addFiles(schedulePicker.files, scheduleDraft);
       schedulePicker.value = '';
     };
     async function loadSkills() {
       try {
-        const skills = await api('/skills?project=' + encodeURIComponent(active.project));
-        if (!addList.matches(':popover-open')) return;
         const destination = scheduleDialog.open ? scheduleDraft : draft;
         if (!destination) return;
+        const skills = await api('/skills?project=' + encodeURIComponent(active.project));
+        if (!addList.matches(':popover-open') || destination !== (scheduleDialog.open ? scheduleDraft : draft)) return;
         skills.forEach(skill => { if (skill.path && skill.name) knownSkillNames.set(skill.path, skill.name); });
         skillsList.replaceChildren(...skills.map(skill => {
           const entry = button(skill.name, () => {
@@ -2916,7 +3069,7 @@
     }
 
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, connection, fitDraft, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, canLeave, receive, connection, fitDraft, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;

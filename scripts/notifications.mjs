@@ -478,6 +478,7 @@ export class Notifications {
       profile: payload.profile || '',
       project: payload.project || '',
       chat: payload.chat || '',
+      ...(payload.botId && payload.taskId && { botId: payload.botId, taskId: payload.taskId }),
       title: formatted.title,
       body: formatted.body,
       timestamp: Date.now(),
@@ -502,6 +503,7 @@ export class Notifications {
   async test(language) {
     const settings = this.#readRaw()
     if (language && LANGUAGES.has(language)) settings.language = language
+    let sent
     const formatted = formatMessage({ event: 'test' }, settings)
     const eventPacket = {
       type: 'notification',
@@ -517,12 +519,9 @@ export class Notifications {
       if (!this.#firebase) {
         throw new Fault('UTR-561', 'Firebase is not configured. Mount firebase.json via FCM_CONFIG_FILE and recreate the container.')
       }
-      const targets = this.auth.fcmTargets()
-      if (!targets.length) {
-        // Still verify we can mint a Google OAuth token with the service account.
-        await this.#getFirebaseAccessToken(this.#firebase)
-      } else {
-        await this.#sendFirebase(this.#firebase, eventPacket, true)
+      sent = await this.#sendFirebase(this.#firebase, eventPacket, true)
+      if (!sent) {
+        throw new Fault('UTR-687', 'No registered device accepted the test notification.', 409)
       }
     } else if (settings.channel === 'ntfy') {
       await this.#sendNtfy(settings.ntfy, eventPacket, true)
@@ -534,7 +533,7 @@ export class Notifications {
     for (const ws of this.#wsClients) {
       if (ws.readyState === 1 && this.#shouldSendWsNotification(ws, settings.channel)) ws.send(serialized)
     }
-    return { ok: true, channel: settings.channel }
+    return { ok: true, channel: settings.channel, ...(sent && { sent }) }
   }
 
   async #getFirebaseAccessToken(sa) {
@@ -574,7 +573,8 @@ export class Notifications {
 
   async #sendFirebase(sa, packet, throwOnError = false) {
     const targets = this.auth.fcmTargets()
-    if (!targets.length || !sa) return
+    if (!targets.length || !sa) return 0
+    let accepted = 0
     let token
     try {
       token = await this.#getFirebaseAccessToken(sa)
@@ -602,12 +602,15 @@ export class Notifications {
                 body: String(packet.body),
                 timestamp: String(packet.timestamp),
                 fcmProjectId: String(sa.project_id),
+                deviceId: String(target.id),
+                ...(packet.botId && { botId: String(packet.botId), taskId: String(packet.taskId) }),
               },
             },
           }),
           signal: AbortSignal.timeout(10_000),
         })
-        if (!res.ok) {
+        if (res.ok) accepted++
+        else {
           const text = await res.text().catch(() => '')
           if (res.status === 404 || text.includes('UNREGISTERED')) {
             this.auth.clearDeviceFcmToken(target.id)
@@ -619,6 +622,7 @@ export class Notifications {
         if (throwOnError) throw error instanceof Fault ? error : new Fault('UTR-563', 'Failed to send test notification.', 502)
       }
     }
+    return accepted
   }
 
   async #sendNtfy(ntfy, packet, throwOnError = false) {
@@ -629,7 +633,8 @@ export class Notifications {
     } else if (ntfy.authKind === 'basic' && ntfy.username) {
       headers.Authorization = `Basic ${Buffer.from(`${ntfy.username}:${ntfy.password || ''}`).toString('base64')}`
     }
-    const route = `utaru://chat?event=${encodeURIComponent(packet.event)}&profile=${encodeURIComponent(packet.profile)}&project=${encodeURIComponent(packet.project)}&chat=${encodeURIComponent(packet.chat)}`
+    const route = `utaru://chat?event=${encodeURIComponent(packet.event)}&profile=${encodeURIComponent(packet.profile)}&project=${encodeURIComponent(packet.project)}&chat=${encodeURIComponent(packet.chat)}` +
+      (packet.botId ? `&botId=${encodeURIComponent(packet.botId)}&taskId=${encodeURIComponent(packet.taskId)}` : '')
     const priority = packet.event === 'approval' || packet.event === 'failed' ? 4 : 3
     try {
       const res = await fetch(ntfy.url, {

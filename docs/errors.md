@@ -244,3 +244,7 @@
 | `UTR-682` | A build import could not finish. Check disk space and permissions before restarting. |
 | `UTR-683` | The server could not check or remove expired builds. Check storage access. |
 | `UTR-684` | The shared tool directory or its local installation service could not start. |
+| `UTR-685` | The selected clock time does not exist on this date. Choose another time or use a timer. |
+| `UTR-686` | The selected clock time occurs twice on this date. Use a timer to choose the exact occurrence. |
+| `UTR-687` | No registered device accepted the test notification. |
+| `UTR-688` | This scheduled message has already started sending and cannot be changed or cancelled. |

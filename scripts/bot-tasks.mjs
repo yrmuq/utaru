@@ -110,11 +110,16 @@ export function nextRun(task, now, zone = serverTimezone()) {
     .format(new Date(now))
     .split('-')
     .map(Number)
-  for (let i = 0; i <= 7; i++) {
+  for (let i = 0; i <= 14; i++) {
     const d = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + i))
     if (!task.days.includes(d.getUTCDay())) continue
-    const at = zonedWallTimeToUtcMs(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), h, m, zone)
-    if (at > now) return at
+    try {
+      const at = zonedWallTimeToUtcMs(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), h, m, zone)
+      if (at > now) return at
+    } catch (error) {
+      if (!['UTR-685', 'UTR-686'].includes(error.code)) throw error
+      // Skip a missing or ambiguous occurrence without disabling the recurring task.
+    }
   }
   invalid()
 }

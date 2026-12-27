@@ -341,3 +341,72 @@ test('Antigravity keeps an account signed in during transient or unknown quota e
   await setImmediate()
   assert.equal(signedOutAuth.status(profile, false), false)
 })
+
+test('Codex uses the actual quota response after startup noise and releases the sign-in cache', async () => {
+  const profile = { id: 'login', provider: 'codex' }
+  const success = { result: { rateLimits: { primary: { usedPercent: 27, windowDurationMins: 300 } } } }
+  const network = { error: { code: -32603, message: 'error sending request: connection reset Bearer private-token' } }
+  const replies = [
+    { error: { code: -32600, message: 'codex account authentication required to read rate limits' } },
+    network, success, network, network,
+    { error: { code: -32603, message: 'HTTP 429 Too Many Requests' } },
+  ]
+  let starts = 0
+  const usage = new Usage({
+    binary: () => process.execPath,
+    spawnCli() {
+      starts++
+      const reply = replies.shift()
+      return spawn(process.execPath, ['-e', `
+        console.error("ERROR codex_app_server: Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.")
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method } = JSON.parse(line)
+          if (id === undefined) return
+          const response = method === 'initialize' ? { result: {} } : ${JSON.stringify(reply)}
+          console.log(JSON.stringify({ id, ...response }))
+        })
+      `])
+    },
+  })
+  const setup = await usage.read(profile, { checkingSignIn: true })
+  assert.equal(setup.issue, 'setup')
+  assert.match(setup.detail, /authentication required/)
+  assert.equal(await usage.read(profile, { checkingSignIn: true, force: true }), setup)
+  const [fresh, shared] = await Promise.all([usage.read(profile), usage.read(profile, { force: true })])
+  assert.equal(fresh, shared)
+  assert.equal(fresh.windows[0].remaining, 73)
+  assert.equal(starts, 3)
+
+  usage.forget(profile.id)
+  const failed = await usage.read(profile)
+  assert.equal(failed.issue, 'network')
+  assert.equal(failed.attempts, 2)
+  assert.match(failed.detail, /-32603: error sending request/)
+  assert.doesNotMatch(failed.detail, /bubblewrap|private-token/)
+  assert.equal(await usage.read(profile, { force: true }), failed)
+  assert.equal(starts, 5)
+
+  usage.forget(profile.id)
+  assert.equal((await usage.read(profile)).issue, 'rate-limit')
+  assert.equal(starts, 6)
+})
+
+test('native clients get a state change when a background Codex sign-in check finishes', async () => {
+  const account = { id: 'login', provider: 'codex' }
+  let changes = 0
+  let loggedIn = true
+  const auth = new AccountAuth({
+    binary: () => process.execPath,
+    bus: async () => {},
+    runCli: async () => { if (!loggedIn) throw new Error('Not logged in') },
+  }, null, () => { changes++ })
+  assert.equal(auth.status(account), false)
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+  assert.equal(changes, 1)
+  await auth.verify(account)
+  assert.equal(changes, 1)
+  loggedIn = false
+  await auth.verify(account)
+  assert.equal(changes, 2)
+})

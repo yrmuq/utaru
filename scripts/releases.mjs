@@ -19,19 +19,24 @@ export class AppRelease {
     db.exec(`CREATE TABLE IF NOT EXISTS app_release(
       slot INTEGER PRIMARY KEY CHECK(slot = 1), checked_at INTEGER NOT NULL, latest_tag TEXT
     )`)
-    this.read = db.prepare('SELECT latest_tag FROM app_release WHERE slot = 1')
+    if (!db.prepare('PRAGMA table_info(app_release)').all().some(col => col.name === 'check_failed')) {
+      db.exec('ALTER TABLE app_release ADD COLUMN check_failed INTEGER NOT NULL DEFAULT 0')
+    }
+    this.read = db.prepare('SELECT latest_tag, check_failed FROM app_release WHERE slot = 1')
+    this.failed = db.prepare('UPDATE app_release SET check_failed = 1 WHERE slot = 1 AND checked_at = ?')
     this.claim = db.prepare(`INSERT INTO app_release(slot, checked_at) VALUES (1, ?)
       ON CONFLICT(slot) DO UPDATE SET checked_at = excluded.checked_at
       WHERE app_release.checked_at <= excluded.checked_at - ? RETURNING slot`)
-    this.save = db.prepare('UPDATE app_release SET latest_tag = ? WHERE slot = 1 AND checked_at = ?')
+    this.save = db.prepare('UPDATE app_release SET latest_tag = ?, check_failed = 0 WHERE slot = 1 AND checked_at = ?')
   }
 
   status() {
-    const tag = this.read.get()?.latest_tag
+    const status = this.read.get()
+    const tag = status?.latest_tag
     const latest = tag && stableTag.exec(tag)?.[1]
     const current = stableTag.exec(this.current)?.[1]
     const update = isNewer(latest, current) ? { version: latest, url: `https://github.com/${releaseRepository}/releases/tag/${tag}` } : null
-    return { current: this.current, update }
+    return { current: this.current, update, ...(status?.check_failed && { checkFailed: true }) }
   }
 
   async check(now = Date.now()) {
@@ -45,9 +50,9 @@ export class AppRelease {
         const release = await response.json()
         if (typeof release.tag_name === 'string' && stableTag.test(release.tag_name) && !release.draft && !release.prerelease) {
           this.save.run(release.tag_name, now)
-        } else this.save.run(null, now)
-      }
-    } catch { /* Keep the last known release if GitHub is unreachable. */ }
+        } else this.failed.run(now)
+      } else this.failed.run(now)
+    } catch { this.failed.run(now) }
   }
 }
 

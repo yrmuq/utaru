@@ -90,6 +90,11 @@ export class State {
         updated_at INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (profile, project, conversation)
       );
+      CREATE TABLE IF NOT EXISTS retired_project_names(name TEXT PRIMARY KEY, retired_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS retired_drafts(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        project TEXT NOT NULL, conversation TEXT NOT NULL, text TEXT NOT NULL, skills TEXT NOT NULL, updated_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS scheduled_messages(
         id TEXT PRIMARY KEY,
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
@@ -554,6 +559,8 @@ export class State {
 
   saveDraft({ profile, project, chat, text = '', skills = [], updatedAt } = {}) {
     const { profile: profId, project: projName, conversation } = this.#normalizeDraftKey({ profile, project, chat })
+    this.ensureAvailable(projName)
+    this.project(projName)
     if (typeof text !== 'string' || text.includes('\0') || text.length > 200_000) {
       throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
     }
@@ -565,7 +572,9 @@ export class State {
     const existing = this.db.prepare(
       'SELECT text, skills, updated_at FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
     ).get(profId, projName, conversation)
-    if (existing && Number(existing.updated_at) > ts) {
+    const retired = this.db.prepare('SELECT retired_at FROM retired_project_names WHERE name = ?').get(projName)
+    if (retired && ts <= retired.retired_at) return this.readDraft({ profile, project, chat })
+    if (existing && Number(existing.updated_at) >= ts) {
       let existingSkills = []
       try {
         const parsed = JSON.parse(existing.skills)
@@ -576,42 +585,52 @@ export class State {
     this.db.prepare(
       'INSERT OR REPLACE INTO chat_drafts(profile, project, conversation, text, skills, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(profId, projName, conversation, text, JSON.stringify(cleanSkills), ts)
-    // Prune stale cleared tombstones older than 7 days and keep total rows bounded.
+    // Only confirmed clears expire. An unsent draft may be the user’s only copy.
     this.db.prepare("DELETE FROM chat_drafts WHERE text = '' AND skills = '[]' AND updated_at < ?").run(now - 7 * 86_400_000)
-    this.db.exec('DELETE FROM chat_drafts WHERE rowid IN (SELECT rowid FROM chat_drafts ORDER BY updated_at DESC LIMIT -1 OFFSET 512)')
     this.onNativeChange?.('drafts')
     return { text, skills: cleanSkills, updatedAt: ts }
   }
 
-  clearDraft({ profile, project, chat }) {
-    if (!profile || !project || !UUID.test(profile) || !validProject(project)) return
+  clearDraft({ profile, project, chat }, sentAt, sentText) {
+    if (!profile || !UUID.test(profile) || !validProject(project)) return
+    const conversation = chat || 'new'
+    if (conversation !== 'new' && !UUID.test(conversation)) return
     const now = Date.now()
-    const targets = new Set(['new'])
-    if (chat && UUID.test(chat)) targets.add(chat)
-    let changed = false
-    for (const conv of targets) {
-      if (conv === 'new' && chat && UUID.test(chat)) continue
-      const existing = this.db.prepare(
-        'SELECT text, skills FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
-      ).get(profile, project, conv)
-      if (existing && (existing.text || existing.skills !== '[]')) {
-        this.db.prepare(
-          "INSERT OR REPLACE INTO chat_drafts(profile, project, conversation, text, skills, updated_at) VALUES (?, ?, ?, '', '[]', ?)"
-        ).run(profile, project, conv, now)
-        changed = true
-      }
-    }
-    if (changed) this.onNativeChange?.('drafts')
+    const existing = this.db.prepare(
+      'SELECT text, updated_at FROM chat_drafts WHERE profile = ? AND project = ? AND conversation = ?'
+    ).get(profile, project, conversation)
+    const previous = existing?.updated_at ?? 0
+    const version = sentAt === undefined ? Math.max(now, previous) : Math.min(sentAt, now + 60_000)
+    if (!Number.isSafeInteger(version) || previous > version) return
+    if (existing && previous === version && sentText !== undefined && existing.text.trim() !== sentText.trim()) return
+    // A delayed acknowledgement must not outrank a newer edit still on its way.
+    this.db.prepare(
+      "INSERT OR REPLACE INTO chat_drafts(profile, project, conversation, text, skills, updated_at) VALUES (?, ?, ?, '', '[]', ?)"
+    ).run(profile, project, conversation, version ? version + 1 : now)
+    this.onNativeChange?.('drafts')
   }
 
-  saveQueue({ profile, project, chat }, items) {
+  saveQueue({ profile, project, chat }, items, scheduledId) {
     if (!items.length) {
       this.db.prepare('DELETE FROM chat_queue WHERE profile=? AND project=? AND conversation=?').run(profile,project,chat)
       return
     }
     const data = JSON.stringify(items)
     if (Buffer.byteLength(data) > 64 * 1024 * 1024) throw new Fault('UTR-658', 'The chat queue exceeds 64 MiB.', 413)
-    this.db.prepare('INSERT OR REPLACE INTO chat_queue VALUES(?,?,?,?)').run(profile,project,chat,data)
+    const save = this.db.prepare('INSERT OR REPLACE INTO chat_queue VALUES(?,?,?,?)')
+    if (!scheduledId) return save.run(profile, project, chat, data)
+    // Transfer ownership in one commit so a restart cannot offer two copies.
+    this.db.exec('SAVEPOINT schedule_to_queue')
+    try {
+      const match = this.db.prepare(`DELETE FROM scheduled_messages WHERE id=? AND profile=? AND project=?
+        AND conversation=? AND status='dispatching'`).run(scheduledId, profile, project, chat)
+      if (!match.changes) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+      save.run(profile, project, chat, data)
+      this.db.exec('RELEASE schedule_to_queue')
+    } catch (error) {
+      this.db.exec('ROLLBACK TO schedule_to_queue; RELEASE schedule_to_queue')
+      throw error
+    }
   }
 
   resetProjectPermissions(project) {
@@ -689,6 +708,9 @@ export class State {
   }
 
   async #ensureFree(name, { closeIdleChats = false } = {}) {
+    if (this.db.prepare("SELECT 1 FROM scheduled_messages WHERE project=? AND status='dispatching'").get(name)) {
+      throw new Fault('UTR-015', 'Wait for scheduled messages to finish dispatching.', 409)
+    }
     if (this.bots?.running(name)) throw new Fault('UTR-602', 'Wait for the bot to finish its work.', 409)
     if (this.db.prepare(`SELECT 1 FROM webhook_jobs WHERE project = ? AND status IN ('queued', 'running')`).get(name)) {
       throw new Fault('UTR-015', 'Wait for the project’s webhook jobs to finish.', 409)
@@ -893,6 +915,7 @@ export class State {
     const targetList = profile === null && list ? this.projectList(list).id : null
     const target = join(this.projects, name)
     if (exists(target)) throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
+    this.#retireDrafts(name)
     mkdirSync(target, { mode: 0o755 })
     if (process.getuid() === 0) chownSync(target, 1000, 1000)
     try {
@@ -983,11 +1006,15 @@ export class State {
         provider: owner?.provider ?? null,
       }
     })
-    const results = await Promise.allSettled(profiles.map(profile => this.sandbox.metadata(profile, 'diagnose', { projects })))
+    const results = await Promise.allSettled(profiles.map(async profile => this.sandbox.metadata(profile, 'diagnose', { projects })))
+    const unavailable = []
     const issues = []
     results.forEach((result, index) => {
       const profile = profiles[index]
-      if (result.status !== 'fulfilled' || !Array.isArray(result.value)) return
+      if (result.status !== 'fulfilled' || !Array.isArray(result.value)) {
+        unavailable.push(profile.id)
+        return
+      }
       for (const issue of result.value) {
         issues.push({
           ...issue,
@@ -998,19 +1025,63 @@ export class State {
       }
     })
     issues.sort((a, b) => (b.updated || 0) - (a.updated || 0))
-    this.recovery = { scannedAt: Date.now(), count: issues.length, issues }
+    this.recovery = { scannedAt: Date.now(), count: issues.length, issues, unavailable }
     return { ...this.recovery, projects, projectList }
   }
 
-  async recoverChat({ profile, id, project, kind = 'chat' }) {
+  #moveChatData(profile, id, project, preflight) {
+    this.db.exec('SAVEPOINT move_chat')
+    try {
+      for (const table of ['chat_drafts', 'chat_queue', 'scheduled_messages', 'web_chat_modes', 'web_chat_timings', 'webhook_chats']) {
+        this.db.prepare(`UPDATE ${table} SET project=? WHERE profile=? AND conversation=? AND project<>?`).run(project, profile, id, project)
+      }
+      for (const table of ['unread_chats', 'chat_preview']) {
+        this.db.prepare(`UPDATE OR IGNORE ${table} SET project=? WHERE profile=? AND conversation=?`).run(project, profile, id)
+        this.db.prepare(`DELETE FROM ${table} WHERE profile=? AND conversation=? AND project<>?`).run(profile, id, project)
+      }
+      if (preflight) this.db.exec('ROLLBACK TO move_chat')
+      this.db.exec('RELEASE move_chat')
+    } catch (error) {
+      this.db.exec('ROLLBACK TO move_chat; RELEASE move_chat')
+      if (error.errcode === 1555 || error.errcode === 2067) throw new Fault('UTR-017', 'The destination already contains chat data.', 409)
+      throw error
+    }
+  }
+
+  async #recoverOne({ profile, id, project, kind = 'chat' }) {
     const owner = this.profile(profile)
     if (kind !== 'corrupt-ui-json') {
       this.project(project)
       this.ensureAvailable(project)
       if (typeof id !== 'string' || !UUID.test(id)) throw new Fault('UTR-054', 'Invalid chat ID.')
+      if (this.sessions.list().some(session => session.profile === profile && session.chat === id) ||
+          this.db.prepare("SELECT 1 FROM scheduled_messages WHERE profile=? AND conversation=? AND status='dispatching'").get(profile, id)) {
+        throw new Fault('UTR-035', 'Close this chat before moving it.', 409)
+      }
+      this.#moveChatData(profile, id, project, true)
     }
     await this.sandbox.metadata(owner, 'recover', { id, project, kind })
+    if (kind !== 'corrupt-ui-json') {
+      this.#moveChatData(profile, id, project, false)
+      this.onNativeChange?.('drafts')
+      this.onNativeChange?.('schedule')
+    }
+  }
+
+  async recoverChat(payload) {
+    await this.#recoverOne(payload)
     return this.scanRecovery()
+  }
+
+  async recoverAll(items) {
+    const failures = []
+    for (const item of items) {
+      try { await this.#recoverOne(item) }
+      catch (error) {
+        failures.push({ profile: item?.profile, id: item?.id, code: error instanceof Fault ? error.code : 'UTR-018' })
+      }
+    }
+    return { ...await this.scanRecovery(), failures }
   }
 
   async deleteRecoveryChat({ profile, id }) {
@@ -1072,6 +1143,16 @@ export class State {
     `).get(id) ?? null
   }
 
+  scheduledForChange({ id, profile, project, chat }) {
+    const item = this.getScheduled(id)
+    if (!item || item.profile !== profile || item.project !== project || item.chat !== chat) {
+      throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    }
+    this.ensureAvailable(project)
+    if (item.status === 'dispatching') throw new Fault('UTR-688', 'This scheduled message is already sending.', 409)
+    return item
+  }
+
   addScheduled({ profile, project, chat, text, mode, model, effort, runAt, assets = {} }) {
     this.profile(profile)
     this.project(project)
@@ -1098,9 +1179,11 @@ export class State {
     return this.getScheduled(id)
   }
 
-  updateScheduled({ id, text, mode, model, effort, runAt, assets }) {
+  updateScheduled({ id, text, mode, model, effort, runAt, assets, originalRunAt }) {
     const existing = this.getScheduled(id)
-    if (!existing || existing.status === 'dispatching') throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    if (!existing || (originalRunAt !== undefined && originalRunAt !== existing.runAt)) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    if (existing.status === 'dispatching') throw new Fault('UTR-688', 'This scheduled message is already sending.', 409)
+    if (originalRunAt !== undefined) runAt = existing.runAt
     assets ??= this.scheduledAssets(id)
     const cleanText = typeof text === 'string' ? text.trim() : ''
     if ((!cleanText && !assets.files?.length && !assets.skills?.length) || cleanText.length > 200_000) throw new Fault('UTR-245', 'Enter a message or attach a supported file.')
@@ -1119,23 +1202,27 @@ export class State {
   deleteScheduled(id) {
     const existing = this.getScheduled(id)
     if (!existing) throw new Fault('UTR-257', 'This scheduled message was not found.', 404)
+    if (existing.status === 'dispatching') throw new Fault('UTR-688', 'This scheduled message is already sending.', 409)
     this.db.prepare('DELETE FROM scheduled_messages WHERE id = ?').run(id)
     return existing
   }
 
   claimDueScheduled(now = Date.now()) {
-    const due = this.db.prepare(`
-      SELECT id, profile, project, conversation AS chat, text, mode, model, effort, run_at AS runAt, status, created_at AS createdAt
-      FROM scheduled_messages
-      WHERE status = 'pending' AND run_at <= ?
-      ORDER BY run_at ASC, created_at ASC
-    `).all(now)
-    const claimed = []
-    for (const item of due) {
-      const res = this.db.prepare(`UPDATE scheduled_messages SET status = 'dispatching' WHERE id = ? AND status = 'pending'`).run(item.id)
-      if (res.changes) claimed.push(item)
-    }
-    return claimed
+    // One claim per worker. Later timers remain editable while a chat is opening.
+    return this.db.prepare(`
+      UPDATE scheduled_messages SET status = 'dispatching' WHERE id = (
+        SELECT id FROM scheduled_messages AS m
+        WHERE m.status = 'pending' AND m.run_at <= ?
+          AND NOT EXISTS (SELECT 1 FROM operations WHERE oldName=m.project OR newName=m.project)
+          AND NOT EXISTS (
+            SELECT 1 FROM scheduled_messages AS busy
+            WHERE busy.profile=m.profile AND busy.project=m.project AND busy.conversation=m.conversation
+              AND busy.status = 'dispatching'
+          )
+        ORDER BY run_at, created_at, rowid LIMIT 1
+      )
+      RETURNING id, profile, project, conversation AS chat, text, mode, model, effort, run_at AS runAt
+    `).get(now)
   }
 
   completeScheduled(id) {
@@ -1174,6 +1261,13 @@ export class State {
     return { profiles, projects, projectLists: this.projectLists(), pending: operations, unavailable, recovery: this.recovery,
       sessions: sessions.map(session => ({ ...session, unread: isUnread(session.profile, session.project, session.chat) })), jobs,
       remote: this.remote?.list() ?? [], preferences: this.preferences() }
+  }
+
+  #retireDrafts(name) {
+    // Older versions accepted late saves for a folder that no longer existed.
+    this.db.prepare(`INSERT INTO retired_drafts SELECT profile, project, conversation, text, skills, updated_at
+      FROM chat_drafts WHERE project = ? AND (text <> '' OR skills <> '[]')`).run(name)
+    this.db.prepare('DELETE FROM chat_drafts WHERE project = ?').run(name)
   }
 
   async mutate(action, oldName, newName) {
@@ -1222,7 +1316,9 @@ export class State {
       if (action === 'delete') rmSync(target, { recursive: true, force: true })
       this.db.exec('BEGIN')
       try {
+        this.db.prepare('INSERT OR REPLACE INTO retired_project_names VALUES (?, ?)').run(oldName, Date.now())
         if (newName) {
+          this.#retireDrafts(newName)
           const previous = this.db.prepare('SELECT profile, position, note, list FROM projects WHERE name = ?').get(oldName)
           this.db.prepare('INSERT OR REPLACE INTO projects(name, profile, position, note, list) VALUES (?, ?, ?, ?, ?)')
             .run(newName, previous?.profile ?? null, previous?.position ?? null, previous?.note ?? null, previous?.list ?? null)

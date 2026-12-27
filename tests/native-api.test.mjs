@@ -57,6 +57,17 @@ test('v1 publishes the registered methods, input contracts and explicit public o
   const parse = (path, data) => validate(resolveOperation('POST', path, new URLSearchParams()).op.input, data)
   const post = { id: randomUUID(), text: 'hello', queue: true, skills: ['/skills/example/SKILL.md'], files: [{ name: 'note.txt', text: 'abc' }] }
   assert.deepEqual(parse('chat/prompt', post), post)
+  const prompt = { ...post, draftUpdatedAt: 123, draftChat: 'new' }
+  assert.deepEqual(parse('chat/prompt', prompt), prompt)
+  const target = { id: randomUUID(), profile: randomUUID(), project: 'demo', chat: randomUUID() }
+  const edit = { ...target, text: 'keep date', files: [], skills: [], kind: 'time', hour: 12, minute: 0, originalRunAt: Date.now() }
+  assert.deepEqual(parse('schedule/update', edit), edit)
+  assert.deepEqual(parse('schedule/delete', target), target)
+  assert.throws(() => parse('schedule/delete', { id: target.id }), { code: 'UTR-676' })
+  const clear = { action: 'clearTask', id: 'b', taskId: 't' }
+  assert.deepEqual(parse('bots', clear), clear)
+  const send = { ...clear, action: 'send', message: 'one', idempotencyKey: randomUUID() }
+  assert.deepEqual(parse('bots', send), send)
   const tree = { action: 'save', kind: 'skills', id: 'notes', files: [{ path: 'example' }, { path: 'example/test', data: 'YWJj' }] }
   assert.deepEqual(parse('packages', tree), tree)
   for (const mode of ['shell', 'login']) assert.throws(() => parse('sessions/start', { mode }), { code: 'UTR-676' })

@@ -1,0 +1,444 @@
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { test } from 'node:test'
+import { chromium } from 'playwright-core'
+
+const vendor = {
+  'marked.js': 'marked/lib/marked.umd.js', 'purify.js': 'dompurify/dist/purify.min.js',
+  'xterm.js': '@xterm/xterm/lib/xterm.js', 'fit.js': '@xterm/addon-fit/lib/addon-fit.js',
+}
+
+function delayed() {
+  const started = Promise.withResolvers()
+  const response = Promise.withResolvers()
+  return {
+    handle: body => { started.resolve(body); return response.promise },
+    started: started.promise,
+    reply: (json, status = 200) => response.resolve({ json, status }),
+  }
+}
+
+async function setup(browser, t) {
+  const page = await browser.newPage({ locale: 'ru-RU', serviceWorkers: 'block' })
+  page.setDefaultTimeout(12000)
+  const errors = []
+  page.on('pageerror', error => errors.push(error.stack))
+  t.after(async () => {
+    await page.close()
+    assert.deepEqual(errors, [])
+  })
+  const sessions = ['A', 'B', 'C'].map(id => ({
+    id, chat: id, project: 'sample', profile: 'one', status: 'idle', view: 'utaru', mode: 'resume',
+  }))
+  const state = {
+    profiles: [{ id: 'one', provider: 'codex', label: 'Test' }, { id: 'two', provider: 'codex', label: 'Second' }],
+    projects: [{ name: 'sample', profile: 'one', chats: [] }],
+    sessions, projectLists: [], pending: [], unavailable: [], jobs: [], remote: [], releases: [],
+    preferences: { chatView: 'utaru' },
+  }
+  const handlers = {
+    '/auth/status': () => ({ json: { authenticated: true } }),
+    '/appearance': () => ({ json: { fonts: [], themes: [], sounds: [] } }),
+    '/state': () => ({ json: state }),
+    '/github/projects': () => ({ json: { repos: [] } }),
+  }
+  const posts = []
+  await page.route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.hostname !== 'test.invalid') return route.abort()
+    const path = url.pathname
+    if (!path.startsWith('/api/')) {
+      const file = path === '/' ? 'terminal/index.html' : path.startsWith('/vendor/') ? 'node_modules/' + vendor[path.slice(8)]
+        : path.startsWith('/languages/') ? path.slice(1) : 'terminal' + path
+      return existsSync(file) ? route.fulfill({ path: file }) : route.abort()
+    }
+    const body = route.request().postDataJSON()
+    const endpoint = path.slice(4)
+    if (body) posts.push({ endpoint, body })
+    if (endpoint.startsWith('/usage/')) return route.fulfill({ json: { windows: [], at: Date.now() } })
+    const response = await handlers[endpoint]?.(body, url.searchParams)
+    await route.fulfill(response ?? { json: {} })
+  })
+  const sockets = []
+  await page.routeWebSocket('**/*', socket => {
+    const info = sessions.find(item => socket.url().endsWith('/' + item.id))
+    const entry = { id: info.id, messages: [] }
+    sockets.push(entry)
+    socket.onMessage(message => entry.messages.push(JSON.parse(message)))
+    socket.send(JSON.stringify({
+      type: 'web-chat', full: true, info, items: [],
+      settings: { attachments: { text: true }, commands: [] },
+    }))
+  })
+  await page.goto('http://test.invalid/')
+  await page.waitForFunction(() => snapshot.sessions.length === 3)
+  await page.evaluate(() => selectSession('A'))
+  await page.waitForFunction(() => webChat.status() === 'idle')
+  return { page, handlers, state, posts, sockets }
+}
+
+test('browser operations remain attached to their original chats and dialogs', { timeout: 180_000 }, async t => {
+  const executablePath = [chromium.executablePath(), '/usr/local/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(existsSync)
+  if (!executablePath) return t.skip('Chromium unavailable')
+  const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
+  t.after(() => browser.close())
+
+  await t.test('delayed schedules, scoped deletes, multi-day edit and daylight saving errors', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const old = delayed()
+    const runAt = Date.UTC(2026, 11, 30, 11, 22)
+    const list = id => ({
+      timezone: 'UTC', serverNow: Date.UTC(2026, 11, 27), serverWall: { isoDate: '2026-12-27' },
+      items: [{ id, text: 'Task ' + id, runAt, status: 'pending', wall: { hour: 11, minute: 22, time: '11:22', isoDate: '2026-12-30' } }],
+    })
+    handlers['/schedule'] = (_, query) => query.has('id') ? { json: { files: [], skills: [] } }
+      : query.get('chat') === 'A' ? old.handle() : { json: list('B') }
+    const open = page.locator('#web-chat-schedule')
+    await open.click()
+    await old.started
+    await page.locator('#schedule-dialog-close').click()
+    await page.evaluate(() => selectSession('B'))
+    await open.click()
+    await page.locator('.schedule-item').waitFor()
+    const late = page.waitForResponse(response => response.url().includes('chat=A') && response.url().includes('/schedule?'))
+    old.reply(list('A'))
+    await (await late).finished()
+    await page.locator('.schedule-item-actions button').first().click()
+    await page.waitForFunction(() => document.getElementById('schedule-text').value === 'Task B')
+    assert.match(await page.locator('#schedule-edit-date').textContent(), /2026-12-30.*11:22.*UTC/)
+    await page.locator('#schedule-text').fill('Revised')
+    handlers['/schedule/update'] = () => ({ json: { code: 'UTR-685' }, status: 400 })
+    await page.locator('#schedule-submit').click()
+    await page.locator('#schedule-error').waitFor()
+    assert.match(await page.locator('#schedule-error').textContent(), /UTR-685.*таймер/)
+    const update = posts.find(post => post.endpoint === '/schedule/update').body
+    assert.equal(update.originalRunAt, runAt)
+    assert.equal(update.chat, 'B')
+    handlers['/schedule/delete'] = () => ({ json: { ...list('B'), items: [] } })
+    await page.locator('.schedule-item-actions .danger').click()
+    await page.locator('#schedule-empty').waitFor()
+    assert.deepEqual(posts.find(post => post.endpoint === '/schedule/delete').body,
+      { id: 'B', chat: 'B', project: 'sample', profile: 'one' })
+  })
+
+  await t.test('file reads block send, only submitted files clear, draft versions survive a late reply', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const prompt = delayed()
+    handlers['/chat/prompt'] = prompt.handle
+    const input = page.locator('#web-chat-input')
+    const send = page.locator('#web-chat-send')
+    const files = page.locator('#web-chat-file-picker')
+    await page.evaluate(() => {
+      const read = FileReader.prototype.readAsDataURL
+      FileReader.prototype.readAsDataURL = function(file) {
+        FileReader.prototype.readAsDataURL = read
+        window.completeRead = () => read.call(this, file)
+      }
+    })
+    const file = name => ({ name, buffer: Buffer.from('sample'), mimeType: 'text/plain' })
+    await input.fill('first')
+    await files.setInputFiles(file('first.txt'))
+    assert.ok(await send.isDisabled())
+    await page.evaluate(() => completeRead())
+    await send.click()
+    const body = await prompt.started
+    assert.equal(body.files.length, 1)
+    assert.ok(body.draftUpdatedAt > 0)
+    await files.setInputFiles(file('next.txt'))
+    await input.fill('second')
+    prompt.reply({ ok: true })
+    await page.waitForFunction(() => !document.getElementById('web-chat-send').disabled)
+    assert.equal(await input.inputValue(), 'second')
+    assert.match(await page.locator('#web-chat-files').textContent(), /next.txt/)
+    assert.doesNotMatch(await page.locator('#web-chat-files').textContent(), /first.txt/)
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('utaru.draft.one.sample.A')))
+    assert.equal(stored.text, 'second')
+    assert.ok(stored.updatedAt > body.draftUpdatedAt)
+  })
+
+  await t.test('empty draft retries after network failure and an old /btw cannot reopen', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const input = page.locator('#web-chat-input')
+    const attempts = []
+    handlers['/chat/draft'] = body => {
+      if (!body) return { json: {} }
+      attempts.push(body)
+      return { json: {}, status: attempts.length === 1 ? 503 : 200 }
+    }
+    await input.fill('delete me')
+    const failed = page.waitForResponse(response => response.url().endsWith('/chat/draft') && response.status() === 503)
+    await input.fill('')
+    await (await failed).finished()
+    const retried = page.waitForResponse(response => response.url().endsWith('/chat/draft') && response.ok())
+    await page.evaluate(() => dispatchEvent(new Event('online')))
+    await retried
+    assert.equal(attempts[0].text, '')
+    assert.deepEqual(attempts[1], attempts[0])
+    const old = delayed()
+    handlers['/chat/btw'] = old.handle
+    await input.fill('/btw old')
+    await page.locator('#web-chat-send').click()
+    await old.started
+    await page.locator('#web-chat-btw button').click()
+    const late = page.waitForResponse(response => response.url().endsWith('/chat/btw'))
+    old.reply({ answer: 'late' })
+    await (await late).finished()
+    assert.ok(await page.locator('#web-chat-btw').isHidden())
+  })
+
+  await t.test('a late recognition result offers a copy and never enters another editor', async t => {
+    const { page } = await setup(browser, t)
+    await page.evaluate(() => {
+      window.SpeechRecognition = class {
+        start() { window.recognition = this }
+        stop() {}
+      }
+      window.prompt = (_, text) => { window.dictation = text }
+      webChat.syncVoice()
+    })
+    await page.locator('#web-chat-send').click()
+    await page.evaluate(() => {
+      selectSession('B')
+      recognition.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'message A' } }] })
+    })
+    assert.equal(await page.locator('#web-chat-input').inputValue(), '')
+    assert.equal(await page.evaluate(() => window.dictation), 'message A')
+  })
+
+  await t.test('explicit enqueue, discard confirmation and pause ownership', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const prompt = delayed()
+    handlers['/chat/prompt'] = prompt.handle
+    handlers['/chat/get-queued'] = () => ({ json: { text: 'queued', skills: [], files: [], resume: true } })
+    const resume = delayed()
+    handlers['/chat/resume-queue'] = resume.handle
+    await page.evaluate(() => webChat.receive({
+      type: 'web-chat', info: { ...activeSession(), status: 'working' },
+      queued: [{ id: 'existing', editable: true, text: 'queued' }],
+    }))
+    await page.locator('#web-chat-input').fill('another')
+    await page.locator('#web-chat-enqueue').click()
+    assert.equal((await prompt.started).queue, true)
+    prompt.reply({ ok: true })
+    await page.waitForFunction(() => !document.getElementById('web-chat-input').value)
+    await page.locator('.web-queue-item button').first().click()
+    await page.waitForFunction(() => document.getElementById('web-chat-input').value === 'queued')
+    page.once('dialog', dialog => dialog.dismiss())
+    await page.evaluate(() => selectSession('B'))
+    assert.equal(await page.evaluate(() => active), 'A')
+    page.once('dialog', dialog => dialog.accept())
+    await page.evaluate(() => selectSession('B'))
+    assert.equal(await page.evaluate(() => active), 'B')
+    assert.deepEqual(await resume.started, { id: 'A', itemId: 'existing' })
+    resume.reply({ ok: true })
+  })
+
+  await t.test('split drafts, hidden views and a fresh socket after reauthentication', async t => {
+    const { page, handlers, sockets } = await setup(browser, t)
+    const prompt = delayed()
+    handlers['/chat/prompt'] = prompt.handle
+    await page.evaluate(async () => {
+      snapshot.sessions.find(item => item.id === 'C').view = 'cli'
+      await openInSplit({ name: 'sample' }, { id: 'C', profile: 'one' })
+    })
+    assert.equal(await page.evaluate(() => splitChat.sessionId()), null)
+    await page.evaluate(() => openInSplit({ name: 'sample' }, { id: 'B', profile: 'one' }))
+    const field = page.locator('#split-chat-pane textarea')
+    await field.fill('first')
+    await field.press('Enter')
+    assert.equal((await prompt.started).id, 'B')
+    await field.fill('next')
+    const late = page.waitForResponse(response => response.url().endsWith('/chat/prompt'))
+    prompt.reply({ ok: true })
+    await (await late).finished()
+    await page.evaluate(() => setSidebarMode('projects'))
+    await page.locator('#projects-view .gh-state-card').waitFor()
+    for (const id of ['A', 'B']) {
+      const messages = sockets.find(socket => socket.id === id).messages
+      assert.equal(messages.filter(message => 'viewing' in message).at(-1).viewing, false)
+    }
+    await page.evaluate(() => setSidebarMode('chats'))
+    assert.equal(await field.inputValue(), 'next')
+    await page.evaluate(() => {
+      authUi.requireLogin()
+      document.getElementById('web-auth-form').dispatchEvent(new Event('submit', { cancelable: true }))
+    })
+    await page.waitForFunction(() => socket?.readyState === WebSocket.OPEN)
+    assert.equal(sockets.filter(socket => socket.id === 'A').length, 2)
+  })
+
+  await t.test('batch progress, partial scans, retry and recovery keyboard selection', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const issue = { profile: 'one', id: 'missing', title: 'Lost', suggestedProject: 'first' }
+    handlers['/recovery'] = () => ({ json: { issues: [issue], projects: ['first', 'second'], unavailable: ['two'] } })
+    await page.evaluate(() => openRecoveryDialog())
+    assert.match(await page.locator('#recovery-summary').textContent(), /Second/)
+    const trigger = page.locator('#recovery-dialog .ui-menu-trigger')
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.value), 'first')
+    await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('Enter')
+    assert.equal(await page.locator('.recovery-project-select').inputValue(), 'second')
+    assert.ok(await trigger.evaluate(btn => document.activeElement === btn))
+    const issues = Array.from({ length: 101 }, (_, index) => ({
+      profile: 'one', id: 'issue-' + index, kind: 'corrupt-ui-json', title: 'Row ' + index,
+    }))
+    handlers['/recovery'] = () => ({ json: { issues } })
+    handlers['/recovery/fix'] = () => ({ status: 500, json: { code: 'UTR-018' } })
+    await page.evaluate(() => openRecoveryDialog())
+    await page.locator('.recovery-controls .primary').first().click()
+    await page.locator('#recovery-dialog-error').waitFor()
+    assert.ok(await page.locator('.recovery-controls .primary').first().isEnabled())
+    const batches = []
+    const second = delayed()
+    handlers['/recovery/fix-all'] = body => {
+      batches.push(body.items)
+      if (batches.length === 2) return second.handle(body)
+      if (batches.length === 3) return { json: { issues: [] } }
+      return { json: { issues: [issues[0], issues.at(-1)], failures: [{ ...issues[0], code: 'UTR-018' }] } }
+    }
+    await page.locator('#recovery-fix-all-btn').click()
+    await second.started
+    const status = await page.locator('#recovery-summary').textContent()
+    second.reply({ issues: [issues[0]] })
+    assert.match(status, /100.*101/)
+    await page.locator('#recovery-retry-btn').waitFor()
+    assert.match(await page.locator('#recovery-dialog-error').textContent(), /Row 0.*UTR-018/)
+    await page.locator('#recovery-retry-btn').click()
+    await page.locator('#recovery-dialog-empty').waitFor()
+    assert.deepEqual(batches.map(batch => batch.length), [100, 1, 1])
+    assert.equal(batches[2][0].id, 'issue-0')
+  })
+
+  await t.test('a superseded dialog cannot close the account form or reset its keyboard choice', async t => {
+    const { page } = await setup(browser, t)
+    await page.evaluate(() => {
+      const old = Promise.withResolvers()
+      window.saved = old
+      ask('Saving', [], () => old.promise)
+      document.getElementById('dialog-form').requestSubmit()
+      dialog.close()
+      accountForm()
+    })
+    await page.locator('#dialog .ui-menu-trigger').first().click()
+    await page.keyboard.press('End')
+    await page.keyboard.press('Enter')
+    await page.evaluate(() => saved.resolve())
+    assert.ok(await page.locator('#dialog').isVisible())
+    assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'codex')
+  })
+
+  await t.test('GitHub columns recover after A → B → A and show last success after a retry', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const repos = ['first', 'second'].map(name => ({ name, fullName: 'team/' + name, owner: 'team' }))
+    const old = delayed()
+    let released = false
+    let failures = 0
+    handlers['/github/projects'] = body => {
+      if (body.action === 'repos') return { json: { repos } }
+      if (body.action !== 'items') return { json: { issues: [], pulls: [], actions: [] } }
+      if (!released && body.repo === 'team/first') return old.handle(body)
+      if (body.refresh && body.kind === 'actions') {
+        failures++
+        return { status: 502, json: { code: 'UTR-609' } }
+      }
+      return { json: { items: [], page: 1 } }
+    }
+    await page.evaluate(() => setSidebarMode('projects'))
+    const first = page.locator('#projects-sidebar button[title="team/first"]')
+    await first.click()
+    await old.started
+    await page.locator('#projects-sidebar button[title="team/second"]').click()
+    released = true
+    await first.click()
+    await page.waitForFunction(() => [...document.querySelectorAll('.gh-column .gh-count')].filter(el => el.textContent === '0').length === 3)
+    old.reply({ items: [], page: 1 })
+    await page.evaluate(() => projectsUi.header().actions.at(-1).click())
+    await page.locator('.gh-column .gh-error-inline').waitFor()
+    assert.equal(failures, 2)
+    assert.match(await page.locator('.gh-column .gh-error-inline').textContent(), /UTR-609.*успешная проверка/)
+  })
+
+  await t.test('GitHub still shows issues when Actions alone stays unavailable', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const repos = [{ name: 'first', fullName: 'team/first', owner: 'team' }]
+    let attempts = 0
+    handlers['/github/projects'] = body => {
+      if (body.action === 'repos') return { json: { repos } }
+      attempts++
+      return { json: {
+        issues: [{ number: 7, title: 'Visible issue', status: 'open' }], pulls: [], actions: [], actionsError: 'UTR-609',
+      } }
+    }
+    await page.evaluate(() => setSidebarMode('projects'))
+    const error = page.locator('.gh-section .gh-error-inline')
+    await error.waitFor({ state: 'attached' })
+    assert.equal(attempts, 2)
+    assert.equal(await error.count(), 1)
+    assert.match(await error.textContent(), /UTR-609/)
+    assert.match(await page.locator('.gh-section .gh-item-text').textContent(), /Visible issue/)
+  })
+
+  await t.test('bot polling preserves loaded pages and a new draft in an inactive task', async t => {
+    const { page, handlers, state } = await setup(browser, t)
+    const send = delayed()
+    const bot = { id: 'bot1', name: 'Test Bot', title: 'Test Bot', memory: -1, project: 'sample' }
+    const tabs = ['first', 'second'].map(id => ({ id, name: id, project: 'sample' }))
+    state.bots = [bot]
+    await page.evaluate(() => refresh())
+    await page.waitForFunction(() => snapshot.bots?.length)
+    let count = 120
+    handlers['/bots'] = body => {
+      if (body.action === 'send') return send.handle(body)
+      const selected = tabs.find(item => item.id === body.taskId) || tabs[0]
+      const jobs = Array.from({ length: count }, (_, n) => ({
+        id: 'job' + n, created: Date.now(), source: 'user', message: 'message ' + (n + 1), cursor: n + 1, status: 'queued',
+      })).filter(job => !body.before || job.cursor < body.before).slice(-100)
+      return { json: { selected, tabs, bot, requests: [], jobs } }
+    }
+    await page.evaluate(() => botUi.open('bot1', 'first'))
+    await page.locator('.bot-feed > button').first().click()
+    const length = n => page.waitForFunction(n => document.querySelectorAll('.bot-feed .bot-user').length === n, n)
+    await length(120)
+    count++
+    await length(121)
+    const history = await page.locator('.bot-feed .web-message-body').allTextContents()
+    assert.deepEqual(history, Array.from({ length: 121 }, (_, index) => 'message ' + (index + 1)))
+    const textarea = page.locator('.bot-composer textarea')
+    await textarea.fill('sent')
+    await textarea.press('Enter')
+    await send.started
+    await textarea.fill('replacement')
+    await page.locator('.bot-task-tabs button').nth(1).click()
+    const late = page.waitForResponse(response => response.url().endsWith('/bots') && response.request().postDataJSON().action === 'send')
+    send.reply({ ok: true })
+    await (await late).finished()
+    await page.locator('.bot-task-tabs button').first().click()
+    assert.equal(await textarea.inputValue(), 'replacement')
+  })
+
+  await t.test('deferred sound catalog, notification counts and upload limits', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const result = await page.evaluate(() => {
+      const sound = 'notifications/done/custom.wav'
+      const selected = []
+      const picker = window.UtaruChatSounds({
+        t, updatePreferences() {}, playAudio(file) { selected.push(file) },
+      })
+      picker.applyPreferences({ soundWorkDone: sound })
+      picker.setSounds({ done: ['notifications/done/default.wav', sound] })
+      document.getElementById('sound-done-play').click()
+      return { sound, selected }
+    })
+    assert.deepEqual(result.selected, [result.sound])
+    assert.match(await page.locator('#web-chat-attach').getAttribute('title'), /8.*16.*200.*32.*64/)
+    const testNotification = () => page.evaluate(() => document.getElementById('notif-test-btn').onclick())
+    handlers['/notifications/test'] = () => ({ status: 409, json: { code: 'UTR-687' } })
+    await testNotification()
+    assert.match(await page.locator('#notif-error-msg').textContent(), /UTR-687/)
+    handlers['/notifications/test'] = () => ({ json: { sent: 2 } })
+    await testNotification()
+    assert.match(await page.locator('#notif-status-msg').textContent(), /Firebase.*2/)
+  })
+})
