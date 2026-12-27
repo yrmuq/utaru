@@ -148,7 +148,7 @@ get('fonts', {}, strings)
 post('appearance/themes', { id: str.optional(), name: str.optional(), tone: str, colors: map, backgroundImage: z.unknown().optional() }, themeRecord, { created: true })
 post('preferences', z.looseObject({ chatView: z.literal('utaru').optional(), showAllChats: bool.optional(),
   chatDensity: z.enum(['full','compact','minimal']).optional(), chatTheme: str.optional(),
-  chatThemeLight: str.optional(), chatThemeDark: str.optional(), subagentDays: int.optional() }))
+  chatThemeLight: str.optional(), chatThemeDark: str.optional(), subagentDays: int.optional(), buildDays: z.literal([0, 1, 2, 3, 7, 14, 30]).optional() }))
 get('voice/config', {}, voiceConfig)
 post('voice/config', { engine: z.enum(['custom','browser']), url: str.optional(), model: str.optional(), language: str.optional(), apiKey: str.optional() }, voiceConfig)
 post('voice/transcribe', { audio: str.max(12000000), mime: str.optional(), language: str.optional() }, z.object({ text: str }))

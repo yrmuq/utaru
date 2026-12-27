@@ -471,6 +471,11 @@ const botUi = window.UtaruBots({
   state: () => snapshot, quota: id => quotas.get(id),
   activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
 })
+byId('build-days').onchange = event => {
+  const buildDays = Number(event.target.value)
+  snapshot.preferences.buildDays = buildDays
+  updatePreferences({ buildDays })
+}
 byId('subagent-days').onchange = event => {
   const subagentDays = Number(event.target.value)
   snapshot.preferences.subagentDays = subagentDays
@@ -632,6 +637,7 @@ function updatePreferences(patch) {
 }
 
 function applyPreferences(prefs = {}) {
+  byId('build-days').value = preferenceDraft.buildDays ?? prefs.buildDays ?? 0
   byId('subagent-days').value = prefs.subagentDays ?? 2
   byId('bot-layout').value = prefs.botLayout || 'horizontal'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return

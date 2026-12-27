@@ -346,6 +346,7 @@ export class State {
     const values = {}
     const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
+    if ([0, 1, 2, 3, 7, 14, 30].includes(patch.buildDays)) values.buildDays = patch.buildDays
     if ([0, 1, 2, 3, 7, 14, 30].includes(patch.subagentDays)) values.subagentDays = patch.subagentDays
     if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
     if (['horizontal','vertical'].includes(patch.botLayout)) values.botLayout = patch.botLayout
@@ -1185,7 +1186,8 @@ export class State {
       this.ensureAvailable(newName)
       if (exists(join(this.projects, newName)) || this.sandbox.shared?.uploads?.exists(newName) ||
           this.sandbox.shared?.publicFiles?.exists(newName) ||
-          this.sandbox.shared?.privateFiles?.exists(newName)) {
+          this.sandbox.shared?.privateFiles?.exists(newName) ||
+          this.sandbox.shared?.builds?.exists(newName)) {
         throw new Fault('UTR-017', 'A file or folder already uses that project name.', 409)
       }
     } else {
@@ -1210,6 +1212,7 @@ export class State {
     try {
       if (realDirectory(source) && !exists(target)) renameSync(source, target)
       else if (exists(source) || (action === 'rename' && !realDirectory(target))) throw new Error('The project path changed outside Utaru.')
+      this.sandbox.shared?.builds?.move(operation)
       this.sandbox.shared?.uploads?.move(operation)
       this.sandbox.shared?.publicFiles?.move(operation)
       this.sandbox.shared?.privateFiles?.move(operation)

@@ -1,5 +1,8 @@
 ## Required Behavior
 
+- Keep build cleanup disabled by default. Expire only managed inactive output. Preserve live sessions, recent reads and writes, caches and tools. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
+- Import recognized ignored builds and supported caches only on persistent build storage. Verify each copy before removing the source. Never execute installers or project code as the server during import.
+
 - Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
 
 - Give Linux and Android the same owner API for conversations and administration. Keep browser cookies, legacy device tokens, agent credentials and webhook tokens separate from native credentials so no protocol can silently grant access to another.

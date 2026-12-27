@@ -1,0 +1,138 @@
+import { createServer } from 'node:net'
+import { once } from 'node:events'
+import { execFile, spawn, spawnSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { rmSync, chmodSync, chownSync, lstatSync, mkdirSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { readdir, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { promisify } from 'node:util'
+import { ensureDirectory, ProjectDirectories } from './uploads.mjs'
+import { realDirectory, validProject } from './paths.mjs'
+import { Fault } from './fault.mjs'
+
+const run = promisify(execFile)
+const caches = {
+  npm: 'NPM_CONFIG_CACHE', pip: 'PIP_CACHE_DIR', uv: 'UV_CACHE_DIR', cargo: 'CARGO_HOME',
+  gradle: 'GRADLE_USER_HOME', go: 'GOCACHE', modules: 'GOMODCACHE', xdg: 'XDG_CACHE_HOME',
+}
+function privateDir(parent, uid, key) {
+  const path = join(parent, key)
+  if (mkdirSync(path, { mode: 0o700, recursive: true })) {
+    if (process.getuid() === 0) chownSync(path, uid, 1000)
+    chmodSync(path, 0o700)
+  }
+  const stat = lstatSync(path)
+  if (!stat.isDirectory() || stat.uid !== uid) throw new Error('Invalid build directory')
+  return path
+}
+
+export class Builds extends ProjectDirectories {
+  constructor(root) {
+    super(join(ensureDirectory(root), 'apps'))
+    this.cache = ensureDirectory(join(root, 'cache'))
+    this.trash = ensureDirectory(join(root, '.retired'), 0o700)
+    for (const key of Object.keys(caches)) ensureDirectory(join(this.cache, key), 0o711)
+  }
+
+  prepare(project, uid, bot = false) {
+    const key = (bot ? 'bot-' : '') + uid
+    try {
+      if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid build owner')
+      const parent = ensureDirectory(this.path(project), 0o711)
+      const dir = privateDir(parent, uid, key)
+      // Only the server can create or renew a lease in the parent directory.
+      const lease = join(parent, '.active-' + key)
+      if (!lstatSync(lease, { throwIfNoEntry: false })) writeFileSync(lease, '', { flag: 'wx' })
+      if (!lstatSync(lease).isFile()) throw new Error('Invalid lease')
+      const now = new Date()
+      utimesSync(lease, now, now)
+      const writable = [dir]
+      const env = ['UTARU_BUILD_DIR=' + dir, 'CARGO_TARGET_DIR=' + join(dir, 'cargo', '_root'),
+        'UTARU_PROJECT=' + project, 'TMPDIR=' + dir, 'TMPPREFIX=' + join(dir, 'zsh')]
+      for (const [tool, name] of Object.entries(caches)) {
+        const path = privateDir(join(this.cache, tool), uid, key)
+        writable.push(path)
+        env.push(name + '=' + path)
+      }
+      return { dir, writable, env }
+    } catch {
+      throw new Fault('UTR-681', 'Could not open build storage. Check its location and permissions.', 503)
+    }
+  }
+
+  async prune(getDays, busy, now = Date.now()) {
+    const days = getDays()
+    if (![1, 2, 3, 7, 14, 30].includes(days)) return
+    for (const id of await readdir(this.trash)) {
+      if (/^[a-f0-9-]{36}$/.test(id)) await rm(join(this.trash, id), { recursive: true, force: true })
+    }
+    const cutoff = now - days * 86_400_000
+    for (const project of await readdir(this.root)) {
+      if (!validProject(project)) continue
+      const parent = this.path(project)
+      if (!realDirectory(parent)) continue
+      for (const name of await readdir(parent)) {
+        const id = /^\.active-((?:bot-)?\d+)$/.exec(name)?.[1]
+        if (!id) continue
+        const lease = join(parent, name)
+        const path = join(parent, id)
+        const stat = lstatSync(lease, { throwIfNoEntry: false })
+        if (!stat?.isFile() || !realDirectory(path)) continue
+        const renew = () => utimesSync(lease, now / 1000, now / 1000)
+        if (busy(project)) { renew(); continue }
+        if (stat.mtimeMs > cutoff) continue
+        // Reads and changes deep in a build count. Directory reads by this scan do not.
+        const since = '@' + (cutoff / 1000)
+        const { stdout } = await run('/usr/bin/find', [path, '-xdev', '(', '-newermt', since, '-o',
+          '(', '-type', 'f', '-newerat', since, ')', ')', '-printf', '1', '-quit'])
+        if (getDays() !== days) return
+        const current = lstatSync(lease, { throwIfNoEntry: false })
+        if (stdout || !current || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || !realDirectory(path)) continue
+        // No await between the final check and detaching the directory. All managed
+        // processes take a shared lock, including terminals and background workers.
+        if (busy(project) || spawnSync('/usr/bin/flock', ['-nx', path, '/usr/bin/true']).status !== 0) {
+          renew()
+          continue
+        }
+        const target = join(this.trash, randomUUID())
+        renameSync(path, target)
+        unlinkSync(lease)
+        await rm(target, { recursive: true })
+      }
+    }
+  }
+}
+
+// A dedicated unprivileged receiver can write only the managed tool store.
+// Installers always run inside the calling agent's existing sandbox.
+export async function startToolPublisher(utilities, runtime) {
+  const versions = join(utilities, 'versions')
+  const socket = join(runtime, 'tools.sock')
+  try {
+    const uid = process.getuid() === 0 ? 65534 : process.getuid()
+    if (mkdirSync(versions, { recursive: true })) {
+      if (process.getuid() === 0) chownSync(versions, uid, 1000)
+      chmodSync(versions, 0o755)
+    }
+    const meta = lstatSync(versions)
+    if (!meta.isDirectory() || meta.uid !== uid) throw new Error('Unmanaged tool directory')
+    const server = createServer({ pauseOnConnect: true }, client => {
+      client.on('error', () => client.destroy())
+      const worker = spawn('/usr/bin/python3', ['-I', new URL('./utaru-tool.py', import.meta.url).pathname, '--receive'], {
+        ...(process.getuid() === 0 ? { uid, gid: 65534 } : {}), cwd: versions,
+        env: { PATH: '/usr/bin:/bin' }, stdio: [client, 'ignore', 'ignore'], timeout: 3600_000,
+      })
+      worker.on('error', () => client.destroy())
+      worker.once('close', () => client.destroy())
+    })
+    server.maxConnections = 16
+    rmSync(socket, { force: true })
+    server.listen(socket)
+    await once(server, 'listening')
+    if (process.getuid() === 0) chownSync(socket, 0, 1000)
+    chmodSync(socket, 0o660)
+    return server.unref()
+  } catch {
+    throw new Fault('UTR-684', 'Could not open the shared tool store.', 503)
+  }
+}

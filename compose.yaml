@@ -21,6 +21,7 @@ services:
       - core:/core
       - "${FCM_CONFIG_FILE:-/dev/null}:/run/utaru/firebase.json:ro"
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
+      - "${UTARU_BUILDS_PATH:-./builds}:/builds"
       - utilities:/utilities
       - "${UTARU_SKILLS_PATH:-skills}:/skills"
       - "${UTARU_PLUGINS_PATH:-plugins}:/plugins"

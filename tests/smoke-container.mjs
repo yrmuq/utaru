@@ -193,7 +193,7 @@ try {
     "printf 'RESET\\n' | script -qec utaru-reset-2fa /dev/null"), /2FA disabled/)
   assert.equal((await fetch(restartedOrigin + '/api/state', cookie)).status, 401)
   docker('rm', '-f', openContainer)
-  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
+  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755', '--tmpfs', '/builds:mode=0755,exec',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/api/state')).status, 401)
@@ -344,7 +344,7 @@ try {
   assert.deepEqual(editedTheme, { ...edit, mode: 'dark', legacy: false, name: 'Forest', backgroundImage: null })
   assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^theme = Black\n# Interface\n[\s\S]*input = #225588/)
   assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
-  const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
+  const preferences = { buildDays: 0, sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)
   const catalog = await api('/themes.json')
@@ -412,6 +412,12 @@ try {
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
       'UTARU_PEER_OK'),
   ])
+  await terminal(operator.id, 'one', 'shell', null,
+    `test -w "$UTARU_BUILD_DIR" && test -w "$CARGO_HOME" && test "$TMPDIR" = "$UTARU_BUILD_DIR" && utaru-tool install demo 1 sh -c 'echo ok > "$UTARU_TOOL_DIR/test"' && printf '\\nUTARU_TOOL_%s\\n' READY`,
+    'UTARU_TOOL_READY')
+  await terminal(reviewer.id, 'two', 'shell', null,
+    `dir=$(utaru-tool install demo 1 false) && grep -q ok "$dir/test" && ! test -w "$dir/test" && printf '\\nUTARU_TOOL_%s\\n' REUSED`,
+    'UTARU_TOOL_REUSED')
   const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
     { path: '/personal-skills' }, { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },

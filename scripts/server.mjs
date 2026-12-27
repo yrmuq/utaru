@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { spawnSync } from 'node:child_process'
+import { Builds, startToolPublisher } from './builds.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
@@ -1404,7 +1406,24 @@ try {
   await sandbox.refreshSharedPackageAccess()
   void packages.prune()
   setInterval(() => void packages.prune(), 3600_000).unref()
+  // Older deployments without the new persistent mount must never move files
+  // into a disposable container layer.
+  const mounts = readFileSync('/proc/self/mountinfo', 'utf8').split('\n')
+  const mount = path => mounts.find(line => line.split(' ')[4] === path)
+  const persistent = path => mount(path) && !/ - (?:tmpfs|ramfs) /.test(mount(path))
+  if (mount('/builds')) shared.builds = new Builds('/builds')
   await state.initializeAccounts()
+  if (shared.builds) shared.toolPublisher = await startToolPublisher(shared.utilities, runtime)
+  if (persistent('/builds') && persistent('/utilities') && !existsSync('/builds/.imported-v1')) {
+    const profiles = state.profiles().filter(p => !p.deleting).map(({ uid, folder }) => ({ uid, folder }))
+    const assignments = Object.fromEntries(state.db.prepare(
+      'SELECT projects.name, profiles.uid FROM projects JOIN profiles ON projects.profile = profiles.id'
+    ).all().map(row => [row.name, row.uid]))
+    const imported = spawnSync('/usr/bin/python3', ['-I', join(root, 'migration/builds.py')], {
+      input: JSON.stringify({ profiles, assignments }), env: { PATH: '/usr/bin:/bin' },
+    })
+    if (imported.status !== 0) console.warn('UTR-682: Build import incomplete. Retrying on restart.')
+  }
   await state.scanRecovery().catch(() => {})
   scheduler.start()
   setInterval(() => policy.prune(), 3600000).unref()
@@ -1418,6 +1437,9 @@ async function cleanupHistory() {
   if (!healthy) return
   try { await state.pruneSubagents() }
   catch { console.warn('UTR-642: Could not finish subagent history cleanup.') }
+  try {
+    await shared.builds?.prune(() => state.preferences().buildDays, name => sessions.forProject(name) || bots.active.has(name))
+  } catch { console.warn('UTR-683: Could not finish unused build cleanup.') }
   if (healthy) setTimeout(cleanupHistory, 3600_000).unref()
 }
 setTimeout(cleanupHistory, 60_000).unref()
@@ -1436,6 +1458,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     clearInterval(proxyTimer)
     clearInterval(wsHeartbeat)
     skills.close()
+    shared.toolPublisher?.close()
     admin.close()
     scheduler.stop()
     bots.close()

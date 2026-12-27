@@ -78,6 +78,8 @@ COPY --from=web /build/node_modules ./node_modules
 COPY --from=tools /out/ /usr/local/bin/
 COPY --from=web /usr/local/share/ms-playwright /usr/local/share/ms-playwright
 COPY scripts/ scripts/
+COPY migration/ migration/
+COPY --chmod=0755 scripts/utaru-tool.py /usr/local/bin/utaru-tool
 COPY --chmod=0755 scripts/reset-2fa.mjs /usr/local/bin/utaru-reset-2fa
 COPY terminal/ terminal/
 COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/

@@ -240,3 +240,7 @@
 | `UTR-678` | This device already submitted the request ID. Refresh the affected state to check the outcome. |
 | `UTR-679` | The conversation is already open in CLI mode. Close that session before opening the chat in Utaru. |
 | `UTR-680` | Codex reverted the conversation but did not confirm the replacement prompt. Check the latest messages before sending again. |
+| `UTR-681` | A build or cache directory is inaccessible, unsafe or owned by another account. |
+| `UTR-682` | A build import could not finish. Check disk space and permissions before restarting. |
+| `UTR-683` | The server could not check or remove expired builds. Check storage access. |
+| `UTR-684` | The shared tool directory or its local installation service could not start. |

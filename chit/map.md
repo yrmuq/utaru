@@ -1,5 +1,6 @@
 # Map
 
+- `scripts/builds.mjs` allocates project output and private caches, tracks live use, expires inactive builds and starts the unprivileged receiver for `scripts/utaru-tool.py`. `migration/builds.py` imports supported caches, versioned software and ignored outputs on upgrade. `scripts/build-env.sh`, `scripts/build-bin/cargo` and `scripts/utaru-builds.gradle` route Cargo and Gradle output.
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets. The web and v1 handlers share the same domain operations.
 - `scripts/api-contract.mjs` defines the native HTTP allowlist, Zod request validation, socket messages and OpenAPI output. `scripts/native-api.mjs` handles admission, synchronization cursors, duplicate request IDs and native event and chat sockets. `docs/native-api.md` describes the client protocol.
 - `utaru.yml` pairs Utaru with its optional network helper. `scripts/proxy/service.py` manages the private control socket, subscriptions and failover. `scripts/proxy/profiles.py` parses profiles and `scripts/proxy/engine.py` runs Xray-core with TUN and nftables. `scripts/proxy-client.mjs` connects the web API and notification monitor to the helper. `terminal/ui/proxy.js` renders connection settings.

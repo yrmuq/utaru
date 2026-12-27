@@ -205,6 +205,7 @@ export class ProjectPolicy {
       privateAccess(session)
         ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files. Keep handed-off files readable/movable by host UID 1000 (e.g., avoid chmod 600 or run setfacl -m u:1000:rw).'
         : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',
+      this.state.sandbox?.shared?.builds ? 'Use $UTARU_BUILD_DIR for builds, test copies and temporary environments. Keep generated files out of /projects and $HOME. Use the configured caches. For reusable software run utaru-tool install NAME VERSION COMMAND [ARG...] to install into $UTARU_TOOL_DIR. The command only runs on a cache miss. Use the returned directory. Only publish redistributable tools without settings or secrets. Verify shared binaries against trusted checksums before use.' : '',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
       canWriteSkills ? 'Shared skills write access is enabled: you may create and edit skills directly under /skills. Keep files readable by group 1000.' : '',

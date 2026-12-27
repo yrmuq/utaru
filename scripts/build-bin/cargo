@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -eu
+# Preserve a caller's explicit target and resolve the real Cargo (including rustup).
+wrapper=$(dirname -- "$0")
+export PATH="${PATH/"$wrapper":/}"
+if [[ ${CARGO_TARGET_DIR:-} == "$UTARU_BUILD_DIR/cargo/_root" ]]; then
+    root=$PWD
+    args=("$@")
+    for ((i=0; i<${#args[@]}; ++i)); do
+        case ${args[i]} in
+            --manifest-path) root=$(dirname -- "${args[i+1]:-Cargo.toml}"); break ;;
+            --manifest-path=*) root=$(dirname -- "${args[i]#*=}"); break ;;
+        esac
+    done
+    repo=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null || true)
+    if [[ -n $repo && $repo != "/projects/$UTARU_PROJECT" && $repo != / ]]; then
+        export CARGO_TARGET_DIR="$UTARU_BUILD_DIR/cargo/${repo##*/}"
+    fi
+fi
+exec cargo "$@"

@@ -26,7 +26,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, privateFiles, worktree, pluginRules, pluginExtensions }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, builds, writable, installer = false, authSocketDir, bot, privateFiles, worktree, pluginRules, pluginExtensions }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -61,6 +61,7 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
   if (project && shared.privateFiles && privateAccess({ bot, privateFiles })) {
     args.push(writable ? '--write' : '--read', shared.privateFiles.ensure(project))
   }
+  for (const dir of builds?.writable ?? []) args.push('--write', dir)
   if (project && uploads) args.push('--read', uploads)
   if (project && writable) args.push('--write', worktree ? join(shared.projects,project,'.git') : join(shared.projects, project))
   args.push('--cwd', worktree || (project ? join(shared.projects, project) : shared.projects))
@@ -162,17 +163,18 @@ export class Sandbox {
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
     const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
+    const builds = options.project && !options.installer && this.shared.builds?.prepare(options.project, uid, options.bot)
     const sharedAuth = !options.installer && options.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
-      `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
+      `PATH=${sharedBin}${builds ? rootPath + '/scripts/build-bin:' : ''}${home}/.local/bin:${home}/.cargo/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
       'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
       `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
-      `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
+      `CODEX_HOME=${home}/.codex`, ...(builds ? builds.env : [`TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`, 'CARGO_HOME=/utilities/cargo']),
       `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${options.bus || join(runtime,'bus')}`,
       'TERM=xterm-256color', 'skip_global_compinit=1',
       'AGY_CLI_DISABLE_AUTO_UPDATE=true',
-      'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
+      'MISE_DATA_DIR=/utilities/mise',
       'NPM_CONFIG_PREFIX=/utilities/npm', 'UV_TOOL_DIR=/utilities/uv/tools',
       `TZ=${process.env.TZ || 'UTC'}`,
       'PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright',
@@ -198,7 +200,8 @@ export class Sandbox {
     if (gitConfig.length) environment.push(`GIT_CONFIG_COUNT=${gitConfig.length}`,
       ...gitConfig.flatMap(([key, value], index) => [`GIT_CONFIG_KEY_${index}=${key}`, `GIT_CONFIG_VALUE_${index}=${value}`]))
     return [`--reuid=${uid}`, `--regid=${installerUid}`, '--clear-groups', '--no-new-privs',
-      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs({ ...options, uploads }), '--', ...command]
+      '/usr/bin/env', '-i', ...environment, isolation, ...filesystemArgs({ ...options, uploads, builds }), '--',
+      ...(builds ? ['/usr/bin/flock', '--shared', '--no-fork', builds.dir, rootPath + '/scripts/build-env.sh'] : []), ...command]
   }
 
   #installerOptions() {

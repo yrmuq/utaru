@@ -154,10 +154,19 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Use the `skills` volume or set `UTARU_SKILLS_PATH` to an absolute host directory. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. With `/skills:ro`, Utaru leaves permissions unchanged. Grant group `1000` read access to files and read and traversal access to directories on the host. |
 | `/plugins` | Shared plugins, writable by Utaru and read-only for agent sessions. Use the `plugins` volume or set `UTARU_PLUGINS_PATH` to an existing absolute host directory readable by UID 1000. |
-| `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
+| `/builds` | Project builds under `apps/<project>` and private caches under `cache/<tool>`. The default host folder is `./builds` next to the Compose file. Override it with `UTARU_BUILDS_PATH`. |
+| `/utilities` | Common binaries, runtimes and shared software installed once per name and version under `versions/`. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
 | `/shared` | Persistent file exchange for all projects and bots. Both Compose configurations use a named volume by default. Set `UTARU_SHARED_PATH` to a dedicated absolute host directory with POSIX ACL support to exchange files directly with the host. |
+
+**Build storage on upgrade.** Update the Compose configuration as well as the image. Existing deployments without the dedicated `/builds` mount keep their old builds in place. At first startup with both persistent `/builds` and `/utilities` mounts, allow time and free space for one verified copy at a time. Utaru imports recognized Cargo and Android outputs ignored by Git in assigned projects, selected npm, Cargo, Gradle, uv and pip caches, and compatible Rust, Java and Android tools from account homes. It leaves conflicting versions, mixed directories and unrecognized data in place. An incomplete import retries on restart.
+
+Under **Settings → Main**, choose when to delete unused builds. Cleanup is disabled by default. The hourly check skips live sessions and recently used output. It never expires tools or caches. Each account gets separate build space under the project and separate caches for bot and interactive use.
+
+Use `$UTARU_BUILD_DIR` for temporary test environments and custom build systems. Cargo and Gradle output is redirected automatically. Set `UTARU_IN_TREE_BUILD=1` for Gradle packaging scripts that depend on fixed paths. Scripts that explicitly choose other paths can still write there.
+
+Run `utaru-tool install NAME VERSION COMMAND [ARG...]` for relocatable software. The command runs in the requesting session with `$UTARU_TOOL_DIR` as its destination. Concurrent requests for the same version wait for the first installer. The command prints the shared directory. Only install software safe for all accounts. Verify its origin and contents before use. Keep credentials and configuration outside the package.
 
 Use the same `/shared` mount for both areas. The host can exchange files directly with each directory. The mount must support POSIX ACLs.
 
