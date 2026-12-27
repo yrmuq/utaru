@@ -389,15 +389,18 @@ try {
   await until(async () => (await api('/api/skills')).some(s => s.path === '/skills/shared/SKILL.md'),'shared skill scan')
   await api('/api/policy',{ project:'one',policy:{skills:['/skills/shared/SKILL.md']} })
   assert.deepEqual(await api('/api/skills?project=two'),[])
-  const schedule = { profile: operator.id, project: 'one', chat: chats.antigravity, kind: 'timer', minutes: 45,
+  const scheduleScope = { profile: operator.id, project: 'one', chat: chats.antigravity }
+  const schedule = { ...scheduleScope, kind: 'timer', minutes: 45,
     files: [{ name: 'sample.txt', kind: 'text', data: 'YWJj' }], text: '' }
   const { items: [pending] } = await api('/api/schedule', schedule)
   assert.deepEqual(pending.labels, ['sample.txt'])
   assert.equal(pending.files, undefined)
-  const assets = await api('/api/schedule?' + new URLSearchParams({ project: 'one', profile: operator.id,
-    chat: chats.antigravity, id: pending.id }))
+  const timer = { ...scheduleScope, id: pending.id }
+  const rejected = await api('/api/schedule/delete', { ...timer, chat: randomUUID() }, 404)
+  assert.equal(rejected.code, 'UTR-257')
+  const assets = await api('/api/schedule?' + new URLSearchParams(timer))
   assert.deepEqual(assets.files, schedule.files)
-  await api('/api/schedule/delete', { id: pending.id })
+  assert.deepEqual((await api('/api/schedule/delete', timer)).items, [])
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
   await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
   const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)
