@@ -1,8 +1,28 @@
 'use strict';
 
 (function () {
+  const phaseLabels = { thinking: 1249, tool: 1250, mcp: 1250, responding: 1251, command: 1316, retry: 1317, agents: 1318,
+    offline: 1319, reconnecting: 1320, recovering: 1321, silent: 1322, stopping: 1323, error: 1324,
+    quota: 1325, waiting: 1326, connecting: 1327, sending: 1334 };
+  window.UtaruChatStatus = function (t, current, connection) {
+    const status = current?.info?.status;
+    const phase = current?.phase;
+    const kind = navigator.onLine === false ? 'offline' : connection ||
+      (status === 'waiting' ? 'waiting' : phase?.kind || (status === 'working' ? 'thinking' : ''));
+    if (kind === 'connecting' && current?.info?.connecting && !connection) return t(42);
+    if (kind === 'mcp' && phase?.title) {
+      const msg = String(phase.title).trim();
+      if (msg.toLowerCase() === 'working') return t(378);
+      if (msg.toLowerCase() === 'waiting for input') return t(1326);
+      if (msg) return msg.slice(0, 64);
+    }
+    if (!phaseLabels[kind]) return '';
+    const label = t(phaseLabels[kind]);
+    return ['tool', 'command', 'quota'].includes(kind) && phase?.title ? label + ' ' + phase.title.slice(0, 40) : label;
+  };
+
   const nativeCommands = {
-    codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'skills', 'mcp', 'permissions', 'compact'],
+    codex: ['btw', 'review', 'diff', 'undo', 'fork', 'resume', 'status', 'plan', 'goal', 'persistent', 'skills', 'mcp', 'permissions', 'compact'],
     antigravity: ['btw', 'agents', 'codesearch', 'context', 'credits', 'diff', 'fork', 'resume', 'goal', 'hooks', 'mcp', 'permissions', 'usage', 'voice', 'compact'],
   };
   const labels = { tool: 318, thought: 319, plan: 321, error: 408, native: 306 };
@@ -23,7 +43,8 @@
     turbo: 'free',
   };
   const permissionKinds = { allow_once: 396, allow_always: 397, allow_all: 714, reject_once: 398, reject_always: 399 };
-  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407 };
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407, persistent: 1675 };
+  const summaryLabels = { auto: 1221, concise: 1222, detailed: 1223, none: 1224 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
     ['delete', 361], ['move', 362], ['fetch', 363], ['contextCompaction', 364], ['imageView', 365], ['imageGeneration', 365],
@@ -64,9 +85,6 @@
     return result;
   }
 
-  const safeUploadUrl = /^\/api\/uploads\/[^/]+\/[^/]+$/;
-  const safeDataImage = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-  const isSafeImageUrl = url => typeof url === 'string' && (safeUploadUrl.test(url) || safeDataImage.test(url));
   const slash = text => /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(text.trimStart())?.[1];
   const padTime = value => String(value).padStart(2, '0');
   const taskSeconds = milliseconds => Math.floor(milliseconds / 1000);
@@ -107,11 +125,27 @@
     return '';
   }
 
+  const audioExtMime = { mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4', webm: 'audio/webm', flac: 'audio/flac', aac: 'audio/aac' };
+  const videoExtMime = { mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime' };
+
+  function detectMediaMime(file, table, prefix) {
+    const raw = (file.type || '').trim().toLowerCase().split(';')[0];
+    if (/^(audio|video)\//.test(raw) && !raw.startsWith(prefix)) return '';
+    if (raw.startsWith(prefix)) return raw === 'audio/mp3' ? 'audio/mpeg' : raw;
+    const ext = /\.([a-z0-9]+)$/i.exec(file.name || '')?.[1]?.toLowerCase();
+    return ext && Object.hasOwn(table, ext) ? table[ext] : '';
+  }
+
   function readFile(file, attachments) {
-    const imageMime = attachments?.image && file.size <= 5_000_000 ? detectImageMime(file) : '';
-    const text = !imageMime && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
-      /\.(md|txt|json|yaml|yml|xml|csv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
-    if (!imageMime && !text) return Promise.reject();
+    const imageMime = attachments?.image && file.size <= 16_000_000 ? detectImageMime(file) : '';
+    const audioMime = !imageMime && !(/^video\//i.test(file.type) || (!file.type && /\.webm$/i.test(file.name))) && attachments?.audio && file.size <= 32_000_000 ? detectMediaMime(file, audioExtMime, 'audio/') : '';
+    const videoMime = !imageMime && !audioMime && attachments?.video && file.size <= 32_000_000 ? detectMediaMime(file, videoExtMime, 'video/') : '';
+    const isPdf = !imageMime && !audioMime && !videoMime && attachments?.pdf && file.size <= 32_000_000 &&
+      ((file.type || '').toLowerCase() === 'application/pdf' || /\.pdf$/i.test(file.name || ''));
+    const text = !imageMime && !audioMime && !videoMime && !isPdf && attachments?.text && file.size <= 200_000 && ((file.type || '').startsWith('text/') ||
+      /\.(md|txt|json|yaml|yml|xml|csv|tsv|ts|js|mjs|py|rb|sh|toml|ini|css|html|sql|log|rs|go|java|c|h|cpp)$/i.test(file.name || ''));
+    const binary = !imageMime && !audioMime && !videoMime && !isPdf && file.size <= 32_000_000 && /\.(?:zip|tar|gz|bz2|7z|xz|rar|pdf|docx?|xlsx?|pptx?|odt|ods|odp|rtf|epub)$/i.test(file.name);
+    if (!imageMime && !audioMime && !videoMime && !isPdf && !text && !binary) return Promise.reject();
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onerror = reject;
@@ -124,15 +158,281 @@
           const ext = imageMimeExt[imageMime];
           name = !rawName ? `image.${ext}` : /\.(?:png|jpe?g|webp|gif)$/i.test(rawName) ? rawName : `${rawName}.${ext}`;
         }
-        resolve({ name, ...(imageMime ? { mime: imageMime } : { kind: 'text' }), data });
+        if (imageMime) return resolve({ name, mime: imageMime, data });
+        if (audioMime) return resolve({ name, kind: 'audio', mime: audioMime, data });
+        if (videoMime) return resolve({ name, kind: 'video', mime: videoMime, data });
+        if (isPdf) return resolve({ name, kind: 'pdf', mime: 'application/pdf', data });
+        resolve({ name, kind: text ? 'text' : 'file', data });
       };
       reader.readAsDataURL(file);
     });
   }
 
-  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent }) {
+  function isMobileDevice() {
+    return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
+  }
+
+  function bindSubmenu(parent, trigger, submenu) {
+    let hoverTimer;
+    function showSubmenu() {
+      clearTimeout(hoverTimer);
+      if (trigger.hidden) return;
+      if (!submenu.matches(':popover-open')) {
+        submenu.style.visibility = 'hidden';
+        try {
+          submenu.showPopover();
+          submenu.dispatchEvent(new CustomEvent('submenu-position'));
+        } finally {
+          submenu.style.visibility = '';
+        }
+      } else {
+        submenu.dispatchEvent(new CustomEvent('submenu-position'));
+      }
+    }
+    function hideSubmenuSoon() {
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(() => {
+        if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
+      }, 200);
+    }
+    trigger.onclick = () => {
+      if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
+      else showSubmenu();
+    };
+    for (const target of [trigger, submenu]) {
+      target.addEventListener('pointerenter', event => {
+        if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
+      });
+      target.addEventListener('pointerleave', event => {
+        if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
+      });
+    }
+    parent.addEventListener('toggle', event => {
+      if (event.newState === 'closed') {
+        clearTimeout(hoverTimer);
+        submenu.hidePopover();
+      }
+    });
+  }
+  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList, change, prefix = '' }) {
+    bindSubmenu(modelList, effortTrigger, effortList);
+    if (summaryTrigger && summaryList) bindSubmenu(modelList, summaryTrigger, summaryList);
+    function modelText(value) {
+      const raw = value?.label || value?.id || '';
+      return globalThis.UtaruModelLabel?.(raw) ?? raw;
+    }
+
+    function effortText(value) {
+      if (!value) return '';
+      return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
+    }
+
+    function summaryText(value) {
+      if (!value) return '';
+      return Object.hasOwn(summaryLabels, value.id) ? t(summaryLabels[value.id]) : value.label;
+    }
+
+    return function render(modelOption, effortOption, summaryOption) {
+      const rawModels = modelOption?.values ?? [];
+      const pinnedModels = (modelOption?.pinned ?? []).filter(
+        item => !/orchestrator/i.test(String(item?.id ?? '')) && !/orchestrator/i.test(String(item?.label ?? ''))
+      );
+      const models = [...pinnedModels, ...globalThis.UtaruSortModels(rawModels)];
+      const currentModelId = modelOption?.current || '';
+      const activeModel = models.find(item => item.id === currentModelId);
+      const rawEfforts = effortOption?.values ?? [];
+      const efforts = [...(effortOption?.pinned ?? []), ...globalThis.UtaruSortEfforts(rawEfforts)];
+      const currentEffortId = effortOption?.current || '';
+      const activeEffort = efforts.find(item => item.id === currentEffortId);
+
+      const modelLabel = activeModel ? modelText(activeModel) : t(308);
+      const effortLabel = activeEffort?.id ? effortText(activeEffort) : '';
+      const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
+      modelButton.textContent = buttonLabel;
+      const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
+      modelButton.title = aria;
+      modelButton.setAttribute('aria-label', prefix + aria);
+      modelButton.disabled = !models.length;
+      modelButton.hidden = !models.length;
+
+      modelList.setAttribute('aria-label', t(308));
+      modelItems.replaceChildren(...models.map(value => {
+        const entry = node('button', 'web-menu-option', modelText(value));
+        entry.type = 'button';
+        if (value.id === currentModelId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentModelId) change('model', value.id);
+        };
+        return entry;
+      }));
+
+      effortTrigger.hidden = !efforts.length;
+      effortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
+      effortList.setAttribute('aria-label', t(309));
+      effortList.replaceChildren(...efforts.map(value => {
+        const entry = node('button', 'web-menu-option', effortText(value));
+        entry.type = 'button';
+        if (value.id === currentEffortId) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          effortList.hidePopover();
+          modelList.hidePopover();
+          if (value.id !== currentEffortId) change('effort', value.id);
+        };
+        return entry;
+      }));
+
+      if (summaryTrigger && summaryList) {
+        const summaries = summaryOption?.values ?? [];
+        const currentSummaryId = summaryOption?.current || '';
+        summaryTrigger.hidden = !summaries.length;
+        summaryTrigger.replaceChildren(node('span', '', t(1220)), node('span', 'web-submenu-arrow', '▸'));
+        summaryList.setAttribute('aria-label', t(1220));
+        summaryList.replaceChildren(...summaries.map(value => {
+          const entry = node('button', 'web-menu-option', summaryText(value));
+          entry.type = 'button';
+          if (value.id === currentSummaryId) entry.setAttribute('aria-current', 'true');
+          entry.onclick = () => {
+            summaryList.hidePopover();
+            modelList.hidePopover();
+            if (value.id !== currentSummaryId) change('summary', value.id);
+          };
+          return entry;
+        }));
+        if (!summaries.length) summaryList.hidePopover();
+      }
+
+      if (!efforts.length) effortList.hidePopover();
+      if (!models.length) modelList.hidePopover();
+    };
+  };
+
+  window.UtaruChatApprovals = function (confirmation, approvals, t, action) {
+    confirmation.hidden = !approvals.length;
+    confirmation.replaceChildren(...approvals.map(approval => {
+      const box = node('form', 'web-approval');
+      if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
+      box.append(node('strong', '', approval.title || t(45)));
+      if (approval.text) box.append(node('p', '', approval.text));
+      const actions = node('div', 'web-approval-actions');
+      for (const option of approval.options ?? []) {
+        const decision = option.label?.toLowerCase();
+        const label = Object.hasOwn(permissionKinds, option.kind) ? t(permissionKinds[option.kind]) :
+          Object.hasOwn(decisions, decision) ? t(decisions[decision]) : option.label;
+        const choice = button(label, () => {
+          choice.disabled = true;
+          void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
+        });
+        if (decision === 'deny' || option.kind?.startsWith('reject')) choice.classList.add('danger');
+        actions.append(choice);
+      }
+      if (approval.questions) {
+        const answers = new Map();
+        for (const [index, question] of approval.questions.entries()) {
+          const group = node('fieldset');
+          group.append(node('legend', '', question.title || t(748)), node('span', '', question.text || ''));
+          const isRequired = question.required !== false;
+          const allowOther = question.allowOther !== false;
+          const field = node('input');
+          field.type = question.secret ? 'password' : 'text';
+          field.maxLength = 4096;
+          field.required = isRequired;
+          field.setAttribute('aria-label', question.text || question.title || t(747));
+          const options = question.secret ? [] : question.options || [];
+          if (question.multi && options.length) {
+            field.disabled = field.hidden = true;
+            field.required = false;
+            const checks = [];
+            let otherCheck = null;
+            for (const option of [...options, ...(allowOther ? [null] : [])]) {
+              const label = node('label', 'web-answer');
+              const box = node('input');
+              box.type = 'checkbox';
+              if (option) {
+                checks.push({ box, value: option.value ?? option.label });
+              } else {
+                otherCheck = box;
+                box.onchange = () => {
+                  field.disabled = field.hidden = !box.checked;
+                  field.required = box.checked && isRequired;
+                  if (box.checked) field.focus();
+                };
+              }
+              const text = node('span', '', option?.label || t(747));
+              if (option?.description) text.append(node('small', '', option.description));
+              label.append(box, text);
+              group.append(label);
+            }
+            answers.set(question.id, () => {
+              const picked = checks.filter(item => item.box.checked).map(item => item.value);
+              if (otherCheck?.checked && field.value.trim()) picked.push(field.value.trim());
+              return picked;
+            });
+          } else if (options.length) {
+            field.disabled = field.hidden = true;
+            for (const option of [...options, ...(allowOther ? [null] : [])]) {
+              const label = node('label', 'web-answer');
+              const radio = node('input');
+              radio.type = 'radio';
+              radio.name = 'question-' + index;
+              radio.required = isRequired;
+              radio.onchange = () => {
+                field.disabled = field.hidden = Boolean(option);
+                field.required = !option && isRequired;
+                if (!option) field.focus();
+              };
+              const text = node('span', '', option?.label || t(747));
+              if (option?.description) text.append(node('small', '', option.description));
+              label.append(radio, text);
+              group.append(label);
+            }
+            answers.set(question.id, () => {
+              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
+              if (selected < 0) return '';
+              return options[selected] ? (options[selected].value ?? options[selected].label) : field.value;
+            });
+          } else {
+            answers.set(question.id, () => field.value);
+          }
+          group.append(field);
+          box.append(group);
+        }
+        const submit = node('button', 'action primary', t(312));
+        submit.type = 'submit';
+        actions.append(submit);
+        if (approval.cancellable) {
+          const dismiss = button(t(27), () => {
+            submit.disabled = dismiss.disabled = true;
+            void action('answer', { request: approval.id, answer: '__cancel__' })
+              .finally(() => { submit.disabled = dismiss.disabled = false; });
+          });
+          actions.append(dismiss);
+        }
+        box.onsubmit = event => {
+          event.preventDefault();
+          const payload = Object.fromEntries([...answers].map(([id, read]) => [id, read()]));
+          for (const q of approval.questions) {
+            if (q.multi && q.required !== false && (!Array.isArray(payload[q.id]) || !payload[q.id].length)) return;
+          }
+          submit.disabled = true;
+          void action('answer', { request: approval.id, answer: payload })
+            .finally(() => { submit.disabled = false; });
+        };
+      }
+      box.append(actions);
+      return box;
+    }));
+  };
+
+  window.UtaruWebChat = function ({ t, api, report, activityDot, switchToCli, initialDensity, viewing, serverChanged, onSoundEvent, onOpenDiff, onOpenFork, onOpenOrchestrator, getVoiceConfig }) {
     const byId = id => document.getElementById('web-chat-' + id);
     const wrapper = document.getElementById('web-chat');
+    const cards = window.UtaruChatFiles(t);
+    const scheduledFiles = document.getElementById('schedule-files');
+    const schedulePicker = document.getElementById('schedule-picker');
+    let scheduleReads = 0;
+    let scheduleDraft = { files: [], skills: [] };
     const scroll = byId('scroll');
     const dock = byId('dock');
     const messages = byId('items');
@@ -148,13 +448,15 @@
       field.value = item.text;
       edit.querySelector('[data-text="751"]').hidden = !item.files?.length;
       const submit = edit.querySelector('button[type=submit]');
+      submit.classList.toggle('danger', Boolean(item.editTurn));
       submit.disabled = false;
       edit.querySelector('form').onsubmit = async event => {
         event.preventDefault();
         if (submit.disabled || !field.value.trim() || active?.id !== session) return;
         submit.disabled = true;
         edit.close();
-        await action('edit', { itemId: item.id, text: field.value, latest }, session);
+        const res = await action('edit', { itemId: item.id, text: field.value, latest }, session);
+        if (res && typeof res === 'object' && res.forked) onOpenFork?.(res);
       };
       edit.showModal();
       field.focus();
@@ -175,6 +477,15 @@
     const modelItems = byId('model-items');
     const effortTrigger = byId('effort-trigger');
     const effortList = byId('effort-list');
+    const summaryTrigger = byId('summary-trigger');
+    const summaryList = byId('summary-list');
+    const orchestratorBtn = byId('orchestrator-btn');
+    const statusBar = byId('status');
+    const statusLabel = node('span', 'web-work-label');
+    statusLabel.setAttribute('role', 'status');
+    const phaseTime = node('time', 'web-work-time');
+    const stepsBox = byId('steps');
+    const btwBox = byId('btw');
     const attach = byId('attach');
     const addList = byId('add-list'), skillsList = byId('skills-list'), skillsTrigger = byId('skills-trigger');
     const scheduleButton = byId('schedule');
@@ -192,35 +503,65 @@
     const scheduleTimerHours = document.getElementById('schedule-timer-hours');
     const scheduleTimerMinutes = document.getElementById('schedule-timer-minutes');
     const scheduleText = document.getElementById('schedule-text');
-    const scheduleModeWrap = document.getElementById('schedule-mode-wrap');
-    const scheduleModeIcon = document.getElementById('schedule-mode-icon');
-    const scheduleModeSelect = document.getElementById('schedule-mode');
+    const scheduleModeBtn = document.getElementById('schedule-mode-btn');
+    const scheduleModeList = document.getElementById('schedule-mode-list');
+    const scheduleModelBtn = document.getElementById('schedule-model-btn');
+    const scheduleModelList = document.getElementById('schedule-model-list');
+    const scheduleModelItems = document.getElementById('schedule-model-items');
+    const scheduleOrchestratorBtn = document.getElementById('schedule-orchestrator-btn');
+    const scheduleEffortTrigger = document.getElementById('schedule-effort-trigger');
+    const scheduleEffortList = document.getElementById('schedule-effort-list');
     const scheduleCancelEdit = document.getElementById('schedule-cancel-edit');
     const scheduleSubmit = document.getElementById('schedule-submit');
     const scheduleError = document.getElementById('schedule-error');
     const scheduleList = document.getElementById('schedule-list');
     const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
+    let queueEdit = null;
+    const editingBar = node('div', 'web-queue-item');
+    editingBar.hidden = true;
+    byId('input-panel').prepend(editingBar);
     const cancel = byId('interrupt');
     const files = byId('files');
     const drafts = new Map();
+    const knownSkillNames = new Map();
     const records = new Map();
     const elements = new Map();
     const groups = new Map();
     const userEnterStart = new Map();
     let density = initialDensity;
+    let showThinking = localStorage.getItem('utaru.showThinking') === 'true';
+    let pinnedBottom = true;
+    let autoExpandWorking = false;
+    let programmaticScroll = false;
+    let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
+    let draftSyncTimer = null, pendingDraftSync = null, lastDraftInputAt = 0;
+    let stopArmed = false, stopArmTimer = null;
+    function setStopArmed(armed) {
+      clearTimeout(stopArmTimer);
+      stopArmTimer = null;
+      stopArmed = Boolean(armed && !cancel.hidden);
+      cancel.classList.toggle('danger', stopArmed);
+      if (stopArmed) {
+        cancel.dataset.armed = 'true';
+        cancel.setAttribute('aria-label', t(313));
+        stopArmTimer = setTimeout(() => setStopArmed(false), 4000);
+      } else {
+        delete cancel.dataset.armed;
+        cancel.setAttribute('aria-label', t(355));
+      }
+      requestAnimationFrame(() => sizeDock(false));
+    }
     let settingsWrite;
     let taskTimer, resizeDrag, preferredInputHeight, draftWidth;
     let scheduleKind = 'time', scheduleEditingId = null, scheduleBusy = false, scheduleItems = [], scheduleMeta = null, scheduleClockTimer = null;
+    let scheduleSelectedMode = '', scheduleSelectedModel = '', scheduleSelectedEffort = '';
+    const scheduleExpanded = new Set();
 
     function isEditor(element) {
       if (element?.dataset?.utaruCopyHelper === 'true') return false;
       return element?.matches?.('input, textarea, select') || element?.isContentEditable;
-    }
-
-    function isMobileDevice() {
-      return matchMedia('(max-width: 680px), (pointer: coarse)').matches;
     }
 
     function syncEnterHint() {
@@ -240,27 +581,314 @@
       input.toggleAttribute('data-caret-visible', visible);
     }
 
-    function showElapsed(status, milliseconds) {
+    let voiceRecorder = null;
+    let voiceRecognition = null;
+    let voiceStream = null;
+    let voiceChunks = [];
+    let voiceTargetBtn = null;
+    let voiceTargetInput = null;
+    let btwState = null;
+
+    function browserVoiceSupported() {
+      return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+    }
+
+    function customVoiceSupported() {
+      return Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+    }
+
+    function voiceSupported() {
+      const cfg = getVoiceConfig?.() || { engine: 'browser' };
+      return cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
+    }
+
+    function micIcon() {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('width', '16');
+      svg.setAttribute('height', '16');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const rect = document.createElementNS(ns, 'rect');
+      rect.setAttribute('x', '9');
+      rect.setAttribute('y', '2.5');
+      rect.setAttribute('width', '6');
+      rect.setAttribute('height', '11');
+      rect.setAttribute('rx', '3');
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', 'M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5M8.5 21.5h7');
+      svg.append(rect, path);
+      return svg;
+    }
+
+    function applyActionButton(btn, { voiceMode, symbol, label, disabled }) {
+      if (!btn) return;
+      const mode = voiceMode ? 'voice' : symbol;
+      if (btn.dataset.actionFace !== mode) {
+        btn.dataset.actionFace = mode;
+        btn.replaceChildren(voiceMode ? micIcon() : node('span', '', symbol));
+        btn.firstElementChild.setAttribute('aria-hidden', 'true');
+      }
+      btn.dataset.voiceMode = voiceMode ? 'true' : 'false';
+      btn.type = voiceMode ? 'button' : 'submit';
+      btn.title = label;
+      btn.setAttribute('aria-label', label);
+      btn.disabled = disabled;
+    }
+
+    function syncVoiceVisibility() {
+      if (!voiceSupported()) stopVoice();
+      updateControls();
+      syncScheduleSubmit();
+    }
+
+    function stopVoice() {
+      if (voiceRecognition) {
+        try { voiceRecognition.stop(); } catch {}
+        voiceRecognition = null;
+      }
+      if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+        try { voiceRecorder.stop(); } catch {}
+      }
+      voiceRecorder = null;
+      if (voiceStream) {
+        for (const track of voiceStream.getTracks()) track.stop();
+        voiceStream = null;
+      }
+      for (const btn of [send, scheduleSubmit]) {
+        if (!btn) continue;
+        delete btn.dataset.recording;
+      }
+      voiceTargetBtn = null;
+      voiceTargetInput = null;
+      updateControls();
+      syncScheduleSubmit();
+    }
+
+    function appendVoiceText(text, targetInput = input) {
+      const clean = String(text || '').trim();
+      if (!clean || !targetInput) return;
+      const prefix = targetInput.value && !/\s$/.test(targetInput.value) ? ' ' : '';
+      targetInput.value = targetInput.value + prefix + clean;
+      if (targetInput === scheduleText) {
+        fitScheduleText();
+        syncScheduleSubmit();
+        scheduleText.focus();
+      } else {
+        inputChanged();
+        focusComposer();
+      }
+    }
+
+    async function toggleVoice(targetBtn = send, targetInput = input) {
+      if (!targetBtn || targetBtn.dataset.transcribing === 'true') return;
+      if (targetBtn.dataset.recording === 'true') {
+        if (voiceRecorder && voiceRecorder.state !== 'inactive') {
+          voiceRecorder.stop();
+          return;
+        }
+        stopVoice();
+        return;
+      }
+      if (voiceTargetBtn && voiceTargetBtn !== targetBtn) stopVoice();
+      voiceTargetBtn = targetBtn;
+      voiceTargetInput = targetInput;
+      const cfg = getVoiceConfig?.() || { engine: 'browser' };
+      if (cfg.engine === 'custom') {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+          report(new Error(t(1257)));
+          return;
+        }
+        try {
+          voiceStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus'
+            : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : '';
+          voiceChunks = [];
+          voiceRecorder = new MediaRecorder(voiceStream, mime ? { mimeType: mime } : undefined);
+          voiceRecorder.ondataavailable = event => { if (event.data?.size) voiceChunks.push(event.data); };
+          voiceRecorder.onstop = async () => {
+            const chunks = voiceChunks;
+            const recMime = voiceRecorder?.mimeType || 'audio/webm';
+            const btn = targetBtn;
+            const field = targetInput;
+            stopVoice();
+            if (!chunks.length) return;
+            btn.dataset.transcribing = 'true';
+            updateControls();
+            syncScheduleSubmit();
+            try {
+              const blob = new Blob(chunks, { type: recMime });
+              const dataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onerror = reject;
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.readAsDataURL(blob);
+              });
+              const audio = dataUrl.split(',')[1] || '';
+              const res = await api('/voice/transcribe', { audio, mime: recMime, language: cfg.language || '' });
+              appendVoiceText(res?.text || '', field);
+            } catch (error) {
+              report(error);
+            } finally {
+              delete btn.dataset.transcribing;
+              updateControls();
+              syncScheduleSubmit();
+            }
+          };
+          voiceRecorder.start();
+          targetBtn.dataset.recording = 'true';
+          updateControls();
+          syncScheduleSubmit();
+        } catch (error) {
+          stopVoice();
+          report(error);
+        }
+        return;
+      }
+      const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (!SpeechRec) {
+        report(new Error(t(1257)));
+        return;
+      }
+      const rec = new SpeechRec();
+      rec.continuous = true;
+      rec.interimResults = false;
+      rec.lang = document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US';
+      rec.onresult = event => {
+        let transcript = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          if (event.results[i].isFinal) transcript += event.results[i][0]?.transcript || '';
+        }
+        if (transcript) appendVoiceText(transcript, targetInput);
+      };
+      rec.onerror = event => {
+        if (event.error !== 'aborted' && event.error !== 'no-speech') report(new Error(event.error || t(1257)));
+        stopVoice();
+      };
+      rec.onend = () => stopVoice();
+      voiceRecognition = rec;
+      targetBtn.dataset.recording = 'true';
+      updateControls();
+      syncScheduleSubmit();
+      try { rec.start(); } catch (error) { stopVoice(); report(error); }
+    }
+
+    function renderSteps(steps) {
+      if (!stepsBox) return;
+      const list = Array.isArray(steps) ? steps : [];
+      if (!list.length) {
+        stepsBox.hidden = true;
+        stepsBox.replaceChildren();
+        return;
+      }
+      const done = list.filter(s => s.status === 'done').length;
+      const details = node('details', 'web-steps-details');
+      details.open = true;
+      const summary = node('summary', 'web-steps-summary', t(1248, { done, total: list.length }));
+      const ul = node('ul', 'web-steps-list');
+      const icons = { done: '✓', in_progress: '●', pending: '○', skipped: '↷', failed: '✕' };
+      for (const step of list.slice(0, 7)) {
+        const li = node('li', 'web-step-row');
+        li.dataset.status = step.status;
+        li.append(node('span', 'web-step-mark', icons[step.status] || '○'), node('span', 'web-step-title', step.title));
+        ul.append(li);
+      }
+      if (list.length > 7) {
+        ul.append(node('li', 'web-step-more', `+${list.length - 7}`));
+      }
+      details.append(summary, ul);
+      stepsBox.replaceChildren(details);
+      stepsBox.hidden = false;
+    }
+
+    function renderBtw() {
+      if (!btwBox) return;
+      if (!btwState) {
+        btwBox.hidden = true;
+        btwBox.replaceChildren();
+        return;
+      }
+      const header = node('div', 'web-btw-header');
+      header.append(node('strong', '', `${t(1254)}: ${btwState.question}`));
+      const closeBtn = button('×', () => { btwState = null; renderBtw(); sizeDock(false); }, 'icon-btn');
+      closeBtn.title = t(27);
+      closeBtn.setAttribute('aria-label', t(27));
+      header.append(closeBtn);
+      const body = node('div', 'web-btw-body');
+      if (btwState.loading) body.textContent = t(1206);
+      else if (btwState.error) body.append(node('p', 'web-btw-error', btwState.error));
+      else body.append(window.UtaruChatMarkup(btwState.answer || '', copy, active?.project));
+      btwBox.replaceChildren(header, body);
+      btwBox.hidden = false;
+      sizeDock(false);
+    }
+
+    async function askBtw(question) {
+      if (!active?.id || !question.trim()) return;
+      const id = active.id;
+      btwState = { question: question.trim(), loading: true, answer: '', error: '' };
+      renderBtw();
+      try {
+        const res = await api('/chat/btw', { id, question: btwState.question });
+        if (active?.id !== id) return;
+        btwState = { question: res.question || btwState.question, loading: false, answer: res.answer || '', error: '' };
+      } catch (error) {
+        if (active?.id !== id) return;
+        btwState = { question: btwState.question, loading: false, answer: '', error: error.message || String(error) };
+      }
+      renderBtw();
+    }
+
+    let link = '';
+    function connection(kind) {
+      if (!active || localAction) return;
+      link = kind;
+      showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
+      renderTimeline();
+    }
+
+    function showElapsed(status, milliseconds, phase) {
+      const phaseBaseLabel = active ? window.UtaruChatStatus(t, current, link) : '';
       clearInterval(taskTimer);
       const running = isBusy(status);
       cancel.hidden = !running;
-      elapsed.hidden = !running || !Number.isFinite(milliseconds);
-      if (elapsed.hidden) {
+      if (!running && stopArmed) setStopArmed(false);
+      elapsed.hidden = !running;
+      const baseMs = Number.isFinite(milliseconds) ? milliseconds : 0;
+      const label = phaseBaseLabel || (running ? t(378) : '');
+      if (statusLabel.textContent !== label) statusLabel.textContent = statusLabel.title = label;
+      phaseTime.hidden = !running || Boolean(link) || navigator.onLine === false || !phase?.startedAt;
+      if (elapsed.hidden && phaseTime.hidden) {
         elapsed.textContent = '';
         elapsed.removeAttribute('datetime');
         return;
       }
       const receivedAt = performance.now();
+      const phaseStarted = phase?.startedAt ? Math.max(0, Date.now() - phase.startedAt) : 0;
       const render = () => {
-        const total = taskSeconds(milliseconds + performance.now() - receivedAt);
-        const { hours, minutes, seconds } = durationParts(total);
-        const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
-        if (elapsed.textContent === duration) return;
-        elapsed.textContent = duration;
-        elapsed.dateTime = `PT${total}S`;
+        const delta = performance.now() - receivedAt;
+        if (!elapsed.hidden) {
+          const total = taskSeconds(baseMs + delta);
+          const { hours, minutes, seconds } = durationParts(total);
+          const duration = hours ? `${hours}:${padTime(minutes)}:${padTime(seconds)}` : `${minutes}:${padTime(seconds)}`;
+          if (elapsed.textContent !== duration) {
+            elapsed.textContent = duration;
+            elapsed.dateTime = `PT${total}S`;
+          }
+        }
+        if (!phaseTime.hidden) {
+          const sec = taskSeconds(phaseStarted + delta);
+          const text = t(1328, { seconds: sec });
+          if (phaseTime.textContent !== text) phaseTime.textContent = text;
+        }
       };
       render();
-      taskTimer = setInterval(render, 250);
+      if (running) taskTimer = setInterval(render, 250);
     }
 
     function cliBadge(title = t(306)) {
@@ -384,12 +1012,12 @@
       const acknowledgement = tool && /^Action completed[.!]?$/i.test(item.text?.trim() ?? '');
       const titleDetails = tool && !acknowledgement && originalTitle && (titleText !== originalTitle || originalTitle.length > 72);
       const hasText = !acknowledgement && Boolean(item.text?.trim());
-      const hasBody = hasText || titleDetails || item.files?.length;
+      const hasBody = hasText || titleDetails || item.files?.length || item.skills?.length;
       const collapsed = hasBody && ['tool', 'thought', 'plan', 'error'].includes(item.role);
       const result = node(collapsed ? 'details' : 'article', 'web-message');
       result.hidden = !hasBody && (speaker || !originalTitle) && !tool && item.role !== 'native';
       const old = elements.get(item.id);
-      if (collapsed) result.open = old?.open || false;
+      if (collapsed) result.open = old?.open ?? (item.role === 'thought' && showThinking);
       result.dataset.role = item.role;
       const title = node(collapsed ? 'summary' : 'header', '', tool ? '' : titleText);
       if (tool) {
@@ -400,6 +1028,13 @@
         const name = node('span', 'web-tool-name', titleText.length > 72 ? titleText.slice(0, 71) + '…' : titleText);
         if (originalTitle.length <= 160) name.title = originalTitle;
         title.append(name);
+        if (item.autoReview) {
+          const escalated = item.autoReview.decision === 'escalated';
+          const reviewBadge = node('span', 'web-autoreview-badge', t(escalated ? 1253 : 1252));
+          reviewBadge.dataset.decision = escalated ? 'escalated' : 'approved';
+          if (item.autoReview.reason) reviewBadge.title = item.autoReview.reason;
+          title.append(reviewBadge);
+        }
       }
       if (item.role === 'native') title.append(cliBadge());
       if (speaker) result.setAttribute('aria-label', t(speaker));
@@ -407,30 +1042,17 @@
       if (hasText || titleDetails) {
         const body = node('div', 'web-message-body');
         if (titleDetails) body.append(node('pre', '', item.title));
-        if (hasText) body.append(tool || item.role === 'error' ? node('pre', '', item.text) : window.UtaruChatMarkup(item.text, copy));
+        if (hasText) body.append(tool || item.role === 'error'
+          ? node('pre', '', item.text)
+          : window.UtaruChatMarkup(item.text, copy, active?.project, { preserveLeadingWhitespace: item.role === 'user' }));
         result.append(body);
       }
-      if (item.files?.length) {
-        const previews = [];
-        const names = [];
-        for (const file of item.files) {
-          if (file?.type === 'image' && isSafeImageUrl(file.url)) {
-            const img = node('img', 'web-message-preview');
-            img.src = file.url;
-            img.alt = file.name || t(365);
-            img.title = file.name || t(365);
-            previews.push(img);
-          } else {
-            names.push(file?.type === 'image' ? (file.name || t(365)) : file);
-          }
-        }
-        if (previews.length) {
-          const box = node('div', 'web-message-previews');
-          box.append(...previews);
-          result.append(box);
-        }
-        if (names.length) result.append(node('p', 'web-message-files', names.join(' · ')));
+      if (item.files?.length || item.skills?.length) {
+        const box = node('div', 'attachment-strip');
+        cards.render(box, item.files, item.skills);
+        result.append(box);
       }
+      cards.bindImages(result);
       const copyAction = (item.role === 'user' || item.role === 'agent') && hasText ? messageCopy(item.text) : null;
       if (result.hidden) return result;
       const time = timestamp(item);
@@ -439,7 +1061,7 @@
         if (copyAction) {
           bubble.dataset.role = 'user';
           bubble.append(result, copyAction);
-          if (item.editTurn) {
+          if (item.editTurn || (provider === 'antigravity' && current?.settings?.canFork)) {
             const pencil = button('✎', () => editMessage(item), 'icon-btn web-message-edit');
             pencil.title = t(749);
             pencil.setAttribute('aria-label', pencil.title);
@@ -469,10 +1091,26 @@
         return element;
       }
       if (item.role === 'agent') {
-        if (!copyAction && !time) return result;
+        const canForkHere = current?.settings?.canFork && Boolean(item.turnId || item.acpMessageId);
+        if (!copyAction && !time && !canForkHere) return result;
         const row = node('div', 'web-message-row');
         const footer = node('div', 'web-message-footer');
         if (copyAction) footer.append(copyAction);
+        if (canForkHere) {
+          const forkBtn = button('⑂', async () => {
+            if (current?.info?.status !== 'idle') return;
+            forkBtn.disabled = true;
+            try {
+              const res = await action('fork', { itemId: item.id });
+              if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
+            } finally {
+              forkBtn.disabled = false;
+            }
+          }, 'icon-btn web-message-fork');
+          forkBtn.title = t(1226);
+          forkBtn.setAttribute('aria-label', forkBtn.title);
+          footer.append(forkBtn);
+        }
         if (time) footer.append(time);
         row.append(result, footer);
         return row;
@@ -499,18 +1137,39 @@
         group = node(tag, 'web-work-group');
         group.append(node(children.length ? 'summary' : 'header'));
         if (children.length) group.append(node('div', 'web-work-items'));
+        if (tag === 'details') {
+          group.addEventListener('toggle', () => {
+            if (!group.hasAttribute('data-working')) {
+              if (pinnedBottom) requestAnimationFrame(() => { if (pinnedBottom) followLatest(); });
+              return;
+            }
+            if (group.open) {
+              if (pinnedBottom || atBottom()) {
+                pinnedBottom = true;
+                autoExpandWorking = true;
+                followLatest();
+                requestAnimationFrame(() => {
+                  if (pinnedBottom) followLatest();
+                  positionWorkStatus();
+                });
+              }
+            } else if (!group._programmaticToggle) {
+              autoExpandWorking = false;
+            }
+            positionWorkStatus();
+          });
+        }
         groups.set(key, group);
       }
-      const label = t(cooked ? 379 : 378);
+      const label = cooked ? t(379) : '';
       const state = cooked ? (problem ? 'warning' : 'completed') : '';
       const title = group.firstElementChild;
       group.toggleAttribute('data-working', !cooked);
       const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
-        const text = node('span', '', label);
-        if (!cooked) text.title = label;
-        title.replaceChildren(text);
+        title.replaceChildren();
+        if (cooked) title.append(node('span', '', label));
         if (state) title.prepend(outcomeIcon(state));
         if (activity) {
           const indicator = activityDot(activity);
@@ -518,8 +1177,30 @@
           title.prepend(indicator);
         }
       }
-      if (children.length) reconcile(group.lastElementChild, children);
+      if (children.length) {
+        reconcile(group.lastElementChild, children);
+        if (!cooked && autoExpandWorking && pinnedBottom && !group.open) {
+          group._programmaticToggle = true;
+          group.open = true;
+          group._programmaticToggle = false;
+        }
+      }
       return group;
+    }
+
+    // Keep a single live label, including when the expandable group has scrolled out of view.
+    function positionWorkStatus() {
+      if (!statusBar) return;
+      const title = messages.querySelector('[data-working] > :is(header, summary)');
+      const rect = title?.getBoundingClientRect();
+      const visible = rect && rect.bottom > scroll.getBoundingClientRect().top && rect.top < dock.getBoundingClientRect().top;
+      const target = visible ? title : statusBar.firstElementChild;
+      if (statusLabel.parentElement !== target) target.append(statusLabel, phaseTime);
+      const hidden = Boolean(visible || !statusLabel.textContent);
+      if (statusBar.hidden !== hidden) {
+        statusBar.hidden = hidden;
+        requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
+      }
     }
 
     function renderTimeline() {
@@ -557,12 +1238,12 @@
           flush(true, density === 'minimal' && !grouped && Boolean(anchor));
           finished = true;
         } else if (element && !element.hidden) {
-          if (item.role === 'user' || (item.role === 'agent' && (density === 'compact' || item.final))) {
+          if (item.role === 'user' || (item.role === 'thought' && showThinking) || (item.role === 'agent' && (density === 'compact' || item.final || item.files?.length))) {
             flush(true, density === 'minimal' && item.final && !grouped);
             visible.push(element);
             anchor = item.id;
             if (item.role === 'user') finished = grouped = false;
-            else if (item.final) finished = true;
+            else if (item.role === 'agent' && item.final) finished = true;
           } else {
             pending.push(item);
             problem ||= hasProblem(item);
@@ -578,13 +1259,20 @@
       }
       reconcile(messages, visible);
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
+      positionWorkStatus();
     }
 
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
-    const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
+    const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3;
 
     function followLatest() {
-      if (!atBottom()) scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
+      const target = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
+      if (Math.abs(scroll.scrollTop - target) >= 1) {
+        programmaticScroll = true;
+        scroll.scrollTop = target;
+        lastScrollTop = scroll.scrollTop;
+        requestAnimationFrame(() => { programmaticScroll = false; });
+      }
     }
 
     function updateJump() {
@@ -592,9 +1280,10 @@
         messages.lastElementChild.getBoundingClientRect().top < dock.getBoundingClientRect().top;
     }
 
-    function sizeDock(follow = atBottom()) {
+    function sizeDock(follow = pinnedBottom || atBottom()) {
       if (!active || wrapper.hidden) return;
       const height = dock.offsetHeight + 'px';
+      const phaseOffset = (statusBar && !statusBar.hidden ? Math.ceil(statusBar.getBoundingClientRect().height + 10) : 0) + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
       const interruptWidth = cancel.offsetWidth + 'px';
       const wrapperRect = wrapper.getBoundingClientRect();
@@ -606,6 +1295,7 @@
         ? Math.max(0, Math.ceil(wrapperRect.bottom - (formRect.bottom - cornerHeight) + 2))
         : 0) + 'px';
       if (wrapper.style.getPropertyValue('--chat-dock-height') !== height) wrapper.style.setProperty('--chat-dock-height', height);
+      if (wrapper.style.getPropertyValue('--chat-phase-offset') !== phaseOffset) wrapper.style.setProperty('--chat-phase-offset', phaseOffset);
       if (wrapper.style.getPropertyValue('--chat-scrollbar-width') !== scrollbarWidth) {
         wrapper.style.setProperty('--chat-scrollbar-width', scrollbarWidth);
       }
@@ -620,9 +1310,16 @@
     }
 
     function jumpToLatest(smooth = true) {
+      pinnedBottom = true;
+      programmaticScroll = true;
       scroll.scrollTo({
         top: scroll.scrollHeight,
         behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
+      });
+      requestAnimationFrame(() => {
+        lastScrollTop = scroll.scrollTop;
+        programmaticScroll = false;
+        positionWorkStatus();
       });
     }
 
@@ -652,7 +1349,7 @@
     }
 
     function addCommands() {
-      const supported = current?.settings?.commands ?? [];
+      const supported = [...new Set([...(current?.settings?.commands ?? []), 'btw', 'thinking', ...(onOpenDiff ? ['diff'] : [])])];
       const names = [...new Set([...supported, ...(nativeCommands[provider] ?? [])])];
       commandList.replaceChildren(...names.map(name => {
         const row = node('div', 'web-command');
@@ -660,6 +1357,14 @@
         if (supported.includes(name)) {
           row.append(button(command, () => {
             commandList.hidePopover();
+            if (name === 'diff' && onOpenDiff && active?.project) {
+              onOpenDiff(active.project);
+              return;
+            }
+            if (name === 'thinking') {
+              toggleThinking();
+              return;
+            }
             input.value = command + ' ';
             inputChanged();
             focusComposer();
@@ -703,73 +1408,18 @@
       if (!values.length) modeList.hidePopover();
     }
 
-    function modelText(value) {
-      const raw = value?.label || value?.id || '';
-      return globalThis.UtaruModelLabel?.(raw) ?? raw;
-    }
-
-    function effortText(value) {
-      if (!value) return '';
-      return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
-    }
-
+    const drawModels = window.UtaruModelMenu({
+      t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList,
+      change: (kind, id) => applySetting(kind, id, renderModelMenu),
+    });
     function renderModelMenu() {
-      const modelOption = current?.settings?.model;
-      const effortOption = current?.settings?.effort;
-      const rawModels = modelOption?.values ?? [];
-      const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(rawModels) : rawModels;
-      const currentModelId = modelOption?.current || '';
-      const activeModel = models.find(item => item.id === currentModelId);
-      const rawEfforts = effortOption?.values ?? [];
-      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(rawEfforts) : rawEfforts;
-      const currentEffortId = effortOption?.current || '';
-      const activeEffort = efforts.find(item => item.id === currentEffortId);
-
-      const modelLabel = activeModel ? modelText(activeModel) : t(308);
-      const effortLabel = activeEffort ? effortText(activeEffort) : '';
-      const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
-      modelButton.textContent = buttonLabel;
-      const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
-      modelButton.title = aria;
-      modelButton.setAttribute('aria-label', aria);
-      modelButton.disabled = !models.length;
-      modelButton.hidden = !models.length;
-
-      modelList.setAttribute('aria-label', t(308));
-      modelItems.replaceChildren(...models.map(value => {
-        const entry = node('button', 'web-menu-option', modelText(value));
-        entry.type = 'button';
-        if (value.id === currentModelId) entry.setAttribute('aria-current', 'true');
-        entry.onclick = () => {
-          effortList.hidePopover();
-          modelList.hidePopover();
-          if (value.id !== currentModelId) applySetting('model', value.id, renderModelMenu);
-        };
-        return entry;
-      }));
-
-      effortTrigger.hidden = !efforts.length;
-      effortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
-      effortList.setAttribute('aria-label', t(309));
-      effortList.replaceChildren(...efforts.map(value => {
-        const entry = node('button', 'web-menu-option', effortText(value));
-        entry.type = 'button';
-        if (value.id === currentEffortId) entry.setAttribute('aria-current', 'true');
-        entry.onclick = () => {
-          effortList.hidePopover();
-          modelList.hidePopover();
-          if (value.id !== currentEffortId) applySetting('effort', value.id, renderModelMenu);
-        };
-        return entry;
-      }));
-
-      if (!efforts.length) effortList.hidePopover();
-      if (!models.length) modelList.hidePopover();
+      drawModels(current?.settings?.model, current?.settings?.effort, current?.settings?.summary);
+      if (orchestratorBtn) orchestratorBtn.hidden = true;
     }
 
     function updateControls() {
       const settings = current?.settings;
-      const idle = current?.info?.status === 'idle';
+      const idle = current?.info?.status === 'idle' && !current?.info?.connecting;
       wrapper.toggleAttribute('data-allow-edit', idle && !current?.queued?.length && !current?.approvals?.length);
       const key = JSON.stringify([settings, document.documentElement.lang]);
       if (key !== settingsKey) {
@@ -784,38 +1434,95 @@
       modeButton.hidden = modeButton.disabled;
       history.hidden = !settings?.history;
       attach.disabled = !settings?.attachments;
+      attach.title = t(1335);
       const chatId = current?.info?.chat || active?.chat;
       if (scheduleButton) scheduleButton.disabled = !active || Boolean(localAction) || !chatId || !active.project || !active.profile;
-      const native = slash(input.value);
-      const needsCli = native && !settings?.commands?.includes(native);
+      const native = !queueEdit && slash(input.value);
+      const needsCli = native && native !== 'btw' && native !== 'thinking' && !(native === 'diff' && onOpenDiff) && !settings?.commands?.includes(native);
       draftCommand.hidden = !needsCli;
       if (needsCli && draftCommand.dataset.command !== native) {
         draftCommand.dataset.command = native;
         draftCommand.replaceChildren(cliBadge(t(334, { command: '/' + native })));
       }
-      send.disabled = !active || sending || Boolean(needsCli) || (!input.value.trim() && !draft?.files.length && !draft?.skills.length);
+      const hasContent = Boolean(input.value.trim() || draft?.files.length || draft?.skills.length);
+      const recording = send.dataset.recording === 'true';
+      const transcribing = send.dataset.transcribing === 'true';
+      const voiceMode = recording || transcribing || (!queueEdit && !hasContent && voiceSupported());
+      const sendDisabled = !active || sending || Boolean(needsCli) || !hasContent;
+      applyActionButton(send, {
+        voiceMode,
+        symbol: queueEdit ? '✓' : '↑',
+        label: voiceMode ? t(transcribing ? 1280 : recording ? 1256 : 1255) : t(queueEdit ? 1305 : 312),
+        disabled: voiceMode ? (!active || sending || transcribing) : sendDisabled,
+      });
+    }
+
+    function finishQueueEdit() {
+      if (!queueEdit) return;
+      draft = queueEdit.original;
+      queueEdit = null;
+      editingBar.hidden = true;
+      input.value = draft.text;
+      renderFiles();
+      fitDraft();
+      updateControls();
+      renderQueue();
+    }
+
+    async function editQueued(item) {
+      const session = active;
+      const data = await action('get-queued', { itemId: item.id });
+      if (!data || active !== session || queueEdit) return;
+      queueEdit = { original: draft, itemId: item.id, resume: data.resume };
+      draft = { text: data.text, files: data.files, skills: data.skills };
+      input.value = draft.text;
+      editingBar.hidden = false;
+      editingBar.replaceChildren(node('strong', 'web-queue-text', t(1306)), button(t(1307), () => {
+        if (queueEdit?.resume) void action('resume-queue', { itemId: queueEdit.itemId });
+        finishQueueEdit();
+      }));
+      renderFiles();
+      renderQueue();
+      fitDraft();
+      updateControls();
+      focusComposer();
     }
 
     function renderQueue() {
       const queued = current?.queued ?? [];
-      const key = JSON.stringify([queued, document.documentElement.lang]);
+      const key = JSON.stringify([queued, current?.info?.connecting, current?.queuePaused, current?.turnId, queueEdit?.itemId, document.documentElement.lang]);
       if (key === previousQueued) return;
       previousQueued = key;
       queueBox.hidden = !queued.length;
-      queueBox.replaceChildren(...queued.map(item => {
+      queueBox.replaceChildren();
+      if (queued.length && current.queuePaused && !current.info?.connecting && !queueEdit) {
+        const resume = button(t(1308), () => void action('resume-queue'));
+        queueBox.append(resume);
+      }
+      for (const item of queued) {
         const row = node('div', 'web-queue-item');
         const preview = [item.text?.trim(), ...(item.files ?? [])].filter(Boolean).join(' · ');
         const text = node('span', 'web-queue-text', preview);
         text.title = preview;
-        const remove = button('×', () => {
-          remove.disabled = true;
-          void action('cancel-queued', { itemId: item.id }).finally(() => { remove.disabled = false; });
-        }, 'icon-btn danger');
-        remove.title = t(27);
-        remove.setAttribute('aria-label', t(27));
-        row.append(node('span', 'web-queue-badge', t(692)), text, remove);
-        return row;
-      }));
+        row.append(node('span', 'web-queue-badge', t(692)), text);
+        function control(symbol, label, fn, danger = false) {
+          const btn = button(symbol, async () => {
+            btn.disabled = true;
+            try { await fn(); } finally { btn.disabled = false; }
+          }, danger ? 'icon-btn danger' : 'icon-btn');
+          btn.title = t(label);
+          btn.setAttribute('aria-label', btn.title);
+          btn.disabled = Boolean(item.locked || queueEdit);
+          row.append(btn);
+        }
+        if (item.editable) control('✎', 1306, () => editQueued(item));
+        if (!current.info?.connecting) control('↑', item.interrupt ? 1310 : 1309, () => {
+          if (item.interrupt && !confirm(t(1311))) return;
+          return action('send-queued', { itemId: item.id, interrupt: item.interrupt, turnId: current.turnId });
+        }, item.interrupt);
+        control('×', 29, () => action('cancel-queued', { itemId: item.id }), true);
+        queueBox.append(row);
+      }
     }
 
     function renderApprovals() {
@@ -823,72 +1530,7 @@
       const key = JSON.stringify([approvals, document.documentElement.lang]);
       if (key === previousApprovals) return;
       previousApprovals = key;
-      confirmation.hidden = !approvals.length;
-      confirmation.replaceChildren(...approvals.map(approval => {
-        const box = node('form', 'web-approval');
-        if (approval.tone === 'vault') box.dataset.approvalTone = 'vault';
-        box.append(node('strong', '', approval.title || t(45)));
-        if (approval.text) box.append(node('p', '', approval.text));
-        const actions = node('div', 'web-approval-actions');
-        for (const option of approval.options ?? []) {
-          const decision = option.label?.toLowerCase();
-          const label = Object.hasOwn(permissionKinds, option.kind) ? t(permissionKinds[option.kind]) :
-            Object.hasOwn(decisions, decision) ? t(decisions[decision]) : option.label;
-          const choice = button(label, () => {
-            choice.disabled = true;
-            void action('answer', { request: approval.id, answer: option.id }).finally(() => { choice.disabled = false; });
-          });
-          actions.append(choice);
-        }
-        if (approval.questions) {
-          const answers = new Map();
-          for (const [index, question] of approval.questions.entries()) {
-            const group = node('fieldset');
-            group.append(node('legend', '', question.title || t(748)), node('span', '', question.text));
-            const field = node('input');
-            field.type = question.secret ? 'password' : 'text';
-            field.maxLength = 4096;
-            field.required = true;
-            field.setAttribute('aria-label', question.text || t(747));
-            const options = question.secret ? [] : question.options || [];
-            if (options.length) {
-              field.disabled = field.hidden = true;
-              for (const option of [...options, null]) {
-                const label = node('label', 'web-answer');
-                const radio = node('input');
-                radio.type = 'radio';
-                radio.name = 'question-' + index;
-                radio.required = true;
-                radio.onchange = () => {
-                  field.disabled = field.hidden = Boolean(option);
-                  if (!option) field.focus();
-                };
-                const text = node('span', '', option?.label || t(747));
-                if (option?.description) text.append(node('small', '', option.description));
-                label.append(radio, text);
-                group.append(label);
-              }
-            }
-            group.append(field);
-            answers.set(question.id, () => {
-              const selected = [...group.querySelectorAll('input[type=radio]')].findIndex(input => input.checked);
-              return options[selected]?.label ?? field.value;
-            });
-            box.append(group);
-          }
-          const submit = node('button', 'action', t(312));
-          submit.type = 'submit';
-          actions.append(submit);
-          box.onsubmit = event => {
-            event.preventDefault();
-            submit.disabled = true;
-            void action('answer', { request: approval.id, answer: Object.fromEntries([...answers].map(([id, read]) => [id, read()])) })
-              .finally(() => { submit.disabled = false; });
-          };
-        }
-        box.append(actions);
-        return box;
-      }));
+      window.UtaruChatApprovals(confirmation, approvals, t, action);
     }
 
     function updateScheduleBadge(summary) {
@@ -927,31 +1569,158 @@
       syncScheduleSubmit();
     }
 
-    function syncScheduleModeOptions(preferred) {
-      if (!scheduleModeWrap || !scheduleModeSelect || !scheduleModeIcon) return;
-      const values = current?.settings?.mode?.values ?? [];
-      scheduleModeWrap.hidden = !values.length;
-      if (!values.length) {
-        scheduleModeSelect.replaceChildren();
-        scheduleModeIcon.replaceChildren();
+    function syncScheduleModelOptions(preferredModel, preferredEffort) {
+      if (!scheduleModelBtn || !scheduleModelList || !scheduleModelItems) return;
+      const models = globalThis.UtaruSortModels ? globalThis.UtaruSortModels(current?.settings?.model?.values ?? []) : (current?.settings?.model?.values ?? []);
+      if (preferredModel !== undefined) {
+        scheduleSelectedModel = preferredModel && models.some(item => item.id === preferredModel) ? preferredModel : '';
+      } else if (scheduleSelectedModel && !models.some(item => item.id === scheduleSelectedModel)) {
+        scheduleSelectedModel = '';
+      }
+      const selectedModelObj = models.find(item => item.id === scheduleSelectedModel);
+      const rawEfforts = Array.isArray(selectedModelObj?.efforts)
+        ? selectedModelObj.efforts.map(id => ({ id, label: id }))
+        : (current?.settings?.effort?.values ?? []);
+      const efforts = globalThis.UtaruSortEfforts ? globalThis.UtaruSortEfforts(rawEfforts) : rawEfforts;
+      if (!scheduleSelectedModel) {
+        scheduleSelectedEffort = '';
+      } else if (preferredEffort !== undefined) {
+        scheduleSelectedEffort = preferredEffort && efforts.some(item => item.id === preferredEffort) ? preferredEffort : '';
+      } else if (scheduleSelectedEffort && !efforts.some(item => item.id === scheduleSelectedEffort)) {
+        scheduleSelectedEffort = '';
+      }
+
+      scheduleModelBtn.hidden = !models.length;
+      scheduleModelBtn.disabled = !models.length;
+      if (!models.length) {
+        scheduleModelItems.replaceChildren();
+        if (scheduleOrchestratorBtn) scheduleOrchestratorBtn.hidden = true;
+        if (scheduleEffortTrigger) scheduleEffortTrigger.hidden = true;
+        scheduleEffortList?.hidePopover();
+        scheduleModelList.hidePopover();
         return;
       }
-      scheduleModeSelect.replaceChildren(...values.map(option => {
-        const entry = document.createElement('option');
-        entry.value = option.id;
-        entry.textContent = modeText(option);
+
+      const labelForModel = item => {
+        const raw = item?.label || item?.id || '';
+        return globalThis.UtaruModelLabel?.(raw) ?? raw;
+      };
+      const labelForEffort = id => {
+        if (!id) return t(1276);
+        const found = efforts.find(item => item.id === id);
+        return Object.hasOwn(effortLabels, id) ? t(effortLabels[id]) : (found?.label || id);
+      };
+
+      const btnText = !selectedModelObj
+        ? t(1279)
+        : (scheduleSelectedEffort ? `${labelForModel(selectedModelObj)} · ${labelForEffort(scheduleSelectedEffort)}` : labelForModel(selectedModelObj));
+      scheduleModelBtn.textContent = btnText;
+      scheduleModelBtn.title = `${t(308)}: ${btnText}`;
+      scheduleModelBtn.setAttribute('aria-label', scheduleModelBtn.title);
+
+      const defaultEntry = node('button', 'web-menu-option', t(1279));
+      defaultEntry.type = 'button';
+      if (!scheduleSelectedModel) defaultEntry.setAttribute('aria-current', 'true');
+      defaultEntry.onclick = () => {
+        scheduleSelectedModel = '';
+        scheduleSelectedEffort = '';
+        scheduleEffortList?.hidePopover();
+        scheduleModelList.hidePopover();
+        syncScheduleModelOptions('', '');
+      };
+
+      scheduleModelItems.replaceChildren(defaultEntry, ...models.map(item => {
+        const entry = node('button', 'web-menu-option', labelForModel(item));
+        entry.type = 'button';
+        if (item.id === scheduleSelectedModel) entry.setAttribute('aria-current', 'true');
+        entry.onclick = () => {
+          scheduleSelectedModel = item.id;
+          scheduleModelList.hidePopover();
+          syncScheduleModelOptions(scheduleSelectedModel, scheduleSelectedEffort);
+        };
         return entry;
       }));
-      const selected = preferred && values.some(option => option.id === preferred)
-        ? preferred
-        : (current?.settings?.mode?.current || values[0].id);
-      scheduleModeSelect.value = selected;
-      scheduleModeIcon.replaceChildren(shieldIcon(selected));
+
+      if (scheduleOrchestratorBtn) {
+        scheduleOrchestratorBtn.hidden = true;
+      }
+
+      if (scheduleEffortTrigger && scheduleEffortList) {
+        const showEfforts = Boolean(scheduleSelectedModel) && efforts.length > 0;
+        scheduleEffortTrigger.hidden = !showEfforts;
+        if (!showEfforts) {
+          scheduleEffortList.hidePopover();
+        } else {
+          scheduleEffortTrigger.replaceChildren(node('span', '', t(309)), node('span', 'web-submenu-arrow', '▸'));
+          scheduleEffortList.setAttribute('aria-label', t(309));
+          const defEffortBtn = node('button', 'web-menu-option', t(1276));
+          defEffortBtn.type = 'button';
+          if (!scheduleSelectedEffort) defEffortBtn.setAttribute('aria-current', 'true');
+          defEffortBtn.onclick = () => {
+            scheduleSelectedEffort = '';
+            scheduleEffortList.hidePopover();
+            scheduleModelList.hidePopover();
+            syncScheduleModelOptions(scheduleSelectedModel, '');
+          };
+          scheduleEffortList.replaceChildren(defEffortBtn, ...efforts.map(item => {
+            const entry = node('button', 'web-menu-option', labelForEffort(item.id));
+            entry.type = 'button';
+            if (item.id === scheduleSelectedEffort) entry.setAttribute('aria-current', 'true');
+            entry.onclick = () => {
+              scheduleSelectedEffort = item.id;
+              scheduleEffortList.hidePopover();
+              scheduleModelList.hidePopover();
+              syncScheduleModelOptions(scheduleSelectedModel, item.id);
+            };
+            return entry;
+          }));
+        }
+      }
+    }
+
+    function syncScheduleModeOptions(preferred) {
+      if (!scheduleModeBtn || !scheduleModeList) return;
+      const values = current?.settings?.mode?.values ?? [];
+      scheduleModeBtn.hidden = !values.length;
+      scheduleModeBtn.disabled = !values.length;
+      if (!values.length) {
+        scheduleSelectedMode = '';
+        scheduleModeBtn.replaceChildren();
+        scheduleModeList.replaceChildren();
+        scheduleModeList.hidePopover();
+        return;
+      }
+      if (preferred !== undefined) {
+        scheduleSelectedMode = preferred && values.some(option => option.id === preferred)
+          ? preferred
+          : (current?.settings?.mode?.current || values[0].id);
+      } else if (!scheduleSelectedMode || !values.some(option => option.id === scheduleSelectedMode)) {
+        scheduleSelectedMode = current?.settings?.mode?.current || values[0].id;
+      }
+      const activeOption = values.find(option => option.id === scheduleSelectedMode);
+      const heading = t(320);
+      const label = activeOption ? `${heading}: ${modeText(activeOption)}` : heading;
+      scheduleModeBtn.title = label;
+      scheduleModeBtn.setAttribute('aria-label', label);
+      scheduleModeBtn.replaceChildren(shieldIcon(scheduleSelectedMode));
+      scheduleModeList.setAttribute('aria-label', heading);
+      scheduleModeList.replaceChildren(...values.map(option => {
+        const entry = node('button', 'web-menu-option');
+        entry.type = 'button';
+        if (option.id === scheduleSelectedMode) entry.setAttribute('aria-current', 'true');
+        entry.append(shieldIcon(option.id), node('span', '', modeText(option)));
+        entry.onclick = () => {
+          scheduleSelectedMode = option.id;
+          scheduleModeList.hidePopover();
+          syncScheduleModeOptions(option.id);
+        };
+        return entry;
+      }));
     }
 
     function syncScheduleSubmit() {
       if (!scheduleSubmit || !scheduleText) return;
-      const hasText = Boolean(scheduleText.value.trim());
+      const hasText = Boolean(scheduleText.value.trim() || scheduleDraft.files.length || scheduleDraft.skills.length);
       let validWhen = false;
       if (scheduleKind === 'time') {
         const rawH = scheduleHour?.value.trim() ?? '';
@@ -964,20 +1733,63 @@
         const m = Number(scheduleTimerMinutes?.value || 0);
         validWhen = Number.isInteger(h) && h >= 0 && h <= 168 && Number.isInteger(m) && m >= 0 && m <= 59 && (h * 60 + m) > 0;
       }
-      scheduleSubmit.disabled = scheduleBusy || !hasText || !validWhen;
-      scheduleSubmit.textContent = t(scheduleEditingId ? 723 : 722);
+      const recording = scheduleSubmit.dataset.recording === 'true';
+      const transcribing = scheduleSubmit.dataset.transcribing === 'true';
+      const voiceMode = recording || transcribing || (!scheduleEditingId && !hasText && voiceSupported());
+      const submitLabel = voiceMode
+        ? t(transcribing ? 1280 : recording ? 1256 : 1255)
+        : t(scheduleEditingId ? 723 : 722);
+      applyActionButton(scheduleSubmit, {
+        voiceMode,
+        symbol: '↑',
+        label: submitLabel,
+        disabled: voiceMode ? (scheduleBusy || transcribing) : (scheduleBusy || scheduleReads > 0 || !hasText || !validWhen),
+      });
       if (scheduleCancelEdit) scheduleCancelEdit.hidden = !scheduleEditingId;
+    }
+
+    function fitScheduleText() {
+      if (!scheduleText) return;
+      scheduleText.style.height = 'auto';
+      const style = getComputedStyle(scheduleText);
+      const min = parseFloat(style.minHeight) || 76;
+      const max = parseFloat(style.maxHeight) || 420;
+      const next = Math.min(max, Math.max(min, scheduleText.scrollHeight));
+      scheduleText.style.height = next + 'px';
+    }
+
+    function expandChevronIcon() {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('width', '14');
+      svg.setAttribute('height', '14');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.8');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'M4 6l4 4 4-4');
+      svg.append(path);
+      return svg;
     }
 
     function resetScheduleForm(preserveKind = false) {
       scheduleEditingId = null;
-      if (scheduleText) scheduleText.value = '';
+      scheduleDraft = { files: [], skills: [] };
+      renderScheduledFiles();
+      if (scheduleText) {
+        scheduleText.value = '';
+        fitScheduleText();
+      }
       if (scheduleHour) scheduleHour.value = '';
       if (scheduleMinute) scheduleMinute.value = '';
       if (scheduleTimerHours) scheduleTimerHours.value = '0';
       if (scheduleTimerMinutes) scheduleTimerMinutes.value = '0';
       if (!preserveKind) setScheduleKind('time');
       syncScheduleModeOptions(current?.settings?.mode?.current);
+      syncScheduleModelOptions('', '');
       syncScheduleSubmit();
     }
 
@@ -1018,6 +1830,8 @@
       scheduleList.replaceChildren(...scheduleItems.map(item => {
         const row = node('div', 'schedule-item');
         row.dataset.status = item.status;
+        const isExpanded = scheduleExpanded.has(item.id);
+        if (isExpanded) row.dataset.expanded = 'true';
         const main = node('div', 'schedule-item-main');
         const meta = node('div', 'schedule-item-meta');
         const timeStr = item.wall?.time || '';
@@ -1032,25 +1846,72 @@
           badge.append(shieldIcon(modeObj.id), node('span', '', modeText(modeObj)));
           meta.append(badge);
         }
+        if (item.model) {
+          const modelObj = (current?.settings?.model?.values ?? []).find(opt => opt.id === item.model);
+          const rawLabel = modelObj?.label || item.model;
+          const mLabel = globalThis.UtaruModelLabel?.(rawLabel) ?? rawLabel;
+          const eLabel = item.effort ? (Object.hasOwn(effortLabels, item.effort) ? t(effortLabels[item.effort]) : item.effort) : '';
+          meta.append(node('span', 'schedule-item-badge', eLabel ? `${mLabel} · ${eLabel}` : mLabel));
+        }
         main.append(meta, node('div', 'schedule-item-text', item.text));
         const actions = node('div', 'schedule-item-actions');
-        const editBtn = button('✎', () => {
+        if (item.labels?.length) main.append(node('div', 'schedule-item-meta', item.labels.join(' · ')));
+        const editBtn = button('✎', async () => {
+          if (scheduleBusy) return;
+          scheduleBusy = true;
+          syncScheduleSubmit();
+          try {
+            const scope = scheduleScope();
+            const assets = await api('/schedule?' + new URLSearchParams({ ...scope, id: item.id }));
+            if (!scheduleDialog.open || scope.chat !== scheduleScope()?.chat) return;
+            scheduleDraft = { files: assets.files || [], skills: (assets.skills || []).map((path, i) =>
+              ({ path, name: assets.labels[i].slice(7) })) };
+            renderScheduledFiles();
+          } catch (error) {
+            scheduleError.hidden = false;
+            scheduleError.textContent = error.message;
+            return;
+          } finally {
+            scheduleBusy = false;
+            syncScheduleSubmit();
+          }
           scheduleEditingId = item.id;
           setScheduleKind('time');
           if (scheduleHour && Number.isInteger(item.wall?.hour)) scheduleHour.value = padTime(item.wall.hour);
           if (scheduleMinute && Number.isInteger(item.wall?.minute)) scheduleMinute.value = padTime(item.wall.minute);
-          if (scheduleText) scheduleText.value = item.text;
+          if (scheduleText) {
+            scheduleText.value = item.text;
+            fitScheduleText();
+          }
           syncScheduleModeOptions(item.mode || current?.settings?.mode?.current);
+          syncScheduleModelOptions(item.model || '', item.effort || '');
           syncScheduleSubmit();
           scheduleText?.focus();
         }, 'icon-btn');
         editBtn.title = t(726);
         editBtn.setAttribute('aria-label', t(726));
+        const expandBtn = button('', () => {
+          const next = !scheduleExpanded.has(item.id);
+          if (next) scheduleExpanded.add(item.id);
+          else scheduleExpanded.delete(item.id);
+          row.toggleAttribute('data-expanded', next);
+          if (next) row.dataset.expanded = 'true';
+          expandBtn.setAttribute('aria-expanded', String(next));
+          const label = t(next ? 1286 : 1285);
+          expandBtn.title = label;
+          expandBtn.setAttribute('aria-label', label);
+        }, 'icon-btn schedule-expand-btn');
+        expandBtn.append(expandChevronIcon());
+        expandBtn.setAttribute('aria-expanded', String(isExpanded));
+        const expandLabel = t(isExpanded ? 1286 : 1285);
+        expandBtn.title = expandLabel;
+        expandBtn.setAttribute('aria-label', expandLabel);
         const delBtn = button('×', async () => {
           delBtn.disabled = true;
           if (scheduleError) scheduleError.hidden = true;
           try {
             const next = await api('/schedule/delete', { id: item.id });
+            scheduleExpanded.delete(item.id);
             if (scheduleEditingId === item.id) resetScheduleForm(true);
             renderScheduleItems(next);
           } catch (error) {
@@ -1063,7 +1924,7 @@
         }, 'icon-btn danger');
         delBtn.title = t(29);
         delBtn.setAttribute('aria-label', t(29));
-        actions.append(editBtn, delBtn);
+        actions.append(editBtn, expandBtn, delBtn);
         row.append(main, actions);
         return row;
       }));
@@ -1075,7 +1936,10 @@
       if (scheduleError) scheduleError.hidden = true;
       resetScheduleForm(false);
       if (scheduleText) scheduleText.placeholder = t(727);
+      addList.hidePopover();
+      scheduleDialog.append(addList);
       if (!scheduleDialog.open) scheduleDialog.showModal();
+      fitScheduleText();
       clearInterval(scheduleClockTimer);
       scheduleClockTimer = setInterval(renderScheduleClock, 15_000);
       try {
@@ -1093,16 +1957,22 @@
     function receive(packet) {
       if (!active || packet.type !== 'web-chat') return;
       const before = current?.info?.status;
-      if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled) current = { ...current, ...packet };
+      const beforePhase = current?.phase;
+      const previousLink = link;
+      if (packet.info || packet.full) link = '';
+      if (packet.info || packet.settings || packet.approvals || packet.queued || packet.scheduled || packet.steps || packet.phase !== undefined) current = { ...current, ...packet };
       if (packet.scheduled) updateScheduleBadge(packet.scheduled);
-      if (packet.info) {
-        onSoundEvent?.(packet.info);
-        showElapsed(packet.info.status, packet.taskElapsedMs);
+      if (packet.steps !== undefined) renderSteps(packet.steps);
+      if (packet.info || packet.phase !== undefined) {
+        if (packet.info) onSoundEvent?.(packet.info);
+        if (packet.info && !isBusy(current?.info?.status)) autoExpandWorking = false;
+        showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
       }
       const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
-      const follow = nearBottom();
+      const follow = pinnedBottom || atBottom();
       const reset = packet.full && !records.size;
+      if (reset) pinnedBottom = true;
       if (packet.full) {
         records.clear();
         userEnterStart.clear();
@@ -1117,17 +1987,19 @@
         if (item.role !== 'boundary') elements.set(item.id, message(item));
       }
       if (packet.full) for (const id of elements.keys()) if (!records.has(id)) elements.delete(id);
-      if (packet.full || packet.items?.length || before !== current?.info?.status) renderTimeline();
+      if (packet.full || packet.items?.length || before !== current?.info?.status || previousLink !== link ||
+          beforePhase?.kind !== current?.phase?.kind || beforePhase?.title !== current?.phase?.title) renderTimeline();
       updateControls();
       renderQueue();
       renderApprovals();
       sizeDock(false);
       const heightChange = scroll.scrollHeight - previousHeight;
-      if (reset || (follow && (packet.full || heightChange))) followLatest();
+      if (reset || (follow && (packet.full || heightChange || pinnedBottom))) followLatest();
       else if (packet.full && !follow) {
         const top = previousScroll + heightChange;
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
+      positionWorkStatus();
       updateJump();
       if (before !== current?.info?.status && !localAction) serverChanged();
     }
@@ -1136,49 +2008,178 @@
       if (!id) return false;
       try {
         if (runLocal) return runLocal(name, payload);
-        await api('/chat/' + name, { id, ...payload });
-        return true;
+        return await api('/chat/' + name, { id, ...payload });
       } catch (error) {
         report(error);
         return false;
       }
     }
 
-    function renderFiles() {
-      files.hidden = !draft?.files.length && !draft?.skills.length;
-      files.replaceChildren(...(draft?.skills ?? []).map((skill, index) => {
-        const chip = node('span', 'web-file');
-        const remove = button('×', () => { draft.skills.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
-        remove.setAttribute('aria-label', t(331, { name: skill.name }));
-        chip.append(node('span', '', skill.name), remove);
-        return chip;
-      }), ...(draft?.files ?? []).map((file, index) => {
-        const chip = node('span', 'web-file');
-        const remove = button('×', () => { draft.files.splice(index, 1); renderFiles(); updateControls(); }, 'icon-btn');
-        remove.setAttribute('aria-label', t(331, { name: file.name }));
-        if (file.mime && file.data) {
-          chip.classList.add('is-image');
-          const thumb = node('img', 'web-file-preview');
-          thumb.src = `data:${file.mime};base64,${file.data}`;
-          thumb.alt = file.name;
-          thumb.title = file.name;
-          chip.append(thumb, remove);
-        } else {
-          chip.append(node('span', '', file.name), remove);
-        }
-        return chip;
+    function draftTarget(session) {
+      if (!session || localAction || !session.profile || !session.project) return null;
+      return { profile: session.profile, project: session.project, chat: session.chat || 'new' };
+    }
+
+    function draftMapKey(target) {
+      return `${target.profile}/${target.project}/${target.chat}`;
+    }
+
+    function draftStorageKey(target) {
+      return `utaru.draft.${target.profile}.${encodeURIComponent(target.project)}.${target.chat}`;
+    }
+
+    function skillObjectsFromPaths(paths) {
+      if (!Array.isArray(paths)) return [];
+      return paths.filter(p => typeof p === 'string' && p).map(p => ({
+        path: p,
+        name: knownSkillNames.get(p) || p.split('/').filter(Boolean).pop() || p,
       }));
     }
 
-    async function addFiles(list) {
-      const destination = draft;
+    function readLocalDraft(target) {
+      try {
+        const raw = localStorage.getItem(draftStorageKey(target));
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object') return null;
+        return {
+          text: typeof parsed.text === 'string' ? parsed.text : '',
+          skills: skillObjectsFromPaths(parsed.skills),
+          updatedAt: Number(parsed.updatedAt) || 0,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    function writeLocalDraft(target, entry) {
+      if (!target || !entry) return;
+      try {
+        localStorage.setItem(draftStorageKey(target), JSON.stringify({
+          text: entry.text || '',
+          skills: (entry.skills || []).map(s => s.path).filter(Boolean),
+          updatedAt: entry.updatedAt || 0,
+        }));
+      } catch {}
+    }
+
+    function flushDraftSync(keepalive = false) {
+      clearTimeout(draftSyncTimer);
+      draftSyncTimer = null;
+      const pending = pendingDraftSync;
+      pendingDraftSync = null;
+      if (!pending) return;
+      const payload = {
+        profile: pending.target.profile,
+        project: pending.target.project,
+        chat: pending.target.chat,
+        text: pending.text,
+        skills: pending.skills,
+        updatedAt: pending.updatedAt,
+      };
+      if (keepalive) {
+        try {
+          void fetch('/api/chat/draft', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            keepalive: true,
+            credentials: 'same-origin',
+          }).catch(() => {});
+        } catch {}
+        return;
+      }
+      void api('/chat/draft', payload).catch(() => {});
+    }
+
+    function scheduleDraftSync(session, entry, immediate = false) {
+      if (queueEdit || !entry) return;
+      const target = draftTarget(session);
+      if (!target) return;
+      const now = Date.now();
+      entry.updatedAt = Math.max(now, (entry.updatedAt || 0) + 1);
+      writeLocalDraft(target, entry);
+      pendingDraftSync = {
+        target,
+        text: entry.text || '',
+        skills: (entry.skills || []).map(s => s.path).filter(Boolean),
+        updatedAt: entry.updatedAt,
+      };
+      clearTimeout(draftSyncTimer);
+      if (immediate) flushDraftSync(false);
+      else draftSyncTimer = setTimeout(() => flushDraftSync(false), 800);
+    }
+
+    async function pullRemoteDraft(session) {
+      const target = draftTarget(session);
+      if (!target || queueEdit) return;
+      const key = draftMapKey(target);
+      try {
+        const q = `profile=${encodeURIComponent(target.profile)}&project=${encodeURIComponent(target.project)}&chat=${encodeURIComponent(target.chat)}`;
+        const remote = await api('/chat/draft?' + q);
+        if (!remote || queueEdit || localAction) return;
+        const currentTarget = draftTarget(active);
+        if (!currentTarget || draftMapKey(currentTarget) !== key || !draft) return;
+        const remoteAt = Number(remote.updatedAt) || 0;
+        const localAt = Number(draft.updatedAt) || 0;
+        if (remoteAt > localAt) {
+          if (localAt > 0 && Date.now() - lastDraftInputAt < 1500) return;
+          draft.text = typeof remote.text === 'string' ? remote.text : '';
+          draft.skills = skillObjectsFromPaths(remote.skills);
+          draft.updatedAt = remoteAt;
+          writeLocalDraft(target, draft);
+          input.value = draft.text;
+          showCaret(Boolean(input.value));
+          renderFiles();
+          updateControls();
+          fitDraft();
+        } else if (localAt > remoteAt && (draft.text || draft.skills.length)) {
+          pendingDraftSync = {
+            target,
+            text: draft.text || '',
+            skills: (draft.skills || []).map(s => s.path).filter(Boolean),
+            updatedAt: localAt,
+          };
+          flushDraftSync(false);
+        }
+      } catch {}
+    }
+
+    function renderFiles() {
+      cards.render(files, draft?.files, draft?.skills, (kind, index) => {
+        draft[kind].splice(index, 1);
+        renderFiles();
+        updateControls();
+        if (kind === 'skills') scheduleDraftSync(active, draft);
+      });
+    }
+
+    function renderScheduledFiles() {
+      cards.render(scheduledFiles, scheduleDraft.files, scheduleDraft.skills, (kind, index) => {
+        scheduleDraft[kind].splice(index, 1);
+        renderScheduledFiles();
+      });
+      syncScheduleSubmit();
+    }
+
+    async function addFiles(list, destination = draft) {
       if (!destination) return;
       const count = 8 - destination.files.length;
+      if (list.length > count) report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       const result = await Promise.allSettled([...list].slice(0, count).map(file => readFile(file, current?.settings?.attachments)));
       for (const outcome of result) {
-        if (outcome.status === 'fulfilled') destination.files.push(outcome.value);
+        if (destination.files.length >= 8) break;
+        if (outcome.status === 'fulfilled') {
+          const bytes = destination.files.reduce((sum, f) => sum + (f.data?.length || 0), 0);
+          if (bytes + outcome.value.data.length > 64 * 1024 * 1024 - 4096) {
+            report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
+            continue;
+          }
+          destination.files.push(outcome.value);
+        }
         else report(Object.assign(new Error(t(345)), { code: 'UTR-245' }));
       }
+      if (destination === scheduleDraft) renderScheduledFiles();
       if (destination === draft) {
         renderFiles();
         updateControls();
@@ -1186,34 +2187,88 @@
     }
 
     function inputChanged() {
+      if (stopArmed) setStopArmed(false);
       showCaret(Boolean(input.value));
-      if (draft) draft.text = input.value;
+      if (draft) {
+        draft.text = input.value;
+        lastDraftInputAt = Date.now();
+        scheduleDraftSync(active, draft);
+      }
       fitDraft();
       updateControls();
     }
 
-    async function submit() {
-      if (send.disabled) return;
+    async function submit(queue = false) {
+      if (send.disabled || send.dataset.voiceMode === 'true') return;
       const id = active.id;
       const saved = draft;
       const text = input.value;
+      if (queueEdit) {
+        sending = true;
+        updateControls();
+        const ok = await action('edit-queued', { itemId: queueEdit.itemId, resume: queueEdit.resume,
+          text, files: saved.files, skills: saved.skills.map(skill => skill.path) }, id);
+        sending = false;
+        if (active?.id === id && ok && draft === saved) finishQueueEdit();
+        updateControls();
+        return;
+      }
       const name = slash(text);
+      if (name === 'diff' && onOpenDiff && active?.project) {
+        saved.text = '';
+        input.value = '';
+        scheduleDraftSync(active, saved, true);
+        fitDraft();
+        updateControls();
+        onOpenDiff(active.project);
+        return;
+      }
+      if (name === 'thinking') {
+        saved.text = '';
+        input.value = '';
+        scheduleDraftSync(active, saved, true);
+        fitDraft();
+        updateControls();
+        toggleThinking();
+        return;
+      }
+      if (name === 'btw') {
+        const question = text.trimStart().slice(name.length + 1).trim();
+        if (!question) return;
+        saved.text = '';
+        input.value = '';
+        scheduleDraftSync(active, saved, true);
+        fitDraft();
+        updateControls();
+        void askBtw(question);
+        return;
+      }
       if (name && (draft.files.length || draft.skills.length)) {
         report(Object.assign(new Error(), { code: 'UTR-245' }));
         return;
       }
       const skills = saved.skills.map(skill => skill.path);
+      const sentTarget = draftTarget(active);
       sending = true;
       updateControls();
       const ready = settingsWrite ? await settingsWrite : true;
       const accepted = ready && active?.id === id && await (name ?
         action('command', { name, text: text.trimStart().slice(name.length + 1).trimStart() }, id) :
-        action('prompt', { text, files: saved.files, skills }, id));
+        action('prompt', { text, files: saved.files, skills, queue }, id));
       sending = false;
       if (accepted && saved.text === text) {
         saved.text = '';
         saved.files = [];
         saved.skills = [];
+        saved.updatedAt = Date.now();
+        if (sentTarget) {
+          if (pendingDraftSync && draftMapKey(pendingDraftSync.target) === draftMapKey(sentTarget)) {
+            clearTimeout(draftSyncTimer);
+            draftSyncTimer = null;
+            pendingDraftSync = null;
+          }
+          writeLocalDraft(sentTarget, saved);
+        }
         if (saved === draft) {
           input.value = '';
           showCaret(false);
@@ -1230,33 +2285,56 @@
     }
 
     function show(session, owner, action) {
+      flushDraftSync(false);
       commandList.hidePopover();
       modeList.hidePopover();
       effortList.hidePopover();
+      summaryList?.hidePopover();
       modelList.hidePopover();
       addList.hidePopover();
       edit.close();
+      if (scheduleDialog.open) scheduleDialog.close();
       showCaret(false);
+      queueEdit = null;
+      editingBar.hidden = true;
       active = session;
+      link = session && !action ? 'connecting' : '';
       localAction = action;
       settingsWrite = undefined;
       wrapper.hidden = !session;
       current = null;
       settingsKey = previousApprovals = previousQueued = '';
+      pinnedBottom = true;
+      autoExpandWorking = false;
+      lastScrollTop = 0;
       records.clear();
       elements.clear();
       groups.clear();
       userEnterStart.clear();
       messages.replaceChildren();
       jump.hidden = true;
+      stopVoice();
+      syncVoiceVisibility();
+      btwState = null;
+      renderBtw();
+      renderSteps([]);
+      setStopArmed(false);
       showElapsed(session?.status);
       updateScheduleBadge(null);
-      if (scheduleDialog?.open) scheduleDialog.close();
       if (!session) return;
       provider = owner?.provider;
-      const key = session.profile + '/' + (session.chat || session.id);
-      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [] });
+      const target = draftTarget(session);
+      const key = target ? draftMapKey(target) : (session.profile + '/' + (session.chat || session.id));
+      if (!drafts.has(key)) drafts.set(key, { text: '', files: [], skills: [], updatedAt: 0 });
       draft = drafts.get(key);
+      if (target) {
+        const local = readLocalDraft(target);
+        if (local && local.updatedAt > (draft.updatedAt || 0)) {
+          draft.text = local.text;
+          draft.skills = local.skills;
+          draft.updatedAt = local.updatedAt;
+        }
+      }
       input.value = draft.text;
       input.placeholder = t(307);
       renderFiles();
@@ -1267,7 +2345,17 @@
       syncEnterHint();
       fitDraft();
       focusComposer();
+      if (target) void pullRemoteDraft(session);
     }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        flushDraftSync(true);
+      } else if (document.visibilityState === 'visible' && active && !localAction && !queueEdit) {
+        void pullRemoteDraft(active);
+      }
+    });
+    window.addEventListener('pagehide', () => flushDraftSync(true));
 
     input.addEventListener('input', inputChanged);
     input.addEventListener('blur', () => showCaret(false));
@@ -1277,6 +2365,15 @@
       scheduleDialog.addEventListener('close', () => {
         clearInterval(scheduleClockTimer);
         scheduleClockTimer = null;
+        addList.hidePopover();
+        scheduleModeList?.hidePopover();
+        scheduleModelList?.hidePopover();
+        scheduleEffortList?.hidePopover();
+        if (voiceTargetInput === scheduleText) stopVoice();
+        document.body.append(addList);
+        scheduleDraft = { files: [], skills: [] };
+        scheduleExpanded.clear();
+        scheduledFiles.replaceChildren();
       });
       scheduleDialog.addEventListener('click', event => {
         if (event.target !== scheduleDialog) return;
@@ -1289,12 +2386,60 @@
     if (scheduleTabTime) scheduleTabTime.onclick = () => setScheduleKind('time');
     if (scheduleTabTimer) scheduleTabTimer.onclick = () => setScheduleKind('timer');
     if (scheduleCancelEdit) scheduleCancelEdit.onclick = () => resetScheduleForm(true);
-    if (scheduleModeSelect) {
-      scheduleModeSelect.onchange = () => {
-        scheduleModeIcon?.replaceChildren(shieldIcon(scheduleModeSelect.value));
+    send.onclick = event => {
+      if (send.dataset.voiceMode !== 'true') return;
+      event.preventDefault();
+      void toggleVoice(send, input);
+    };
+    if (scheduleSubmit) {
+      scheduleSubmit.onclick = event => {
+        if (scheduleSubmit.dataset.voiceMode !== 'true') return;
+        event.preventDefault();
+        void toggleVoice(scheduleSubmit, scheduleText);
       };
     }
-    scheduleText?.addEventListener('input', syncScheduleSubmit);
+    if (orchestratorBtn) {
+      orchestratorBtn.onclick = () => {
+        modelList.hidePopover();
+        if (active?.profile) {
+          onOpenOrchestrator?.(active.profile, current?.settings?.model?.values ?? [], current?.settings?.effort?.values ?? []);
+        }
+      };
+    }
+    if (scheduleOrchestratorBtn) {
+      scheduleOrchestratorBtn.onclick = () => {
+        scheduleModelList?.hidePopover();
+        if (active?.profile) {
+          onOpenOrchestrator?.(active.profile, current?.settings?.model?.values ?? [], current?.settings?.effort?.values ?? []);
+        }
+      };
+    }
+    if (scheduleModelList && scheduleEffortTrigger && scheduleEffortList) {
+      bindSubmenu(scheduleModelList, scheduleEffortTrigger, scheduleEffortList);
+    }
+    const leadingInvisiblePattern = /(^|\n)([ \t\u00A0\u1680\u2000-\u200D\u202F\u205F\u2060\u3000\uFEFF]+)/g;
+    function normalizeLeadingInvisible(text) {
+      return String(text || '').replace(leadingInvisiblePattern, (_, nl, ws) =>
+        nl + ws
+          .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+          .replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g, ' '));
+    }
+    scheduleText?.addEventListener('input', () => {
+      fitScheduleText();
+      syncScheduleSubmit();
+    });
+    scheduleText?.addEventListener('paste', event => {
+      const rawText = event.clipboardData?.getData('text/plain');
+      if (!rawText) return;
+      const cleaned = normalizeLeadingInvisible(rawText);
+      if (cleaned === rawText) return;
+      event.preventDefault();
+      const start = scheduleText.selectionStart ?? scheduleText.value.length;
+      const end = scheduleText.selectionEnd ?? start;
+      scheduleText.setRangeText(cleaned, start, end, 'end');
+      fitScheduleText();
+      syncScheduleSubmit();
+    });
     for (const field of [scheduleHour, scheduleMinute, scheduleTimerHours, scheduleTimerMinutes]) {
       field?.addEventListener('input', () => {
         const digits = field.value.replace(/\D+/g, '');
@@ -1306,15 +2451,20 @@
     if (scheduleForm) {
       scheduleForm.onsubmit = async event => {
         event.preventDefault();
-        if (scheduleSubmit?.disabled) return;
+        if (scheduleSubmit?.disabled || scheduleSubmit?.dataset.voiceMode === 'true') return;
         const scope = scheduleScope();
         if (!scope) return;
         scheduleBusy = true;
         if (scheduleError) scheduleError.hidden = true;
         syncScheduleSubmit();
+        const rawScheduleText = normalizeLeadingInvisible(scheduleText.value);
         const payload = {
-          text: scheduleText.value.trim(),
-          mode: scheduleModeWrap?.hidden ? null : (scheduleModeSelect?.value || null),
+          text: rawScheduleText.trim() ? rawScheduleText.replace(/^(?:\r?\n)+/, '').trimEnd() : '',
+          files: scheduleDraft.files,
+          skills: scheduleDraft.skills.map(skill => skill.path),
+          mode: scheduleModeBtn?.hidden ? null : (scheduleSelectedMode || null),
+          model: scheduleModelBtn?.hidden ? null : (scheduleSelectedModel || null),
+          effort: scheduleModelBtn?.hidden || !scheduleSelectedModel ? null : (scheduleSelectedEffort || null),
           kind: scheduleKind,
           ...(scheduleKind === 'time'
             ? { hour: Number(scheduleHour.value.trim()), minute: Number(scheduleMinute.value.trim()) }
@@ -1337,11 +2487,16 @@
         }
       };
     }
-    document.addEventListener('pointerdown', event => showCaret(event.target === input), { capture: true, passive: true });
+    document.addEventListener('pointerdown', event => {
+      showCaret(event.target === input);
+      if (stopArmed && !cancel.contains(event.target)) setStopArmed(false);
+    }, { capture: true, passive: true });
+    input.addEventListener('focus', () => { if (stopArmed) setStopArmed(false); });
     window.addEventListener('focus', () => focusComposer());
     window.addEventListener('resize', () => {
       syncEnterHint();
       fitDraft();
+      if (scheduleDialog?.open) fitScheduleText();
     });
     document.addEventListener('close', event => {
       if (event.target.matches('dialog')) requestAnimationFrame(() => focusComposer());
@@ -1365,10 +2520,141 @@
       input.setRangeText(event.key, input.selectionStart, input.selectionEnd, 'end');
       inputChanged();
     });
+    const ruListLetters = 'АБВГДЕЖЗИКЛМНОПРСТУФХЦЧШЩЭЮЯ';
+    function nextRuListLetter(ch) {
+      if (ch === 'Ё') return 'Ж';
+      if (ch === 'Й') return 'К';
+      if (ch === 'Ъ' || ch === 'Ы' || ch === 'Ь') return 'Э';
+      const idx = ruListLetters.indexOf(ch);
+      return idx >= 0 && idx + 1 < ruListLetters.length ? ruListLetters[idx + 1] : null;
+    }
+    function nextEnListLetter(ch) {
+      const code = ch ? ch.charCodeAt(0) : 0;
+      return code >= 65 && code < 90 ? String.fromCharCode(code + 1) : null;
+    }
+    function advanceListMarker(kind, marker) {
+      if (kind === 'num') return String(Number(marker) + 1);
+      if (kind === 'ru') return nextRuListLetter(marker);
+      if (kind === 'en') return nextEnListLetter(marker);
+      return null;
+    }
+    function renumberFollowingListLines(after, indent, kind, expectedStart, targetStart) {
+      const firstNl = after.indexOf('\n');
+      if (firstNl < 0) return after;
+      const restOfLine = after.slice(0, firstNl);
+      const lines = after.slice(firstNl + 1).split('\n');
+      const regex = kind === 'num'
+        ? /^([ \t]*)(\d+)(\.[ \t]+.*)$/
+        : kind === 'ru'
+          ? /^([ \t]*)([А-ЯЁ])(\.[ \t]+.*)$/
+          : kind === 'en'
+            ? /^([ \t]*)([A-Z])(\.[ \t]+.*)$/
+            : null;
+      if (!regex) return after;
+      let expected = expectedStart;
+      let target = targetStart;
+      let changed = false;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!line.trim()) break;
+        const m = regex.exec(line);
+        if (m && m[1] === indent) {
+          if (expected && target && m[2] === expected) {
+            lines[i] = `${m[1]}${target}${m[3]}`;
+            changed = true;
+            expected = advanceListMarker(kind, expected);
+            target = advanceListMarker(kind, target);
+            continue;
+          }
+          break;
+        }
+        if (line.startsWith(indent) && line.length > indent.length && (line[indent.length] === ' ' || line[indent.length] === '\t')) {
+          continue;
+        }
+        break;
+      }
+      return changed ? `${restOfLine}\n${lines.join('\n')}` : after;
+    }
+    function autoContinueListOnEnter() {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      const before = input.value.slice(0, start);
+      const after = input.value.slice(end);
+      const lineStart = before.lastIndexOf('\n') + 1;
+      const currentLine = before.slice(lineStart);
+      const restOfLine = after.split('\n', 1)[0];
+      let indent = '';
+      let kind = null;
+      let currentMarker = null;
+      let nextMarker = null;
+      let nextNextMarker = null;
+      let nextPrefix = null;
+      let isEmptyBody = false;
+      const numMatch = /^([ \t]*)(\d+)\.[ \t]+(.*)$/.exec(currentLine);
+      const ruMatch = !numMatch && /^([ \t]*)([А-ЯЁ])\.[ \t]+(.*)$/.exec(currentLine);
+      const enMatch = !numMatch && !ruMatch && /^([ \t]*)([A-Z])\.[ \t]+(.*)$/.exec(currentLine);
+      const bulletMatch = !numMatch && !ruMatch && !enMatch && /^([ \t]*)-[ \t]+(.*)$/.exec(currentLine);
+      if (numMatch) {
+        indent = numMatch[1];
+        kind = 'num';
+        currentMarker = numMatch[2];
+        nextMarker = String(Number(numMatch[2]) + 1);
+        nextNextMarker = String(Number(numMatch[2]) + 2);
+        isEmptyBody = !numMatch[3].trim();
+        nextPrefix = `${indent}${nextMarker}. `;
+      } else if (ruMatch) {
+        indent = ruMatch[1];
+        kind = 'ru';
+        currentMarker = ruMatch[2];
+        nextMarker = nextRuListLetter(ruMatch[2]);
+        nextNextMarker = nextMarker ? nextRuListLetter(nextMarker) : null;
+        isEmptyBody = !ruMatch[3].trim();
+        if (nextMarker) nextPrefix = `${indent}${nextMarker}. `;
+      } else if (enMatch) {
+        indent = enMatch[1];
+        kind = 'en';
+        currentMarker = enMatch[2];
+        nextMarker = nextEnListLetter(enMatch[2]);
+        nextNextMarker = nextMarker ? nextEnListLetter(nextMarker) : null;
+        isEmptyBody = !enMatch[3].trim();
+        if (nextMarker) nextPrefix = `${indent}${nextMarker}. `;
+      } else if (bulletMatch) {
+        indent = bulletMatch[1];
+        isEmptyBody = !bulletMatch[2].trim();
+        nextPrefix = `${indent}- `;
+      } else {
+        return false;
+      }
+      if (isEmptyBody) {
+        if (restOfLine.trim()) return false;
+        const updatedAfter = kind && nextMarker && currentMarker
+          ? renumberFollowingListLines(after, indent, kind, nextMarker, currentMarker)
+          : after;
+        const nextVal = input.value.slice(0, lineStart) + updatedAfter;
+        input.value = nextVal;
+        input.selectionStart = input.selectionEnd = lineStart;
+        inputChanged();
+        return true;
+      }
+      if (!nextPrefix) return false;
+      const updatedAfter = kind && nextMarker && nextNextMarker
+        ? renumberFollowingListLines(after, indent, kind, nextMarker, nextNextMarker)
+        : after;
+      const insert = '\n' + nextPrefix;
+      const nextVal = before + insert + updatedAfter;
+      const nextPos = before.length + insert.length;
+      input.value = nextVal;
+      input.selectionStart = input.selectionEnd = nextPos;
+      inputChanged();
+      return true;
+    }
     input.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
       const shouldSubmit = isMobileDevice() ? event.shiftKey : !event.shiftKey;
-      if (!shouldSubmit) return;
+      if (!shouldSubmit) {
+        if (autoContinueListOnEnter()) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       void submit();
     });
@@ -1376,7 +2662,16 @@
       const pasted = event.clipboardData?.files?.length
         ? [...event.clipboardData.files]
         : [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file').map(item => item.getAsFile()).filter(Boolean);
-      if (pasted.length) { event.preventDefault(); void addFiles(pasted); }
+      if (pasted.length) { event.preventDefault(); void addFiles(pasted); return; }
+      const rawText = event.clipboardData?.getData('text/plain');
+      if (!rawText) return;
+      const cleaned = normalizeLeadingInvisible(rawText);
+      if (cleaned === rawText) return;
+      event.preventDefault();
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      input.setRangeText(cleaned, start, end, 'end');
+      inputChanged();
     });
     let dragDepth = 0;
     function setDropping(dropping) {
@@ -1414,21 +2709,42 @@
       setDropping(false);
     });
     form.onsubmit = event => { event.preventDefault(); void submit(); };
-    byId('add-file').onclick = () => { addList.hidePopover(); picker.click(); };
+    byId('add-file').onclick = () => {
+      addList.hidePopover();
+      (scheduleDialog.open ? schedulePicker : picker).click();
+    };
+    schedulePicker.onchange = () => {
+      scheduleReads++;
+      syncScheduleSubmit();
+      void addFiles(schedulePicker.files, scheduleDraft).finally(() => {
+        scheduleReads--;
+        syncScheduleSubmit();
+      });
+      schedulePicker.value = '';
+    };
     async function loadSkills() {
       try {
-        const skills = await api('/skills');
+        const skills = await api('/skills?project=' + encodeURIComponent(active.project));
         if (!addList.matches(':popover-open')) return;
+        const destination = scheduleDialog.open ? scheduleDraft : draft;
+        if (!destination) return;
+        skills.forEach(skill => { if (skill.path && skill.name) knownSkillNames.set(skill.path, skill.name); });
         skillsList.replaceChildren(...skills.map(skill => {
           const entry = button(skill.name, () => {
-            if (!draft.skills.some(item => item.path === skill.path)) draft.skills.push(skill);
+            if (!destination.skills.some(item => item.path === skill.path)) destination.skills.push(skill);
             addList.hidePopover();
+            if (destination === scheduleDraft) {
+              renderScheduledFiles();
+              scheduleText.focus();
+              return;
+            }
             renderFiles();
             updateControls();
+            scheduleDraftSync(active, draft);
             focusComposer();
           }, 'web-menu-option');
           entry.title = skill.path;
-          entry.disabled = draft.skills.some(item => item.path === skill.path);
+          entry.disabled = destination.skills.some(item => item.path === skill.path);
           return entry;
         }));
         if (!skills.length) skillsList.append(node('span', 'web-menu-option', t(745)));
@@ -1446,7 +2762,15 @@
       history.disabled = true;
       void action('history').finally(() => { history.disabled = false; });
     };
-    cancel.onclick = () => void action('cancel');
+    cancel.onclick = () => {
+      if (stopArmed) {
+        setStopArmed(false);
+        void action('cancel');
+      } else {
+        setStopArmed(true);
+      }
+    };
+    cancel.addEventListener('transitionend', () => sizeDock(false));
     jump.onclick = () => jumpToLatest();
     resizer.onpointerdown = event => {
       if (event.button !== 0 || !event.isPrimary) return;
@@ -1476,18 +2800,63 @@
       resizer.setAttribute('aria-valuemax', String(max));
       resizer.setAttribute('aria-valuenow', String(input.offsetHeight));
     }).observe(input);
-    scroll.addEventListener('scroll', updateJump, { passive: true });
-    const transcriptResize = new ResizeObserver(updateJump);
+    scroll.addEventListener('scroll', () => {
+      const currentTop = scroll.scrollTop;
+      if (!programmaticScroll) {
+        if (atBottom()) {
+          pinnedBottom = true;
+        } else if (currentTop < lastScrollTop - 2) {
+          pinnedBottom = false;
+        }
+      }
+      lastScrollTop = currentTop;
+      updateJump();
+      positionWorkStatus();
+    }, { passive: true });
+    scroll.addEventListener('wheel', event => {
+      if (event.deltaY < 0) {
+        pinnedBottom = false;
+        positionWorkStatus();
+      }
+    }, { passive: true });
+    const transcriptResize = new ResizeObserver(() => {
+      if (pinnedBottom) followLatest();
+      updateJump();
+      positionWorkStatus();
+    });
     transcriptResize.observe(messages);
     const dockResize = new ResizeObserver(() => sizeDock());
     dockResize.observe(dock);
     dockResize.observe(scroll);
     dockResize.observe(cancel);
     dockResize.observe(form);
+    if (statusBar) dockResize.observe(statusBar);
+    syncVoiceVisibility();
     function applySetting(kind, value, revert) {
       const option = current?.settings?.[kind];
       const previous = option?.current;
+      const previousEffort = current?.settings?.effort ? {
+        ...current.settings.effort,
+        values: [...(current.settings.effort.values ?? [])],
+      } : null;
       if (option) option.current = value;
+      if (kind === 'model' && current?.settings?.effort) {
+        const picked = current.settings.model?.values?.find(item => item.id === value);
+        if (Array.isArray(picked?.efforts)) {
+          const levels = picked.efforts;
+          const prevEffortId = current.settings.effort.current;
+          const nextEffortId = !levels.length ? ''
+            : (picked.defaultEffort && levels.includes(picked.defaultEffort)) ? picked.defaultEffort
+            : levels.includes(prevEffortId) ? prevEffortId
+            : levels.includes('high') ? 'high'
+            : levels.includes('medium') ? 'medium'
+            : levels[0];
+          current.settings.effort = {
+            values: levels.map(id => ({ id, label: id })),
+            current: nextEffortId,
+          };
+        }
+      }
       settingsKey = '';
       updateControls();
       const id = active?.id;
@@ -1499,57 +2868,37 @@
         settingsWrite = undefined;
         if (!success) {
           if (option) option.current = previous;
+          if (kind === 'model' && previousEffort && current?.settings) current.settings.effort = previousEffort;
           settingsKey = '';
           revert();
         }
       });
     }
 
-    function bindSubmenu(parent, trigger, submenu) {
-      let hoverTimer;
-      function showSubmenu() {
-        clearTimeout(hoverTimer);
-        if (trigger.hidden) return;
-        if (!submenu.matches(':popover-open')) {
-          submenu.style.visibility = 'hidden';
-          try {
-            submenu.showPopover();
-            submenu.dispatchEvent(new CustomEvent('submenu-position'));
-          } finally {
-            submenu.style.visibility = '';
-          }
-        } else {
-          submenu.dispatchEvent(new CustomEvent('submenu-position'));
-        }
-      }
-      function hideSubmenuSoon() {
-        clearTimeout(hoverTimer);
-        hoverTimer = setTimeout(() => {
-          if (!trigger.matches(':hover') && !submenu.matches(':hover')) submenu.hidePopover();
-        }, 200);
-      }
-      trigger.onclick = () => {
-        if (isMobileDevice() && submenu.matches(':popover-open')) submenu.hidePopover();
-        else showSubmenu();
-      };
-      for (const target of [trigger, submenu]) {
-        target.addEventListener('pointerenter', event => {
-          if (event.pointerType !== 'touch' && !isMobileDevice()) showSubmenu();
-        });
-        target.addEventListener('pointerleave', event => {
-          if (event.pointerType !== 'touch' && !isMobileDevice()) hideSubmenuSoon();
-        });
-      }
-      parent.addEventListener('toggle', event => {
-        if (event.newState === 'closed') {
-          clearTimeout(hoverTimer);
-          submenu.hidePopover();
-        }
-      });
+    async function forkChat() {
+      if (!active || current?.info?.status !== 'idle' || !current?.settings?.canFork) return;
+      const res = await action('fork', {});
+      if (res && typeof res === 'object' && res.chat) onOpenFork?.(res);
     }
-    bindSubmenu(modelList, effortTrigger, effortList);
+
+    function toggleThinking(next) {
+      showThinking = typeof next === 'boolean' ? next : !showThinking;
+      localStorage.setItem('utaru.showThinking', String(showThinking));
+      const follow = nearBottom();
+      for (const [id, item] of records) {
+        if (item.role === 'thought') {
+          const el = elements.get(id);
+          if (el && el.tagName === 'DETAILS') el.open = showThinking;
+        }
+      }
+      renderTimeline();
+      if (follow) followLatest();
+      updateJump();
+      return showThinking;
+    }
+
     bindSubmenu(addList, skillsTrigger, skillsList);
-    return { show, receive, fitDraft, status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
+    return { show, receive, connection, fitDraft, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
       const follow = nearBottom();
       density = value;
@@ -1559,7 +2908,10 @@
     }, language: () => {
       input.placeholder = t(307);
       delete draftCommand.dataset.command;
-      if (active) renderFiles();
+      if (active) {
+        renderFiles();
+        showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
+      }
       for (const [id, item] of records) {
         if (item.role !== 'boundary') elements.set(id, message(item));
       }
@@ -1569,7 +2921,8 @@
       renderApprovals();
       if (scheduleDialog?.open) {
         if (scheduleText) scheduleText.placeholder = t(727);
-        syncScheduleModeOptions(scheduleModeSelect?.value);
+        syncScheduleModeOptions(scheduleSelectedMode);
+        syncScheduleModelOptions(scheduleSelectedModel, scheduleSelectedEffort);
         syncScheduleSubmit();
         renderScheduleItems();
       }

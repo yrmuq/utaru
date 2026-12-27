@@ -120,6 +120,19 @@ export class RemoteMcp {
     const request = token => {
       const headers = new Headers(init?.headers)
       if (token) headers.set('Authorization', 'Bearer ' + token)
+      if (!headers.has('mcp-protocol-version') && typeof init?.body === 'string') {
+        try {
+          const payload = JSON.parse(init.body)
+          const bodyVersion = typeof payload?.params?.protocolVersion === 'string'
+            ? payload.params.protocolVersion
+            : typeof payload?.protocolVersion === 'string'
+              ? payload.protocolVersion
+              : null
+          if (payload?.method && payload.method !== 'initialize' && bodyVersion && /^\d{4}-\d{2}-\d{2}$/.test(bodyVersion)) {
+            headers.set('MCP-Protocol-Version', bodyVersion)
+          }
+        } catch { /* Ignore non-JSON bodies. */ }
+      }
       return this.#fetch(url, { ...init, headers })
     }
     const token = entry.bearer || entry.tokens?.access_token

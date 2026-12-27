@@ -29,7 +29,7 @@ function digest(value) {
   return createHash('sha256').update(value).digest()
 }
 
-function idempotency(headers, value) {
+export function idempotency(headers, value) {
   const header = headers['idempotency-key']
   if ((header != null && typeof header !== 'string') || (value != null && typeof value !== 'string')) {
     throw new Fault('UTR-042', 'Invalid Idempotency-Key.')
@@ -245,6 +245,7 @@ export class Webhook {
       const { project, chat, mode, effort, callback } = options
       this.state.project(project)
       this.state.ensureAvailable(project)
+      if (this.state.bots?.running(project)) throw new Fault('UTR-602', 'Wait for the bot to finish its work.', 409)
       const profile = await this.#profile(project, chat)
       if (mode !== null && !modes[profile.provider].has(mode)) throw new Fault('UTR-051', 'Invalid mode for the project’s CLI.')
       if (effort !== null && !supportsReasoning(profile.provider, effort)) {
@@ -288,7 +289,10 @@ export class Webhook {
   }
 
   async #run(job, profile, options) {
-    const { signal } = this.#controller
+    const controller = new AbortController()
+    const signal = AbortSignal.any([this.#controller.signal,controller.signal])
+    const info = { id:job.jobId, profile:profile.id, project:job.project, title:job.chat }
+    let scope
     const useAlias = job.chat !== 'new' && !job.conversationId
     const conversation = useAlias
       ? this.db.prepare('SELECT conversation FROM webhook_chats WHERE profile = ? AND project = ? AND alias = ?')
@@ -310,7 +314,10 @@ export class Webhook {
         this.#save(job)
       }
       const writable = !readOnlyMode(job.mode) && this.state.binding(job.project) === profile.id
+      info.chat = conversation
+      scope = this.state.policy?.scope(info, () => controller.abort())
       const onConversation = id => {
+        info.chat = id
         job.conversationId = id
         if (useAlias && !conversation) {
           this.db.prepare('INSERT OR IGNORE INTO webhook_chats VALUES (?, ?, ?, ?)')
@@ -319,12 +326,14 @@ export class Webhook {
         this.#save(job)
       }
       Object.assign(job, await this.runner(this.sandbox, profile, {
-        ...options, model: selection.model, effort: selection.effort, writable, conversation,
+        ...options, ...scope, model: selection.model, effort: selection.effort, writable, conversation,
       }, { signal, timeout: this.timeout, onConversation }))
       if (job.error) job.error = 'UTR-049: ' + job.error
     } catch (error) {
       job.error = `${error instanceof Fault ? error.code : 'UTR-049'}: ${error.message}`
     }
+    scope?.release()
+    if (controller.signal.aborted) job.error = 'UTR-645: Stopped by project security policy.'
     job.status = job.error ? 'failed' : 'succeeded'
     job.finishedAt = new Date().toISOString()
     this.db.exec('BEGIN')
@@ -337,7 +346,7 @@ export class Webhook {
       throw error
     }
     if (options.callback) {
-      job.callbackError = await deliver(options.callback, job, signal)
+      job.callbackError = await deliver(options.callback, job, this.#controller.signal)
       job.callbackStatus = job.callbackError ? 'failed' : 'sent'
       this.#save(job)
     }

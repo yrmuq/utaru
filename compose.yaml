@@ -1,6 +1,6 @@
 services:
   utaru:
-    image: "${UTARU_IMAGE:-ghcr.io/yrmuq/utaru:v0.4.0@sha256:6aaeddc255d7625ec8d2d91ec0de39d9ed61277bb0861ece62b5f63b4df95f5e}"
+    image: ghcr.io/yrmuq/utaru:${APP_TAG:-latest}
     init: true
     ports:
       - "${UTARU_BIND_IP:-127.0.0.1}:${UTARU_PORT:-7681}:7681"
@@ -14,15 +14,19 @@ services:
       UTARU_WEBHOOK_MODEL: "${UTARU_WEBHOOK_MODEL:-}"
       UTARU_WEBHOOK_REASONING: "${UTARU_WEBHOOK_REASONING:-}"
       UTARU_WEBHOOK_TIMEOUT_MS: "${UTARU_WEBHOOK_TIMEOUT_MS:-1800000}"
+      FCM_CONFIG_FILE: "${FCM_CONFIG_FILE:+/run/utaru/firebase.json}"
     security_opt:
       - no-new-privileges:true
     volumes:
       - core:/core
+      - "${FCM_CONFIG_FILE:-/dev/null}:/run/utaru/firebase.json:ro"
       - "${UTARU_PROJECTS_PATH:-projects}:/projects"
       - utilities:/utilities
-      - skills:/skills
+      - "${UTARU_SKILLS_PATH:-skills}:/skills"
+      - "${UTARU_PLUGINS_PATH:-plugins}:/plugins"
       - "${UTARU_TERMINAL_PATH:-./terminal}:/terminal"
       - "${UTARU_UPLOADS_PATH:-uploads}:/uploads"
+      - "${UTARU_SHARED_PATH:-shared}:/shared"
     restart: unless-stopped
 
 volumes:
@@ -30,4 +34,6 @@ volumes:
   projects:
   utilities:
   skills:
+  plugins:
   uploads:
+  shared:

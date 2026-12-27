@@ -52,7 +52,7 @@ test('State persists scheduled messages, flags overdue messages on startup, and 
   const root = mkdtempSync(join(tmpdir(), 'utaru-sched-state-'))
   const sandbox = { shared: { projects: root }, async metadata() { return [] } }
   const sessions = new Sessions(sandbox)
-  const state = new State(root, root, sandbox, sessions)
+  let state = new State(root, root, sandbox, sessions)
   t.after(() => {
     sessions.close()
     state.db.close()
@@ -67,6 +67,18 @@ test('State persists scheduled messages, flags overdue messages on startup, and 
   const first = state.addScheduled({ ...scope, text: 'Run nightly check', mode: 'turbo', runAt: now + 60_000 })
   const second = state.addScheduled({ ...scope, text: 'Follow-up summary', mode: 'auto', runAt: now + 120_000 })
   assert.deepEqual(state.scheduledSummary(scope), { pending: 2, missed: 0 })
+
+  // Reopen a pre-attachment database, then restart with an attached file.
+  state.db.exec('ALTER TABLE scheduled_messages DROP COLUMN assets')
+  state.db.close()
+  state = new State(root, root, sandbox, sessions)
+  assert.deepEqual(state.scheduledAssets(first.id), {})
+  const assets = { files: [{ name: 'note.txt', text: 'ready' }], labels: ['note.txt'] }
+  state.updateScheduled({ id: second.id, text: '', runAt: second.runAt, assets })
+  state.db.close()
+  state = new State(root, root, sandbox, sessions)
+  assert.deepEqual(state.scheduledAssets(second.id), assets)
+  assert.equal(state.getScheduled(first.id).text, 'Run nightly check')
 
   // Simulate container downtime past first.runAt -> startup marks first as missed.
   const marked = state.markOverdueScheduled(now + 90_000)
@@ -90,6 +102,7 @@ test('State persists scheduled messages, flags overdue messages on startup, and 
 test('MessageScheduler queues due messages without interrupting active turns, applies shield mode, and reopens closed chats', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-sched-run-'))
   const prompts = []
+  const blocks = []
   let activePromptResolver = null
   const spawnFakeAgy = () => {
     const child = new EventEmitter()
@@ -113,6 +126,7 @@ test('MessageScheduler queues due messages without interrupting active turns, ap
         } else if (method === 'session/prompt') {
           const text = params.prompt?.[0]?.text || ''
           prompts.push(text)
+          blocks.push(params.prompt)
           if (text === 'Live work') {
             activePromptResolver = () => reply({ stopReason: 'end_turn' })
           } else {
@@ -186,6 +200,7 @@ test('MessageScheduler queues due messages without interrupting active turns, ap
   // 2. Close chat completely -> scheduler reopens chat in background and delivers due message!
   await liveChat.close()
   await until(() => !webChats.findByChat(profile.id, 'alpha', chatId))
+  sandbox.shared.skillIndex = { list: async () => [{ path: '/skills/review/SKILL.md', name: 'review' }] }
   const due2 = state.addScheduled({ ...scope, text: 'Background wake prompt', mode: 'auto', runAt: Date.now() + 1000 })
   await scheduler.tick(due2.runAt + 1)
   await until(() => prompts.includes('Background wake prompt'))
@@ -194,4 +209,15 @@ test('MessageScheduler queues due messages without interrupting active turns, ap
   const reopened = webChats.findByChat(profile.id, 'alpha', chatId)
   await until(() => reopened.info.status === 'idle')
   assert.equal(reopened.agent.options.mode.current, 'auto')
+  const assets = { files: [{ name: 'note.txt', kind: 'text', data: Buffer.from('hi').toString('base64') }],
+    skills: ['/skills/review/SKILL.md'], labels: ['skill: review', 'note.txt'] }
+  const pending = state.addScheduled({ ...scope, text: '', assets, runAt: Date.now() + 10_000 })
+  state.updateScheduled({ id: pending.id, text: 'Read', runAt: pending.runAt })
+  assert.deepEqual(state.scheduledAssets(pending.id), assets)
+  assert.deepEqual(state.listScheduled(scope)[0].labels, assets.labels)
+  await scheduler.tick(pending.runAt + 1)
+  await until(() => blocks.length === 4)
+  assert.match(blocks.at(-1)[0].text, /Use skill "review".*SKILL.md"\nRead/)
+  assert.equal(blocks.at(-1)[1].text, 'note.txt:\nhi')
+  assert.equal(state.getScheduled(pending.id), null)
 })

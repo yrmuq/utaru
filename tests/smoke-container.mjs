@@ -4,6 +4,8 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import WebSocket from 'ws'
+import { once } from 'node:events'
+import { operations } from '../scripts/api-contract.mjs'
 
 const image = process.argv[2] || 'utaru:local'
 const password = randomBytes(24).toString('hex')
@@ -50,6 +52,28 @@ async function api(path, payload, expected = 200) {
   const data = await res.json()
   assert.equal(res.status, expected, JSON.stringify(data))
   return data
+}
+
+const nativeHeaders = token => ({ 'X-Forwarded-Proto': 'https', 'Content-Type': 'application/json',
+  ...(token && { Authorization: 'Bearer ' + token }) })
+async function nativeApi(token, path, payload, expected = 200, headers = {}) {
+  const method = payload === undefined ? 'GET' : 'POST'
+  const res = await fetch(origin + '/api/v1/' + path, { method, headers: { ...nativeHeaders(token), ...headers },
+    body: payload === undefined ? undefined : JSON.stringify(payload), signal: AbortSignal.timeout(10000) })
+  const value = await res.json()
+  assert.equal(res.status, expected, method + ' ' + path + ' returned ' + res.status + ' ' + (value.code ?? ''))
+  assert.equal(res.headers.has('set-cookie'), false)
+  if (res.ok) {
+    assert.equal(res.headers.get('x-utaru-api'), '1')
+    const op = operations.find(o => o.method === method && o.path === path.split('?')[0])
+    if (op?.output) op.output.parse(value)
+  }
+  return value
+}
+async function nativeSocket(token, channel) {
+  const socket = new WebSocket(origin.replace('http:', 'ws:') + '/ws/v1/' + channel, { headers: nativeHeaders(token) })
+  const [first] = await once(socket, 'message', { signal: AbortSignal.timeout(10000) })
+  return { socket, packet: JSON.parse(first) }
 }
 
 async function webhook(path, payload, expected = 200, token = webhookToken) {
@@ -117,8 +141,23 @@ async function terminal(profile, project, mode, chat, input, marker, interact, l
 }
 
 try {
+  execFileSync('bash', ['tests/proxy-smoke.sh', image], { stdio: 'inherit' })
+  docker('run', '--rm', '--network', 'none', '-v', process.cwd() + '/scripts/agent-skills:/skills:ro',
+    '--entrypoint', 'node', image, '--input-type=module', '-e', `
+      import { execFileSync } from 'node:child_process'
+      import { Sandbox } from './scripts/sandbox.mjs'
+      console.warn = (...args) => { throw new Error(args.join(' ')) }
+      const sandbox = new Sandbox({ skills: '/skills' })
+      await sandbox.refreshSkillsAccess()
+      execFileSync('/bin/sh', ['-ec', 'test -r /skills/utaru-vault/SKILL.md && ! test -w /skills/utaru-vault/SKILL.md'],
+        { uid: 20001, gid: 1000 })
+    `)
+  console.log('Verified shared skill access on a read-only bind mount.')
   const openOrigin = startContainer(openContainer)
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
+  const runtime = docker('exec', openContainer, 'node', '--version')
+  assert.equal(runtime, readFileSync('scripts/install-node.sh', 'utf8').match(/^version=(v[\d.]+)$/m)?.[1])
+  console.log('Verified container Node.js', runtime)
   assert.equal((await fetch(openOrigin + '/')).status, 200)
   assert.deepEqual(await (await fetch(openOrigin + '/api/auth/status')).json(), { setupRequired: true, authenticated: false })
   assert.equal((await fetch(openOrigin + '/api/state')).status, 401)
@@ -167,6 +206,7 @@ try {
   assert.equal(loginRes.status, 200)
   sessionCookie = (loginRes.headers.get('set-cookie') || '').split(';')[0]
   assert.ok(sessionCookie.startsWith('utaru_session='))
+  assert.deepEqual(await api('/api/proxy', { action: 'status' }), { unavailable: true })
   const devLoginRes = await fetch(origin + '/api/auth/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -178,18 +218,59 @@ try {
   assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 200)
   await api('/api/auth/devices/revoke', { id: devData.device.id })
   assert.equal((await fetch(origin + '/api/mobile/status', { headers: { Authorization: 'Bearer ' + devData.device.token } })).status, 401)
+  assert.equal((await fetch(origin + '/api/v1/auth/status')).status, 403)
+  await nativeApi(null, 'state', undefined, 401)
+  await nativeApi(null, 'state', undefined, 403, { Cookie: sessionCookie })
+  const signIn = platform => nativeApi(null, 'auth/login', { username: 'admin', password, platform, deviceName: platform })
+  const linux = (await signIn('linux')).device
+  const android = (await signIn('android')).device
+  assert.equal((await fetch(origin + '/api/state', { headers: nativeHeaders(linux.token) })).status, 401)
+  assert.equal((await nativeApi(linux.token, 'info')).apiVersion, 1)
+  assert.ok((await nativeApi(android.token, 'openapi.json')).paths['/profiles'].post)
+  await nativeApi(android.token, 'sessions/start', { mode: 'shell' }, 400)
+  await nativeApi(linux.token, 'auth/device-session', {}, 404)
+  const events = await nativeSocket(android.token, 'events')
+  assert.equal(events.packet.type, 'ready')
+  const onceKey = { 'Idempotency-Key': randomUUID() }
+  const created = await nativeApi(linux.token, 'project-lists', { name: 'Native test' }, 200, onceKey)
+  await nativeApi(linux.token, 'project-lists', { name: 'Native test' }, 409, onceKey)
+  const sync = await nativeApi(android.token, 'changes?since=' + events.packet.cursor)
+  assert.ok(sync.domains.includes('project-lists'))
+  assert.ok((await nativeApi(android.token, 'state')).projectLists.some(l => l.id === created.id))
+  await nativeApi(android.token, 'project-lists/delete', { id: created.id })
+  await nativeApi(linux.token, 'packages', { kind: 'skills', action: 'list' })
+  await nativeApi(android.token, 'integrations')
+  const revoked = once(events.socket, 'close', { signal: AbortSignal.timeout(10000) })
+  await nativeApi(linux.token, 'auth/devices/revoke', { id: android.id })
+  assert.equal((await revoked)[0], 4001)
+  await nativeApi(android.token, 'state', undefined, 401)
+  console.log('Verified native API login, state sync, duplicate submission protection and socket revocation.')
   const page = await fetch(origin + '/', { headers: { Cookie: sessionCookie } })
   const markup = await page.text()
   assert.ok(markup.includes('<title>Utaru</title>'))
   assert.ok(markup.includes('href="/assets/favicon-large.ico"'))
   assert.ok(markup.includes('src="/assets/sheep-logo.png"'))
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
-  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/auth-screen.js', '/ui/account-login.js']) {
-    assert.ok(markup.includes(`src="${script}"`))
-    const asset = await fetch(origin + script, { headers: { Cookie: sessionCookie } })
-    assert.equal(asset.status, 200)
-    assert.match(asset.headers.get('content-type'), /javascript/)
+  const shellScripts = [...markup.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
+  for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
+    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
+    '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
+    assert.ok(shellScripts.includes(script), script)
+  }
+  for (const script of [...shellScripts, '/vendor/codemirror.js', '/vendor/mode-markdown.js']) {
+    const asset = await fetch(origin + script)
+    assert.equal(asset.status, 200, script)
+    assert.match(asset.headers.get('content-type'), /javascript/, script)
+    await asset.arrayBuffer()
+  }
+  const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
+  for (const style of ['/style.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+    assert.ok(shellStyles.includes(style), style)
+  }
+  for (const style of shellStyles) {
+    const asset = await fetch(origin + style)
+    assert.equal(asset.status, 200, style)
+    assert.match(asset.headers.get('content-type'), /text\/css/, style)
     await asset.arrayBuffer()
   }
   for (const [path, file, format] of [
@@ -202,21 +283,34 @@ try {
     assert.equal(asset.headers.get('content-type'), format)
     assert.deepEqual(Buffer.from(await asset.arrayBuffer()), readFileSync(new URL('../assets/' + file, import.meta.url)))
   }
+  const packages = (action, data) => api('/api/packages', { action, kind: 'skills', id: 'editor', ...data })
+  const { version: editorVersion } = await packages('save', {
+    files: [{ path: 'SKILL.md', data: Buffer.from('---\nname: Editor\n---\n').toString('base64') }],
+  })
+  assert.deepEqual((await packages('list')).items.find(item => item.id === 'editor').projects, [])
+  const exportUrl = origin + '/api/packages/export?kind=skills&id=editor'
+  assert.equal((await fetch(exportUrl)).status, 401)
+  const exported = await fetch(exportUrl, { headers: { Cookie: sessionCookie } })
+  assert.equal(exported.headers.get('content-type'), 'application/zip')
+  assert.equal(Buffer.from(await exported.arrayBuffer()).subarray(0, 2).toString(), 'PK')
+  await packages('delete', { version: editorVersion })
+  const ticket = (await packages('trash')).items.find(item => item.id === 'editor').ticket
+  await packages('purge', { ticket })
   const operator = await api('/api/profiles', { label: 'Antigravity 1', provider: 'antigravity' })
   const reviewer = await api('/api/profiles', { label: 'Antigravity 2', provider: 'antigravity' })
   const codex = await api('/api/profiles', { label: 'Codex 1', provider: 'codex' })
   await webhook('', { project: 'one', message: 'test' }, 401, 'wrong')
   assert.deepEqual([operator.folder, reviewer.folder, codex.folder], ['agy-1', 'agy-2', 'codex-1'])
-  assert.equal(new Set([operator.avatar, reviewer.avatar, codex.avatar]).size, 3)
+  assert.deepEqual([operator.avatar, reviewer.avatar, codex.avatar], [null, null, null])
   assert.equal(new Set([operator.uid, reviewer.uid, codex.uid]).size, 3)
   const version = (await api('/api/state')).appRelease.current
   assert.equal(version, docker('exec', name, 'cat', '/opt/utaru/VERSION'))
-  const pickedAvatar = operator.avatar === 'fox' ? 'owl' : 'fox'
+  const pickedAvatar = '🦊'
   await api('/api/profiles/avatar', { profile: operator.id, avatar: '../fox' }, 400)
   await api('/api/profiles/avatar', { profile: operator.id, avatar: pickedAvatar })
   assert.equal((await api('/api/state')).profiles.find(profile => profile.id === operator.id).avatar, pickedAvatar)
-  const image = await fetch(origin + '/avatars/' + operator.avatar + '.webp', { headers: { Cookie: sessionCookie } })
-  assert.equal(image.headers.get('content-type'), 'image/webp')
+  const emojiCatalogRes = await fetch(origin + '/vendor/emoji-en.json', { headers: { Cookie: sessionCookie } })
+  assert.equal(emojiCatalogRes.status, 200)
   assert.ok((await api('/api/fonts')).includes('JetBrains Mono.woff2'))
   assert.equal(docker('exec', name, 'stat', '-c', '%a', '/terminal/fonts', '/terminal/themes'), '755\n755')
   docker('exec', name, 'test', '-f', '/terminal/fonts/JetBrains Mono.woff2')
@@ -274,7 +368,7 @@ try {
     mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
     install -d -o 1000 -g 1000 -m 2700 /skills/shared
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
-    printf 'shared' > /skills/shared/SKILL.md
+    printf '%s\\n' '---' 'name: Shared' '---' 'shared' > /skills/shared/SKILL.md
     printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
     printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
     ln -s /skills /core/${codex.folder}/.codex/skills
@@ -287,6 +381,23 @@ try {
     docker('exec', name, 'sh', '-ec', `echo ${folder} > /uploads/${folder}/seed`)
     docker('exec', name, 'sh', '-ec', `printf 'seed\\n' > /projects/${folder}/seed`)
   }
+  assert.equal((await fetch(origin + '/projects/one/seed')).status, 401)
+  const projectFile = await fetch(origin + '/projects/one%20/seed', { headers: { Cookie: sessionCookie } })
+  assert.equal(projectFile.status, 200)
+  assert.equal((await projectFile.text()).trim(), 'seed')
+  assert.deepEqual((await api('/api/policy?project=one')).policy,{ tools:[],skills:[],plugins:[],skillsWrite:false,pluginsWrite:false })
+  await until(async () => (await api('/api/skills')).some(s => s.path === '/skills/shared/SKILL.md'),'shared skill scan')
+  await api('/api/policy',{ project:'one',policy:{skills:['/skills/shared/SKILL.md']} })
+  assert.deepEqual(await api('/api/skills?project=two'),[])
+  const schedule = { profile: operator.id, project: 'one', chat: chats.antigravity, kind: 'timer', minutes: 45,
+    files: [{ name: 'sample.txt', kind: 'text', data: 'YWJj' }], text: '' }
+  const { items: [pending] } = await api('/api/schedule', schedule)
+  assert.deepEqual(pending.labels, ['sample.txt'])
+  assert.equal(pending.files, undefined)
+  const assets = await api('/api/schedule?' + new URLSearchParams({ project: 'one', profile: operator.id,
+    chat: chats.antigravity, id: pending.id }))
+  assert.deepEqual(assets.files, schedule.files)
+  await api('/api/schedule/delete', { id: pending.id })
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
   await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
   const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)
@@ -295,7 +406,7 @@ try {
   await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; test $(cat /skills/shared/SKILL.md) = shared && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
@@ -317,6 +428,41 @@ try {
   await terminal(operator.id, 'one', 'shell', null,
     'test "$(cat "$UTARU_UPLOADS_DIR/seed")" = one && ! touch "$UTARU_UPLOADS_DIR/write" 2>/dev/null && ! cat /uploads/two/seed >/dev/null 2>&1 && printf "\\nUTARU_UPLOADS_%s\\n" OK',
     'UTARU_UPLOADS_OK')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    "umask 077; echo first > /shared/public/one/result.txt && ! touch /shared/public/foreign 2>/dev/null && printf '\\nUTARU_SHARE_%s\\n' OK",
+    'UTARU_SHARE_OK')
+  await terminal(reviewer.id, 'two', 'shell', null,
+    "grep -qx first /shared/public/one/result.txt && ! touch /shared/public/one/hijack 2>/dev/null && (cat /shared/public/one/result.txt; echo second) > /shared/public/two/result.txt && printf '\\nUTARU_EXCHANGE_%s\\n' OK",
+    'UTARU_EXCHANGE_OK')
+  assert.equal((await fetch(origin + '/shared/public/two/result.txt')).status, 401)
+  const exchangeFile = await fetch(origin + '/shared/public/two/result.txt', { headers: { Cookie: sessionCookie } })
+  assert.equal(await exchangeFile.text(), 'first\nsecond\n')
+
+  await terminal(operator.id, 'one', 'shell', null,
+    "umask 077; echo fixture > /shared/private/one/key && ! mkdir /shared/private/foreign 2>/dev/null && printf '\\nUTARU_PRIVATE_%s\\n' OK",
+    'UTARU_PRIVATE_OK')
+  const hostListing = docker('exec', '--user', '1000:1000', name, 'ls', '/shared/private').split('\n')
+  assert.ok(hostListing.includes('one') && hostListing.includes('two'))
+  docker('exec', '--user', '1000:1000', name, 'sh', '-ec',
+    'grep -qx fixture /shared/private/one/key && echo imported > /shared/private/one/host')
+  await terminal(operator.id, 'one', 'shell', null,
+    "grep -qx imported /shared/private/one/host && printf '\\nUTARU_IMPORT_%s\\n' OK", 'UTARU_IMPORT_OK')
+  for (const profile of [operator, reviewer]) {
+    await terminal(profile.id, 'two', 'shell', null,
+      "! cat /shared/private/one/key 2>/dev/null && ! rm /shared/private/one/key 2>/dev/null && ! ls /shared/private 2>/dev/null && printf '\\nUTARU_ISOLATED_%s\\n' OK",
+      'UTARU_ISOLATED_OK')
+  }
+  docker('exec', name, 'ln', '-s', '/shared/private/one/key', '/shared/public/alias')
+  for (const path of ['/shared/private/one/key', '/shared/public/alias', '/shared/alias']) {
+    assert.equal((await fetch(origin + path, { headers: { Cookie: sessionCookie } })).status, 404, path)
+  }
+  const download = await fetch(origin + '/api/v1/files/shared/public/two/result.txt', { headers: nativeHeaders(linux.token) })
+  assert.match(download.headers.get('content-disposition'), /^attachment/)
+  assert.equal(await download.text(), 'first\nsecond\n')
+  await nativeApi(linux.token, 'files/shared/private/one/key', undefined, 404)
+  await nativeApi(linux.token, 'files/shared/public/alias', undefined, 404)
+  console.log('Verified public exchange, private file isolation and authenticated viewer restrictions.')
 
   const toolChecks = [
     'test ! -e /usr/bin/pebble',
@@ -395,10 +541,14 @@ try {
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
     import { DatabaseSync } from 'node:sqlite'
+    mkdirSync('/plugins/shared/rules', { recursive: true })
+    writeFileSync('/plugins/shared/plugin.json', '{"name":"Shared rules"}')
+    writeFileSync('/plugins/shared/rules/AGENTS.md', 'SHARED_POLICY')
     const agyHome = '/core/${operator.folder}/.gemini/antigravity-cli'
     const codexHome = '/core/${codex.folder}/.codex'
     mkdirSync(agyHome, { recursive: true })
     mkdirSync(codexHome, { recursive: true })
+    writeFileSync(codexHome + '/auth.json', '{}')
     const agyDb = new DatabaseSync(agyHome + '/conversation_summaries.db')
     agyDb.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT)')
     agyDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?)').run('${chats.antigravity}', 'Old chat', '["file:///projects/one"]', '2026-01-01')
@@ -414,6 +564,8 @@ try {
     }
     const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
     fixture('antigravity', 'agy', [
+      'if test "$1" = --help; then echo "  --no-server   Standalone session"; exit 0; fi',
+      'if test "$1" = --no-server; then shift; fi',
       'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
       'if test "$1" = --output-format; then',
       '  set -e',
@@ -435,7 +587,10 @@ try {
       'elif test "$1" = models; then',
       '  echo "gemini-4-neon-high      Gemini 4 Neon (High)"',
       '  echo "gemini-4-neon-medium    Gemini 4 Neon (Medium)"',
-      'elif test "$*" = "acp --login"; then',
+      'elif test "$*" = "login --status"; then',
+      '  if test -f "$HOME/.mock-requires-login" && ! test -f "$HOME/.mock-login"; then echo "Error: not signed in" >&2; exit 1; fi',
+      '  echo "Signed in"',
+      'elif test "$*" = "login --no-browser" || test "$*" = "acp --login"; then',
       '  echo UTARU_AGY_CODE',
       '  echo "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
       '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
@@ -447,13 +602,40 @@ try {
       '  "$BROWSER" "https://accounts.google.com/o/oauth2/auth?client_id=fixture"',
       '  IFS= read -r code && test "$code" = fixture-code && touch "$HOME/.mock-login"',
       'else',
-      '  test "$1" = --conversation && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
+      '  echo \'{"hookEventName":"PreInvocation","conversationId":"${chats.antigravity}"}\' | python3 /opt/utaru/scripts/session-hook.py event PreInvocation | grep -q SHARED_POLICY || exit 1',
+      '  test "$1" = --conversation && test "$3" = --no-server && test "$2" = ${chats.antigravity} && pwd && (touch ./unexpected 2>/dev/null || echo UTARU_RESUME_RO) && sleep 45',
       'fi',
     ])
     fixture('codex', 'codex', [
+      'if test "$1" = -c; then',
+      '  test "$UTARU_SHARED_AUTH_CHAT" = 1 && test -S "$UTARU_SHARED_AUTH_SOCK" || exit 1',
+      '  case "$2" in shell_environment_policy.set=*UTARU_SHARED_AUTH_SOCK=*"$UTARU_SHARED_AUTH_SOCK"*) shift 2 ;; *) exit 1 ;; esac',
+      'fi',
+      'case "$HOME" in /run/utaru/bot-*/home)',
+      '  set -e',
+      '  test -s "$CODEX_HOME/auth.json"',
+      '  test -r /plugins/shared/rules/AGENTS.md',
+      '  echo "{}" | python3 /opt/utaru/scripts/session-hook.py event SessionStart | grep -q SHARED_POLICY',
+      '  ! touch /plugins/shared/rules/extra.md 2>/dev/null || exit 1',
+      '  test ! -f "$CODEX_HOME/state_5.sqlite"',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK"',
+      '  cat | grep -q "Current task: bot test"',
+      '  ! cat /core/${codex.folder}/.codex/state_5.sqlite >/dev/null 2>&1 || exit 1',
+      '  if test -f ./bot-check; then',
+      '    grep -qx fixture "/shared/private/one moved/key"',
+      '    echo approved > "/shared/private/one moved/result"',
+      '  else',
+      '    ! cat "/shared/private/one moved/key" 2>/dev/null || exit 1',
+      '    ! touch "/shared/private/one moved/result" 2>/dev/null || exit 1',
+      '  fi',
+      '  echo bot > ./bot-check',
+      emit({ type: 'item.completed', item: { type: 'agent_message', text: 'bot reply' } }),
+      emit({ type: 'turn.completed' }),
+      '  exit 0 ;; esac',
       'if test "$1" = exec; then',
       '  set -e',
-      '  case " $* " in *\' --model gpt-6.2-sol -c model_reasoning_effort="high" \'*) ;; *) exit 1 ;; esac',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK" && test "$UTARU_SHARED_AUTH_CHAT" = 1',
+      '  case " $* " in *" --model gpt-6.2-sol --effort high "*) ;; *) exit 1 ;; esac',
       '  test "$(cat)" = "callback sample"',
       '  test -z "$UTARU_WEBHOOK_TOKEN"',
       '  echo codex > ./codex-webhook-edit',
@@ -476,7 +658,8 @@ try {
       '    *) exit 1 ;;',
       '  esac',
       'else',
-      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request -c check_for_update_on_startup=false -c tui.mouse_scroll_speed=4 resume ${chats.codex}" || exit 1',
+      '  test "$*" = "--no-daemon --sandbox danger-full-access --ask-for-approval on-request resume ${chats.codex}" || exit 1',
+      '  test -S "$UTARU_SHARED_AUTH_SOCK" && test "$UTARU_SHARED_AUTH_CHAT" = 1 || exit 1',
       '  touch ./codex-edit && echo UTARU_CODEX_RESUME',
       '  IFS= read -r line && echo UTARU_DRAFT_RECEIVED',
       '  while IFS= read -r line; do',
@@ -536,7 +719,7 @@ try {
       '    continue',
       '  }',
       '  const result = method === "account/rateLimits/read" ? {',
-      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 } },',
+      '    rateLimits: { primary: { usedPercent: redeemed ? 0 : 23, windowDurationMins: 300 }, secondary: { usedPercent: 12, windowDurationMins: 10080 } },',
       '    rateLimitResetCredits: { availableCount: redeemed ? 0 : 1 },',
       '  }',
       '    : method === "model/list" ? { data: [{ model: "gpt-6.2-sol", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }], nextCursor: null }',
@@ -548,6 +731,14 @@ try {
     ].join('\n'))
   `
   docker('exec', name, 'node', '--input-type=module', '-e', seed)
+  const [plugin] = await api('/api/plugins', { action: 'list' })
+  assert.equal(plugin.name, 'Shared rules')
+  assert.equal(plugin.active, true)
+  for (const project of ['one','two']) {
+    const { policy } = await api('/api/policy?' + new URLSearchParams({project}))
+    assert.deepEqual(policy.plugins,[])
+    await api('/api/policy',{project,policy:{...policy,plugins:['shared']}})
+  }
   for (const profile of [operator, codex]) {
     docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
   }
@@ -557,7 +748,12 @@ try {
   assert.deepEqual(await api(codexTheme, { theme: 'dracula' }), { theme: 'dracula' })
   assert.deepEqual(await api(codexTheme), { theme: 'dracula' })
   assert.deepEqual(await api(codexTheme, { theme: null }), { theme: null })
-  const before = (await api('/api/state')).projects.find(project => project.name === 'one')
+  let before
+  for (let attempt = 0; attempt < 15; attempt++) {
+    before = (await api('/api/state')).projects.find(project => project.name === 'one')
+    if (before && new Set(before.chats.map(chat => chat.profile)).size === 2) break
+    await sleep(250)
+  }
   assert.deepEqual(new Set(before.chats.map(chat => chat.profile)), new Set([operator.id, codex.id]))
   assert.equal(before.profile, codex.id)
   await api('/api/projects/rename', { name: 'one', newName: 'one moved' })
@@ -565,6 +761,7 @@ try {
   assert.equal(after.chats.length, 2)
   assert.equal(after.chats.find(chat => chat.id === chats.codex).archived, true)
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
+  assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/key'), 'fixture')
   const agyUsage = await api('/api/usage/' + reviewer.id)
   assert.equal(agyUsage.windows[0].remaining, 62)
   assert.equal(agyUsage.availableResets, undefined)
@@ -633,6 +830,15 @@ try {
         session.id === saved.id && session.status === 'idle'), 'attachment turn completes')
       assert.equal(docker('exec', name, 'base64', '/uploads/one moved/note.txt'), file.toString('base64'))
     }
+    const linked = await nativeApi(linux.token, 'sessions/start', { mode: 'resume', profile: owner.id, project, chat })
+    assert.equal(linked.id, saved.id)
+    const { socket, packet } = await nativeSocket(linux.token, 'chat/' + linked.id)
+    assert.equal(packet.full, true)
+    assert.equal(packet.info.id, linked.id)
+    const snapshot = await nativeApi(linux.token, 'chat/snapshot?id=' + linked.id)
+    assert.equal(snapshot.info.id, linked.id)
+    socket.close()
+    await once(socket, 'close', { signal: AbortSignal.timeout(10000) })
     const cli = await api('/api/chats/view', { id: saved.id, view: 'cli' })
     assert.equal(cli.chat, chat)
     assert.equal(cli.profile, owner.id)
@@ -641,7 +847,14 @@ try {
     assert.equal(reopened.project, project)
     assert.equal(reopened.writable, saved.writable)
     await api('/api/sessions/stop', { id: reopened.id })
+    const fast = await api('/api/sessions/start', { mode: 'resume', view: 'utaru', profile: owner.id, project, chat, preview: true })
+    assert.equal(fast.chat, chat)
+    assert.equal(fast.writable, saved.writable)
+    await until(async () => (await api('/api/state')).sessions.some(s => s.id === fast.id && !s.connecting), 'background chat resume')
+    await api('/api/sessions/stop', { id: fast.id })
   }
+  await nativeApi(linux.token, 'auth/logout', {})
+  await nativeApi(linux.token, 'state', undefined, 401)
   const jsonSchema = { type: 'object' }
   const modelOptions = { model: ['sol', 'neon'], reasoning: 'high' }
   const agyJob = await webhookResult({ project: 'two', message: 'callback sample', chat: 'errors', jsonSchema, ...modelOptions })
@@ -664,9 +877,39 @@ try {
   assert.equal(oldChat.status, 'succeeded', oldChat.error)
   assert.equal(oldChat.profile, operator.id)
   assert.equal(oldChat.model, 'gemini-4-neon-high')
+  await api('/api/plugins', { action: 'set', project: 'one moved', id: 'shared', value: false })
+  const bot = await api('/api/bots', { action:'create',project:'one moved',config:{name:'Alice',alias:'releases', plugins:{shared:true}} })
+  const { taskId } = await api('/api/bots',{ action:'task', id:bot.id,
+    task:{ name:'Bot check', project:'one moved',trigger:'webhook' } })
+  const saved = await api('/api/bots', { action:'settings', id:bot.id })
+  const botPayload = { task:taskId, message:'bot test', idempotencyKey:'bot-test' }
+  await webhook('', botPayload, 401)
+  await webhook('', botPayload, 401, saved.tasks[0].token + 'wrong')
+  const request = await webhook('', botPayload, 202, saved.tasks[0].token)
+  const reply = await until(async () => {
+    const job = await webhook('/jobs/'+request.jobId,undefined,200,saved.tasks[0].token)
+    return ['failed','succeeded'].includes(job.status) && job
+  }, 'isolated bot job')
+  assert.equal(reply.status,'succeeded',reply.error)
+  assert.equal(reply.response,'bot reply')
+  docker('exec',name,'test','!','-e','/run/utaru/bot-'+request.jobId)
+  assert.equal(docker('exec',name,'cat','/projects/one moved/bot-check'),'bot')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved/unexpected')
+  await api('/api/bots', { action: 'save', id: bot.id, config: { ...saved.bot, privateFiles: true } })
+  const granted = await webhook('', { ...botPayload, idempotencyKey: 'approved' }, 202, saved.tasks[0].token)
+  const grantedReply = await until(async () => {
+    const job = await webhook('/jobs/' + granted.jobId, undefined, 200, saved.tasks[0].token)
+    return ['failed', 'succeeded'].includes(job.status) && job
+  }, 'bot private grant')
+  assert.equal(grantedReply.status, 'succeeded', grantedReply.error)
+  assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/result'), 'approved')
   await api('/api/projects/delete', { name: 'one moved', confirm: 'one moved' })
+  docker('exec', name, 'test', '!', '-e', '/shared/private/one moved')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'cat /shared/private/.archive/*/"one moved/key"'), 'fixture')
   docker('exec', name, 'test', '!', '-e', '/projects/one moved')
+  docker('exec', name, 'test', '!', '-e', '/shared/public/one moved')
+  assert.equal(docker('exec', name, 'sh', '-ec', 'cat /shared/public/.archive/*/"one moved/result.txt"'), 'first')
+  docker('exec', name, 'test', '-f', '/shared/public/two/result.txt')
   for (const database of [
     `/core/${operator.folder}/.gemini/antigravity-cli/conversation_summaries.db`,
     `/core/${codex.folder}/.codex/state_5.sqlite`,
@@ -742,9 +985,9 @@ try {
   await api('/api/profiles/' + cancelledAccount.id + '/login', undefined, 404)
 
   const editedAccount = await api('/api/profiles/edit', {
-    profile: reviewer.id, label: 'New display name', avatar: 'owl', accent: '#123abc',
+    profile: reviewer.id, label: 'New display name', avatar: '🦉', accent: '#123abc',
   })
-  assert.equal(editedAccount.avatar, 'owl')
+  assert.equal(editedAccount.avatar, '🦉')
   assert.equal(editedAccount.accent, '#123abc')
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: reviewer.label }, 400)
   await api('/api/profiles/delete', { profile: reviewer.id, confirm: 'New display name' })
@@ -797,6 +1040,12 @@ try {
     } finally { await client.close() }
   `)
   const afterSetup = await api('/api/profiles', { label: 'Codex added after setup', provider: 'codex' })
+  await terminal(operator.id,'two','shell',null,
+    "! cat /skills/shared/SKILL.md && ! gh auth token && printf '\\nUTARU_POLICY_%s\\n' OK", 'UTARU_POLICY_OK')
+  const log = await api('/api/security/log',{})
+  assert.equal(log.events[0].tool,'github')
+  assert.equal(log.events[0].project,'two')
+  await api('/api/policy',{project:'two',policy:{tools:['github','mcp:local-fixture','mcp:remote-fixture']}})
   for (const profile of [operator, afterSetup]) {
     await terminal(profile.id, 'two', 'shell', null,
       'test "$(gh auth token)" = fixture-gh-token && test "$(node /opt/utaru/scripts/shared-cli.mjs local local-fixture)" = fixture && ! test -r /core/shared-auth/github/hosts.yml && node /opt/utaru/probe-shared-mcp.mjs',

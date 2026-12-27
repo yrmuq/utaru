@@ -71,7 +71,7 @@ export class StdioRPC {
 
   close() {
     this.child.kill()
-    const timer = setTimeout(() => this.child.kill('SIGKILL'), 1000)
+    const timer = setTimeout(() => this.child.kill('SIGKILL'), 5000)
     timer.unref()
     return this.closed.finally(() => clearTimeout(timer))
   }

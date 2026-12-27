@@ -45,7 +45,13 @@ export class MessageScheduler {
           }
           if (!chat) throw new Error('Chat session could not be opened.')
           if (!chat.loaded && chat.ready) await chat.ready
-          await chat.enqueueScheduled({ text: item.text, mode: item.mode })
+          await chat.enqueueScheduled({
+            text: item.text,
+            mode: item.mode,
+            model: item.model,
+            effort: item.effort,
+            ...this.state.scheduledAssets(item.id),
+          })
           this.state.completeScheduled(item.id)
           chat.notifyScheduledChanged()
           this.state.onStatusChanged?.()
@@ -53,6 +59,8 @@ export class MessageScheduler {
           console.error('UTR-258', item.id, error.message)
           this.state.failScheduled(item.id)
           this.notifyChat(item.profile, item.project, item.chat)
+        } finally {
+          this.state.onNativeChange?.('schedule')
         }
       }
     } finally {

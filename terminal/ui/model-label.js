@@ -1,5 +1,5 @@
 (function () {
-  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+  const effortOrder = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'];
   const versionOrder = new Intl.Collator('en', { numeric: true });
   const weakTier2 = /\b(?:nano|lite|mini|micro|haiku)\b/i;
   const weakTier1 = /\b(?:flash|fast|spark)\b/i;
@@ -55,8 +55,12 @@
     return /\b(\d+(?:\.\d+)*)\b/.exec(text)?.[1] ?? '';
   }
 
+  function isHiddenModel(entry) {
+    return /orchestrator/i.test(String(entry?.id ?? '')) || /orchestrator/i.test(String(entry?.label ?? ''));
+  }
+
   function sortModels(models) {
-    return models.map((entry, index) => {
+    return models.filter(entry => !isHiddenModel(entry)).map((entry, index) => {
       const formatted = formatModelLabel(entry.label || entry.id);
       const source = `${formatted} ${entry.id ?? ''}`;
       return {

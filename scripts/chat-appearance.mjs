@@ -40,9 +40,13 @@ const fallbackLight = {
   agent_message: '#ffffff', approval: '#ffffff', vault_approval: '#e8f4ff', code: '#edf2fb', input: '#ffffff',
 }
 
-export function validChatTheme(theme) {
+export function validChatThemeChoice(theme) {
   return ['dark', 'light', 'silver'].includes(theme) ||
     (typeof theme === 'string' && theme.startsWith('custom:') && themeName.test(theme.slice(7)))
+}
+
+export function validChatTheme(theme) {
+  return theme === 'auto' || validChatThemeChoice(theme)
 }
 
 export function validSoundPath(sound) {

@@ -4,8 +4,10 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { withPluginRules } from './plugins.mjs'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
+import { privateAccess } from './exchange.mjs'
 import { assignAccess } from './project-access.mjs'
 
 const run = promisify(execFile)
@@ -24,7 +26,7 @@ export function installationEvent(line) {
   } catch { return null }
 }
 
-export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir }) {
+export function filesystemArgs({ shared, home, runtime, project, uploads, writable, installer = false, authSocketDir, bot, privateFiles, worktree, pluginRules, pluginExtensions }) {
   const args = [
     '--exec', '/usr', '--read', '/etc', '--read', '/proc', '--read', '/sys',
     '--exec', rootPath, '--read', '/dev',
@@ -35,20 +37,33 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, writab
 
   args.push(
     '--read', '/var/lib/dpkg',
-    '--exec', shared.projects,
-    '--exec', shared.skills,
+    '--exec', bot ? join(shared.projects,project) : shared.projects,
+    ...(shared.policy ? shared.policy.paths(project, { writable, bot }) : ['--exec', shared.skills]),
     '--exec', shared.utilities,
     '--read', shared.fonts,
     '--exec', shared.cli,
     '--write', home,
     '--write', runtime,
   )
+  if (shared.plugins && !shared.policy) args.push('--read', shared.plugins)
+  if (pluginRules) args.push('--read', pluginRules)
+  if (pluginExtensions) args.push('--read', pluginExtensions)
   if (shared.auth) args.push('--read', shared.auth)
   const socketDir = authSocketDir || shared.authCliDir
   if (socketDir) args.push('--read', socketDir)
+  if (project && shared.exchange) {
+    if (writable && shared.publicFiles) {
+      args.push('--read', shared.exchange, '--write', shared.publicFiles.ensure(project))
+    } else {
+      args.push(writable ? '--write' : '--read', shared.exchange)
+    }
+  }
+  if (project && shared.privateFiles && privateAccess({ bot, privateFiles })) {
+    args.push(writable ? '--write' : '--read', shared.privateFiles.ensure(project))
+  }
   if (project && uploads) args.push('--read', uploads)
-  if (project && writable) args.push('--write', join(shared.projects, project))
-  args.push('--cwd', project ? join(shared.projects, project) : shared.projects)
+  if (project && writable) args.push('--write', worktree ? join(shared.projects,project,'.git') : join(shared.projects, project))
+  args.push('--cwd', worktree || (project ? join(shared.projects, project) : shared.projects))
   return args
 }
 
@@ -67,6 +82,7 @@ export class Sandbox {
   #installing = new Map()
   #installProgress = new Map()
   #retired = new Set()
+  #sidebarHistory = new Map()
   #skillsAccess
 
   constructor(shared, accountsPath, runtimePath) {
@@ -101,6 +117,7 @@ export class Sandbox {
   }
 
   retireProfile(profile) {
+    this.invalidateHistory(profile.id)
     this.#retired.add(profile.id)
   }
 
@@ -145,14 +162,14 @@ export class Sandbox {
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
     const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
-    const sharedAuth = !options.installer && this.shared.auth
+    const sharedAuth = !options.installer && options.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
       `PATH=${sharedBin}${home}/.local/bin:/utilities/bin:/utilities/mise/shims:/utilities/cargo/bin:/utilities/npm/bin:/utilities/uv/tools/bin:/usr/local/bin:/usr/bin:/bin`,
       'LANG=C.UTF-8', `HOME=${home}`, `USER=${user}`, `LOGNAME=${user}`,
       `XDG_CONFIG_HOME=${home}/.config`, `XDG_DATA_HOME=${home}/.local/share`,
       `CODEX_HOME=${home}/.codex`, `TMPDIR=${runtime}`, `TMPPREFIX=${join(runtime, 'zsh')}`,
-      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${runtime}/bus`,
+      `XDG_RUNTIME_DIR=${runtime}`, `DBUS_SESSION_BUS_ADDRESS=unix:path=${options.bus || join(runtime,'bus')}`,
       'TERM=xterm-256color', 'skip_global_compinit=1',
       'AGY_CLI_DISABLE_AUTO_UPDATE=true',
       'MISE_DATA_DIR=/utilities/mise', 'CARGO_HOME=/utilities/cargo',
@@ -162,9 +179,12 @@ export class Sandbox {
       'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
       'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
+    if (options.pluginRules) environment.push(`UTARU_PLUGIN_RULES=${options.pluginRules}`)
+    if (options.pluginExtensions) environment.push(`UTARU_PLUGIN_EXTENSIONS=${options.pluginExtensions}`)
     const gitConfig = []
     if (options.project) {
       gitConfig.push(['safe.directory', join(this.shared.projects, options.project)])
+      if (options.worktree) gitConfig.push(['safe.directory', options.worktree])
     }
     if (uploads) environment.push(`UTARU_UPLOADS_DIR=${uploads}`)
     if (sharedAuth) {
@@ -214,12 +234,41 @@ export class Sandbox {
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
   }
 
-  refreshSkillsAccess() {
-    this.#skillsAccess ??= run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', this.shared.skills],
-      { timeout: 10_000 }).catch(error => {
-      console.warn('Could not refresh shared skills permissions:', error.stderr || error.message)
+  async #refreshPackageDirAccess(dir, writerUids, allUids) {
+    if (!dir) return
+    const { stdout } = await run('/usr/bin/findmnt', ['-n', '-o', 'VFS-OPTIONS', '-T', dir], { timeout: 5000 })
+    if (stdout.trim().split(',').includes('ro')) return
+    for (const uid of allUids) {
+      if (writerUids.has(uid)) continue
+      await run('/usr/bin/find', [dir, '-uid', String(uid), '-exec', '/usr/bin/chown', '-h', String(installerUid), '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/setfacl', ['-R', '-P', '-x', `u:${uid}`, '--', dir], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-x', `d:u:${uid}`, '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
+    }
+    if (!writerUids.size) {
+      await run('/usr/bin/setfacl', ['-R', '-P', '-x', `u:${installerUid}`, '--', dir], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-x', `d:u:${installerUid}`, '--', '{}', '+'], { timeout: 10_000 }).catch(() => {})
+      await run('/usr/bin/setfacl', ['-R', '-P', '-m', `g:${installerUid}:rX`, '--', dir], { timeout: 10_000 })
+      return
+    }
+    const grant = [`g:${installerUid}:rX`, `u:${installerUid}:rwX`, ...[...writerUids].map(uid => `u:${uid}:rwX`)]
+    const inherit = [`d:g:${installerUid}:rx`, `d:u:${installerUid}:rwx`, ...[...writerUids].map(uid => `d:u:${uid}:rwx`)]
+    await run('/usr/bin/setfacl', ['-R', '-P', '-m', grant.join(','), '--', dir], { timeout: 10_000 })
+    await run('/usr/bin/find', [dir, '-type', 'd', '-exec', '/usr/bin/setfacl', '-m', inherit.join(','), '--', '{}', '+'], { timeout: 10_000 })
+  }
+
+  refreshSharedPackageAccess() {
+    this.#skillsAccess ??= (async () => {
+      const { skills = new Set(), plugins = new Set(), all = [] } = this.shared.policy?.writerUids?.() ?? {}
+      await this.#refreshPackageDirAccess(this.shared.skills, skills, all)
+      if (this.shared.plugins) await this.#refreshPackageDirAccess(this.shared.plugins, plugins, all)
+    })().catch(error => {
+      console.warn('UTR-570: Could not refresh shared skills permissions:', error.stderr || error.message)
     }).finally(() => { this.#skillsAccess = undefined })
     return this.#skillsAccess
+  }
+
+  refreshSkillsAccess() {
+    return this.refreshSharedPackageAccess()
   }
 
   async prepareSkills(profile) {
@@ -244,6 +293,14 @@ export class Sandbox {
     }
     const args = profile.provider === 'antigravity' && value !== undefined ? [JSON.stringify(value)] : []
     const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'theme', profile.provider, ...args]
+    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
+    return JSON.parse(stdout)
+  }
+
+  async orchestrator(profile, value) {
+    if (profile.provider !== 'antigravity') return { orchestrator: {} }
+    const args = value !== undefined ? [JSON.stringify(value)] : []
+    const command = ['/usr/bin/python3', rootPath + '/scripts/session-hook.py', 'orchestrator', ...args]
     const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command), { timeout: 5000 })
     return JSON.parse(stdout)
   }
@@ -278,12 +335,40 @@ export class Sandbox {
     const command = prepareChat
       ? ['/usr/bin/bash', rootPath + '/scripts/session.sh', profile.provider, 'protocol', '', '', ...args]
       : [this.sessionBinary(profile.provider), ...args]
-    const launch = this.terminalArguments(profile, launchOptions, command)
-    return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
-      { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+    const start = settings => {
+      const launch = this.terminalArguments(profile, settings, command)
+      return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
+        { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+    }
+    return prepareChat ? withPluginRules(this, launchOptions, start) : start(launchOptions)
+  }
+
+  invalidateHistory(id) {
+    this.#sidebarHistory.delete(id)
   }
 
   async metadata(profile, action, payload = {}) {
+    if (action === 'list' && payload.sidebar && !payload.id) {
+      // Only the sidebar may use a recent result. Chat ownership checks always read provider storage.
+      const current = this.#sidebarHistory.get(profile.id)
+      if (current && (!current.until || Date.now() < current.until)) return current.rows
+      const entry = {}
+      entry.rows = this.#readHistory(profile, 'list', {}).then(rows => {
+        entry.until = Date.now() + (rows.length ? 10_000 : 1000)
+        return rows
+      }).catch(error => {
+        if (this.#sidebarHistory.get(profile.id) === entry) this.invalidateHistory(profile.id)
+        throw error
+      })
+      this.#sidebarHistory.set(profile.id, entry)
+      return entry.rows
+    }
+    const invalidate = !['list', 'chat-times', 'diagnose'].includes(action)
+    try { return await this.#readHistory(profile, action, payload) }
+    finally { if (invalidate) this.invalidateHistory(profile.id) }
+  }
+
+  async #readHistory(profile, action, payload) {
     const command = ['/usr/local/bin/node', '/opt/utaru/scripts/history.mjs', profile.provider, action, JSON.stringify(payload)]
     const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command),
       { maxBuffer: 16 * 1024 * 1024, timeout: 45_000 })

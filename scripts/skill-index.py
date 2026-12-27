@@ -25,7 +25,8 @@ def name_at(directory):
 
 root = sys.argv[1]
 skills = []
-for path, _, files, directory in os.fwalk(root, follow_symlinks=False):
+for path, dirs, files, directory in os.fwalk(root, follow_symlinks=False):
+    dirs[:] = [name for name in dirs if not name.startswith(".utaru-")]
     if "SKILL.md" not in files:
         continue
     try:

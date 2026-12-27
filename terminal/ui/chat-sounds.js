@@ -42,8 +42,16 @@
     }]));
     const pickers = {};
     let availableSounds = {};
+    let soundsEnabled = typeof localStorage === 'undefined' || localStorage.getItem('utaru.soundNotificationsEnabled') !== 'false';
     let primed = false;
     let previewAudio = null;
+
+    function syncSoundsMaster() {
+      const toggle = byId('sound-notifications-enabled');
+      const wrap = byId('sound-channels-wrap');
+      if (toggle) toggle.checked = soundsEnabled;
+      if (wrap) wrap.hidden = !soundsEnabled;
+    }
 
     function soundLabel(file) {
       return file.split('/').pop().replace(/\.[^.]+$/, '');
@@ -76,6 +84,7 @@
     }
 
     function play(kind, preview = false) {
+      if (!preview && !soundsEnabled) return;
       const entry = state[kind];
       if (!entry || entry.sound === 'none' || entry.volume <= 0) return;
       const list = soundsFor(kind);
@@ -177,6 +186,15 @@
       }
     }
 
+    const masterToggle = byId('sound-notifications-enabled');
+    if (masterToggle) {
+      masterToggle.onchange = () => {
+        soundsEnabled = masterToggle.checked;
+        try { localStorage.setItem('utaru.soundNotificationsEnabled', String(soundsEnabled)); } catch { /* ignore */ }
+        syncSoundsMaster();
+      };
+    }
+    syncSoundsMaster();
     renderAll();
 
     return {

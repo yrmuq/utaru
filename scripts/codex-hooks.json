@@ -1,6 +1,6 @@
 {
   "hooks": {
-    "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 /opt/utaru/scripts/session-hook.py event SessionStart", "timeout": 3}]}],
+    "SessionStart": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 /opt/utaru/scripts/session-hook.py event SessionStart", "timeout": 3, "additionalContextLimit": 0}]}],
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 /opt/utaru/scripts/session-hook.py event UserPromptSubmit", "timeout": 3}]}],
     "PermissionRequest": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 /opt/utaru/scripts/session-hook.py event PermissionRequest", "timeout": 3}]}],
     "PreToolUse": [{"hooks": [{"type": "command", "command": "/usr/bin/python3 /opt/utaru/scripts/session-hook.py event PreToolUse", "timeout": 3}]}],

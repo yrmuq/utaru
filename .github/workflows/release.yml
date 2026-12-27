@@ -20,6 +20,7 @@ jobs:
     permissions: {contents: write, actions: write, packages: write, pull-requests: read}
     with:
       companion: true
+      ubuntu_updates: true
       bump: ${{ github.event_name == 'schedule' && 'patch' || inputs.bump }}
       fixes_only: ${{ inputs.fixes_only || false }}
     secrets:

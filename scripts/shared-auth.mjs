@@ -154,6 +154,11 @@ export class SharedAuth {
     this.#authorizer = typeof fn === 'function' ? fn : null
   }
 
+  #denial(ctx,key,fallback) {
+    return this.mayDiscover && !this.mayDiscover(ctx,key)
+      ? 'UTR-647: Access denied by project or task policy.' : fallback
+  }
+
   async #authorize(ctx, request) {
     if (!ctx) return true
     if (!this.#authorizer) return true
@@ -248,6 +253,11 @@ export class SharedAuth {
         if (this.#entries.get(entry.name) === entry) this.#save()
       }))
     }
+  }
+
+  keys() {
+    return ['github', ...[...this.#entries.keys()].map(n => 'mcp:' + n),
+      ...[...this.#ssh.keys()].map(n => 'ssh:' + n), ...[...this.#secrets.keys()].map(n => 'secret:' + n)]
   }
 
   async status() {
@@ -463,7 +473,9 @@ export class SharedAuth {
     this.listener.on('error', () => console.error('UTR-093: The shared integrations socket failed.'))
   }
 
-  async openChatSocket(chatId) {
+  async openChatSocket(chatId) { return this.openBoundSocket(chatId) }
+
+  openBoundSocket(chatId) {
     if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(chatId)) {
       throw new Fault('UTR-036', 'The chat ID is invalid.')
     }
@@ -474,10 +486,7 @@ export class SharedAuth {
     rmSync(socketPath, { force: true })
     const sockets = new Set()
     const server = createServer(socket => this.#attach(socket, { chat: chatId }, sockets))
-    await new Promise((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(socketPath, resolve)
-    })
+    server.listen(socketPath)
     chownSync(socketPath, rootUid, sharedGroup)
     chmodSync(socketPath, 0o660)
     server.on('error', () => console.error('UTR-093: The shared chat integrations socket failed.'))
@@ -544,6 +553,13 @@ export class SharedAuth {
             }
           }
           route = line
+          if (route.startsWith('agent-status ')) {
+            if (boundCtx && line.length <= 512) {
+              try { this.onAgentStatus?.(boundCtx.chat, JSON.parse(line.slice('agent-status '.length))) } catch {}
+            }
+            socket.end()
+            return
+          }
           if (route === 'github' || route.startsWith('github ')) {
             let detail = ''
             if (route.startsWith('github ')) {
@@ -561,7 +577,7 @@ export class SharedAuth {
                 text: detail ? `gh ${detail}` : 'GitHub token',
               })
               if (!allowed) {
-                if (!socket.destroyed) socket.end(JSON.stringify({ error: 'UTR-389: GitHub access denied by user.' }) + '\n')
+                if (!socket.destroyed) socket.end(JSON.stringify({ error: this.#denial(ctx,'github','UTR-389: GitHub access denied by user.') }) + '\n')
                 return
               }
               const token = await this.github.token()
@@ -584,7 +600,9 @@ export class SharedAuth {
                 title: `MCP · ${server}`,
                 text: `${tool}${req?.args && typeof req.args === 'object' ? '\n' + JSON.stringify(req.args).slice(0, 240) : ''}`,
               })
-              if (!socket.destroyed) socket.end(JSON.stringify({ allowed }) + '\n')
+              if (!socket.destroyed) socket.end(JSON.stringify(allowed || !this.mayDiscover ? { allowed } : {
+                allowed, error:this.#denial(ctx,'mcp:' + server,'UTR-389: MCP tool call denied by user.'),
+              }) + '\n')
             })().catch(() => { if (!socket.destroyed) socket.destroy() })
             return
           }
@@ -605,6 +623,22 @@ export class SharedAuth {
           const match = /^(local|remote) ([a-z0-9_-]+)$/.exec(route)
           const entry = this.#entries.get(match?.[2])
           if (!entry || entry.kind !== match[1]) { socket.destroy(); return }
+          if (entry.kind === 'local' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + entry.name)) {
+            socket.end(JSON.stringify({ blocked:true }) + '\n')
+            return
+          }
+          if (boundCtx?.chat?.startsWith('bot-') && entry.kind === 'local') {
+            socket.setTimeout(0)
+            socket.pause()
+            void this.#authorize(boundCtx, {
+              kind: 'vault:mcp', title: 'MCP · ' + entry.name, signature: entry.name + ':*', text: entry.name,
+            }).then(allowed => {
+              if (!allowed) return socket.destroy()
+              const { command, args, env } = entry
+              socket.end(JSON.stringify({ command, args, env, requireAuth: true }) + '\n')
+            })
+            return
+          }
           if (entry.kind === 'local') {
             const { command, args, env } = entry
             socket.end(JSON.stringify({ command, args, env, ...(ctx ? { requireAuth: true } : {}) }) + '\n')
@@ -624,12 +658,15 @@ export class SharedAuth {
     let closing = false
     let reconnecting = null
     let initRequest = null
+    let initialized = false
     let initializedNotification = null
     let reinitSeq = 0
     let unexpectedCloses = []
     let inFlight = 0
     const pendingRequests = new Map()
-    const internalInits = new Map()
+    let pendingInit = null
+    const endClient = () => { if (!closing && !socket.destroyed) socket.end() }
+    const currentSecrets = () => [remote.entry?.bearer, remote.entry?.clientSecret, remote.entry?.tokens?.access_token].filter(Boolean)
 
     const detachTransport = target => {
       if (!target) return
@@ -640,33 +677,40 @@ export class SharedAuth {
 
     const bindTransport = target => {
       target.onmessage = message => {
-        if (message?.id !== undefined && internalInits.has(message.id)) {
-          const resolver = internalInits.get(message.id)
-          internalInits.delete(message.id)
+        if (pendingInit && message?.id === pendingInit.id) {
+          if (message.error) {
+            pendingInit.reject(new Error('MCP re-initialize failed.'))
+            return
+          }
           if (message.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-          resolver.resolve(message)
+          pendingInit.resolve()
           return
         }
         if (message?.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-        if (message?.id !== undefined) pendingRequests.delete(message.id)
+        if (message?.id !== undefined) {
+          const request = pendingRequests.get(message.id)
+          pendingRequests.delete(message.id)
+          if (request?.method === 'initialize' && !message.error) initialized = true
+        }
         send(message)
       }
       target.onerror = error => {
         if (closing || socket.destroyed) return
-        if (initRequest && !reconnecting && isRecoverableMcpError(error)) {
-          void reconnect()
+        if (initialized && initRequest && !reconnecting && isRecoverableMcpError(error)) {
+          void reconnect().catch(endClient)
         }
       }
       target.onclose = () => {
         if (closing || target !== transport || socket.destroyed) return
+        pendingInit?.reject(new Error('MCP transport closed.'))
         const now = Date.now()
         unexpectedCloses = unexpectedCloses.filter(at => now - at < 15_000)
         unexpectedCloses.push(now)
-        if (!initRequest || unexpectedCloses.length > 3) {
+        if (!initialized || !initRequest || unexpectedCloses.length > 3) {
           socket.end()
           return
         }
-        void reconnect().catch(() => { if (!closing) socket.end() })
+        void reconnect().catch(endClient)
       }
       return target
     }
@@ -682,20 +726,20 @@ export class SharedAuth {
         const fresh = bindTransport(remote.transport())
         transport = fresh
         await fresh.start()
+        if (closing || socket.destroyed) return null
         if (initRequest) {
           const internalId = `__utaru_reinit_${++reinitSeq}`
-          const ready = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              internalInits.delete(internalId)
-              reject(new Error('MCP re-initialize timed out.'))
-            }, 20_000)
-            internalInits.set(internalId, {
-              resolve: msg => { clearTimeout(timer); resolve(msg) },
-              reject: err => { clearTimeout(timer); reject(err) },
-            })
-          })
-          await fresh.send({ ...initRequest, id: internalId })
-          await ready
+          const { promise, resolve, reject } = Promise.withResolvers()
+          pendingInit = { id: internalId, resolve, reject }
+          const timer = setTimeout(() => reject(new Error('MCP re-initialize timed out.')), 20_000)
+          try {
+            // The client may close while the HTTP send is still pending.
+            await Promise.all([promise, fresh.send({ ...initRequest, id: internalId })])
+          } finally {
+            clearTimeout(timer)
+            pendingInit = null
+          }
+          if (closing || socket.destroyed) return null
           await fresh.send(initializedNotification ?? { jsonrpc: '2.0', method: 'notifications/initialized' })
         }
         return fresh
@@ -704,16 +748,18 @@ export class SharedAuth {
     }
 
     transport = bindTransport(remote.transport())
-    void transport.start().catch(() => { if (!closing) socket.end() })
+    void transport.start().catch(endClient)
 
     const deliver = async (message, attempts = 0) => {
       if (closing || socket.destroyed) return
       const active = reconnecting ? await reconnecting : transport
+      if (closing || socket.destroyed) return
       if (!active) throw new Fault('UTR-094', 'The shared MCP connection closed.')
       try {
         await active.send(message)
       } catch (error) {
-        if (!closing && !socket.destroyed && initRequest && attempts < 2 && isRecoverableMcpError(error)) {
+        if (!closing && !socket.destroyed && initialized && initRequest && message.method !== 'initialize' &&
+            attempts < 2 && isRecoverableMcpError(error)) {
           await reconnect()
           return deliver(message, attempts + 1)
         }
@@ -723,6 +769,19 @@ export class SharedAuth {
 
     const forwardLine = async message => {
       if (closing || socket.destroyed) return
+      const name = remote.name || remote.entry?.name || ''
+      const discovery = ['server/discover','initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
+      if (!discovery && message.method !== 'tools/call' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + name)) {
+        if (isJSONRPCRequest(message)) {
+          pendingRequests.delete(message.id)
+          if (!String(message.method).endsWith('/list')) await this.#authorize(ctx, {
+            kind:'vault:mcp', title:'MCP · ' + name, signature:name + ':' + message.method,
+          })
+          send({ jsonrpc:'2.0',id:message.id,error:{code:-32001,message:'UTR-647: Access denied by project or task policy.'} })
+        }
+        return
+      }
+      if (message.method === 'tools/call' && !isJSONRPCRequest(message)) return
       if (message.method === 'tools/call' && isJSONRPCRequest(message)) {
         const serverName = remote.name || remote.entry?.name || ''
         const tool = String(message.params?.name || '')
@@ -736,21 +795,11 @@ export class SharedAuth {
         })
         if (!allowed) {
           pendingRequests.delete(message.id)
-          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: 'UTR-389: MCP tool call denied by user.' } })
+          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: this.#denial(ctx,'mcp:' + serverName,'UTR-389: MCP tool call denied by user.') } })
           return
         }
       }
-      await deliver(message).catch(error => {
-        if (isJSONRPCRequest(message)) {
-          pendingRequests.delete(message.id)
-          send({
-            jsonrpc: '2.0', id: message.id, error: {
-              code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
-                : 'UTR-094: The shared MCP server could not complete the request.',
-            },
-          })
-        }
-      })
+      await deliver(message)
     }
 
     return {
@@ -761,12 +810,25 @@ export class SharedAuth {
         else if (message.method === 'notifications/initialized') initializedNotification = message
         if (isJSONRPCRequest(message)) pendingRequests.set(message.id, message)
         if (++inFlight > 64) { socket.destroy(); return }
-        void forwardLine(message).finally(() => { inFlight -= 1 })
+        void forwardLine(message).catch(error => {
+          const detail = scrubText(error?.message || '', currentSecrets()).replace(/\s+/g, ' ').trim().slice(0, 300)
+          if (!(error instanceof Fault)) {
+            console.warn('UTR-094', remote.name || remote.entry?.name || '', message.method || '', detail)
+          }
+          if (isJSONRPCRequest(message)) {
+            pendingRequests.delete(message.id)
+            send({
+              jsonrpc: '2.0', id: message.id, error: {
+                code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
+                  : 'UTR-094: The shared MCP server could not complete the request.' + (detail ? ` (${detail})` : ''),
+              },
+            })
+          }
+        }).finally(() => { inFlight -= 1 })
       },
       close() {
         closing = true
-        for (const { reject } of internalInits.values()) reject(new Error('Client closed.'))
-        internalInits.clear()
+        pendingInit?.reject(new Error('Client closed.'))
         const target = transport
         transport = null
         detachTransport(target)
@@ -850,7 +912,7 @@ export class SharedAuth {
       })
       if (closed || socket.destroyed) return
       if (!allowed) {
-        send({ t: 'e', d: Buffer.from('UTR-389: SSH access denied by user.\n').toString('base64') })
+        send({ t: 'e', d: Buffer.from(this.#denial(ctx,'ssh:' + entry.name,'UTR-389: SSH access denied by user.') + '\n').toString('base64') })
         send({ t: 'x', code: 1 })
         socket.end()
         return
@@ -929,7 +991,7 @@ export class SharedAuth {
       title: `Secret · ${entry.name}`,
       text: `${method} ${scrubText(url, [entry.value])}`,
     })
-    if (!allowed) return { ok: false, status: 403, error: 'UTR-389: Secret request denied by user.' }
+    if (!allowed) return { ok: false, status: 403, error: this.#denial(ctx,'secret:' + entry.name,'UTR-389: Secret request denied by user.') }
     const headers = new Headers()
     if (Array.isArray(payload.headers)) {
       for (const pair of payload.headers) {

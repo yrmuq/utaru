@@ -1,5 +1,6 @@
 .git
 .env
+firebase.json
 node_modules
 shared-ci
 android

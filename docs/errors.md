@@ -158,7 +158,7 @@
 | `UTR-558` | The device or session was not found. |
 | `UTR-559` | Enter a valid device name. |
 | `UTR-560` | Choose a supported notification channel and detail level. |
-| `UTR-561` | Enter valid Firebase service account and client settings. |
+| `UTR-561` | Firebase is not configured or `FCM_CONFIG_FILE` is invalid. |
 | `UTR-562` | Enter a valid ntfy server URL and topic. |
 | `UTR-563` | Failed to send test notification. |
 | `UTR-564` | Invalid setup code. Check the container logs for the SAFE_MODE code. |
@@ -172,4 +172,70 @@
 | `UTR-185` | Processing a quota snapshot or dispatching a reset notification failed. |
 | `UTR-186` | The background quota poll could not complete. |
 | `UTR-569` | The minimum weekly balance must be an integer from 0 to 100. |
+| `UTR-570` | Utaru could not determine the shared skills mount options or apply read permissions on a writable mount. |
 | `UTR-339` | The requested shared skill selection is invalid or no longer in the catalog. |
+| `UTR-600` | Bot or task not found. |
+| `UTR-601` | Check the bot name, webhook ID and settings. |
+| `UTR-602` | Wait for the bot to finish its work. |
+| `UTR-603` | This webhook ID is already in use in this project. |
+| `UTR-604` | Enter a non-empty bot message under 200,000 characters. |
+| `UTR-606` | Check the task schedule, source and message. |
+| `UTR-607` | Connect GitHub in Integrations first. |
+| `UTR-608` | GitHub request limit reached. |
+| `UTR-609` | Cannot read this GitHub repository. |
+| `UTR-610` | GitHub did not respond. Retrying later. |
+| `UTR-611` | Interrupted. Check existing changes before retrying. |
+| `UTR-612` | Could not save the bot task result. |
+| `UTR-613` | Could not process the bot queue. |
+| `UTR-614` | Could not start isolated bot session. |
+| `UTR-615` | Sign in to the bot account again. |
+| `UTR-616` | A Git repository with a commit is required for worktree mode. |
+| `UTR-620` | Missing or invalid plugin.json. Check the name and metadata. |
+| `UTR-621` | Add readable UTF-8 Markdown files under rules. Links are unsupported. |
+| `UTR-622` | Plugin rules exceed 1 MiB. |
+| `UTR-623` | Check the plugin selection and order. |
+| `UTR-624` | Could not scan the shared plugins directory. |
+| `UTR-625` | Could not prepare plugin rules for this session. |
+| `UTR-630` | The Utaru proxy service is unavailable. Check the proxy Compose configuration. |
+| `UTR-631` | Check the proxy profile, format and required fields. |
+| `UTR-632` | Check the proxy interval, exclusions and selection policy. |
+| `UTR-633` | Could not download or verify the official Xray-core release. |
+| `UTR-634` | Install Xray-core or select an available version. |
+| `UTR-635` | Xray-core rejected the client configuration or could not start. |
+| `UTR-636` | The connection did not pass the network check. |
+| `UTR-637` | Could not refresh the HTTPS subscription. The previous list was kept. |
+| `UTR-638` | Disconnect before changing the active connection or core version. |
+| `UTR-639` | Another proxy operation is in progress. |
+| `UTR-640` | Could not apply the proxy configuration. Check TUN and network permissions. |
+| `UTR-641` | The proxy operation timed out. Check the connection status. |
+| `UTR-642` | The background cleanup of expired subagent conversations could not finish. |
+| `UTR-643` | An HTML preview could not load its source or exceeded the local preview limit. |
+| `UTR-644` | Select a project and resume the suspended bot task before sending a message. |
+| `UTR-645` | Project security stopped the current operation after repeated denied calls. Check the security journal before resuming the task. |
+| `UTR-646` | Invalid project access list or security settings. Reload the catalog and check the limits. |
+| `UTR-647` | Project or task policy denied a Vault integration request. |
+| `UTR-655` | Utaru could not apply group permissions to the file exchange. Check that `/shared` is writable and supports POSIX ACLs. |
+| `UTR-656` | Utaru could not open the project's private directory. Check for links, conflicting files and directory permissions. |
+| `UTR-657` | The shared folder migration could not finish. Check that `public` and `private` are real directories on the writable mount, then restart to resume. |
+| `UTR-658` | The chat queue exceeds 64 MiB. |
+| `UTR-659` | This queued message changed or was already sent. |
+| `UTR-660` | Invalid attachment range. |
+| `UTR-661` | Invalid portable hook configuration. |
+| `UTR-662` | Invalid package path, link or file. |
+| `UTR-663` | A package can contain up to 1,500 entries and 24 MiB of data. |
+| `UTR-664` | Add a SKILL.md with a valid YAML name. |
+| `UTR-665` | Invalid, encrypted or unsupported ZIP archive. |
+| `UTR-666` | The package changed, already exists or was removed. Reload the list. |
+| `UTR-667` | The package folder is read-only. Check the mount and permissions. |
+| `UTR-668` | Cannot import this GitHub link. Check the repository, ref, folder and GitHub access. |
+| `UTR-669` | Could not process package files. Check folder permissions and free space. |
+| `UTR-670` | This folder contains other skills. Manage each skill separately. |
+| `UTR-671` | The GitHub repository archive exceeds 48 MiB. |
+| `UTR-672` | Could not clean the package trash. |
+| `UTR-673` | Could not read the chat preview. |
+| `UTR-674` | Could not update the chat preview. |
+| `UTR-675` | Native API traffic requires HTTPS or WSS. Check the trusted reverse proxy and its forwarded protocol. |
+| `UTR-676` | The request does not match the native API schema, contains repeated or unknown query fields, or has an invalid submission key. |
+| `UTR-677` | The native API request rate, concurrency or socket limit was reached. Wait before reconnecting. |
+| `UTR-678` | This device already submitted the request ID. Refresh the affected state to check the outcome. |
+| `UTR-679` | The conversation is already open in CLI mode. Close that session before opening it in a native client. |

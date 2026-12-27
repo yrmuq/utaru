@@ -34,7 +34,17 @@ const dialog = byId('dialog')
 const dialogClose = byId('dialog-close')
 const dialogCancel = byId('dialog-cancel')
 const dialogSave = byId('dialog-save')
+const sidebarModeBtn = byId('sidebar-title')
+const sidebarModeLabel = byId('sidebar-mode-label')
+const sidebarModeMenu = byId('sidebar-mode-menu')
+const sidebarModeChats = byId('sidebar-mode-chats')
+const sidebarModeProjects = byId('sidebar-mode-projects')
+const githubRepoFilterBtn = byId('github-repo-filter')
+const githubRepoFilterMenu = byId('github-repo-filter-menu')
+const addButton = byId('new-account')
+const addMenu = byId('add-menu')
 const accountMenu = byId('account-menu')
+const listMenu = byId('list-menu')
 const projectMenu = byId('project-menu')
 const projectRemoteToggle = byId('project-remote-toggle')
 const projectRemoteLink = byId('project-remote-link')
@@ -46,18 +56,22 @@ const settingsTabMain = byId('settings-tab-main')
 const settingsTabVault = byId('settings-tab-vault')
 const settingsTabSecurity = byId('settings-tab-security')
 const settingsTabNotifications = byId('settings-tab-notifications')
+const settingsTabData = byId('settings-tab-data')
+const settingsTabUpdates = byId('settings-tab-updates')
+const settingsTabAbout = byId('settings-tab-about')
+const settingsTabDev = byId('settings-tab-dev')
 const settingsPanelMain = byId('settings-panel-main')
 const settingsPanelVault = byId('settings-panel-vault')
 const settingsPanelSecurity = byId('settings-panel-security')
 const settingsPanelNotifications = byId('settings-panel-notifications')
+const settingsPanelData = byId('settings-panel-data')
+const settingsPanelUpdates = byId('settings-panel-updates')
+const settingsPanelAbout = byId('settings-panel-about')
+const settingsPanelDev = byId('settings-panel-dev')
 const settingsClose = byId('settings-dialog-close')
-const devSettingsButton = byId('open-dev-settings')
-const devSettingsPopover = byId('dev-settings-popover')
-const devInputs = [...devSettingsPopover.querySelectorAll('input[name]')]
+const devInputs = [...settingsPanelDev.querySelectorAll('input[name]')]
 const activeSessionTools = byId('active-session-tools')
-const activeSessionToolsToggle = byId('active-session-tools-toggle')
-const activeSessionToolsTray = byId('active-session-tools-tray')
-const webChatCommands = byId('web-chat-commands')
+const activeSessionBotActions = byId('active-session-bot-actions')
 const webChatCommandList = byId('web-chat-command-list')
 const webChatMode = byId('web-chat-mode')
 const webChatModeList = byId('web-chat-mode-list')
@@ -69,6 +83,32 @@ const webChatModel = byId('web-chat-model')
 const webChatModelList = byId('web-chat-model-list')
 const webChatEffortTrigger = byId('web-chat-effort-trigger')
 const webChatEffortList = byId('web-chat-effort-list')
+const webChatSummaryTrigger = byId('web-chat-summary-trigger')
+const webChatSummaryList = byId('web-chat-summary-list')
+const scheduleModeBtn = byId('schedule-mode-btn')
+const scheduleModeList = byId('schedule-mode-list')
+const scheduleModelBtn = byId('schedule-model-btn')
+const scheduleModelList = byId('schedule-model-list')
+const scheduleEffortTrigger = byId('schedule-effort-trigger')
+const scheduleEffortList = byId('schedule-effort-list')
+const chatSearchToggle = byId('chat-search-toggle')
+const chatSearchBar = byId('chat-search-bar')
+const chatSearchInput = byId('chat-search-input')
+const chatSearchClear = byId('chat-search-clear')
+const projectDiffDialog = byId('project-diff-dialog')
+const agyStorageDialog = byId('agy-storage-dialog')
+const chatStatusInfoBtn = byId('chat-status-info')
+const chatStatusDialog = byId('chat-status-dialog')
+const orchestratorDialog = byId('orchestrator-dialog')
+const voiceEngineSelect = byId('voice-engine')
+const voiceCustomFields = byId('voice-custom-fields')
+const voiceUrlInput = byId('voice-url')
+const voiceModelInput = byId('voice-model')
+const voiceLanguageInput = byId('voice-language')
+const voiceApiKeyInput = byId('voice-api-key')
+const voiceSaveBtn = byId('voice-save')
+let voiceConfig = { engine: 'browser', url: '', model: 'whisper-1', language: '', hasApiKey: false }
+let orchestratorProfileId = ''
 const statusText = byId('status-text')
 const copyStatusButton = byId('copy-status')
 const usageStrip = byId('usage-strip')
@@ -87,7 +127,7 @@ let sessionToolsExpanded = false
 let sessionToolsSessionId = null
 let expandedChatActions = null
 const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
-let snapshot = { profiles: [], projects: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
+let snapshot = { profiles: [], projects: [], projectLists: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
 let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let socketPingTimer, socketPongTimer, socketSyncTimer
@@ -110,21 +150,33 @@ let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontS
 let fontFace, fontRequest = 0, fontSelection = 0, appliedFont = '', previewFontName = null, availableFonts = []
 const fontFaces = new Map()
 let selectedAccount
+let selectedList
 let selectedProject
+let chatSearchQuery = ''
+let chatSearchOpen = false
 const remoteRequests = new Set()
 let accountDrag
+let listDrag
 let projectDropTarget
 let showAllChats = localStorage.getItem('utaru.showAllChats') === 'true'
 const themeButton = byId('theme')
 const themeMenu = byId('theme-menu')
+const themeLightRow = byId('theme-light-row')
+const themeLightButton = byId('theme-light')
+const themeLightMenu = byId('theme-light-menu')
+const themeDarkRow = byId('theme-dark-row')
+const themeDarkButton = byId('theme-dark')
+const themeDarkMenu = byId('theme-dark-menu')
 const accountThemes = new Map()
 const themeReads = new Map()
 const themeWrites = new Set()
-let themeCatalog = {}, themeOptionsKey, themePreview = null
+let themeCatalog = {}, themeOptionsKey, themeLightOptionsKey, themeDarkOptionsKey, themePreview = null
 let globalTheme = localStorage.getItem('utaru.theme') || 'auto'
 const lastChatThemeKey = 'utaru.lastChatTheme'
 let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
+let rememberedUtaruLightTheme = chatTheme.initialLightTheme || 'light'
+let rememberedUtaruDarkTheme = chatTheme.initialDarkTheme || 'dark'
 let builtInChatThemes, customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
 
 function readChatViewOverrides() {
@@ -256,6 +308,17 @@ function applyDevPreferences(values) {
     webChat.fitDraft()
     webChat.sizeDock()
   }
+  const modifiedDevCount = devInputs.filter(input =>
+    input.type === 'checkbox'
+      ? input.checked !== input.defaultChecked
+      : Number(input.value) !== Number(input.defaultValue)
+  ).length
+  settingsTabDev.classList.toggle('is-dev-modified', modifiedDevCount > 0)
+  const devBadge = byId('settings-dev-badge')
+  if (devBadge) {
+    devBadge.hidden = modifiedDevCount === 0
+    devBadge.textContent = modifiedDevCount > 0 ? String(modifiedDevCount) : ''
+  }
 }
 
 function setSidebarWidth(width) {
@@ -310,6 +373,9 @@ const authUi = window.UtaruAuthUi({
     void applyLanguage().catch(report)
   },
   onSignedOut: () => {
+    setSidebarMode('chats')
+    botUi.close(true)
+    splitChat?.close()
     clearTimeout(statePollTimer)
     clearTimeout(reconnect)
     socket?.close()
@@ -318,7 +384,7 @@ const authUi = window.UtaruAuthUi({
     snapshotKey = ''
   },
   onAuthenticated: async () => {
-    await Promise.all([loadAppearance(), loadThemeCatalog(), refresh()])
+    await Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
     handleDeepLink()
   },
 })
@@ -346,6 +412,8 @@ function handleDeepLink() {
     return
   }
   if (target.chat) {
+    const bot = snapshot.bots?.find(b => b.id === target.chat || b.tabs?.includes(target.chat))
+    if (bot) return botUi.open(bot.id, bot.id === target.chat ? undefined : target.chat)
     const project = snapshot.projects.find(p => p.name === target.project)
     const saved = project?.chats?.find(c => c.id === target.chat && (!target.profile || c.profile === target.profile))
     const ownerId = saved?.profile || target.profile || project?.profile
@@ -360,15 +428,102 @@ const integrationsUi = window.UtaruIntegrations({
   openVaultTab: () => openSettingsDialog('vault'),
   confirmDelete: (title, message, action) => ask(title, [element('p', '', message)], action, { main: t(29), danger: true }),
 })
+const proxyPanel = byId('settings-panel-proxy')
+const proxyTab = byId('settings-tab-proxy')
+const proxyUi = window.UtaruProxy({ api, t, errorText, element, control, root: proxyPanel })
+const projectsUi = window.UtaruGitHubProjects({
+  api, t, errorText, element, control,
+  renderApp: render,
+  openVault: () => openSettingsDialog('vault'),
+  onSelect: () => { if (narrow.matches) setSidebar(false) },
+})
+function setSidebarMode(mode) {
+  const projects = mode === 'projects'
+  sidebarModeLabel.dataset.text = projects ? '8' : '1178'
+  sidebarModeLabel.textContent = t(projects ? 8 : 1178)
+  sidebarModeChats.setAttribute('aria-checked', String(!projects))
+  sidebarModeProjects.setAttribute('aria-checked', String(projects))
+  layout.hidden = projects
+  byId('chat-filter').hidden = projects
+  chatSearchToggle.hidden = projects
+  chatSearchBar.hidden = projects || !chatSearchOpen
+  addButton.hidden = projects
+  githubRepoFilterBtn.hidden = !projects
+  sidebarModeMenu.hidePopover()
+  githubRepoFilterMenu.hidePopover()
+  addMenu.hidePopover()
+  if (projects) projectsUi.enter()
+  else projectsUi.leave()
+  render()
+  sendChatViewing()
+}
+const pluginUi = window.UtaruPlugins({ api, t, errorText, element, control })
+const skillPanel = byId('settings-panel-skills')
+const skillTab = byId('settings-tab-skills')
+const globalSkills = pluginUi.panel(skillPanel, null, null, 'skills')
+const pluginPanel = byId('settings-panel-plugins')
+const pluginTab = byId('settings-tab-plugins')
+const globalPlugins = pluginUi.panel(pluginPanel)
+const botUi = window.UtaruBots({
+  pluginUi,
+  api, t, report, errorText, element, control, activityDot, refresh, render,
+  state: () => snapshot, quota: id => quotas.get(id),
+  activate: () => { selectSession(null); if (narrow.matches) setSidebar(false) },
+})
+byId('subagent-days').onchange = event => {
+  const subagentDays = Number(event.target.value)
+  snapshot.preferences.subagentDays = subagentDays
+  updatePreferences({ subagentDays })
+}
+const policyUi = window.UtaruPolicy({ api,t,report,element,control,state:() => snapshot,refresh,plugins:pluginUi,
+  go(event,live) {
+    if (event.bot) return botUi.open(event.bot,event.task)
+    if (live) return selectSession(live.id)
+    pendingDeepLink = event
+    handleDeepLink()
+  },
+})
+byId('bot-layout').onchange = event => {
+  const botLayout = event.target.value
+  snapshot.preferences.botLayout = botLayout
+  updatePreferences({ botLayout })
+  render()
+}
 const chatSounds = window.UtaruChatSounds({ t, updatePreferences, positionMenu: positionAppearanceMenu })
 const accountLogin = window.UtaruAccountLogin({ api, t, errorText, providerLabel,
-  changed: () => { applyTheme(); sendChatViewing() }, refresh })
+  changed: () => { render(); sendChatViewing() }, refresh })
 const webChat = window.UtaruWebChat({ api, t, report, activityDot,
   switchToCli: () => appearanceDemo ? closeAppearanceDemo() : void switchChat('cli'),
   initialDensity: chatDensityValue,
-  viewing: () => !accountLogin.profile() && document.visibilityState === 'visible' && document.hasFocus(),
+  viewing: () => !accountLogin.profile() && !projectsUi.active() && document.visibilityState === 'visible' && document.hasFocus(),
   serverChanged: () => void refresh(),
-  onSoundEvent: session => chatSounds.notify(session) })
+  onSoundEvent: session => chatSounds.notify(session),
+  onOpenDiff: project => void openProjectDiff(project),
+  getVoiceConfig: () => voiceConfig,
+  onOpenFork: async ({ chat, profile: ownerId, project, text }) => {
+    try {
+      const started = await api('/sessions/start', {
+        profile: ownerId,
+        project,
+        mode: chat ? 'resume' : 'new',
+        ...(chat ? { chat } : {}),
+      })
+      showSession(started)
+      await refresh()
+      if (text && started?.id) {
+        await api('/chat/prompt', { id: started.id, text, files: [], skills: [] })
+      }
+    } catch (error) { report(error) }
+  } })
+const splitChat = window.UtaruSplitChat({
+  pane: byId('split-chat-pane'),
+  resizer: byId('split-resizer'),
+  t, api, report, activityDot, avatar,
+  getTitle: session => sessionLabel(session, true),
+  getScale: interfaceScale,
+  onPromote: id => { splitChat.close(); selectSession(id) },
+  onClose: () => { render(); webChat.sizeDock() },
+})
 
 async function refresh() {
   if (loading) {
@@ -433,12 +588,33 @@ function badge(account) {
   return node
 }
 
+function listBadge(emoji = null) {
+  if (emoji) {
+    const node = element('span', 'badge list-badge emoji-badge', emoji)
+    node.setAttribute('aria-hidden', 'true')
+    return node
+  }
+  const node = element('span', 'badge list-badge')
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 12 12')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', 'M2 3h8M2 6h8M2 9h6')
+  path.setAttribute('fill', 'none')
+  path.setAttribute('stroke', 'currentColor')
+  path.setAttribute('stroke-width', '1.4')
+  path.setAttribute('stroke-linecap', 'round')
+  svg.append(path)
+  node.append(svg)
+  node.setAttribute('aria-hidden', 'true')
+  return node
+}
+
 function avatar(account) {
   if (!account?.avatar) return badge(account)
-  const image = element('img', 'avatar')
-  image.src = '/avatars/' + encodeURIComponent(account.avatar) + '.webp'
-  image.alt = ''
-  return image
+  const node = element('span', 'avatar emoji-avatar', account.avatar)
+  node.setAttribute('aria-hidden', 'true')
+  return node
 }
 
 function updatePreferences(patch) {
@@ -459,6 +635,8 @@ function updatePreferences(patch) {
 }
 
 function applyPreferences(prefs = {}) {
+  byId('subagent-days').value = prefs.subagentDays ?? 2
+  byId('bot-layout').value = prefs.botLayout || 'horizontal'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
   if (Array.isArray(prefs.expanded)) {
     expanded.clear()
@@ -479,12 +657,18 @@ function applyPreferences(prefs = {}) {
     byId('chat-filter')?.setAttribute('aria-pressed', String(showAllChats))
   }
   if (['cli', 'utaru'].includes(prefs.chatView) && chatViewValue !== prefs.chatView) {
-    if (!activeSession()) themeMenu.hidePopover()
+    if (!activeSession()) hideThemeMenus()
     chatViewValue = prefs.chatView
     chatViewPicker.select(chatViewValue)
   }
-  if (typeof prefs.chatTheme === 'string' && (chatTheme.builtIn.includes(prefs.chatTheme) || prefs.chatTheme.startsWith('custom:'))) {
+  if (isValidUtaruTheme(prefs.chatTheme)) {
     rememberUtaruTheme(prefs.chatTheme)
+  }
+  if (isValidUtaruThemeChoice(prefs.chatThemeLight)) {
+    rememberUtaruLightTheme(prefs.chatThemeLight)
+  }
+  if (isValidUtaruThemeChoice(prefs.chatThemeDark)) {
+    rememberUtaruDarkTheme(prefs.chatThemeDark)
   }
   if (['full', 'compact', 'minimal'].includes(prefs.chatDensity)) {
     chatDensityValue = prefs.chatDensity
@@ -670,8 +854,10 @@ function renderUsage() {
       card.dataset.stale = ''
       identity.append(element('span', 'usage-stale', t(752)))
     } else if (data?.issue && card.querySelector('.usage-action')) return card
+    const windows = data?.windows ?? []
+    const weeklyEmpty = windows.some(w => /(?:w|d)$|^weekly$/i.test(String(w.label ?? '').trim()) && w.remaining <= 0)
     const meters = element('span', 'usage-meters')
-    for (const window of data?.windows ?? []) {
+    for (const window of windows) {
       const meter = element('span', 'usage-meter')
       const head = element('span', 'usage-meter-label')
       const duration = /^(\d+)([hwdm])$/.exec(window.label ?? '')
@@ -679,7 +865,8 @@ function renderUsage() {
       head.append(element('span', '', label), element('strong', '', window.remaining + '%'))
       const track = element('span', 'usage-track')
       const level = element('span', 'usage-level')
-      level.style.width = window.remaining + '%'
+      const isShort = /(?:h|m)$/i.test(String(window.label ?? '').trim())
+      level.style.width = (weeklyEmpty && isShort ? 0 : window.remaining) + '%'
       track.append(level)
       meter.append(head, track)
       if (window.resetAt) meter.append(element('span', 'usage-reset', resetTime(window.resetAt)))
@@ -789,10 +976,19 @@ function field(name, label, options = {}) {
   input.name = name
   input.required = Boolean(options.required)
   if (options.values) {
-    for (const [value, text] of options.values) {
+    const appendOption = (parent, [value, text]) => {
       const option = element('option', '', text)
       option.value = value
-      input.append(option)
+      parent.append(option)
+    }
+    for (const entry of options.values) {
+      if (Array.isArray(entry)) appendOption(input, entry)
+      else if (entry?.items?.length) {
+        const group = element('optgroup')
+        group.label = entry.group
+        for (const item of entry.items) appendOption(group, item)
+        input.append(group)
+      }
     }
   } else {
     input.type = 'text'
@@ -825,21 +1021,40 @@ function accountForm(account) {
   })
   const provider = providerField?.querySelector('select')
   const avatars = element('fieldset', 'account-form-group')
-  const choices = element('div', 'avatar-grid')
-  const labels = { fox: 201, deer: 202, bear: 203, rabbit: 204, panda: 205, otter: 206, owl: 207, frog: 208, dog: 209, raccoon: 210 }
-  for (const name of snapshot.avatars ?? []) {
-    const option = element('label', 'avatar-choice')
-    const input = element('input')
-    const image = avatar({ avatar: name })
-    image.alt = t(labels[name]) || name
-    input.type = 'radio'
-    input.name = 'avatar'
-    input.value = name
-    input.checked = name === account?.avatar
-    option.append(input, image)
-    choices.append(option)
+  const avatarHidden = document.createElement('input')
+  avatarHidden.type = 'hidden'
+  avatarHidden.name = 'avatar'
+  avatarHidden.value = account?.avatar || ''
+  const avatarRow = element('div', 'emoji-field-row')
+  const pickAvatarBtn = element('button', 'emoji-pick-btn')
+  pickAvatarBtn.type = 'button'
+  const avatarPreview = element('span', 'emoji-pick-preview')
+  const avatarBtnLabel = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+  const clearAvatarBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  clearAvatarBtn.type = 'button'
+  const syncAvatarPreview = () => {
+    const val = avatarHidden.value.trim()
+    const prov = account?.provider ?? provider?.value ?? 'antigravity'
+    avatarPreview.replaceChildren(val ? avatar({ avatar: val }) : badge({ provider: prov }))
+    clearAvatarBtn.hidden = !val
   }
-  avatars.append(element('legend', '', t(276)), choices)
+  pickAvatarBtn.append(avatarPreview, avatarBtnLabel)
+  pickAvatarBtn.onclick = () => {
+    window.UtaruEmojiPicker?.open({
+      current: avatarHidden.value.trim() || null,
+      language: document.documentElement.lang,
+      onSelect: emoji => {
+        avatarHidden.value = emoji || ''
+        syncAvatarPreview()
+      },
+    })
+  }
+  clearAvatarBtn.onclick = () => {
+    avatarHidden.value = ''
+    syncAvatarPreview()
+  }
+  avatarRow.append(avatarHidden, pickAvatarBtn, clearAvatarBtn)
+  avatars.append(element('legend', '', t(276)), avatarRow)
 
   const accent = element('fieldset', 'account-form-group')
   const color = element('input')
@@ -857,16 +1072,23 @@ function accountForm(account) {
   }
   if (account?.accent) color.value = account.accent
   useDefault.onchange = syncColor
-  if (provider) provider.onchange = syncColor
+  if (provider) {
+    provider.onchange = () => {
+      syncColor()
+      syncAvatarPreview()
+    }
+  }
   syncColor()
+  syncAvatarPreview()
   accent.append(element('legend', '', t(277)), color, defaultLabel)
 
   const fields = [field('label', t(16), { required: true, limit: 64, value: account?.label }), avatars, accent]
   if (providerField) fields.unshift(providerField)
   ask(t(account ? 275 : 10), fields, async form => {
+    const pickedAvatar = String(form.get('avatar') || '').trim() || null
     const details = {
       label: form.get('label'),
-      avatar: form.get('avatar') ?? account?.avatar ?? null,
+      avatar: pickedAvatar,
       accent: form.get('accent'),
     }
     let created
@@ -879,12 +1101,15 @@ function accountForm(account) {
 
 function showAccountMenu(account, button) {
   projectMenu.hidePopover()
+  listMenu.hidePopover()
   if (accountMenu.matches(':popover-open')) {
     accountMenu.hidePopover()
     if (selectedAccount === account.id) return
   }
   selectedAccount = account.id
   byId('edit-account').disabled = Boolean(account.deleting)
+  byId('account-storage').hidden = account.provider !== 'antigravity' || Boolean(account.deleting)
+  byId('logout-account').hidden = !account.signedIn || Boolean(account.deleting)
   const index = snapshot.profiles.indexOf(account)
   byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
   byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
@@ -901,6 +1126,98 @@ function showAccountMenu(account, button) {
   accountMenu.querySelector('button:not(:disabled)')?.focus()
 }
 
+function showListMenu(list, button) {
+  projectMenu.hidePopover()
+  accountMenu.hidePopover()
+  if (listMenu.matches(':popover-open')) {
+    listMenu.hidePopover()
+    if (selectedList === list.id) return
+  }
+  selectedList = list.id
+  const lists = snapshot.projectLists || []
+  const index = lists.findIndex(item => item.id === list.id)
+  byId('move-list-up').disabled = index < 1
+  byId('move-list-down').disabled = index < 0 || index === lists.length - 1
+  const anchor = button.getBoundingClientRect()
+  listMenu.showPopover()
+  const { width, height } = listMenu.getBoundingClientRect()
+  const scale = interfaceScale()
+  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
+  const below = anchor.bottom + 5
+  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
+  listMenu.style.left = `${left / scale}px`
+  listMenu.style.top = `${top / scale}px`
+  listMenu.querySelector('button:not(:disabled)')?.focus()
+}
+
+function listForm(list = null) {
+  const emojiField = element('fieldset', 'account-form-group')
+  const emojiHidden = document.createElement('input')
+  emojiHidden.type = 'hidden'
+  emojiHidden.name = 'emoji'
+  emojiHidden.value = list?.emoji || ''
+  const emojiRow = element('div', 'emoji-field-row')
+  const pickBtn = element('button', 'emoji-pick-btn')
+  pickBtn.type = 'button'
+  const preview = element('span', 'emoji-pick-preview')
+  const labelSpan = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+  const clearBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
+  clearBtn.type = 'button'
+  const syncEmoji = () => {
+    const val = emojiHidden.value.trim()
+    preview.replaceChildren(listBadge(val || null))
+    clearBtn.hidden = !val
+  }
+  pickBtn.append(preview, labelSpan)
+  pickBtn.onclick = () => {
+    window.UtaruEmojiPicker?.open({
+      current: emojiHidden.value.trim() || null,
+      language: document.documentElement.lang,
+      onSelect: emoji => {
+        emojiHidden.value = emoji || ''
+        syncEmoji()
+      },
+    })
+  }
+  clearBtn.onclick = () => {
+    emojiHidden.value = ''
+    syncEmoji()
+  }
+  syncEmoji()
+  emojiRow.append(emojiHidden, pickBtn, clearBtn)
+  emojiField.append(element('legend', '', document.documentElement.lang === 'ru' ? 'Эмодзи' : 'Emoji'), emojiRow)
+
+  ask(t(list ? 1214 : 1212), [
+    field('name', t(1213), { required: true, limit: 64, value: list?.name || '' }),
+    emojiField,
+  ], async form => {
+    const name = form.get('name')
+    const emoji = String(form.get('emoji') || '').trim() || null
+    if (list) await api('/project-lists/rename', { id: list.id, name, emoji })
+    else await api('/project-lists', { name, emoji })
+    await refresh()
+  }, { main: t(list ? 14 : 299) })
+}
+
+function deleteList(list) {
+  const count = snapshot.projects.filter(project => !project.profile && project.list === list.id).length
+  ask(t(21, { name: list.name }), [
+    element('p', '', count ? t(1216, { count }) : t(1217)),
+  ], async () => {
+    await api('/project-lists/delete', { id: list.id })
+    localStorage.removeItem('utaru.listCollapsed.' + list.id)
+    await refresh()
+  }, { main: t(29), danger: true })
+}
+
+function listAction(action) {
+  const list = (snapshot.projectLists || []).find(item => item.id === selectedList)
+  listMenu.hidePopover()
+  if (!list) return
+  if (action === 'edit') listForm(list)
+  else deleteList(list)
+}
+
 function currentProject() {
   return snapshot.projects.find(project => project.name === selectedProject)
 }
@@ -913,10 +1230,46 @@ function remoteEnabled(remote) {
   return remote?.status === 'enabled' || remote?.status === 'starting'
 }
 
+function projectSiblings(project) {
+  if (project.profile) return snapshot.projects.filter(item => item.profile === project.profile)
+  const validListIds = new Set((snapshot.projectLists || []).map(item => item.id))
+  if (project.list && validListIds.has(project.list)) {
+    return snapshot.projects.filter(item => !item.profile && item.list === project.list)
+  }
+  return snapshot.projects.filter(item => !item.profile && (!item.list || !validListIds.has(item.list)))
+}
+
+async function moveSelectedProject(offset) {
+  const project = currentProject()
+  projectMenu.hidePopover()
+  if (!project) return
+  const siblings = projectSiblings(project)
+  const index = siblings.findIndex(item => item.name === project.name)
+  const neighbor = siblings[index + offset]
+  if (index < 0 || !neighbor) return
+  const before = offset < 0 ? neighbor : siblings[index + 2]
+  const validListIds = new Set((snapshot.projectLists || []).map(item => item.id))
+  const assignedList = !project.profile && project.list && validListIds.has(project.list) ? project.list : null
+  try {
+    await api('/projects/reorder', {
+      name: project.name,
+      profile: project.profile ?? null,
+      list: assignedList,
+      before: before?.name ?? null,
+    })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
 function updateProjectMenu(project) {
+  const siblings = projectSiblings(project)
+  const index = siblings.findIndex(item => item.name === project.name)
+  byId('move-project-up').disabled = index < 1
+  byId('move-project-down').disabled = index < 0 || index === siblings.length - 1
   const remote = projectRemote(project.name)
   const enabled = remoteEnabled(remote)
   const label = t({ starting: 63, stopping: 76 }[remote?.status] ?? (enabled ? 62 : 61))
+  projectRemoteToggle.classList.toggle('danger', enabled)
   projectRemoteToggle.textContent = label
   projectRemoteToggle.title = remote?.displayName ? `${label} · ${remote.displayName}` : label
   projectRemoteToggle.dataset.state = remote?.status ?? 'disabled'
@@ -947,11 +1300,12 @@ function showProjectMenu(project, button) {
     if (selectedProject === project.name) return
   }
   accountMenu.hidePopover()
+  listMenu.hidePopover()
   selectedProject = project.name
   updateProjectMenu(project)
   projectMenu.showPopover()
   positionPopover(projectMenu, button)
-  byId('edit-project').focus({ preventScroll: true })
+  byId('project-settings').focus({ preventScroll: true })
 }
 
 function projectAction(action) {
@@ -960,7 +1314,9 @@ function projectAction(action) {
   if (project) action(project)
 }
 
-byId('edit-project').onclick = () => projectAction(projectOptions)
+byId('project-settings').onclick = () => projectAction(project => projectOptions(project).catch(report))
+byId('move-project-up').onclick = () => void moveSelectedProject(-1)
+byId('move-project-down').onclick = () => void moveSelectedProject(1)
 byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
@@ -985,6 +1341,14 @@ function accountAction(action) {
   if (!account) return
   if (action === 'edit') {
     accountForm(account)
+  } else if (action === 'storage') {
+    void openAccountStorage(account)
+  } else if (action === 'logout') {
+    ask(t(1242, { name: account.label }), [element('p', '', t(1243))], async () => {
+      await api('/profiles/logout', { profile: account.id })
+      quotas.delete(account.id)
+      await refresh()
+    }, { main: t(1241), danger: true })
   } else {
     ask(t(21, { name: account.label }), [element('p', '', t(79)),
       field('confirm', t(28, { name: account.label }), { required: true, limit: 64 })], async form => {
@@ -993,6 +1357,460 @@ function accountAction(action) {
       await refresh()
     }, { main: t(29), danger: true })
   }
+}
+
+let diffState = { project: '', data: null, selected: '', filter: '' }
+
+function matchDiffPath(filePath, filterText) {
+  const query = (filterText || '').trim()
+  if (!query) return true
+  const pathLower = filePath.toLowerCase()
+  const tokens = query.split(/\s+/).filter(Boolean)
+  for (const token of tokens) {
+    const neg = token.startsWith('-f:')
+    const inc = token.startsWith('f:')
+    const raw = (neg ? token.slice(3) : inc ? token.slice(2) : token).toLowerCase()
+    if (!raw) continue
+    const regex = raw.includes('*') || raw.includes('?')
+      ? new RegExp(raw.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.'), 'i')
+      : null
+    const matched = regex ? regex.test(filePath) : pathLower.includes(raw)
+    if (neg && matched) return false
+    if (!neg && !matched) return false
+  }
+  return true
+}
+
+function renderDiffView(diffText) {
+  const view = byId('project-diff-view')
+  view.replaceChildren()
+  if (!diffText) {
+    view.textContent = ''
+    return
+  }
+  const frag = document.createDocumentFragment()
+  for (const line of diffText.split(/\r?\n/)) {
+    const span = element('span', 'diff-line', line + '\n')
+    if (line.startsWith('@@')) span.dataset.kind = 'hunk'
+    else if (line.startsWith('diff --git ') || line.startsWith('--- ') || line.startsWith('+++ ')) span.dataset.kind = 'meta'
+    else if (line.startsWith('+')) span.dataset.kind = 'add'
+    else if (line.startsWith('-')) span.dataset.kind = 'del'
+    frag.append(span)
+  }
+  view.append(frag)
+}
+
+function renderProjectDiff() {
+  const filesBox = byId('project-diff-files')
+  const view = byId('project-diff-view')
+  const branchEl = byId('project-diff-branch')
+  const data = diffState.data
+  if (!data) {
+    branchEl.hidden = true
+    filesBox.replaceChildren(element('p', 'project-diff-empty', t(1206)))
+    view.textContent = ''
+    return
+  }
+  branchEl.hidden = !data.branch
+  branchEl.textContent = data.branch || ''
+  if (!data.isGit) {
+    filesBox.replaceChildren(element('p', 'project-diff-empty', t(1230)))
+    view.textContent = ''
+    return
+  }
+  const matched = (data.files || []).filter(file => matchDiffPath(file.path, diffState.filter))
+  if (!matched.length) {
+    filesBox.replaceChildren(element('p', 'project-diff-empty', t(1231)))
+    view.textContent = ''
+    return
+  }
+  if (!matched.some(file => file.path === diffState.selected)) diffState.selected = matched[0].path
+  filesBox.replaceChildren(...matched.map(file => {
+    const btn = element('button', 'project-diff-file')
+    btn.type = 'button'
+    if (file.path === diffState.selected) btn.setAttribute('aria-current', 'true')
+    const badge = element('span', 'project-diff-status', file.status)
+    badge.dataset.status = file.status
+    const pathEl = element('span', 'project-diff-path', file.path)
+    pathEl.title = file.path
+    const stats = element('span', 'project-diff-stats')
+    if (file.additions) stats.append(element('span', 'diff-stat-add', `+${file.additions}`))
+    if (file.deletions) stats.append(element('span', 'diff-stat-del', `-${file.deletions}`))
+    btn.append(badge, pathEl, stats)
+    btn.onclick = () => {
+      diffState.selected = file.path
+      renderProjectDiff()
+    }
+    return btn
+  }))
+  const activeFile = matched.find(file => file.path === diffState.selected)
+  renderDiffView(activeFile?.diff || '')
+}
+
+async function openProjectDiff(project) {
+  if (!project || !projectDiffDialog) return
+  diffState = { project, data: null, selected: '', filter: '' }
+  byId('project-diff-title').textContent = `${t(1228)} · ${project}`
+  const filterInput = byId('project-diff-filter')
+  filterInput.value = ''
+  filterInput.placeholder = t(1229)
+  renderProjectDiff()
+  if (!projectDiffDialog.open) projectDiffDialog.showModal()
+  try {
+    diffState.data = await api('/projects/diff', { project })
+    renderProjectDiff()
+  } catch (error) {
+    byId('project-diff-files').replaceChildren(element('p', 'project-diff-empty', errorText(error)))
+  }
+}
+
+async function openAccountStorage(account) {
+  if (!account || !agyStorageDialog) return
+  const body = byId('agy-storage-body')
+  byId('agy-storage-title').textContent = `${t(1237)} · ${account.label}`
+  body.replaceChildren(element('p', 'project-diff-empty', t(1206)))
+  if (!agyStorageDialog.open) agyStorageDialog.showModal()
+
+  let filterState = { olderThan: '', minSize: '', keepRecent: '' }
+
+  const runAction = async (actionName = 'list', extra = {}) => {
+    body.replaceChildren(element('p', 'project-diff-empty', t(1206)))
+    try {
+      const data = await api('/profiles/conversations', { profile: account.id, action: actionName, ...extra })
+      const summary = element('div', 'agy-storage-summary')
+      summary.append(element('span', '', t(1244, { count: data.count ?? 0 })))
+      if (data.totalSize) summary.append(element('span', '', t(1245, { size: data.totalSize })))
+      if (data.backupSize) summary.append(element('span', '', t(1246, { size: data.backupSize })))
+      const controls = element('div', 'agy-storage-actions')
+      controls.append(
+        control(t(1238), t(1238), () => void runAction('compact'), 'action primary'),
+        control(t(1239), t(1239), () => void runAction('undo'), 'action'),
+        control(t(1240), t(1240), () => void runAction('delete-backups'), 'action danger'),
+      )
+
+      const cleanBox = element('div', 'agy-clean-panel')
+      const cleanFields = element('div', 'agy-clean-fields')
+      const olderInput = element('input', 'agy-clean-input')
+      olderInput.type = 'text'
+      olderInput.placeholder = t(1294)
+      olderInput.value = filterState.olderThan
+      olderInput.oninput = () => { filterState.olderThan = olderInput.value.trim() }
+      const sizeInput = element('input', 'agy-clean-input')
+      sizeInput.type = 'text'
+      sizeInput.placeholder = t(1295)
+      sizeInput.value = filterState.minSize
+      sizeInput.oninput = () => { filterState.minSize = sizeInput.value.trim() }
+      const keepInput = element('input', 'agy-clean-input')
+      keepInput.type = 'number'
+      keepInput.min = '0'
+      keepInput.max = '500'
+      keepInput.placeholder = t(1296)
+      keepInput.value = filterState.keepRecent
+      keepInput.oninput = () => { filterState.keepRecent = keepInput.value.trim() }
+      cleanFields.append(olderInput, sizeInput, keepInput)
+
+      const previewBox = element('pre', 'agy-storage-note')
+      previewBox.hidden = true
+      const buildCleanPayload = () => ({
+        ...(filterState.olderThan ? { olderThan: filterState.olderThan } : {}),
+        ...(filterState.minSize ? { minSize: filterState.minSize } : {}),
+        ...(filterState.keepRecent !== '' ? { keepRecent: Number(filterState.keepRecent) } : {}),
+      })
+      const cleanActions = element('div', 'agy-storage-actions')
+      cleanActions.append(
+        control(t(1293), t(1293), async () => {
+          previewBox.hidden = false
+          previewBox.textContent = t(1206)
+          try {
+            const res = await api('/profiles/conversations', { profile: account.id, action: 'clean-preview', ...buildCleanPayload() })
+            previewBox.textContent = res?.previewOutput || '—'
+          } catch (err) {
+            previewBox.textContent = errorText(err)
+          }
+        }, 'action'),
+        control(t(1292), t(1292), () => {
+          const payload = buildCleanPayload()
+          if (!payload.olderThan && !payload.minSize) {
+            previewBox.hidden = false
+            previewBox.textContent = `${t(1294)} / ${t(1295)}`
+            return
+          }
+          ask(t(1292), [element('p', '', t(1298))], async () => {
+            await runAction('clean', payload)
+          }, { main: t(29), danger: true })
+        }, 'action danger'),
+      )
+      cleanBox.append(cleanFields, cleanActions, previewBox)
+
+      const list = element('div', 'agy-storage-list')
+      if (data.items?.length) {
+        for (const item of data.items.slice(0, 50)) {
+          const row = element('div', 'agy-storage-row')
+          const title = item.title || item.id
+          const delBtn = control('×', t(29), () => {
+            ask(t(29), [element('p', '', t(1297, { title }))], async () => {
+              await runAction('clean', { ids: [item.id] })
+            }, { main: t(29), danger: true })
+          }, 'icon-btn danger agy-storage-del')
+          row.append(
+            element('span', 'agy-storage-row-title', title),
+            element('span', 'agy-storage-row-meta', `${item.size} · ${item.modified}`),
+            delBtn,
+          )
+          list.append(row)
+        }
+      } else if (data.raw) {
+        list.append(element('pre', 'agy-storage-raw', data.raw))
+      }
+      body.replaceChildren(summary, controls, cleanBox)
+      if (data.actionOutput) body.append(element('p', 'agy-storage-note', data.actionOutput))
+      body.append(list)
+    } catch (error) {
+      body.replaceChildren(element('p', 'project-diff-empty', errorText(error)))
+    }
+  }
+  await runAction('list')
+}
+
+function syncVoiceForm() {
+  if (!voiceEngineSelect) return
+  voiceEngineSelect.value = voiceConfig.engine === 'custom' ? 'custom' : 'browser'
+  if (voiceCustomFields) voiceCustomFields.hidden = voiceEngineSelect.value !== 'custom'
+  if (voiceUrlInput && document.activeElement !== voiceUrlInput) voiceUrlInput.value = voiceConfig.url || ''
+  if (voiceModelInput && document.activeElement !== voiceModelInput) voiceModelInput.value = voiceConfig.model || 'whisper-1'
+  if (voiceLanguageInput && document.activeElement !== voiceLanguageInput) voiceLanguageInput.value = voiceConfig.language || ''
+  if (voiceApiKeyInput) voiceApiKeyInput.placeholder = voiceConfig.hasApiKey ? t(1281) : ''
+  webChat?.syncVoice?.()
+}
+
+async function loadVoiceConfig() {
+  try {
+    const data = await api('/voice/config')
+    if (data && typeof data === 'object') voiceConfig = { ...voiceConfig, ...data }
+  } catch { /* Keep defaults when unavailable. */ }
+  syncVoiceForm()
+}
+
+async function saveVoiceConfig(patch) {
+  try {
+    const saved = await api('/voice/config', patch)
+    voiceConfig = { ...voiceConfig, ...saved }
+    if (voiceApiKeyInput) voiceApiKeyInput.value = ''
+    syncVoiceForm()
+    status(() => t(14))
+  } catch (error) {
+    report(error)
+  }
+}
+
+async function openInSplit(project, chat) {
+  const existing = snapshot.sessions.find(item => item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
+  const main = activeSession()
+  if (narrow.matches || !main || main.view !== 'utaru') {
+    if (existing) selectSession(existing.id)
+    else await start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
+    return
+  }
+  if (existing && existing.id === main.id) return
+  try {
+    const target = existing?.view === 'utaru'
+      ? existing
+      : await api('/sessions/start', { profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'utaru', preview: true })
+    if (!snapshot.sessions.some(item => item.id === target.id)) {
+      snapshot.sessions = snapshot.sessions.concat(target)
+    }
+    splitChat.open(target, profile(chat.profile))
+    await refresh()
+  } catch (error) {
+    report(error)
+  }
+}
+
+async function openChatStatus() {
+  const session = activeSession()
+  if (!session || !chatStatusDialog) return
+  const body = byId('chat-status-body')
+  body.replaceChildren(element('p', 'project-diff-empty', t(1206)))
+  if (!chatStatusDialog.open) chatStatusDialog.showModal()
+
+  const load = async () => {
+    try {
+      const data = await api('/chat/status?id=' + encodeURIComponent(session.id))
+      const sections = []
+
+      const settingsSec = element('section', 'chat-status-section')
+      settingsSec.append(element('h3', '', t(1284)))
+      const kv = element('dl', 'chat-status-kv')
+      const addKv = (label, value) => {
+        if (!value) return
+        kv.append(element('dt', '', label), element('dd', '', value))
+      }
+      addKv(t(15), data.account ? `${data.account.label} (${providerLabel(data.account.provider)})` : '')
+      addKv(t(18), data.info?.project || '')
+      addKv(t(308), data.settings?.model?.current || '')
+      addKv(t(309), data.settings?.effort?.current || '')
+      addKv(t(1220), data.settings?.summary?.current || '')
+      addKv(t(320), data.settings?.mode?.current || '')
+      if (data.settings?.contextUsage?.used != null && data.settings?.contextUsage?.limit) {
+        const pct = Math.min(100, Math.round(data.settings.contextUsage.percent ?? ((data.settings.contextUsage.used / data.settings.contextUsage.limit) * 100)))
+        addKv(t(1232, { percent: pct }), `${data.settings.contextUsage.used.toLocaleString()} / ${data.settings.contextUsage.limit.toLocaleString()}`)
+      }
+      settingsSec.append(kv)
+      sections.push(settingsSec)
+
+      const quotaData = data.quota || quotas.get(session.profile)
+      if (quotaData?.windows?.length || quotaData?.spend) {
+        const quotaSec = element('section', 'chat-status-section')
+        quotaSec.append(element('h3', '', t(1283)))
+        const list = element('div', 'chat-status-list')
+        for (const win of quotaData?.windows ?? []) {
+          const row = element('div', 'chat-status-row')
+          const right = [win.remaining + '%', win.resetAt ? resetTime(win.resetAt) : ''].filter(Boolean).join(' · ')
+          row.append(element('span', '', win.label || t(53)), element('strong', '', right))
+          list.append(row)
+        }
+        if (quotaData?.spend) {
+          const sp = quotaData.spend
+          const money = amount => {
+            const sym = sp.currency === 'USD' ? '$' : `${sp.currency || ''} `
+            return `${sym}${Number(amount).toFixed(2)}`
+          }
+          const parts = []
+          if (sp.used != null && sp.limit != null) parts.push(`${money(sp.used)} / ${money(sp.limit)}`)
+          else if (sp.used != null) parts.push(money(sp.used))
+          else if (sp.balance != null) parts.push(sp.balance)
+          else if (sp.unlimited) parts.push('∞')
+          if (sp.percent != null) parts.push(`${sp.percent}%`)
+          if (sp.resetAt) parts.push(resetTime(sp.resetAt))
+          const spendRow = element('div', 'chat-status-row chat-status-spend')
+          if (sp.level) spendRow.dataset.level = sp.level
+          spendRow.append(element('span', '', t(1299)), element('strong', '', parts.join(' · ') || '—'))
+          list.append(spendRow)
+        }
+        quotaSec.append(list)
+        sections.push(quotaSec)
+      }
+
+      if (data.info?.project) {
+        const permSec = element('section', 'chat-status-section')
+        const head = element('div', 'chat-status-section-head')
+        head.append(element('h3', '', t(1266)))
+        const perms = Array.isArray(data.permissions) ? data.permissions : []
+        if (perms.length) {
+          head.append(control(t(1268), t(1268), async () => {
+            await api('/projects/permissions/reset', { project: data.info.project })
+            await load()
+          }, 'action danger'))
+        }
+        permSec.append(head)
+        if (!perms.length) {
+          permSec.append(element('p', 'vault-item-sub', t(1267)))
+        } else {
+          const list = element('div', 'chat-status-list')
+          for (const entry of perms) {
+            const row = element('div', 'chat-status-row')
+            row.append(element('span', '', entry.title || entry.signature || entry.kind || ''))
+            list.append(row)
+          }
+          permSec.append(list)
+        }
+        sections.push(permSec)
+      }
+
+      const reviews = Array.isArray(data.autoReview) ? data.autoReview : []
+      if (reviews.length) {
+        const revSec = element('section', 'chat-status-section')
+        revSec.append(element('h3', '', t(1269)))
+        const list = element('div', 'chat-status-list')
+        for (const entry of reviews.slice(-20).reverse()) {
+          const row = element('div', 'chat-status-row')
+          const escalated = entry.decision === 'escalated'
+          const badge = element('span', 'web-autoreview-badge', t(escalated ? 1253 : 1252))
+          badge.dataset.decision = escalated ? 'escalated' : 'approved'
+          const info = element('span', 'chat-status-review-title', entry.title || '')
+          if (entry.reason) info.title = entry.reason
+          row.append(info, badge)
+          list.append(row)
+        }
+        revSec.append(list)
+        sections.push(revSec)
+      }
+
+      body.replaceChildren(...sections)
+    } catch (error) {
+      body.replaceChildren(element('p', 'project-diff-empty', errorText(error)))
+    }
+  }
+  await load()
+}
+
+async function openOrchestratorDialog(profileId, models = [], efforts = []) {
+  if (!profileId || !orchestratorDialog) return
+  orchestratorProfileId = profileId
+  const pModel = byId('orchestrator-planner-model')
+  const pEffort = byId('orchestrator-planner-effort')
+  const eModel = byId('orchestrator-executor-model')
+  const eEffort = byId('orchestrator-executor-effort')
+  const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407, persistent: 1675 }
+  const sortedModels = (window.UtaruSortModels ? window.UtaruSortModels(models) : models)
+    .filter(item => !/orchestrator/i.test(item.id) && !/orchestrator/i.test(item.label || ''))
+
+  const fillModels = (select, value) => {
+    const def = element('option', '', t(1276))
+    def.value = ''
+    select.replaceChildren(def, ...sortedModels.map(item => {
+      const opt = element('option', '', window.UtaruModelLabel?.(item.label || item.id) ?? (item.label || item.id))
+      opt.value = item.id
+      return opt
+    }))
+    if (value && !sortedModels.some(item => item.id === value)) {
+      const custom = element('option', '', value)
+      custom.value = value
+      select.append(custom)
+    }
+    select.value = value || ''
+  }
+
+  const fillEfforts = (modelSelect, effortSelect, value) => {
+    const def = element('option', '', t(1276))
+    def.value = ''
+    const chosen = sortedModels.find(item => item.id === modelSelect.value)
+    const rawLevels = Array.isArray(chosen?.efforts)
+      ? chosen.efforts.map(id => ({ id, label: id }))
+      : efforts
+    const levels = window.UtaruSortEfforts ? window.UtaruSortEfforts(rawLevels) : rawLevels
+    if (!modelSelect.value || !levels.length) {
+      effortSelect.replaceChildren(def)
+      effortSelect.value = ''
+      effortSelect.disabled = true
+      return
+    }
+    effortSelect.replaceChildren(def, ...levels.map(item => {
+      const text = Object.hasOwn(effortLabels, item.id) ? t(effortLabels[item.id]) : (item.label || item.id)
+      const opt = element('option', '', text)
+      opt.value = item.id
+      return opt
+    }))
+    effortSelect.disabled = false
+    effortSelect.value = value && levels.some(item => item.id === value) ? value : ''
+  }
+
+  pModel.onchange = () => fillEfforts(pModel, pEffort, '')
+  eModel.onchange = () => fillEfforts(eModel, eEffort, '')
+
+  let current = { planner: { model: '', effort: '' }, executor: { model: '', effort: '' } }
+  try {
+    const res = await api('/profiles/orchestrator', { profile: profileId, action: 'read' })
+    if (res?.orchestrator) current = res.orchestrator
+  } catch (error) {
+    report(error)
+    return
+  }
+  fillModels(pModel, current.planner?.model || '')
+  fillEfforts(pModel, pEffort, current.planner?.effort || '')
+  fillModels(eModel, current.executor?.model || '')
+  fillEfforts(eModel, eEffort, current.executor?.effort || '')
+  if (!orchestratorDialog.open) orchestratorDialog.showModal()
 }
 
 function chooseLogin(account) {
@@ -1018,6 +1836,7 @@ function moveSelectedAccount(offset) {
 
 function clearAccountDrag() {
   accountDrag = null
+  layout.classList.remove('dragging-account')
   layout.querySelectorAll('.account-drop.active').forEach(slot => slot.classList.remove('active'))
   layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
 }
@@ -1042,8 +1861,70 @@ function accountDrop(before) {
   return slot
 }
 
+async function reorderList(id, before) {
+  try {
+    await api('/project-lists/reorder', { id, before })
+    await refresh()
+  } catch (error) { report(error) }
+}
+
+function moveSelectedList(offset) {
+  const lists = snapshot.projectLists || []
+  const index = lists.findIndex(item => item.id === selectedList)
+  const neighbor = lists[index + offset]
+  listMenu.hidePopover()
+  if (index < 0 || !neighbor) return
+  const before = offset < 0 ? neighbor : lists[index + 2]
+  void reorderList(selectedList, before?.id ?? null)
+}
+
+function clearListDrag() {
+  listDrag = null
+  layout.classList.remove('dragging-list')
+  layout.querySelectorAll('.list-drop.active').forEach(slot => slot.classList.remove('active'))
+  layout.querySelector('.account-dragging')?.classList.remove('account-dragging')
+}
+
+function listDrop(before) {
+  const slot = element('div', 'list-drop')
+  slot.setAttribute('aria-hidden', 'true')
+  slot.addEventListener('dragover', event => {
+    if (!listDrag) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    slot.classList.add('active')
+  })
+  slot.addEventListener('dragleave', () => slot.classList.remove('active'))
+  slot.addEventListener('drop', event => {
+    if (!listDrag) return
+    event.preventDefault()
+    const id = listDrag
+    clearListDrag()
+    if (id !== before) void reorderList(id, before)
+  })
+  return slot
+}
+
+function projectDestinationValue(profile, list) {
+  if (profile) return profile
+  if (list) return 'list:' + list
+  return ''
+}
+
+function parseProjectDestination(value) {
+  if (!value) return { profile: null, list: null }
+  if (value.startsWith('list:')) return { profile: null, list: value.slice(5) }
+  return { profile: value, list: null }
+}
+
 function projectAccounts() {
-  return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+  const lists = snapshot.projectLists || []
+  if (!lists.length) return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
+  return [
+    ['', t(17)],
+    { group: t(1219), items: snapshot.profiles.map(account => [account.id, account.label]) },
+    { group: t(1218), items: lists.map(list => ['list:' + list.id, list.name]) },
+  ]
 }
 
 function terminalProjects() {
@@ -1075,35 +1956,64 @@ function connectTerminal() {
   choices.firstElementChild.focus()
 }
 
-function newProject(account) {
-  ask(t(279, { name: account?.label ?? t(17) }), [field('name', t(18), { required: true })],
+async function newProject(account, list = null) {
+  let editor
+  try { editor = await policyUi.editor() } catch (error) { report(error); return }
+  ask(t(279, { name: account?.label ?? list?.name ?? t(17) }), [field('name', t(18), { required: true }), editor.root],
     async form => {
-      await api('/projects', { name: form.get('name'), profile: account?.id ?? null })
+      await api('/projects', {
+        name: form.get('name'),
+        profile: account?.id ?? null,
+        list: account ? null : (list?.id ?? null),
+        policy: editor.value(),
+      })
       expanded.add(form.get('name'))
       saveExpanded()
       await refresh()
     })
 }
 
-async function bind(name, assignedProfile) {
-  await api('/projects/bind', { name, profile: assignedProfile || null })
+async function bind(name, assignedProfile, assignedList = null) {
+  await api('/projects/bind', {
+    name,
+    profile: assignedProfile || null,
+    list: assignedProfile ? null : (assignedList || null),
+  })
   await refresh()
 }
 
-function projectOptions(project) {
-  ask(t(20, { name: project.name }), [
-    field('name', t(18), { required: true, value: project.name }),
-    field('profile', t(19), { values: projectAccounts(), value: project.profile || '' }),
-  ], async form => {
+async function projectOptions({ name, profile, note, list }) {
+  const current = { name, profile, note: note || '', list: profile ? null : (list || null) }
+  const editor = await policyUi.editor(current, [
+    field('name', t(1168), { required: true, value: name }),
+    field('note', t(1210), { value: current.note, limit: 160 }),
+    field('profile', t(19), { values: projectAccounts(), value: projectDestinationValue(current.profile, current.list) }),
+  ])
+  ask(t(961), [editor.root], async form => {
     const name = form.get('name')
-    if (name !== project.name) {
-      await api('/projects/rename', { name: project.name, newName: name })
-      if (expanded.delete(project.name)) expanded.add(name)
-      saveExpanded()
+    const nextNote = String(form.get('note') || '').replace(/[\r\n]+/g, ' ').trim()
+    const { profile: owner, list: nextList } = parseProjectDestination(form.get('profile'))
+    const policy = editor.changed() ? editor.value() : null
+    try {
+      if (name !== current.name) {
+        await api('/projects/rename', { name: current.name, newName: name })
+        if (expanded.delete(current.name)) expanded.add(name)
+        current.name = name
+        saveExpanded()
+      }
+      if (nextNote !== current.note) {
+        await api('/projects/note', { name, note: nextNote })
+        current.note = nextNote
+      }
+      if (owner !== current.profile || nextList !== current.list) {
+        await api('/projects/bind', { name, profile: owner, list: nextList })
+        current.profile = owner
+        current.list = nextList
+      }
+      if (policy) await api('/policy', { project: name, policy })
+    } finally {
+      await refresh()
     }
-    const owner = form.get('profile') || null
-    if (owner !== project.profile) await bind(name, owner)
-    await refresh()
   })
 }
 
@@ -1197,6 +2107,30 @@ function triangleIcon() {
   return svg
 }
 
+function splitIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('width', '14')
+  svg.setAttribute('height', '14')
+  svg.setAttribute('viewBox', '0 0 16 16')
+  svg.setAttribute('fill', 'none')
+  svg.setAttribute('stroke', 'currentColor')
+  svg.setAttribute('stroke-width', '1.5')
+  svg.setAttribute('aria-hidden', 'true')
+  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
+  rect.setAttribute('x', '1.75')
+  rect.setAttribute('y', '2.5')
+  rect.setAttribute('width', '12.5')
+  rect.setAttribute('height', '11')
+  rect.setAttribute('rx', '1.5')
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
+  line.setAttribute('x1', '8')
+  line.setAttribute('y1', '2.5')
+  line.setAttribute('x2', '8')
+  line.setAttribute('y2', '13.5')
+  svg.append(rect, line)
+  return svg
+}
+
 function renderChat(project, chat) {
   const owner = profile(chat.profile)
   const row = element('div', 'chat-row')
@@ -1211,10 +2145,19 @@ function renderChat(project, chat) {
   const indicators = element('span', 'chat-row-indicators')
   if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
   else if (chat.unread && (!session || session.id !== active)) indicators.append(activityDot('unread'))
+  if (chat.subagent) {
+    const badge = element('span', 'chat-subagent', '↳')
+    badge.title = t(1090)
+    badge.setAttribute('aria-label', t(1090))
+    indicators.append(badge)
+  }
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
   button.append(indicators, element('span', 'chat-row-title', title))
   if (foreign) {
-    button.append(element('span', 'chat-row-meta', owner?.label), element('span', 'chat-row-meta', t(31)))
+    const ro = element('span', 'ro-badge', 'ro')
+    ro.title = t(31)
+    ro.setAttribute('aria-label', t(31))
+    button.append(ro)
   }
   const chatKey = `${project.name}/${chat.profile}/${chat.id}`
   const isOpen = expandedChatActions === chatKey
@@ -1224,8 +2167,17 @@ function renderChat(project, chat) {
   const tray = element('div', 'chat-row-actions-tray')
   tray.inert = !isOpen
   const inner = element('div', 'chat-row-actions-inner')
+  const restartBtn = control('', catalog?.code === 'ru' ? 'Перезапустить' : 'Restart', () => {
+    collapseChatRowActions()
+    void restartChat(project, chat)
+  }, 'icon-btn chat-restart-btn')
+  restartBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>'
+  const splitBtn = control('', t(1270), () => { collapseChatRowActions(); void openInSplit(project, chat) }, 'icon-btn chat-split-btn')
+  splitBtn.append(splitIcon())
   inner.append(
+    restartBtn,
     control('✎', t(47), () => { collapseChatRowActions(); editChat(project, chat, 'title') }),
+    splitBtn,
     control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => { collapseChatRowActions(); editChat(project, chat, 'archive') }),
     control('×', t(292), () => { collapseChatRowActions(); editChat(project, chat, 'delete') }, 'icon-btn danger', t(21, { name: title })),
   )
@@ -1275,21 +2227,19 @@ function renderProject(project) {
   const row = element('div', 'project-row')
   const children = element('div', 'project-children')
   children.id = 'project-chats-' + encodeURIComponent(project.name)
-  row.draggable = true
-  row.addEventListener('dragstart', event => {
-    drag = project
-    projectMenu.hidePopover()
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('application/x-utaru-project', project.name)
-  })
-  row.addEventListener('dragend', clearProjectDrag)
-  const isOpen = expanded.has(project.name)
+  wireProjectDrag(row, project)
+  const query = chatSearchQuery.trim().toLowerCase()
+  const projectMatches = query ? (project.name.toLowerCase().includes(query) || (project.note || '').toLowerCase().includes(query)) : false
+  const isOpen = query ? true : expanded.has(project.name)
   const toggle = treeToggle(t(388, { name: project.name }), children, isOpen, () => {
     if (!expanded.delete(project.name)) expanded.add(project.name)
     saveExpanded()
     render()
   })
-  const identity = control(project.name, project.name, event => showProjectMenu(project, event.currentTarget), 'project-name')
+  const displayName = project.note ? `${project.name} (${project.note})` : project.name
+  const identity = control('', displayName, event => showProjectMenu(project, event.currentTarget), 'project-name')
+  identity.append(project.name)
+  if (project.note) identity.append(' ', element('span', 'project-note', `(${project.note})`))
   identity.dataset.project = project.name
   identity.setAttribute('aria-controls', 'project-menu')
   identity.setAttribute('aria-expanded', String(selectedProject === project.name && projectMenu.matches(':popover-open')))
@@ -1308,17 +2258,30 @@ function renderProject(project) {
   children.hidden = !isOpen
   block.append(row, children)
   if (isOpen) {
-    const chats = project.chats.filter(chat => showAllChats || !project.profile || chat.profile === project.profile)
-    for (const chat of chats.filter(chat => !chat.archived)) children.append(renderChat(project, chat))
-    const liveOnly = projectSessions.filter(session => (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
-      (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile)))
+    const chats = project.chats.filter(chat => {
+      const visible = query || showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile))
+      if (!visible) return false
+      if (!query || projectMatches) return true
+      return (chat.title || t(30)).toLowerCase().includes(query)
+    })
+    const activeChats = chats.filter(chat => !chat.archived)
+    for (const chat of activeChats) children.append(renderChat(project, chat))
+    const liveOnly = projectSessions.filter(session => {
+      const visible = (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
+        (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile))
+      if (!visible) return false
+      if (!query || projectMatches) return true
+      return sessionLabel(session, true).toLowerCase().includes(query)
+    })
     for (const session of liveOnly) children.append(renderSession(session, project))
-    if (chats.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
-    const archived = chats.filter(chat => chat.archived)
+    const archived = (showAllChats || query) ? chats.filter(chat => chat.archived) : []
+    if (query && !projectMatches && activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0) return null
+    if (activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
     if (archived.length) {
       const archive = element('details', 'project-archive')
-      archive.open = archives.has(project.name)
+      archive.open = Boolean(query) || archives.has(project.name)
       archive.addEventListener('toggle', () => {
+        if (query) return
         if (archive.open) archives.add(project.name)
         else archives.delete(project.name)
       })
@@ -1328,6 +2291,162 @@ function renderProject(project) {
     }
   }
   return block
+}
+
+// Keep project moves internal. Native drag sessions can replace the system clipboard in WebViews.
+const projectTargets = new WeakMap()
+
+function wireProjectDrag(row, project) {
+  row.addEventListener('pointerdown', start => {
+    if (!start.isPrimary || start.button !== 0 || drag || accountDrag || listDrag) return
+    const { pointerId, clientX, clientY } = start
+    const touch = start.pointerType === 'touch'
+    let preview, x = clientX, y = clientY, frame, target
+    const controller = new AbortController()
+    const { signal } = controller
+    const hold = touch && setTimeout(begin, 400)
+    function begin() {
+      if (!row.isConnected || drag || accountDrag || listDrag) return finish()
+      drag = project
+      projectMenu.hidePopover()
+      listMenu.hidePopover()
+      preview = element('div', 'project-drag-preview', project.name)
+      document.body.append(preview)
+      row.setPointerCapture(pointerId)
+      paint()
+    }
+    function paint() {
+      cancelAnimationFrame(frame)
+      preview.style.transform = 'translate(' + (x + 10) + 'px, ' + (y + 10) + 'px)'
+      const hit = document.elementFromPoint(x, y)
+      const group = hit?.closest('.account')
+      if (target !== group) {
+        if (target) delete target.dataset.dragOver
+        target = group
+        markProjectDrop(null)
+      }
+      projectTargets.get(group)?.(hit, y, false)
+      const sidebar = byId('sidebar-scroll')
+      const bounds = sidebar.getBoundingClientRect()
+      if (x >= bounds.left && x <= bounds.right) {
+        const before = sidebar.scrollTop
+        sidebar.scrollTop += y < bounds.top + 32 ? -8 : y > bounds.bottom - 32 ? 8 : 0
+        if (before !== sidebar.scrollTop) frame = requestAnimationFrame(paint)
+      }
+    }
+    function finish(event) {
+      if (event?.pointerId != null && event.pointerId !== pointerId) return
+      clearTimeout(hold)
+      controller.abort()
+      if (!preview) return
+      cancelAnimationFrame(frame)
+      preview.remove()
+      const suppress = e => { e.preventDefault(); e.stopImmediatePropagation() }
+      window.addEventListener('click', suppress, true)
+      setTimeout(() => window.removeEventListener('click', suppress, true), 0)
+      if (event?.type === 'pointerup') {
+        const hit = document.elementFromPoint(event.clientX, event.clientY)
+        projectTargets.get(hit?.closest('.account'))?.(hit, event.clientY, true)
+      }
+      clearProjectDrag()
+    }
+    window.addEventListener('pointermove', event => {
+      if (event.pointerId !== pointerId) return
+      x = event.clientX
+      y = event.clientY
+      if (preview) paint()
+      else if (Math.hypot(x - clientX, y - clientY) > 6) touch ? finish() : begin()
+    }, { signal })
+    if (touch) row.addEventListener('touchmove', event => {
+      if (preview && event.cancelable) event.preventDefault()
+    }, { signal, passive: false })
+    window.addEventListener('pointerup', finish, { signal })
+    window.addEventListener('pointercancel', finish, { signal })
+    window.addEventListener('blur', finish, { signal })
+    window.addEventListener('keydown', event => { if (event.key === 'Escape') finish() }, { signal })
+    row.addEventListener('contextmenu', event => { if (preview) event.preventDefault() }, { signal })
+  })
+}
+
+function wireProjectDrop(group, projects, assignedProfile, assignedList = null) {
+  const sameContainer = item => item.profile === assignedProfile && (item.profile ? null : (item.list ?? null)) === assignedList
+  projectTargets.set(group, async (target, clientY, drop) => {
+    const item = drag
+    const position = sameContainer(item) ? projectDrop({ target, clientY }, projects) : null
+    if (!drop) {
+      markProjectDrop(position?.block, position?.after)
+      if (!sameContainer(item)) group.dataset.dragOver = 'true'
+      return
+    }
+    try {
+      if (position) {
+        await api('/projects/reorder', { name: item.name, profile: assignedProfile, list: assignedList, before: position.before })
+        await refresh()
+      } else if (!sameContainer(item)) await bind(item.name, assignedProfile, assignedList)
+    } catch (error) { report(error) }
+  })
+}
+
+function renderList(list, projects) {
+  const group = element('section', 'account account-list')
+  const header = element('div', 'account-header')
+  const children = element('div', 'account-children')
+  const collapsedKey = 'utaru.listCollapsed.' + list.id
+  children.id = 'list-projects-' + list.id
+  children.hidden = localStorage.getItem(collapsedKey) === 'true'
+  header.append(treeToggle(t(385, { name: list.name }), children, !children.hidden, event => {
+    children.hidden = !children.hidden
+    event.currentTarget.setAttribute('aria-expanded', String(!children.hidden))
+    if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+    else localStorage.removeItem(collapsedKey)
+    syncProjectMenu()
+  }))
+  if (projects.length) group.dataset.hasProjects = ''
+  const query = chatSearchQuery.trim()
+  const lists = snapshot.projectLists || []
+  if (!query && lists.length > 1) {
+    group.classList.add('account-sortable')
+    header.draggable = true
+    header.addEventListener('dragstart', event => {
+      listDrag = list.id
+      accountMenu.hidePopover()
+      listMenu.hidePopover()
+      projectMenu.hidePopover()
+      layout.classList.add('dragging-list')
+      group.classList.add('account-dragging')
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData('application/x-utaru-list', list.id)
+      event.dataTransfer.setDragImage(header, 12, 12)
+    })
+    header.addEventListener('dragend', () => {
+      clearListDrag()
+      render()
+    })
+  }
+  const identity = control('', list.name, event => showListMenu(list, event.currentTarget), 'account-identity list-identity')
+  identity.dataset.list = list.id
+  identity.setAttribute('aria-controls', 'list-menu')
+  identity.setAttribute('aria-expanded', String(selectedList === list.id && listMenu.matches(':popover-open')))
+  identity.append(listBadge(list.emoji), element('span', 'account-name', list.name))
+  header.append(identity)
+  const add = control('+', t(279, { name: list.name }), () => newProject(null, list), 'icon-btn account-add-project')
+  add.setAttribute('aria-haspopup', 'dialog')
+  header.append(add)
+  group.append(header)
+  if (query) children.hidden = false
+  if (!projects.length && !query) children.append(element('p', 'account-empty', t(38)))
+  let renderedCount = 0
+  for (const project of projects) {
+    const block = renderProject(project)
+    if (block) {
+      children.append(block)
+      renderedCount++
+    }
+  }
+  if (query && !renderedCount) return null
+  group.append(children)
+  wireProjectDrop(group, projects, null, list.id)
+  return group
 }
 
 function renderAccount(account, projects) {
@@ -1357,7 +2476,9 @@ function renderAccount(account, projects) {
       header.addEventListener('dragstart', event => {
         accountDrag = account.id
         accountMenu.hidePopover()
+        listMenu.hidePopover()
         projectMenu.hidePopover()
+        layout.classList.add('dragging-account')
         group.classList.add('account-dragging')
         event.dataTransfer.effectAllowed = 'move'
         event.dataTransfer.setData('application/x-utaru-account', account.id)
@@ -1395,44 +2516,22 @@ function renderAccount(account, projects) {
     signInButton.setAttribute('aria-controls', 'login-view')
     group.append(signInButton)
   }
-  const accountSessions = account ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
+  const query = chatSearchQuery.trim()
+  if (query) children.hidden = false
+  const accountSessions = account && !query ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
   for (const session of accountSessions) children.append(renderSession(session))
-  if (!projects.length) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
-  for (const project of projects) children.append(renderProject(project))
+  if (!projects.length && !query) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
+  let renderedCount = 0
+  for (const project of projects) {
+    const block = renderProject(project)
+    if (block) {
+      children.append(block)
+      renderedCount++
+    }
+  }
+  if (query && !renderedCount) return null
   group.append(children)
-  const assigned = account?.id ?? null
-  group.addEventListener('dragover', event => {
-    if (!drag) return
-    if (drag.profile === assigned) {
-      const position = projectDrop(event, projects)
-      markProjectDrop(position?.block, position?.after)
-      if (!position) return
-    } else {
-      markProjectDrop(null)
-      group.dataset.dragOver = 'true'
-    }
-    event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-  })
-  group.addEventListener('dragleave', event => {
-    if (!group.contains(event.relatedTarget)) {
-      delete group.dataset.dragOver
-      if (group.contains(projectDropTarget)) markProjectDrop(null)
-    }
-  })
-  group.addEventListener('drop', async event => {
-    if (!drag) return
-    event.preventDefault()
-    const { name, profile: current } = drag
-    const position = current === assigned ? projectDrop(event, projects) : null
-    clearProjectDrag()
-    try {
-      if (position) {
-        await api('/projects/reorder', { name, profile: assigned, before: position.before })
-        await refresh()
-      } else if (current !== assigned) await bind(name, assigned)
-    } catch (error) { report(error) }
-  })
+  wireProjectDrop(group, projects, account?.id ?? null, null)
   return group
 }
 
@@ -1443,22 +2542,13 @@ function clampHeaderPart(value, limit = 15) {
   return chars.slice(0, limit).join('').trimEnd() + '…'
 }
 
-function setSessionToolsExpanded(open, collapsible = Boolean(byId('active-session-bar')?.hasAttribute('data-chat'))) {
-  sessionToolsExpanded = collapsible && Boolean(open)
-  if (!collapsible) {
-    delete activeSessionTools.dataset.expanded
-    activeSessionToolsToggle.hidden = true
-    activeSessionToolsToggle.setAttribute('aria-expanded', 'false')
-    activeSessionToolsTray.inert = false
-    return
-  }
-  activeSessionToolsToggle.hidden = false
-  activeSessionTools.dataset.expanded = String(sessionToolsExpanded)
-  activeSessionToolsToggle.setAttribute('aria-expanded', String(sessionToolsExpanded))
-  activeSessionToolsTray.inert = !sessionToolsExpanded
-  if (!sessionToolsExpanded && webChatCommandList.matches(':popover-open')) {
-    webChatCommandList.hidePopover()
-  }
+async function restartChat(project, chat) {
+  try {
+    const running = snapshot.sessions.find(item =>
+      item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
+    if (running) await api('/sessions/stop', { id: running.id })
+    await start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
+  } catch (error) { report(error) }
 }
 
 function sessionLabel(session, withContext = true) {
@@ -1471,11 +2561,8 @@ function sessionLabel(session, withContext = true) {
   return withContext ? [session.project, action, owner?.label].filter(Boolean).join(' · ') : action
 }
 
-function renderReleases() {
-  const footer = byId('cli-versions')
-  const installed = snapshot.releases.filter(release => release.current)
-  footer.hidden = installed.length === 0
-  footer.replaceChildren(...installed.map(release => {
+function buildCliReleaseRows(installed) {
+  return installed.map(release => {
     const row = element('div', 'cli-version')
     row.style.setProperty('--provider', providerColors[release.provider])
     const actions = element('div', 'cli-version-actions')
@@ -1502,43 +2589,90 @@ function renderReleases() {
       actions.append(control('!', text, () => report({ code: release.error })))
     }
     return row
-  }))
+  })
+}
+
+function buildAppReleaseRow(release) {
+  const row = element('div', 'cli-version app-version')
+  row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
+  if (release.update) {
+    const link = element('a', 'icon-btn', '↑')
+    link.href = release.update.url
+    link.target = '_blank'
+    link.rel = 'noopener noreferrer'
+    link.title = t(97, { version: release.update.version })
+    link.setAttribute('aria-label', link.title)
+    row.append(link)
+  }
+  return row
+}
+
+function renderReleases() {
+  const footer = byId('cli-versions')
+  const installed = snapshot.releases.filter(release => release.current)
+  footer.hidden = installed.length === 0
+  footer.replaceChildren(...buildCliReleaseRows(installed))
   byId('connect-terminal').disabled = terminalProjects().length === 0
   const app = byId('app-version')
   const release = snapshot.appRelease
   app.replaceChildren()
-  if (release) {
-    const row = element('div', 'cli-version app-version')
-    row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
-    if (release.update) {
-      const link = element('a', 'icon-btn', '↑')
-      link.href = release.update.url
-      link.target = '_blank'
-      link.rel = 'noopener noreferrer'
-      link.title = t(97, { version: release.update.version })
-      link.setAttribute('aria-label', link.title)
-      row.append(link)
-    }
-    app.append(row)
+  if (release) app.append(buildAppReleaseRow(release))
+  const updatesCli = byId('settings-updates-cli')
+  if (updatesCli) {
+    updatesCli.replaceChildren(...(installed.length ? buildCliReleaseRows(installed) : [element('span', 'vault-empty', '—')]))
   }
+  const updatesApp = byId('settings-updates-app')
+  if (updatesApp) {
+    updatesApp.replaceChildren(...(release ? [buildAppReleaseRow(release)] : [element('span', 'vault-empty', '—')]))
+  }
+  const aboutVersion = byId('settings-about-version')
+  if (aboutVersion) aboutVersion.textContent = release?.current ? `v${release.current}` : ''
 }
 
 function render() {
+  botUi.sync()
+  splitChat.sync(snapshot.sessions)
   integrationsUi.checkCallback()
   if (active && switchingChat !== active && !snapshot.sessions.some(session => session.id === active)) {
     selectSession(snapshot.sessions.find(session => !(session.mode === 'login' && session.view === 'utaru'))?.id || null, true)
   }
-  if (!drag && !accountDrag) {
+  if (!drag && !accountDrag && !listDrag && !botUi.dragging()) {
     const scroll = layout.scrollTop
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
-    const actions = []
-    const reorderable = snapshot.profiles.length > 1
+    const query = chatSearchQuery.trim()
+    const botSidebar = query ? null : botUi.sidebar()
+    const actions = botSidebar ? [botSidebar] : []
+    const reorderable = !query && snapshot.profiles.length > 1
+    let matchedGroups = 0
     for (const account of snapshot.profiles) {
+      const rendered = renderAccount(account, snapshot.projects.filter(project => project.profile === account.id))
+      if (!rendered) continue
       if (reorderable) actions.push(accountDrop(account.id))
-      actions.push(renderAccount(account, snapshot.projects.filter(project => project.profile === account.id)))
+      actions.push(rendered)
+      matchedGroups++
     }
     if (reorderable) actions.push(accountDrop(null))
-    actions.push(renderAccount(null, snapshot.projects.filter(project => !project.profile)))
+    const lists = snapshot.projectLists || []
+    const listReorderable = !query && lists.length > 1
+    const validListIds = new Set(lists.map(item => item.id))
+    for (const list of lists) {
+      const rendered = renderList(list, snapshot.projects.filter(project => !project.profile && project.list === list.id))
+      if (rendered) {
+        if (listReorderable) actions.push(listDrop(list.id))
+        actions.push(rendered)
+        matchedGroups++
+      }
+    }
+    if (listReorderable) actions.push(listDrop(null))
+    const purgatory = snapshot.projects.filter(project => !project.profile && (!project.list || !validListIds.has(project.list)))
+    if (purgatory.length) {
+      const rendered = renderAccount(null, purgatory)
+      if (rendered) {
+        actions.push(rendered)
+        matchedGroups++
+      }
+    }
+    if (query && matchedGroups === 0) actions.push(element('p', 'sidebar-empty', t(1236)))
     for (const operation of snapshot.pending) {
       actions.push(control(t(40, { name: operation.oldName }), t(40, { name: operation.oldName }), async () => {
         try {
@@ -1567,48 +2701,42 @@ function render() {
   updateTerminalAuth()
   const header = byId('active-session-bar')
   const identity = byId('active-session-identity')
-  const actions = byId('active-session-actions')
-  const chatSession = ['new', 'resume'].includes(session?.mode)
-  header.hidden = !session
-  header.toggleAttribute('data-chat', chatSession)
-  const sessionKey = session ? (appearanceDemo ? '__demo__' : session.id) : null
-  if (sessionKey !== sessionToolsSessionId) {
-    sessionToolsSessionId = sessionKey
-    sessionToolsExpanded = false
-  }
-  setSessionToolsExpanded(sessionToolsExpanded, chatSession)
+  const loginOpen = Boolean(accountLogin.profile())
+  const projectsHeader = !loginOpen ? projectsUi.header() : null
+  const botHeader = !loginOpen && !projectsHeader && !session ? botUi.header() : null
+  const chatSession = !loginOpen && !projectsHeader && ['new', 'resume'].includes(session?.mode)
+  const splitHeader = loginOpen || Boolean(projectsHeader) || chatSession || !session
+  header.hidden = false
+  policyUi.sync()
+  header.toggleAttribute('data-chat', splitHeader)
+  const showRightTools = Boolean(botHeader || projectsHeader)
+  activeSessionTools.hidden = !showRightTools
+  activeSessionBotActions.replaceChildren()
+  activeSessionBotActions.hidden = !showRightTools
   identity.replaceChildren()
-  actions.replaceChildren()
-  webChatCommands.hidden = session?.view !== 'utaru'
-  if (session) {
+  if (loginOpen) {
+    identity.append(element('span', 'active-session-label', t(1177)))
+  } else if (projectsHeader) {
+    const labelNode = element('span', 'active-session-label', projectsHeader.title)
+    labelNode.title = projectsHeader.title
+    identity.append(labelNode)
+    activeSessionBotActions.append(...projectsHeader.actions)
+  } else if (session) {
     const owner = profile(session.profile)
-    const chatTitle = sessionLabel(session, false)
-    const readOnly = session.project && !session.writable && t(31)
-    const fullLabel = appearanceDemo ? t(432) : [owner?.label, session.project, chatTitle, readOnly].filter(Boolean).join(' · ')
-    const displayLabel = appearanceDemo ? t(432) : [
-      clampHeaderPart(owner?.label, 15),
-      clampHeaderPart(session.project, 15),
-      clampHeaderPart(chatTitle, 15),
-      readOnly,
-    ].filter(Boolean).join(' · ')
-    const labelNode = element('span', 'active-session-label', displayLabel)
-    if (fullLabel && fullLabel !== displayLabel) labelNode.title = fullLabel
+    const projectLabel = appearanceDemo ? t(432) : (session.project || owner?.label || '')
+    const labelNode = element('span', 'active-session-label', projectLabel)
+    if (projectLabel) labelNode.title = projectLabel
     identity.append(avatar(owner), labelNode)
-    if (session.view !== 'utaru') identity.append(activityDot(session.status))
-    if (chatSession) {
-      const target = session.view === 'utaru' ? 'cli' : 'utaru'
-      const button = control(target === 'cli' ? '⌘ CLI' : 'Utaru', t(target === 'cli' ? 306 : 330),
-        () => appearanceDemo ? closeAppearanceDemo() : void switchChat(target), 'action session-view-toggle')
-      button.disabled = switchingChat === session.id || !session.chat || pendingChatSwitch?.id === session.id
-      actions.append(button)
-    }
-    actions.append(control('×', t(41), async () => {
-      if (appearanceDemo) return closeAppearanceDemo()
-        try {
-          await api('/sessions/stop', { id: session.id })
-          await refresh()
-        } catch (error) { report(error) }
-      }))
+  } else if (botHeader) {
+    const labelNode = element('span', 'active-session-label', botHeader.name)
+    labelNode.title = botHeader.name
+    identity.append(botHeader.avatar, labelNode)
+    activeSessionBotActions.append(
+      control('⋯', t(920), () => void botHeader.openMenu(), 'icon-btn'),
+      control(t(806), t(806), () => void botHeader.openTasks(), 'action'),
+    )
+  } else {
+    identity.append(element('span', 'active-session-label', t(1176)))
   }
   renderUsage()
   renderReleases()
@@ -1723,10 +2851,16 @@ function syncActiveWebChat(state) {
 
 function connect(id) {
   clearSocketTimers()
+  if (webChat.status()) webChat.connection('reconnecting')
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
   const connection = new WebSocket(`${scheme}//${location.host}/ws/${id}`)
   socket = connection
   connection.binaryType = 'arraybuffer'
+  if (snapshot.sessions.find(item => item.id === id)?.view === 'utaru') {
+    socketSyncTimer = setTimeout(() => {
+      if (active === id && socket === connection) reconnectActiveSocket(id)
+    }, 12000)
+  }
   connection.onopen = () => {
     if (socket !== connection) return
     terminal?.reset()
@@ -1758,15 +2892,25 @@ function connect(id) {
       const notice = JSON.parse(event.data)
       if (notice.type === 'pong') return
       if (notice.type === 'web-chat') return webChat.receive(notice)
-      if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
+      if (notice.type === 'web-chat-closed' && notice.error) {
+        const session = activeSession()
+        if (session?.chat) chatNativeFallback.add(session.profile + '/' + session.chat)
+        report({ code: notice.error })
+      } else if (notice.type === 'web-chat-closed' && !notice.coordinated) report({ code: 'UTR-252' })
       const exit = notice.exit
       if (exit && !notice.coordinated) report({ code: 'UTR-033' })
       void refresh()
     }
   }
-  connection.onclose = () => {
+  connection.onclose = event => {
     if (active !== id || socket !== connection) return
     clearSocketTimers()
+    if (event.code === 1008 && activeSession()?.connecting) {
+      const session = activeSession()
+      chatNativeFallback.add(session.profile + '/' + session.chat)
+      report({ code: 'UTR-247' })
+    }
+    webChat.connection('reconnecting')
     void refresh()
     reconnect = setTimeout(() => {
       if (active === id && socket === connection) connect(id)
@@ -1775,12 +2919,13 @@ function connect(id) {
 }
 
 function selectSession(id, skipRender = false) {
+  botUi.close()
   const session = snapshot.sessions.find(session => session.id === id)
   if (session?.mode === 'login' && session.view === 'utaru') return chooseLogin(profile(session.profile))
   if (!skipRender) accountLogin.close()
   if (!skipRender && narrow.matches && session) setSidebar(false)
   if (id === active) return
-  themeMenu.hidePopover()
+  hideThemeMenus()
   appearanceDemo?.close()
   appearanceDemo = null
   active = id
@@ -1803,6 +2948,7 @@ function selectSession(id, skipRender = false) {
   terminalAuth.style.top = ''
   updateTerminalAuth()
   const styled = session?.view === 'utaru'
+  if (!styled || splitChat.sessionId() === id) splitChat.close()
   workspace.hidden = !id || styled
   webChat.show(styled ? session : null, profile(session?.profile))
   byId('empty').hidden = Boolean(id)
@@ -1847,6 +2993,7 @@ async function start(payload) {
     if (['new', 'resume'].includes(payload.mode)) {
       payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewValue
     }
+    if (payload.view === 'utaru' && payload.mode === 'resume') payload.preview = true
     const result = await api('/sessions/start', payload)
     if (payload.chat) chatNativeFallback.delete(payload.profile + '/' + payload.chat)
     showSession(result)
@@ -1935,6 +3082,7 @@ function themeAccount() {
 }
 
 function usesUtaruTheme(session = activeSession()) {
+  if (!byId('bot-view').hidden) return true
   return session ? session.view === 'utaru' : chatViewValue === 'utaru'
 }
 
@@ -1956,7 +3104,7 @@ function appearancePicker(button, menu, preview, commit) {
 const chatViewPicker = appearancePicker(chatViewPreference, chatViewMenu, null, view => {
   chatViewValue = view
   chatViewPicker.select(view)
-  themeMenu.hidePopover()
+  hideThemeMenus()
   applyTheme()
   updatePreferences({ chatView: view })
   void switchChat(view, active, false)
@@ -1992,6 +3140,16 @@ const themePicker = appearancePicker(themeButton, themeMenu, value => {
   themePreview = value
   refreshAppearancePreview()
 }, value => usesUtaruTheme() ? selectUtaruTheme(value) : void changeTheme(value))
+const themeLightPicker = appearancePicker(themeLightButton, themeLightMenu, value => {
+  if (themePreview === value) return
+  themePreview = value
+  refreshAppearancePreview()
+}, value => selectUtaruLightTheme(value))
+const themeDarkPicker = appearancePicker(themeDarkButton, themeDarkMenu, value => {
+  if (themePreview === value) return
+  themePreview = value
+  refreshAppearancePreview()
+}, value => selectUtaruDarkTheme(value))
 const fontPicker = appearancePicker(fontButton, fontMenu, value => {
   previewFontName = value
   void paintFont(value ?? font).catch(() => {})
@@ -2025,7 +3183,25 @@ function utaruThemeGroups(customThemes) {
       groups[theme.mode].push([theme.id, theme.name])
     }
   }
-  return [...colorGroups(groups), [t(567), groups.legacy]]
+  return [['', [['auto', t(1403)]]], ...colorGroups(groups), [t(567), groups.legacy]]
+}
+
+function utaruToneThemeGroups(customThemes, mode) {
+  const builtInChoices = mode === 'light' ? [['light', t(6)], ['silver', t(305)]] : [['dark', t(5)]]
+  const choices = [...builtInChoices]
+  const legacy = []
+  for (const theme of customThemes) {
+    if (theme.mode !== mode) continue
+    if (theme.legacy) legacy.push([theme.id, theme.name, { disabled: true, legacy: true, legacyTitle: t(569) }])
+    else choices.push([theme.id, theme.name])
+  }
+  return [['', choices], [t(567), legacy]]
+}
+
+function hideThemeMenus() {
+  for (const menu of [themeMenu, themeLightMenu, themeDarkMenu]) {
+    if (menu?.matches(':popover-open')) menu.hidePopover()
+  }
 }
 
 function updateThemePicker(key, selected, groups, disabled = false) {
@@ -2038,17 +3214,67 @@ function updateThemePicker(key, selected, groups, disabled = false) {
   themeButton.disabled = disabled
 }
 
+function updateToneThemePicker(mode, key, selected, groups) {
+  const picker = mode === 'light' ? themeLightPicker : themeDarkPicker
+  const button = mode === 'light' ? themeLightButton : themeDarkButton
+  const prevKey = mode === 'light' ? themeLightOptionsKey : themeDarkOptionsKey
+  if (prevKey === key) picker.select(selected)
+  else {
+    if (mode === 'light') themeLightOptionsKey = key
+    else themeDarkOptionsKey = key
+    picker.render(groups(), selected)
+  }
+  button.title = button.textContent
+}
+
+function isValidUtaruThemeChoice(value) {
+  return typeof value === 'string' && (chatTheme.builtIn.includes(value) || value.startsWith('custom:'))
+}
+
+function isValidUtaruTheme(value) {
+  return value === 'auto' || isValidUtaruThemeChoice(value)
+}
+
 function utaruTheme(value) {
-  const cached = chatTheme.cachedTheme
   if (customChatThemes?.has(value)) return customChatThemes.get(value)
   if (builtInChatThemes?.has(value)) return builtInChatThemes.get(value)
-  return cached?.id === value ? cached : undefined
+  for (const cached of [chatTheme.cachedTheme, chatTheme.cachedLightTheme, chatTheme.cachedDarkTheme]) {
+    if (cached?.id === value) return cached
+  }
+  return undefined
+}
+
+function currentUtaruToneTheme(mode) {
+  const fallback = mode === 'light' ? 'light' : 'dark'
+  const remembered = mode === 'light' ? rememberedUtaruLightTheme : rememberedUtaruDarkTheme
+  const builtInForMode = mode === 'light' ? ['light', 'silver'] : ['dark']
+  if (builtInForMode.includes(remembered)) return remembered
+  if (customChatThemes) {
+    const custom = customChatThemes.get(remembered)
+    return custom && !custom.legacy && custom.mode === mode ? remembered : fallback
+  }
+  const cached = utaruTheme(remembered)
+  return cached && cached.mode === mode ? remembered : fallback
+}
+
+function currentUtaruLightTheme() {
+  return currentUtaruToneTheme('light')
+}
+
+function currentUtaruDarkTheme() {
+  return currentUtaruToneTheme('dark')
 }
 
 function currentUtaruTheme() {
+  if (rememberedUtaruTheme === 'auto') return 'auto'
   const custom = customChatThemes?.get(rememberedUtaruTheme)
   if (custom) return custom.legacy ? 'dark' : rememberedUtaruTheme
   return utaruTheme(rememberedUtaruTheme) || chatTheme.builtIn.includes(rememberedUtaruTheme) ? rememberedUtaruTheme : 'dark'
+}
+
+function resolvedUtaruTheme(selection = currentUtaruTheme()) {
+  if (selection === 'auto') return dark.matches ? currentUtaruDarkTheme() : currentUtaruLightTheme()
+  return selection
 }
 
 function themeWithMode(theme) {
@@ -2085,7 +3311,7 @@ function refreshAppearancePreview() {
 }
 
 function closeAppearanceDemo() {
-  themeMenu.hidePopover()
+  hideThemeMenus()
   themeEditor.close()
 }
 
@@ -2100,12 +3326,28 @@ function applyTheme() {
   const root = document.documentElement
   if (accountLogin.profile() || usesUtaruTheme(session)) {
     const saved = currentUtaruTheme()
-    const themes = customChatThemes ? [...customChatThemes.values()] : chatTheme.cachedTheme?.id?.startsWith('custom:') ? [chatTheme.cachedTheme] : []
+    const isSystem = saved === 'auto'
+    const cachedCustom = [chatTheme.cachedTheme, chatTheme.cachedLightTheme, chatTheme.cachedDarkTheme]
+      .filter((item, index, arr) => item?.id?.startsWith('custom:') && arr.findIndex(other => other?.id === item.id) === index)
+    const themes = customChatThemes ? [...customChatThemes.values()] : cachedCustom
     const key = JSON.stringify(['utaru', catalog?.code, themes.map(({ id, mode, legacy }) => [id, mode, Boolean(legacy)])])
     updateThemePicker(key, saved, () => utaruThemeGroups(themes))
-    paintUtaruTheme(themePreview ?? saved)
+    themeLightRow.hidden = !isSystem
+    themeDarkRow.hidden = !isSystem
+    if (isSystem) {
+      updateToneThemePicker('light', key + ':light', currentUtaruLightTheme(), () => utaruToneThemeGroups(themes, 'light'))
+      updateToneThemePicker('dark', key + ':dark', currentUtaruDarkTheme(), () => utaruToneThemeGroups(themes, 'dark'))
+    } else {
+      if (themeLightMenu.matches(':popover-open')) themeLightMenu.hidePopover()
+      if (themeDarkMenu.matches(':popover-open')) themeDarkMenu.hidePopover()
+    }
+    paintUtaruTheme(resolvedUtaruTheme(themePreview ?? saved))
     return
   }
+  themeLightRow.hidden = true
+  themeDarkRow.hidden = true
+  if (themeLightMenu.matches(':popover-open')) themeLightMenu.hidePopover()
+  if (themeDarkMenu.matches(':popover-open')) themeDarkMenu.hidePopover()
   const account = profile(session?.profile)
   const isChat = ['new', 'resume'].includes(session?.mode)
   const accountTheme = accountThemes.get(account?.id)
@@ -2117,7 +3359,7 @@ function applyTheme() {
   updateThemePicker(key, selected, () => nativeThemeGroups(account, choices, unknown),
     Boolean(account && (!themeCatalog[account.provider] || themeWrites.has(account.id))))
   if (appearanceDemo) {
-    paintUtaruTheme(currentUtaruTheme())
+    paintUtaruTheme(resolvedUtaruTheme())
     return
   }
   chatTheme.apply()
@@ -2217,7 +3459,10 @@ async function applyLanguage() {
   if (request !== languageRequest) return
   catalog = russian ? russianCatalog : english
   document.documentElement.lang = catalog.code
+  if (settingsDialog.open && !skillPanel.hidden) void globalSkills.load()
+  if (settingsDialog.open && !pluginPanel.hidden) void globalPlugins.load()
   document.querySelectorAll('[data-text]').forEach(node => { node.textContent = t(node.dataset.text) })
+  document.querySelectorAll('[data-ru]').forEach(node => { node.textContent = catalog?.code === 'ru' ? node.dataset.ru : node.dataset.en })
   document.querySelectorAll('[data-title]').forEach(node => {
     node.title = t(node.dataset.title)
     node.setAttribute('aria-label', node.title)
@@ -2226,9 +3471,12 @@ async function applyLanguage() {
   window.TerminalAuth?.refresh()
   window.TerminalClipboard?.localizeNotice()
   webChat.language()
+  splitChat.language()
+  syncVoiceForm()
   chatSounds.language()
   appearanceDemo?.show()
   themeEditor.language()
+  projectsUi.rerender()
   authUi?.refreshLanguage()
   renderSettingsMenus()
   renderFontPicker()
@@ -2243,7 +3491,9 @@ function setSidebar(open) {
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
-    devSettingsPopover.hidePopover()
+    sidebarModeMenu.hidePopover()
+    githubRepoFilterMenu.hidePopover()
+    addMenu.hidePopover()
     projectMenu.hidePopover()
   }
   resizeTerminal()
@@ -2252,12 +3502,38 @@ function setSidebar(open) {
 function rememberUtaruTheme(theme) {
   if (rememberedUtaruTheme !== theme) localStorage.setItem('utaru.chatTheme', theme)
   rememberedUtaruTheme = theme
-  if (customChatThemes || builtInChatThemes) chatTheme.cache(utaruTheme(theme))
+  if (customChatThemes || builtInChatThemes) {
+    chatTheme.cache(theme === 'auto' ? null : utaruTheme(theme))
+  }
+}
+
+function rememberUtaruLightTheme(theme) {
+  if (rememberedUtaruLightTheme !== theme) localStorage.setItem('utaru.chatThemeLight', theme)
+  rememberedUtaruLightTheme = theme
+  if (customChatThemes || builtInChatThemes) chatTheme.cacheForMode('light', utaruTheme(theme))
+}
+
+function rememberUtaruDarkTheme(theme) {
+  if (rememberedUtaruDarkTheme !== theme) localStorage.setItem('utaru.chatThemeDark', theme)
+  rememberedUtaruDarkTheme = theme
+  if (customChatThemes || builtInChatThemes) chatTheme.cacheForMode('dark', utaruTheme(theme))
 }
 
 function selectUtaruTheme(theme) {
   rememberUtaruTheme(theme)
   updatePreferences({ chatTheme: theme })
+  applyTheme()
+}
+
+function selectUtaruLightTheme(theme) {
+  rememberUtaruLightTheme(theme)
+  updatePreferences({ chatThemeLight: theme })
+  applyTheme()
+}
+
+function selectUtaruDarkTheme(theme) {
+  rememberUtaruDarkTheme(theme)
+  updatePreferences({ chatThemeDark: theme })
   applyTheme()
 }
 
@@ -2322,12 +3598,28 @@ async function loadAppearance(refresh = false) {
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
   themeEditor.renderSources()
   availableFonts = fonts
-  if (customChatThemes.get(rememberedUtaruTheme)?.legacy) {
+  const preferenceFix = {}
+  if (rememberedUtaruTheme !== 'auto' && customChatThemes.get(rememberedUtaruTheme)?.legacy) {
     rememberUtaruTheme('dark')
-    updatePreferences({ chatTheme: 'dark' })
+    preferenceFix.chatTheme = 'dark'
   } else {
-    chatTheme.cache(utaruTheme(rememberedUtaruTheme))
+    chatTheme.cache(rememberedUtaruTheme === 'auto' ? null : utaruTheme(rememberedUtaruTheme))
   }
+  const validLight = currentUtaruLightTheme()
+  if (rememberedUtaruLightTheme !== validLight) {
+    rememberUtaruLightTheme(validLight)
+    preferenceFix.chatThemeLight = validLight
+  } else {
+    chatTheme.cacheForMode('light', utaruTheme(validLight))
+  }
+  const validDark = currentUtaruDarkTheme()
+  if (rememberedUtaruDarkTheme !== validDark) {
+    rememberUtaruDarkTheme(validDark)
+    preferenceFix.chatThemeDark = validDark
+  } else {
+    chatTheme.cacheForMode('dark', utaruTheme(validDark))
+  }
+  if (Object.keys(preferenceFix).length) updatePreferences(preferenceFix)
   applyTheme()
   if (font && !fonts.includes(font)) {
     font = ''
@@ -2340,7 +3632,7 @@ async function loadAppearance(refresh = false) {
   }
 }
 
-function readEditorPalette(theme = currentUtaruTheme()) {
+function readEditorPalette(theme = resolvedUtaruTheme()) {
   const existing = utaruTheme(theme)
   if (existing) {
     return {
@@ -2395,14 +3687,15 @@ function readEditorPalette(theme = currentUtaruTheme()) {
 const themeEditor = window.UtaruThemeEditor({
   t, scale: interfaceScale, errorText,
   themes: () => customChatThemes?.values() ?? [],
-  palette: id => readEditorPalette(id || currentUtaruTheme()),
+  palette: id => readEditorPalette(id || resolvedUtaruTheme()),
   preview: value => { editorPalette = value; refreshAppearancePreview() },
   async save({ id, name, tone, colors, backgroundImage }) {
     const payload = id ? { id, tone, colors, backgroundImage } : { name, tone, colors, backgroundImage }
     const theme = themeWithMode(await api('/appearance/themes', payload))
     customChatThemes ??= new Map()
     customChatThemes.set(theme.id, theme)
-    selectUtaruTheme(theme.id)
+    if (currentUtaruTheme() !== 'auto') selectUtaruTheme(theme.id)
+    else applyTheme()
     void loadAppearance().catch(report)
   },
   end() {
@@ -2421,12 +3714,125 @@ byId('sidebar-toggle-btn').onclick = () => {
   localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   updatePreferences({ sidebarOpen })
 }
-byId('new-account').onclick = () => accountForm()
+sidebarModeChats.onclick = () => setSidebarMode('chats')
+sidebarModeProjects.onclick = () => setSidebarMode('projects')
+byId('add-account-item').onclick = () => {
+  addMenu.hidePopover()
+  accountForm()
+}
+byId('add-project-item').onclick = () => {
+  addMenu.hidePopover()
+  void newProject(null)
+}
+byId('add-bot-item').onclick = () => {
+  addMenu.hidePopover()
+  void botUi.create().catch(report)
+}
+byId('add-list-item').onclick = () => {
+  addMenu.hidePopover()
+  listForm()
+}
 byId('connect-terminal').onclick = connectTerminal
 byId('edit-account').onclick = () => accountAction('edit')
+byId('account-storage').onclick = () => accountAction('storage')
+byId('logout-account').onclick = () => accountAction('logout')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
 byId('delete-account').onclick = () => accountAction('delete')
+byId('edit-list').onclick = () => listAction('edit')
+byId('move-list-up').onclick = () => moveSelectedList(-1)
+byId('move-list-down').onclick = () => moveSelectedList(1)
+byId('delete-list').onclick = () => listAction('delete')
+byId('project-diff-close').onclick = () => projectDiffDialog?.close()
+byId('project-diff-refresh').onclick = () => { if (diffState.project) void openProjectDiff(diffState.project) }
+byId('project-diff-filter').oninput = event => {
+  diffState.filter = event.target.value
+  renderProjectDiff()
+}
+byId('agy-storage-close').onclick = () => agyStorageDialog?.close()
+if (chatStatusInfoBtn) chatStatusInfoBtn.onclick = () => void openChatStatus()
+if (byId('chat-status-close')) byId('chat-status-close').onclick = () => chatStatusDialog?.close()
+if (chatStatusDialog) closeOnBackdrop(chatStatusDialog)
+if (byId('orchestrator-close')) byId('orchestrator-close').onclick = () => orchestratorDialog?.close()
+if (byId('orchestrator-cancel')) byId('orchestrator-cancel').onclick = () => orchestratorDialog?.close()
+if (orchestratorDialog) closeOnBackdrop(orchestratorDialog)
+if (byId('orchestrator-form')) {
+  byId('orchestrator-form').onsubmit = async event => {
+    event.preventDefault()
+    if (!orchestratorProfileId) return
+    const saveBtn = byId('orchestrator-save')
+    if (saveBtn) saveBtn.disabled = true
+    try {
+      await api('/profiles/orchestrator', {
+        profile: orchestratorProfileId,
+        action: 'write',
+        orchestrator: {
+          planner: {
+            model: byId('orchestrator-planner-model')?.value || '',
+            effort: byId('orchestrator-planner-effort')?.disabled ? '' : (byId('orchestrator-planner-effort')?.value || ''),
+          },
+          executor: {
+            model: byId('orchestrator-executor-model')?.value || '',
+            effort: byId('orchestrator-executor-effort')?.disabled ? '' : (byId('orchestrator-executor-effort')?.value || ''),
+          },
+        },
+      })
+      orchestratorDialog?.close()
+      status(() => t(14))
+    } catch (error) {
+      report(error)
+    } finally {
+      if (saveBtn) saveBtn.disabled = false
+    }
+  }
+}
+if (voiceEngineSelect) {
+  voiceEngineSelect.onchange = () => {
+    const engine = voiceEngineSelect.value === 'custom' ? 'custom' : 'browser'
+    if (voiceCustomFields) voiceCustomFields.hidden = engine !== 'custom'
+    if (engine === 'browser') {
+      void saveVoiceConfig({ engine: 'browser' })
+    }
+  }
+}
+if (voiceSaveBtn) {
+  voiceSaveBtn.onclick = () => {
+    const apiKey = voiceApiKeyInput?.value.trim() || ''
+    void saveVoiceConfig({
+      engine: voiceEngineSelect?.value === 'custom' ? 'custom' : 'browser',
+      url: voiceUrlInput?.value.trim() || '',
+      model: voiceModelInput?.value.trim() || 'whisper-1',
+      language: voiceLanguageInput?.value.trim() || '',
+      ...(apiKey ? { apiKey } : {}),
+    })
+  }
+}
+chatSearchToggle.onclick = () => {
+  chatSearchOpen = !chatSearchOpen
+  chatSearchToggle.setAttribute('aria-pressed', String(chatSearchOpen))
+  chatSearchBar.hidden = !chatSearchOpen
+  if (chatSearchOpen) {
+    chatSearchInput.placeholder = t(1235)
+    chatSearchInput.focus()
+  } else if (chatSearchQuery) {
+    chatSearchQuery = ''
+    chatSearchInput.value = ''
+    chatSearchClear.hidden = true
+    render()
+  }
+}
+chatSearchInput.oninput = () => {
+  chatSearchQuery = chatSearchInput.value
+  chatSearchClear.hidden = !chatSearchQuery
+  render()
+}
+chatSearchClear.onclick = () => {
+  chatSearchQuery = ''
+  chatSearchInput.value = ''
+  chatSearchClear.hidden = true
+  chatSearchInput.focus()
+  render()
+}
 byId('oauth-callback').onsubmit = async event => {
   event.preventDefault()
   const submit = event.currentTarget.querySelector('button')
@@ -2489,7 +3895,7 @@ function renderPermissionsProjects(projects) {
         permissionsError.textContent = errorText(error)
         permissionsError.hidden = false
       }
-    }, 'icon-btn')
+    }, 'icon-btn danger')
     row.append(reset)
     return row
   }))
@@ -2767,7 +4173,8 @@ byId('sidebar-resizer').onpointerdown = event => {
 }
 setSidebarWidth(sidebarWidth)
 for (const [menu, selector, key, selection] of [
-  [accountMenu, '.account-identity', 'account', () => selectedAccount],
+  [accountMenu, '.account-identity:not(.list-identity)', 'account', () => selectedAccount],
+  [listMenu, '.list-identity', 'list', () => selectedList],
   [projectMenu, '.project-name', 'project', () => selectedProject],
 ]) {
   menu.addEventListener('toggle', event => {
@@ -2865,7 +4272,7 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
 
 function appearanceMenus() {
   return [
-    [themeMenu, themeButton], [fontMenu, fontButton],
+    [themeMenu, themeButton], [themeLightMenu, themeLightButton], [themeDarkMenu, themeDarkButton], [fontMenu, fontButton],
     [chatViewMenu, chatViewPreference], [chatDensityMenu, chatDensityPreference],
     [languageMenu, languageButton], [interfaceScaleMenu, interfaceScaleSelect],
     [soundDoneMenu, byId('sound-done')], [soundWaitingMenu, byId('sound-waiting')], [soundErrorMenu, byId('sound-error')],
@@ -2895,18 +4302,28 @@ function clampSettingsDialog(x, y) {
 }
 
 function selectSettingsTab(tab) {
-  if (tab !== 'main') hideAppearanceMenus()
+  if (tab !== 'main' && tab !== 'notifications') hideAppearanceMenus()
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
+    ['proxy', proxyTab, proxyPanel],
+    ['skills', skillTab, skillPanel],
+    ['plugins', pluginTab, pluginPanel],
     ['vault', settingsTabVault, settingsPanelVault],
     ['security', settingsTabSecurity, settingsPanelSecurity],
     ['notifications', settingsTabNotifications, settingsPanelNotifications],
+    ['data', settingsTabData, settingsPanelData],
+    ['updates', settingsTabUpdates, settingsPanelUpdates],
+    ['about', settingsTabAbout, settingsPanelAbout],
+    ['dev', settingsTabDev, settingsPanelDev],
   ]
   for (const [name, btn, panel] of tabs) {
     const selected = name === tab
     btn.setAttribute('aria-selected', String(selected))
     panel.hidden = !selected
   }
+  if (tab === 'proxy') void proxyUi.open()
+  if (tab === 'skills') void globalSkills.load()
+  if (tab === 'plugins') void globalPlugins.load()
   integrationsUi.setActive(settingsDialog.open && tab === 'vault')
   if (settingsDialog.open) authUi.onTabChanged(tab)
 }
@@ -2918,13 +4335,24 @@ function openSettingsDialog(tab = 'main') {
     const bounds = settingsDialog.getBoundingClientRect()
     clampSettingsDialog((innerWidth - bounds.width) / 2, (innerHeight - bounds.height) / 2)
     void loadAppearance(true).catch(report)
+    void loadVoiceConfig()
   }
   selectSettingsTab(tab)
   settingsBody.scrollTop = 0
-  if (tab === 'main') fontButton.focus({ preventScroll: true })
-  else if (tab === 'vault') settingsTabVault.focus({ preventScroll: true })
-  else if (tab === 'security') settingsTabSecurity.focus({ preventScroll: true })
-  else settingsTabNotifications.focus({ preventScroll: true })
+  const focusMap = {
+    main: fontButton,
+    proxy: proxyTab,
+    skills: skillTab,
+    plugins: pluginTab,
+    vault: settingsTabVault,
+    security: settingsTabSecurity,
+    notifications: settingsTabNotifications,
+    data: settingsTabData,
+    updates: settingsTabUpdates,
+    about: settingsTabAbout,
+    dev: settingsTabDev,
+  }
+  ;(focusMap[tab] || settingsTabMain).focus({ preventScroll: true })
 }
 
 function closeSettingsDialog() {
@@ -2938,11 +4366,19 @@ function closeSettingsDialog() {
 settingsButton.onclick = () => (settingsDialog.open ? closeSettingsDialog() : openSettingsDialog('main'))
 settingsClose.onclick = closeSettingsDialog
 settingsTabMain.onclick = () => selectSettingsTab('main')
+proxyTab.onclick = () => selectSettingsTab('proxy')
+skillTab.onclick = () => selectSettingsTab('skills')
+pluginTab.onclick = () => selectSettingsTab('plugins')
 settingsTabVault.onclick = () => selectSettingsTab('vault')
 settingsTabSecurity.onclick = () => selectSettingsTab('security')
 settingsTabNotifications.onclick = () => selectSettingsTab('notifications')
+settingsTabData.onclick = () => selectSettingsTab('data')
+settingsTabUpdates.onclick = () => selectSettingsTab('updates')
+settingsTabAbout.onclick = () => selectSettingsTab('about')
+settingsTabDev.onclick = () => selectSettingsTab('dev')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
+  proxyUi.clear()
   hideAppearanceMenus()
   integrationsUi.setActive(false)
 })
@@ -2971,17 +4407,20 @@ function positionSettingsPopovers() {
     const bounds = settingsDialog.getBoundingClientRect()
     clampSettingsDialog(bounds.left, bounds.top)
   }
-  if (devSettingsPopover.matches(':popover-open')) {
-    positionPopover(devSettingsPopover, devSettingsButton, { beside: true })
+  if (sidebarModeMenu.matches(':popover-open')) {
+    positionPopover(sidebarModeMenu, sidebarModeBtn)
+  }
+  if (githubRepoFilterMenu.matches(':popover-open')) {
+    positionPopover(githubRepoFilterMenu, githubRepoFilterBtn)
+  }
+  if (addMenu.matches(':popover-open')) {
+    positionPopover(addMenu, addButton)
   }
   positionAppearanceMenus()
-  if (webChatCommandList.matches(':popover-open')) {
-    positionPopover(webChatCommandList, webChatCommands, { maxHeight: 360 })
-  }
   if (webChatModeList.matches(':popover-open')) {
     positionPopover(webChatModeList, webChatMode, { maxHeight: 320 })
   }
-  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, webChatAttach)
+  if (webChatAddList.matches(':popover-open')) positionPopover(webChatAddList, byId('schedule-dialog').open ? byId('schedule-attach') : webChatAttach)
   if (webChatSkillsList.matches(':popover-open')) {
     positionSubmenu(webChatSkillsList, webChatSkillsTrigger, webChatAddList, 320, { alignBottom: true })
   }
@@ -2991,13 +4430,32 @@ function positionSettingsPopovers() {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
+  if (scheduleModeList?.matches(':popover-open')) {
+    positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
+  }
+  if (scheduleModelList?.matches(':popover-open')) {
+    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
+  }
+  if (scheduleEffortList?.matches(':popover-open')) {
+    positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+  }
 }
 
-devSettingsButton.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
+settingsTabDev.hidden = localStorage.getItem('utaru.devSettings') !== 'true'
+const settingsAboutLogo = byId('settings-about-logo')
 let logoClicks = 0
 let lastLogoClick = 0
+brandLogo.addEventListener('click', () => {
+  if (appearanceDemo) closeAppearanceDemo()
+  setSidebarMode('chats')
+  botUi.close()
+  accountLogin.close()
+  selectSession(null)
+  if (narrow.matches) setSidebar(true)
+  render()
+})
 document.addEventListener('click', event => {
-  if (!brandLogo.contains(event.target)) {
+  if (!settingsAboutLogo || !settingsAboutLogo.contains(event.target)) {
     logoClicks = 0
     return
   }
@@ -3006,9 +4464,9 @@ document.addEventListener('click', event => {
   lastLogoClick = now
   if (++logoClicks !== 5) return
   logoClicks = 0
-  const enabled = devSettingsButton.hidden
-  devSettingsButton.hidden = !enabled
-  if (!enabled) devSettingsPopover.hidePopover()
+  const enabled = settingsTabDev.hidden
+  settingsTabDev.hidden = !enabled
+  if (!enabled && settingsTabDev.getAttribute('aria-selected') === 'true') selectSettingsTab('main')
   localStorage.setItem('utaru.devSettings', String(enabled))
 })
 
@@ -3041,20 +4499,39 @@ function bindPopoverTrigger(button, popover, place) {
   })
 }
 
-activeSessionToolsToggle.onclick = () => {
-  setSessionToolsExpanded(!sessionToolsExpanded, true)
-}
 document.addEventListener('click', event => {
-  if (sessionToolsExpanded && !activeSessionTools.contains(event.target) && !webChatCommandList.contains(event.target)) {
-    setSessionToolsExpanded(false, true)
-  }
   if (expandedChatActions && !event.target.closest?.('.chat-row-actions')) {
     collapseChatRowActions()
   }
 })
-bindPopoverTrigger(webChatCommands, webChatCommandList, positionSettingsPopovers)
 bindPopoverTrigger(webChatMode, webChatModeList, positionSettingsPopovers)
 bindPopoverTrigger(webChatAttach, webChatAddList, positionSettingsPopovers)
+bindPopoverTrigger(byId('schedule-attach'), webChatAddList, positionSettingsPopovers)
+if (scheduleModeBtn && scheduleModeList) bindPopoverTrigger(scheduleModeBtn, scheduleModeList, positionSettingsPopovers)
+if (scheduleModelBtn && scheduleModelList) bindPopoverTrigger(scheduleModelBtn, scheduleModelList, positionSettingsPopovers)
+if (scheduleEffortList) {
+  scheduleEffortList.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') scheduleEffortList.style.visibility = 'hidden'
+    if (event.newState === 'closed') scheduleEffortList.style.visibility = ''
+  })
+  scheduleEffortList.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return
+    positionSettingsPopovers()
+    scheduleEffortList.style.visibility = ''
+  })
+  scheduleEffortList.addEventListener('submenu-position', () => {
+    if (scheduleEffortList.matches(':popover-open')) {
+      positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+    }
+  })
+}
+if (scheduleModelList) {
+  scheduleModelList.addEventListener('scroll', () => {
+    if (scheduleEffortList?.matches(':popover-open')) {
+      positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+    }
+  }, { passive: true })
+}
 webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
 webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
@@ -3071,13 +4548,43 @@ webChatEffortList.addEventListener('submenu-position', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
+  if (scheduleModeList?.matches(':popover-open')) {
+    positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
+  }
+  if (scheduleModelList?.matches(':popover-open')) {
+    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
+  }
+  if (scheduleEffortList?.matches(':popover-open')) {
+    positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
+  }
 })
+if (webChatSummaryList) {
+  webChatSummaryList.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open') webChatSummaryList.style.visibility = 'hidden'
+    if (event.newState === 'closed') webChatSummaryList.style.visibility = ''
+  })
+  webChatSummaryList.addEventListener('toggle', event => {
+    if (event.newState !== 'open') return
+    positionSettingsPopovers()
+    webChatSummaryList.style.visibility = ''
+  })
+  webChatSummaryList.addEventListener('submenu-position', () => {
+    if (webChatSummaryList.matches(':popover-open')) {
+      positionSubmenu(webChatSummaryList, webChatSummaryTrigger, webChatModelList, 320, { alignBottom: true })
+    }
+  })
+}
 webChatModelList.addEventListener('scroll', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
+  if (webChatSummaryList?.matches(':popover-open')) {
+    positionSubmenu(webChatSummaryList, webChatSummaryTrigger, webChatModelList, 320, { alignBottom: true })
+  }
 }, { passive: true })
-bindPopoverTrigger(devSettingsButton, devSettingsPopover, positionSettingsPopovers)
+bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
+bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
+bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)
 settingsBody.addEventListener('scroll', positionAppearanceMenus, { passive: true })
 applyInterfaceScale()
 const chatFilter = byId('chat-filter')
@@ -3141,7 +4648,11 @@ document.addEventListener('visibilitychange', sendChatViewing)
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') resyncActiveSocket()
 })
-window.addEventListener('online', () => resyncActiveSocket())
+window.addEventListener('offline', () => webChat.connection('offline'))
+window.addEventListener('online', () => {
+  webChat.connection('reconnecting')
+  resyncActiveSocket()
+})
 window.addEventListener('focus', sendChatViewing)
 window.addEventListener('blur', sendChatViewing)
 window.addEventListener('resize', () => {
@@ -3167,6 +4678,7 @@ visualViewport?.addEventListener('resize', () => {
 narrow.addEventListener('change', () => {
   applyMobileViewport()
   setSidebar(sidebarOpen)
+  if (narrow.matches) splitChat.close()
   if (openUsageIssue) positionUsageIssue()
   positionSettingsPopovers()
 })
@@ -3221,7 +4733,7 @@ void Promise.all([applyLanguage(), usagePolicy])
   .then(() => authUi.checkStatus())
   .then(status => {
     if (!status.authenticated) return
-    return Promise.all([loadAppearance(), loadThemeCatalog(), refresh()]).then(() => {
+    return Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()]).then(() => {
       handleDeepLink()
     })
   })

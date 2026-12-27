@@ -180,6 +180,59 @@ test('SharedAuth transparently recovers expired remote MCP sessions without drop
   assert.equal(inits, 2)
 })
 
+test('MCP reconnect failures and client disconnects stay local to one socket', { timeout: 5000 }, async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-close-'))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { close() {} })
+  t.after(() => { auth.close(); rmSync(root, { force: true, recursive: true }) })
+  auth.add({ name: 'fixture', kind: 'remote', url: 'https://mcp.example', bearer: 'fixture' }, 'https://utaru.example')
+  await auth.listen()
+
+  for (const reason of ['disconnect', 'send failure', 'init error']) {
+    const pending = Promise.withResolvers()
+    const closed = Promise.withResolvers()
+    const unexpected = []
+    const mock = t.mock.method(RemoteMcp.prototype, 'transport', () => ({
+      async start() {},
+      async close() { if (this.replacement) closed.resolve() },
+      async send(message) {
+        if (message.id === 1) {
+          this.onmessage({ jsonrpc: '2.0', id: 1, result: {} })
+        } else if (message.method === 'tools/list') {
+          this.onerror(new Error('SSE stream disconnected'))
+        } else if (message.method === 'initialize') {
+          this.replacement = true
+          if (reason === 'send failure') throw new Error('fetch failed')
+          if (reason === 'init error') {
+            this.onmessage({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Unavailable' } })
+            return
+          }
+          pending.resolve()
+          await closed.promise
+        } else {
+          unexpected.push(message.method)
+        }
+      },
+    }))
+    const socket = createConnection(auth.socketPath)
+    t.after(() => socket.destroy())
+    await once(socket, 'connect')
+    socket.write('remote fixture\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
+    assert.equal(JSON.parse((await once(socket, 'data'))[0]).id, 1)
+    const finished = once(socket, 'close')
+    socket.resume()
+    socket.write('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')
+    if (reason === 'disconnect') {
+      await pending.promise
+      socket.destroy()
+    }
+    await finished
+    await closed.promise
+    assert.equal(mock.mock.callCount(), 2)
+    assert.deepEqual(unexpected, [])
+    mock.mock.restore()
+  }
+})
+
 test('SharedAuth stores SSH and API secrets privately and scrubs echoes from secret HTTP responses', async context => {
   const echo = createServer(async (req, res) => {
     let body = ''
@@ -381,6 +434,11 @@ test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat au
   const localSpec = await callChatBroker(['local local-tool'])
   assert.equal(localSpec.requireAuth, true)
 
+  auth.mayDiscover = (_ctx,key) => key !== 'mcp:local-tool' && key !== 'github'
+  assert.deepEqual(await callChatBroker(['local local-tool']), {blocked:true})
+  assert.match((await callChatBroker(['github'])).error,/UTR-647/)
+  auth.mayDiscover = null
+
   // Remote MCP tools/call authorization includes the real server name and allow-all signature.
   auth.add({ name: 'n8n', kind: 'remote', url: 'https://mcp.example.com/mcp', bearer: 'mcp-secret' }, 'https://utaru.example')
   decision = false
@@ -414,4 +472,83 @@ test('SharedAuth authorizes secret, ssh, github, and mcp tool calls when chat au
   assert.match(authRequests[0].text, /^update_workflow\n/)
 
   auth.closeChatSocket('chat-isolated-1')
+})
+
+test('SharedAuth returns a scrubbed JSON-RPC error instead of closing the socket on initial MCP initialize failures', async context => {
+  let requests = 0
+  const mcpServer = createServer(async (req, res) => {
+    requests += 1
+    for await (const _ of req) { /* drain */ }
+    res.writeHead(400, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Rejected token super-secret-n8n-token' }))
+  })
+  mcpServer.listen(0, '127.0.0.1')
+  await once(mcpServer, 'listening')
+  context.after(() => { mcpServer.closeAllConnections(); mcpServer.close() })
+
+  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-init-fail-'))
+  context.after(() => rmSync(root, { force: true, recursive: true }))
+  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { close() {} })
+  auth.add({ name: 'n8n', kind: 'remote', url: `http://127.0.0.1:${mcpServer.address().port}/mcp`, bearer: 'super-secret-n8n-token' }, 'https://utaru.example')
+  await auth.listen()
+  context.after(() => auth.close())
+
+  const sock = createConnection(auth.socketPath)
+  sock.setEncoding('utf8')
+  await once(sock, 'connect')
+  context.after(() => sock.destroy())
+  sock.write('remote n8n\n')
+  sock.write(JSON.stringify({
+    jsonrpc: '2.0', id: 0, method: 'initialize',
+    params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex', version: '1' } },
+  }) + '\n')
+
+  let reply = ''
+  await new Promise((resolve, reject) => {
+    sock.on('data', chunk => {
+      reply += chunk
+      if (reply.includes('\n')) resolve()
+    })
+    sock.once('close', () => reject(new Error('Socket closed before JSON-RPC error reply')))
+    sock.once('error', reject)
+  })
+  const parsed = JSON.parse(reply.trim())
+  assert.equal(parsed.id, 0)
+  assert.equal(parsed.error.code, -32000)
+  assert.match(parsed.error.message, /^UTR-094:/)
+  assert.match(parsed.error.message, /\[REDACTED\]/)
+  assert.doesNotMatch(parsed.error.message, /super-secret-n8n-token/)
+  assert.equal(requests, 1)
+})
+
+test('RemoteMcp attaches MCP-Protocol-Version header from non-initialize request bodies like server/discover', async context => {
+  const seen = []
+  const remote = new RemoteMcp({
+    name: 'n8n',
+    url: 'https://mcp.example/endpoint',
+    bearer: 'secret-token',
+  }, () => {}, async (url, init) => {
+    const headers = new Headers(init?.headers)
+    seen.push({
+      method: init?.method,
+      protoHeader: headers.get('mcp-protocol-version'),
+    })
+    return new Response(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 1,
+      result: { serverInfo: { name: 'n8n', version: '1' } },
+    }), { status: 200, headers: { 'content-type': 'application/json' } })
+  })
+  context.after(() => remote.close())
+  const transport = remote.transport()
+  await transport.start()
+  context.after(() => transport.close())
+  await transport.send({
+    jsonrpc: '2.0',
+    id: 1,
+    method: 'server/discover',
+    params: { protocolVersion: '2026-07-28' },
+  })
+  assert.equal(seen.length, 1)
+  assert.equal(seen[0].protoHeader, '2026-07-28')
 })

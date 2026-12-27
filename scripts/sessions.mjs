@@ -3,12 +3,13 @@ import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
+import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
 import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
-const idleTimeout = 24 * 60 * 60 * 1000
+const idleTimeout = 60 * 60 * 1000
 const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
 const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
 
@@ -95,6 +96,7 @@ export class Sessions {
         session.info.chat = event.chat
         if (this.#hasViewer(session)) this.onChatViewed?.(session.info)
       }
+      if (session.refreshPolicy && nextState === 'idle') session.process.kill()
       if (session.info.status !== previousStatus) {
         this.onStatusChanged?.()
         if (session.info.status === 'waiting') this.onChatAttention?.({ ...session.info })
@@ -130,8 +132,11 @@ export class Sessions {
         await this.sandbox.install(profile.provider)
       }
     }
-    await this.sandbox.prepareSkills(profile)
-    await this.sandbox.bus(profile)
+    await Promise.all([
+      !['shell', 'login'].includes(mode) && this.sandbox.shared?.pluginIndex?.refresh(),
+      this.sandbox.prepareSkills(profile),
+      this.sandbox.bus(profile),
+    ])
   }
 
   start(profile, { project, writable, mode, chat, view, loginMethod: requestedMethod }) {
@@ -156,63 +161,98 @@ export class Sessions {
     const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
     if (loginCard) info.view = 'utaru'
-    const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, mode, chat ?? '', id, loginMethod]
-    const sandbox = this.sandbox.terminalArguments(profile, { project, writable }, command)
     const env = { PATH: '/usr/bin:/bin' }
     if (loginCard) env.UTARU_LOGIN_PTY = '1'
-    const process = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
-      { stdio: ['pipe', 'pipe', 'inherit'], env })
-    const session = { process, info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
+    const start = options => {
+      const scope = options.scope
+      const current = info.chat && mode === 'new' ? 'resume' : mode
+      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat ?? '', id, loginMethod]
+      const sandbox = this.sandbox.terminalArguments(profile, { ...options, ...scope }, command)
+      return spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
+        { stdio: ['pipe', 'pipe', 'inherit'], env })
+    }
+    const session = { info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
       startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,
       activity: Date.now(), reportedAt: 0, completedAt: 0, uid: profile.uid, provider: profile.provider, codexOAuth, loginCard,
       statusPath: join(this.sandbox.runtimePath, profile.id, `${id}.status`), remote: null }
     if (['new', 'resume', 'remote'].includes(mode)) session.completionPath = join(this.sandbox.runtimePath, profile.id, `${id}.completed`)
     if (mode === 'login') session.oauthPath = join(this.sandbox.runtimePath, profile.id, `${id}.oauth`)
-    this.#running.set(id, session)
-    process.stdin.on('error', () => {})
-    process.stdout.on('data', data => {
-      session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
-      session.activity = Date.now()
-      this.#refresh(session)
-      // Antigravity has no approval hook. Look for its prompt in new output.
-      if (session.provider === 'antigravity' && session.info.status === 'working' &&
-          waiting.test(data.toString('utf8').replace(ansi, ''))) {
-        session.info.status = 'waiting'
+    const {promise,resolve} = Promise.withResolvers()
+    session.closed = promise
+    const launch = () => {
+      const scope = project && this.sandbox.shared?.policy?.scope(info, () => this.stop(id))
+      let process
+      try {
+        process = ['new', 'resume', 'remote'].includes(mode)
+          ? withPluginRules(this.sandbox, { project, writable, scope }, start) : start({ project, writable, scope })
+      } catch (error) {
+        scope?.release()
+        throw error
+      }
+      session.process = process
+      if (session.size) process.stdin.write(session.size)
+      process.stdin.on('error', () => {})
+      process.stdout.on('data', data => {
+        session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
+        session.activity = Date.now()
+        this.#refresh(session)
+        // Antigravity has no approval hook. Look for its prompt in new output.
+        if (session.provider === 'antigravity' && session.info.status === 'working' &&
+            waiting.test(data.toString('utf8').replace(ansi, ''))) {
+          session.info.status = 'waiting'
+          this.onStatusChanged?.()
+          this.onChatAttention?.({ ...session.info })
+        }
+        if (mode === 'remote' && !session.remote) {
+          const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
+          const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
+          if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
+          else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
+        }
+        for (const client of session.clients) {
+          if (client.bufferedAmount > bufferLimit * 2) client.close(1013)
+          else if (client.readyState === 1) client.send(data)
+        }
+      })
+      process.once('error', error => console.error('UTR-033', id, error.message))
+      process.once('close', code => {
+        scope?.release()
+        session.exitCode = code
+        this.#refresh(session)
+        if (session.refreshPolicy && !session.stopping && !session.switching && !info.stopped) {
+          session.refreshPolicy = false
+          session.remote = null
+          session.buffer = Buffer.from('\x1bc')
+          for (const client of session.clients) if (client.readyState === 1) client.send(session.buffer)
+          try {
+            launch()
+            this.onStatusChanged?.()
+            return
+          } catch (error) {
+            console.error('UTR-033', id, error.message)
+          }
+        }
+        this.#running.delete(id)
+        this.sandbox.invalidateHistory?.(info.profile)
+        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
         this.onStatusChanged?.()
-        this.onChatAttention?.({ ...session.info })
-      }
-      if (mode === 'remote' && !session.remote) {
-        const recent = session.buffer.subarray(-1000).toString('utf8').replace(ansi, '')
-        const url = /https:\/\/antigravity\.google(?:\.com)?\/r\/[A-Za-z0-9._~?&%=/+-]+/.exec(recent)?.[0]
-        if (url || /Remote control on for this session/i.test(recent)) session.remote = { status: 'enabled', url }
-        else if (/remote control is not enabled|failed to (?:start|enable) remote control/i.test(recent)) session.remote = { status: 'failed' }
-      }
-      for (const client of session.clients) {
-        if (client.bufferedAmount > bufferLimit * 2) client.close(1013)
-        else if (client.readyState === 1) client.send(data)
-      }
-    })
-    process.once('error', error => console.error('UTR-033', id, error.message))
-    session.closed = new Promise(resolve => process.once('close', code => {
-      session.exitCode = code
-      this.#refresh(session)
-      this.#running.delete(id)
-      this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
-      this.onStatusChanged?.()
-      try { rmSync(session.statusPath, { force: true }) } catch {}
-      if (session.completionPath) {
-        try { rmSync(session.completionPath, { force: true }) } catch {}
-      }
-      if (session.oauthPath) {
-        try { rmSync(session.oauthPath, { force: true }) } catch {}
-      }
-      for (const client of session.clients) {
-        if (client.readyState !== 1) continue
-        client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
-        client.close(1000)
-      }
-      resolve()
-    }))
+        try { rmSync(session.statusPath, { force: true }) } catch {}
+        if (session.completionPath) {
+          try { rmSync(session.completionPath, { force: true }) } catch {}
+        }
+        if (session.oauthPath) {
+          try { rmSync(session.oauthPath, { force: true }) } catch {}
+        }
+        for (const client of session.clients) {
+          if (client.readyState !== 1) continue
+          client.send(JSON.stringify({ exit: code, coordinated: Boolean(session.stopping) }))
+          client.close(1000)
+        }
+        resolve()
+      })
+    }
+    launch()
+    this.#running.set(id, session)
     return info
   }
 
@@ -288,7 +328,7 @@ export class Sessions {
     session.clients.add(client)
     if (session.buffer.length) client.send(session.buffer)
     const detach = () => {
-      session.clients.delete(client)
+      if (session.clients.delete(client)) session.activity = Date.now()
       session.viewers.delete(client)
     }
     client.on('close', detach)
@@ -315,9 +355,23 @@ export class Sessions {
       }
       const { cols, rows } = data ?? {}
       if (Number.isInteger(cols) && Number.isInteger(rows) && cols >= 2 && cols <= 1000 && rows >= 2 && rows <= 500) {
-        session.process.stdin.write(JSON.stringify({ cols, rows }) + '\n')
+        session.size = JSON.stringify({ cols, rows }) + '\n'
+        session.process.stdin.write(session.size)
       }
     })
+  }
+
+  policyChanged(project,removed,changed) {
+    for (const info of this.web?.list() || []) {
+      if (info.project === project) this.web.get(info.id)?.policyChanged(removed,changed)
+    }
+    if (!changed) return
+    for (const session of this.#running.values()) {
+      if (session.info.project !== project || session.info.mode === 'login') continue
+      this.#refresh(session)
+      session.refreshPolicy = true
+      if (session.info.status === 'idle') session.process.kill()
+    }
   }
 
   stop(id) {
@@ -347,6 +401,7 @@ export class Sessions {
     clearInterval(this.reaper)
     this.web?.close()
     for (const session of this.#running.values()) {
+      session.stopping = true
       this.#refresh(session)
       session.process.kill()
     }
@@ -356,7 +411,7 @@ export class Sessions {
     const { project, chat } = options
     if (chat) {
       const current = this.list().find(item => item.profile === profile.id && item.project === project && item.chat === chat)
-      if (current) return this.web?.get(current.id)?.ready ?? current
+      if (current) return options.preview ? current : this.web?.get(current.id)?.ready ?? current
     }
     return options.view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options)
   }
@@ -370,11 +425,12 @@ export class Sessions {
       throw new Fault('UTR-250', 'Open a saved chat before switching views.', 409)
     }
     if ((info.view ?? 'cli') === view) return info
-    if (info.status !== 'idle' || current.switching || current.setting) {
+    if (info.connecting || info.status !== 'idle' || current.switching || current.setting) {
       throw new Fault('UTR-249', 'Wait for the current chat action to finish.', 409)
     }
     current.switching = true
     try {
+      await this.sandbox.shared?.pluginIndex?.refresh()
       const options = { project: info.project, writable: info.writable, mode: 'resume', chat: info.chat }
       const next = await (view === 'utaru' ? this.web.start(profile, options) : this.start(profile, options))
       await this.stopAndWait(id)

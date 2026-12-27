@@ -48,37 +48,84 @@
     code: { fg: '--code-fg', outline: '--code-outline' },
     agent_message: { fg: '--agent-fg', muted: '--agent-muted', outline: '--agent-outline' },
     accent: { fg: '--utaru-accent-fg', muted: '--utaru-accent-muted', outline: '--utaru-accent-outline' },
+    link: { fg: '--link-fg', muted: '--link-muted', outline: '--link-outline' },
     success: { fg: '--ok-fg', outline: '--ok-outline' },
     warning: { fg: '--warn-fg', outline: '--warn-outline' },
     error: { fg: '--danger-fg', outline: '--danger-outline' },
   };
   const safeImageUrl = /^(?:\/theme-images\/(?:built-in|custom)\/[^"'()\\\s]+\/[^"'()\\\s]+|data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i;
-  let initialTheme, cachedTheme, cachedValue, customApplied = false;
+  let initialTheme, initialLightTheme = 'light', initialDarkTheme = 'dark';
+  let cachedTheme, cachedLightTheme, cachedDarkTheme;
+  let cachedValue, cachedLightValue, cachedDarkValue, customApplied = false;
 
-  function isDarkColor(hex) {
+  function validThemeChoice(value) {
+    return builtIn.includes(value) || Boolean(value?.startsWith('custom:'));
+  }
+
+  function readCachedPalette(key, expectedId) {
+    const raw = localStorage.getItem(key);
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.id === expectedId && validThemeChoice(expectedId) && ['dark', 'light'].includes(parsed.mode)) {
+        return { raw, parsed };
+      }
+    } catch { /* Ignore invalid cached palette. */ }
+    return { raw, parsed: undefined };
+  }
+
+  function relativeLuminance(hex) {
     if (typeof hex !== 'string' || !hexPattern.test(hex)) return null;
     const [r, g, b] = [1, 3, 5].map(offset => {
       const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255;
       return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
     });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.179;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+
+  function contrastRatio(hexA, hexB) {
+    const lumA = relativeLuminance(hexA);
+    const lumB = relativeLuminance(hexB);
+    if (lumA === null || lumB === null) return null;
+    const light = Math.max(lumA, lumB);
+    const dark = Math.min(lumA, lumB);
+    return (light + 0.05) / (dark + 0.05);
+  }
+
+  function isDarkColor(hex) {
+    const lum = relativeLuminance(hex);
+    return lum === null ? null : lum < 0.179;
   }
 
   function contrastInk(hex, lightInk = '#e4e6ed', darkInk = '#20283a') {
-    const dark = isDarkColor(hex);
-    if (dark === null) return null;
-    return dark ? lightInk : darkInk;
+    const lightRatio = contrastRatio(hex, lightInk);
+    const darkRatio = contrastRatio(hex, darkInk);
+    if (lightRatio === null || darkRatio === null) {
+      const dark = isDarkColor(hex);
+      return dark === null ? null : (dark ? lightInk : darkInk);
+    }
+    const bestThemeInk = lightRatio >= darkRatio ? lightInk : darkInk;
+    if (Math.max(lightRatio, darkRatio) >= 3) return bestThemeInk;
+    const whiteRatio = contrastRatio(hex, '#ffffff') ?? 0;
+    const blackRatio = contrastRatio(hex, '#111319') ?? 0;
+    return whiteRatio >= blackRatio ? '#ffffff' : '#111319';
   }
 
   try {
     const saved = localStorage.getItem('utaru.chatTheme');
-    if (builtIn.includes(saved) || saved?.startsWith('custom:')) initialTheme = saved;
-    cachedValue = localStorage.getItem('utaru.chatThemePalette');
-    const custom = JSON.parse(cachedValue);
-    if (custom?.id === initialTheme && (builtIn.includes(initialTheme) || initialTheme?.startsWith('custom:')) &&
-        ['dark', 'light'].includes(custom.mode)) {
-      cachedTheme = custom;
-    }
+    if (saved === 'auto' || validThemeChoice(saved)) initialTheme = saved;
+    const savedLight = localStorage.getItem('utaru.chatThemeLight');
+    if (validThemeChoice(savedLight)) initialLightTheme = savedLight;
+    const savedDark = localStorage.getItem('utaru.chatThemeDark');
+    if (validThemeChoice(savedDark)) initialDarkTheme = savedDark;
+    const mainCache = readCachedPalette('utaru.chatThemePalette', initialTheme);
+    cachedValue = mainCache.raw;
+    cachedTheme = mainCache.parsed;
+    const lightCache = readCachedPalette('utaru.chatThemePaletteLight', initialLightTheme);
+    cachedLightValue = lightCache.raw;
+    cachedLightTheme = lightCache.parsed;
+    const darkCache = readCachedPalette('utaru.chatThemePaletteDark', initialDarkTheme);
+    cachedDarkValue = darkCache.raw;
+    cachedDarkTheme = darkCache.parsed;
   } catch { /* The application can still load its server preferences. */ }
 
   function clearBackgroundImage() {
@@ -117,10 +164,24 @@
           if (target.muted) root.style.removeProperty(target.muted);
           root.style.removeProperty(target.outline);
         } else {
-          root.style.setProperty(target.fg, darkSurface ? lightText : darkText);
-          if (target.muted) root.style.setProperty(target.muted, darkSurface ? lightMuted : darkMuted);
-          root.style.setProperty(target.outline, darkSurface ? lightBorder : darkBorder);
+          const fg = contrastInk(surfaceColor, lightText, darkText);
+          const useLight = fg === lightText || fg === '#ffffff';
+          root.style.setProperty(target.fg, fg);
+          if (target.muted) root.style.setProperty(target.muted, useLight ? lightMuted : darkMuted);
+          root.style.setProperty(target.outline, useLight ? lightBorder : darkBorder);
         }
+      }
+      const barBg = colors?.windows ?? colors?.header;
+      if (typeof barBg === 'string' && hexPattern.test(barBg)) root.style.setProperty('--bar-bg', barBg);
+      else root.style.removeProperty('--bar-bg');
+      const vividAccent = colors?.link ?? colors?.accent;
+      if (typeof vividAccent === 'string' && hexPattern.test(vividAccent)) {
+        root.style.setProperty('--accent', vividAccent);
+        const accentFg = contrastInk(vividAccent, lightText, darkText);
+        if (accentFg) root.style.setProperty('--accent-fg', accentFg);
+      } else {
+        root.style.removeProperty('--accent');
+        root.style.removeProperty('--accent-fg');
       }
       const bgHex = hexPattern.test(colors?.background || '') ? colors.background.toLowerCase() : '';
       const agentHex = hexPattern.test(colors?.agent_message || '') ? colors.agent_message.toLowerCase() : bgHex;
@@ -146,9 +207,37 @@
       if (value) localStorage.setItem('utaru.chatThemePalette', value);
       else localStorage.removeItem('utaru.chatThemePalette');
       cachedValue = value;
+      cachedTheme = custom || undefined;
     } catch { /* The running interface can still use the theme. */ }
   }
 
-  window.UtaruChatTheme = { initialTheme, cachedTheme, builtIn, properties, contrastInk, apply, cache };
-  if (initialTheme) apply(initialTheme, cachedTheme);
+  function cacheForMode(mode, custom) {
+    const key = mode === 'light' ? 'utaru.chatThemePaletteLight' : 'utaru.chatThemePaletteDark';
+    const prev = mode === 'light' ? cachedLightValue : cachedDarkValue;
+    const value = custom ? JSON.stringify(custom) : null;
+    if (value === prev) return;
+    try {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+      if (mode === 'light') {
+        cachedLightValue = value;
+        cachedLightTheme = custom || undefined;
+      } else {
+        cachedDarkValue = value;
+        cachedDarkTheme = custom || undefined;
+      }
+    } catch { /* The running interface can still use the theme. */ }
+  }
+
+  window.UtaruChatTheme = {
+    initialTheme, initialLightTheme, initialDarkTheme,
+    cachedTheme, cachedLightTheme, cachedDarkTheme,
+    builtIn, properties, contrastInk, apply, cache, cacheForMode,
+  };
+  if (initialTheme === 'auto') {
+    const systemDark = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    apply(systemDark ? initialDarkTheme : initialLightTheme, systemDark ? cachedDarkTheme : cachedLightTheme);
+  } else if (initialTheme) {
+    apply(initialTheme, cachedTheme);
+  }
 })();

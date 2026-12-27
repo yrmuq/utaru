@@ -1,3 +1,4 @@
+import { validUploadName } from './uploads.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
 import { StdioRPC } from './stdio-rpc.mjs'
 import { Fault } from './fault.mjs'
@@ -5,10 +6,38 @@ import { antigravityModelVariant } from './webhook-models.mjs'
 
 const textContent = blocks => Array.isArray(blocks)
   ? blocks.map(block => block?.type === 'text' ? block.text : block?.name || '').filter(Boolean).join('\n') : ''
-const uploadedPaths = files => files.flatMap(file => file.path ? [`${JSON.stringify(file.name)} → ${JSON.stringify(file.path)}`] : []).join('\n')
+const rangeMarker = '\tRead only this range if supported (pages, sheet/cells or time): '
+const uploadedPaths = files => files.filter(file => file.path).map(file =>
+  JSON.stringify(file.name) + ' → ' + JSON.stringify(file.path) + (file.range ? rangeMarker + JSON.stringify(file.range) : '')
+).join('\n')
+function agentStatus(status) {
+  switch (status) {
+    case 'running': case 'pendingInit': case 'pending': case 'in_progress': return 'working'
+    case 'waiting': case 'awaiting_approval': return 'waiting'
+    case 'completed': case 'succeeded': return 'completed'
+    case 'failed': case 'errored': case 'notFound': return 'failed'
+    case 'interrupted': case 'shutdown': case 'cancelled': return 'stopped'
+    default: return undefined
+  }
+}
+
 const imageMimes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
+const mimeToExt = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' }
 const imageExt = /\.(?:png|jpe?g|webp|gif)$/i
 const dataImageUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i
+
+function persistPublicImage(sandbox, project, mime, base64Data) {
+  if (!sandbox?.shared?.publicFiles || !project || !base64Data || !imageMimes.has(mime)) return null
+  try {
+    const clean = base64Data.startsWith('data:') ? base64Data.slice(base64Data.indexOf(',') + 1) : base64Data
+    const bytes = Buffer.from(clean, 'base64')
+    if (!bytes.length) return null
+    const saved = sandbox.shared.publicFiles.saveImage(project, bytes, mimeToExt[mime] || 'png')
+    return saved ? { type: 'image', name: saved.name, url: saved.url } : null
+  } catch {
+    return null
+  }
+}
 
 function uploadImageUrl(project, filePath) {
   if (typeof filePath !== 'string' || !project) return null
@@ -19,32 +48,92 @@ function uploadImageUrl(project, filePath) {
   return `/api/uploads/${encodeURIComponent(project)}/${encodeURIComponent(name)}`
 }
 
-function promptAttachmentFiles(project, files) {
-  return files.map(file => {
-    if (!file.data) return file.name
-    const url = uploadImageUrl(project, file.path) ?? `data:${file.mime};base64,${file.data}`
-    return { type: 'image', name: file.name, url }
+function localImage(project, path) {
+  if (typeof path !== 'string' || !imageExt.test(path)) return null
+  const upload = uploadImageUrl(project, path)
+  if (upload) return upload
+  if (path.startsWith('/shared/public/') || (project && path.startsWith(`/projects/${project}/`))) {
+    if (!path.split('/').slice(1).every(validUploadName)) return null
+    return path.split('/').map(encodeURIComponent).join('/')
+  }
+  return null
+}
+
+function images(project, blocks = []) {
+  if (!Array.isArray(blocks)) return []
+  return blocks.flatMap(block => {
+    if (!['image', 'localImage', 'image_url', 'output_image', 'inputImage'].includes(block?.type)) return []
+    const raw = block.url || block.imageUrl || block.image_url?.url || block.image_url ||
+      (imageMimes.has(block.mimeType) && block.data ? `data:${block.mimeType};base64,${block.data}` : '')
+    const local = localImage(project, block.path || raw)
+    const url = local || (typeof raw === 'string' && dataImageUrl.test(raw) ? raw : null)
+    return [{ type: 'image', ...(url && { url }), ...(local && { name: (block.path || raw).split('/').pop() }) }]
   })
 }
 
-function textUploadImages(project, text) {
-  if (typeof text !== 'string' || !project) return []
-  const found = []
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const sep = line.lastIndexOf('" → "')
-    if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) continue
-    let name, filePath
-    try {
-      name = JSON.parse(line.slice(0, sep + 1))
-      filePath = JSON.parse(line.slice(sep + 4))
-    } catch { continue }
-    if (typeof name !== 'string' || typeof filePath !== 'string') continue
-    const url = uploadImageUrl(project, filePath)
-    if (url) found.push({ type: 'image', name, url })
-  }
-  return found
+function uploadedFile(project, manifest) {
+  const [line, selection, extra] = manifest.split(rangeMarker)
+  if (extra !== undefined) return null
+  const sep = line.lastIndexOf('" → "')
+  if (sep < 1 || !line.startsWith('"') || !line.endsWith('"')) return null
+  try {
+    const range = selection && JSON.parse(selection)
+    if (selection !== undefined && (!range || typeof range !== 'string' || range.length > 120)) return null
+    const name = JSON.parse(line.slice(0, sep + 1))
+    const path = JSON.parse(line.slice(sep + 4))
+    const prefix = `/uploads/${project}/`
+    if (!validUploadName(name) || typeof path !== 'string' || !path.startsWith(prefix) ||
+        !validUploadName(path.slice(prefix.length))) return null
+    const url = uploadImageUrl(project, path)
+    return url ? { type: 'image', name, url } : { type: 'file', name, ...(range && { range }), url: path.split('/').map(encodeURIComponent).join('/') }
+  } catch { return null }
 }
+
+// Only collapse Utaru's generated prefix and trailing upload manifest. Keep provider input intact.
+export function userPresentation(project, text, inline = [], native = []) {
+  const skills = new Set(native.map(block => block.name).filter(Boolean))
+  const lines = text.split(/\r?\n/)
+  let start = 0
+  for (const line of lines) {
+    if (line.startsWith('$') && skills.has(line.slice(1))) { start++; continue }
+    const match = /^Use skill ("(?:[^"\\]|\\.)*") from ("(?:[^"\\]|\\.)*")$/.exec(line)
+    if (!match) break
+    try {
+      if (!/^\/skills\/.+\/SKILL\.md$/.test(JSON.parse(match[2]))) break
+      skills.add(JSON.parse(match[1]))
+      start++
+    } catch { break }
+  }
+  let files = []
+  let end = lines.length
+  for (let i = start; i < lines.length; i++) {
+    const file = uploadedFile(project, lines[i])
+    if (!file) continue
+    const group = [file]
+    let j = i + 1
+    while (j < lines.length) {
+      const next = uploadedFile(project, lines[j])
+      if (!next) break
+      group.push(next)
+      j++
+    }
+    while (j < lines.length && !lines[j].trim()) j++
+    if (j < lines.length && !group.some(f => f.type === 'file' && lines[j] === f.name + ':') &&
+        !lines.slice(j).every(line => !line || group.some(f => f.name === line))) continue
+    files = group
+    end = i
+    break
+  }
+  const pending = new Set(files.filter(file => file.type === 'image').map(file => file.url))
+  for (const image of inline) {
+    if (pending.delete(image.url)) continue
+    if (pending.size && (!image.url || image.url.startsWith('data:'))) pending.delete(pending.values().next().value)
+    else files.push(image)
+  }
+  return { role: 'user', text: start || end < lines.length ? lines.slice(start, end).join('\n').trimEnd() : text,
+    files, ...(skills.size && { skills: [...skills] }) }
+}
+
 const withDefault = (values, current) => ({ values, current: values.some(item => item.id === current) ? current : '' })
 const valueOptions = options => (options ?? []).flatMap(option =>
   Array.isArray(option.options) ? valueOptions(option.options) :
@@ -61,6 +150,21 @@ const codexApprovalModes = {
   never: { label: 'No confirmations', approvalPolicy: 'never', approvalsReviewer: 'user' },
 }
 const codexModeOptions = Object.entries(codexApprovalModes).map(([id, options]) => selector(id, options.label))
+const codexSummaryValues = ['auto', 'concise', 'detailed', 'none']
+const codexSummaryOptions = codexSummaryValues.map(id => selector(id))
+
+function computeContextUsage(used, limit) {
+  if (!Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit <= 0) return null
+  return { used: Math.round(used), limit: Math.round(limit), percent: Math.min(100, Math.round((used / limit) * 100)) }
+}
+
+function parseAgyUsageText(text) {
+  if (typeof text !== 'string' || !text) return null
+  const pct = /\bctx\s+(\d{1,3})%/i.exec(text) || /context(?:\s+window)?[^\n%]{0,40}?(\d{1,3})%/i.exec(text)
+  if (!pct) return null
+  const percent = Math.max(0, Math.min(100, Number(pct[1])))
+  return { used: null, limit: null, percent }
+}
 const reportedWarning = item => (item?.warning === true || typeof item?.warning === 'string' && Boolean(item.warning.trim()) ||
   Array.isArray(item?.warnings) && item.warnings.length > 0) || undefined
 
@@ -72,10 +176,12 @@ function noSearchMatches(item) {
 
 export class CodexChat {
   approvalMode = 'ask'
+  summary = 'auto'
   reportedError = null
   idleGraceTimer = null
 
   constructor(sandbox, profile, context) {
+    this.sandbox = sandbox
     this.context = context
     this.rpc = new CodexRPC(sandbox, profile, {
       project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
@@ -95,6 +201,9 @@ export class CodexChat {
     } else if (defaultNewMode) {
       this.approvalMode = 'auto-review'
     }
+    if (savedSettings.summary && codexSummaryValues.includes(savedSettings.summary)) {
+      this.summary = savedSettings.summary
+    }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
       chat ? { ...params, threadId: chat, excludeTurns: true } : params, 45_000)
@@ -103,17 +212,34 @@ export class CodexChat {
     this.paginated = result.thread.historyMode === 'paginated'
     this.context.identify(this.thread)
     if (defaultNewMode) this.context.saveSettings?.({ mode: this.approvalMode })
-    this.context.options({ ...this.nextOptions({}), attachments: { image: true, text: true }, commands: ['compact'] })
-    if (chat) {
+    this.context.options({
+      ...this.nextOptions({}),
+      attachments: { image: true, audio: true, video: true, pdf: true, text: true },
+      commands: ['compact', 'goal', 'persistent'],
+      canFork: true,
+    })
+    const history = async () => {
+      if (!chat) return
       try { await this.history() }
       catch (error) {
         if (error.code !== -32601) throw error
         const previous = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 45_000)
-        this.context.prepend(this.transcript(previous?.thread?.turns ?? []))
+        const allTurns = previous?.thread?.turns ?? []
+        if (allTurns.length > 25) {
+          this.bufferedTurns = allTurns.slice(0, -25)
+          this.context.prepend(this.transcript(allTurns.slice(-25)))
+          this.context.options({ history: 'buffered' })
+        } else {
+          this.bufferedTurns = null
+          this.context.prepend(this.transcript(allTurns))
+        }
       }
     }
-    await this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
-      { ...savedSettings, staleMode })
+    await Promise.all([
+      history(),
+      this.models(result.model || result.thread.model, result.reasoningEffort || result.thread.reasoningEffort,
+        { ...savedSettings, staleMode }),
+    ])
   }
 
   async models(model, effort, saved = {}) {
@@ -162,13 +288,21 @@ export class CodexChat {
 
   nextOptions(pending) {
     const mode = withDefault(codexModeOptions, pending.mode ?? this.approvalMode)
-    if (!this.modelsById) return { mode }
+    const summary = withDefault(codexSummaryOptions, pending.summary ?? this.summary)
+    if (!this.modelsById) return { mode, summary }
     const modelId = pending.model ?? this.model
     const model = this.modelsById.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
-    const effort = modelId === this.model ? this.effort || model?.defaultReasoningEffort : model?.defaultReasoningEffort
+    const effort = (modelId === this.model && !pending.model)
+      ? (this.effort || model?.defaultReasoningEffort)
+      : model?.defaultReasoningEffort
     return {
-      mode, model: withDefault(Array.from(this.modelsById.values(), item => selector(item.model, item.displayName)), modelId),
+      mode, summary,
+      model: withDefault(Array.from(this.modelsById.values(), item => ({
+        ...selector(item.model, item.displayName),
+        efforts: (item.supportedReasoningEfforts ?? []).map(row => row.reasoningEffort),
+        ...(item.defaultReasoningEffort ? { defaultEffort: item.defaultReasoningEffort } : {}),
+      })), modelId),
       effort: withDefault(efforts, pending.effort ?? effort),
     }
   }
@@ -179,10 +313,27 @@ export class CodexChat {
       this.effort = this.modelsById.get(value).defaultReasoningEffort
     } else if (kind === 'effort' && this.modelsById?.get(this.model)?.supportedReasoningEfforts?.some(row => row.reasoningEffort === value)) {
       this.effort = value
+    } else if (kind === 'summary' && codexSummaryValues.includes(value)) {
+      this.summary = value
     } else if (kind === 'mode' && Object.hasOwn(codexApprovalModes, value)) {
       this.approvalMode = value
     } else throw new Fault('UTR-241', 'This chat option is unavailable.')
     this.updateOptions()
+  }
+
+  async fork(lastTurnId = null) {
+    const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
+    const result = await this.rpc.request('thread/fork', {
+      threadId: this.thread,
+      cwd: this.context.cwd,
+      ...(this.model && { model: this.model }),
+      approvalPolicy,
+      approvalsReviewer,
+      ...(lastTurnId ? { lastTurnId } : {}),
+    }, 45_000)
+    const id = result?.thread?.id
+    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    return id
   }
 
   async revert(beforeTurnId) {
@@ -192,6 +343,12 @@ export class CodexChat {
   }
 
   async history(cursor) {
+    if (cursor === 'buffered' && Array.isArray(this.bufferedTurns) && this.bufferedTurns.length) {
+      const chunk = this.bufferedTurns.splice(-25)
+      this.context.prepend(this.transcript(chunk))
+      this.context.options({ history: this.bufferedTurns.length ? 'buffered' : null })
+      return
+    }
     const result = await this.rpc.request('thread/turns/list', {
       threadId: this.thread, cursor, sortDirection: 'desc', limit: 25, itemsView: 'full',
     }, 45_000)
@@ -209,6 +366,7 @@ export class CodexChat {
         ? (turn.completedAt - turn.startedAt) * 1000 : undefined)
       let firstUser = true
       return source.flatMap(item => {
+        if (item.type === 'collabAgentToolCall') this.agents(item, true)
         const rendered = this.item(item)
         if (!rendered) return []
         if (rendered.role === 'user') {
@@ -230,23 +388,24 @@ export class CodexChat {
     if (!item?.id) return null
     if (item.type === 'userMessage') {
       const text = textContent(item.content?.filter(block => block.type !== 'skill'))
-      const fromText = textUploadImages(this.context.info.project, text)
-      let textIndex = 0
-      const files = (item.content ?? []).filter(block => ['image', 'localImage'].includes(block.type)).map(block => {
-        if (block.type === 'localImage') {
-          const url = uploadImageUrl(this.context.info.project, block.path)
-          if (url) return { type: 'image', name: block.path.split('/').pop(), url }
-        }
-        const matched = fromText[textIndex++]
-        if (matched) return matched
-        if (block.type === 'image' && typeof block.url === 'string' && dataImageUrl.test(block.url)) {
-          return { type: 'image', url: block.url }
-        }
-        return { type: 'image' }
-      })
-      return { role: 'user', text, files: files.length ? files : fromText }
+      return userPresentation(this.context.info.project, text, images(this.context.info.project, item.content),
+        (item.content ?? []).filter(block => block.type === 'skill'))
     }
-    if (item.type === 'agentMessage') return { role: 'agent', text: item.text || '', phase: item.phase ?? undefined }
+    if (item.type === 'agentMessage') {
+      const blocks = Array.isArray(item.content) ? item.content : []
+      const files = images(this.context.info.project, blocks)
+      return { role: 'agent', text: item.text || textContent(blocks.filter(b => b.type === 'text')),
+        phase: item.phase ?? undefined, ...(files.length && { files }) }
+    }
+    if ((item.type === 'imageGeneration' || item.type === 'imageGenerationAnimation' || item.type === 'image_generation_animation') &&
+        typeof item.result === 'string' && item.result) {
+      const isGif = item.type !== 'imageGeneration' || item.mimeType === 'image/gif' || item.format === 'gif' || item.result.startsWith('R0lGOD')
+      const mime = isGif ? 'image/gif' : (imageMimes.has(item.mimeType) ? item.mimeType : 'image/png')
+      const persisted = persistPublicImage(this.sandbox, this.context.info.project, mime, item.result)
+      if (persisted) return { role: 'agent', files: [persisted] }
+      const url = item.result.startsWith('data:') ? item.result : `data:${mime};base64,${item.result}`
+      if (dataImageUrl.test(url)) return { role: 'agent', files: [{ type: 'image', url }] }
+    }
     if (item.type === 'reasoning') {
       const summary = (item.summary ?? []).filter(part => part.trim()).join('\n\n')
       return { role: 'thought', text: summary || undefined }
@@ -263,9 +422,11 @@ export class CodexChat {
       text: (item.changes ?? []).map(change => change.diff).join('\n'), status: item.status,
       ...(reportedWarning(item) ? { warning: true } : {}) }
     if (item.type === 'mcpToolCall') {
+      const files = images(this.context.info.project, item.result?.content?.filter(block =>
+        block.annotations?.audience?.includes('user') ?? true))
       const output = item.result?.content?.filter(block => block?.type === 'text' &&
         (block.annotations?.audience?.includes('user') ?? true))
-      return { role: 'tool', kind: 'mcp', title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
+      return { role: 'tool', kind: 'mcp', ...(files.length && { files }), title: [item.server, item.tool || item.type].filter(Boolean).join(' · '),
         status: item.error || item.result?.isError ? 'failed' : item.status, text: item.error?.message || textContent(output),
         ...(reportedWarning(item) || reportedWarning(item.result) ? { warning: true } : {}) }
     }
@@ -274,6 +435,21 @@ export class CodexChat {
         status: item.status, ...(reportedWarning(item) ? { warning: true } : {}) }
     }
     return null
+  }
+
+  agents(item, history = false) {
+    const states = item.agentsStates ?? {}
+    const ids = new Set([...(item.receiverThreadIds ?? []), ...Object.keys(states)])
+    for (const id of ids) {
+      const state = states[id]
+      const status = agentStatus(state?.status)
+      if (history && this.context.loaded && this.context.hasAgent?.(id)) continue
+      this.context.trackAgent?.(id, {
+        task: ['spawnAgent', 'followupTask'].includes(item.tool) ? item.prompt : undefined,
+        title: state?.agentNickname, role: state?.agentRole, result: state?.message,
+        status: history && status === 'working' ? 'idle' : status,
+      })
+    }
   }
 
   #clearIdleGrace() {
@@ -297,7 +473,21 @@ export class CodexChat {
   }
 
   event(method, params) {
-    if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) return
+    if (method === 'thread/started' && this.thread && params?.thread?.parentThreadId === this.thread) {
+      const child = params.thread
+      this.context.trackAgent?.(child.id, { title: child.agentNickname, role: child.agentRole,
+        status: child.status?.type === 'active' ? 'working' : 'idle' })
+      return
+    }
+    if (!params || (params.threadId && this.thread && params.threadId !== this.thread)) {
+      if (method === 'thread/status/changed' && this.context.hasAgent?.(params?.threadId)) {
+        const status = params.status
+        const waiting = status?.activeFlags?.some(flag => ['waitingOnApproval', 'waitingOnUserInput'].includes(flag))
+        this.context.trackAgent(params.threadId, { status: waiting ? 'waiting' :
+          status?.type === 'active' ? 'working' : status?.type === 'systemError' ? 'failed' : 'idle' })
+      }
+      return
+    }
     this.context.touch?.()
     if (method === 'turn/started') {
       this.#clearIdleGrace()
@@ -305,12 +495,14 @@ export class CodexChat {
       this.turn = params.turn?.id
       this.firstUserId = null
       this.context.working()
+      this.context.setPhase?.('thinking')
       if (this.cancelRequested) void this.cancel().catch(error => this.context.error(error.message))
     } else if (method === 'turn/completed') {
       this.#finishTurn(params.turn?.status === 'completed', params.turn?.error?.message, params.turn?.error?.codexErrorInfo)
     } else if (method === 'thread/compacted' && this.compacting) {
       this.#finishTurn(true)
     } else if (method === 'error') {
+      if (params.willRetry === true) this.context.setPhase?.('retry')
       if (params.willRetry === false) {
         this.#finishTurn(false, params.error?.message || params.message, params.error?.codexErrorInfo)
       }
@@ -331,15 +523,24 @@ export class CodexChat {
         this.#clearIdleGrace()
       }
     } else if (method === 'item/started' || method === 'item/completed') {
+      if (params.item?.type === 'collabAgentToolCall') this.agents(params.item)
       const item = this.item(params.item)
       if (this.paginated && item?.role === 'user' && this.turn) {
         this.firstUserId ??= params.item.id
         if (params.item.id === this.firstUserId) item.editTurn = this.turn
       }
+      if (method === 'item/started' && item?.role === 'tool') {
+        this.context.setPhase?.(item.kind === 'execute' ? 'command' :
+          item.kind === 'collabAgentToolCall' ? 'agents' : 'tool', item.title || item.kind || '')
+      } else if (method === 'item/completed' && item?.role === 'tool') {
+        this.context.setPhase?.('thinking')
+      }
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
+      this.context.setPhase?.('responding')
       this.context.append(params.itemId, 'agent', params.delta)
     } else if (method === 'item/reasoning/summaryTextDelta') {
+      this.context.setPhase?.('thinking')
       this.context.append(params.itemId, 'thought', params.delta)
     } else if (method === 'item/reasoning/summaryPartAdded' && params.summaryIndex > 0) {
       this.context.append(params.itemId, 'thought', '\n\n')
@@ -347,10 +548,29 @@ export class CodexChat {
       this.context.append(params.itemId, 'plan', params.delta)
     } else if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
       this.context.append(params.itemId, 'tool', params.delta)
+    } else if (method === 'item/mcpToolCall/progress') {
+      const message = typeof params.message === 'string' ? params.message.trim() : ''
+      if (message) this.context.setPhase?.('mcp', message)
     } else if (method === 'turn/plan/updated') {
+      const planSteps = (params.plan ?? []).map(entry => ({
+        title: entry.step,
+        status: entry.status === 'completed' ? 'done' : entry.status === 'inProgress' ? 'in_progress' : 'pending',
+      }))
+      this.context.setSteps?.(planSteps)
       this.context.item(params.turnId + ':plan', {
         role: 'plan', text: (params.plan ?? []).map(entry => (entry.status === 'completed' ? '✓ ' : '• ') + entry.step).join('\n'),
       })
+    } else if (method === 'thread/tokenUsage/updated') {
+      const used = params.tokenUsage?.last?.totalTokens ?? params.tokenUsage?.total?.totalTokens
+      const limit = params.tokenUsage?.modelContextWindow
+      const usage = computeContextUsage(used, limit)
+      if (usage) this.context.options({ contextUsage: usage })
+    } else if (method === 'thread/goal/updated') {
+      const goal = params.goal ?? params
+      const label = [goal?.status, goal?.objective].filter(Boolean).join(': ')
+      if (label) this.context.item('goal:status', { role: 'plan', text: `Goal (${label})` })
+    } else if (method === 'thread/goal/cleared') {
+      this.context.item('goal:status', { role: 'plan', text: 'Goal cleared' })
     } else if (method === 'serverRequest/resolved') {
       this.context.resolved(params.requestId)
     }
@@ -392,10 +612,13 @@ export class CodexChat {
 
   #buildInput(text, files, skills = []) {
     const input = []
-    const plain = [text, uploadedPaths(files), ...files.filter(file => file.text !== undefined).map(file => file.name + ':\n' + file.text)]
+    const plain = [text, uploadedPaths(files), ...files.filter(file => !file.range && file.text !== undefined).map(file => file.name + ':\n' + file.text)]
       .filter(Boolean).join('\n\n')
     if (plain) input.push({ type: 'text', text: plain, text_elements: [] })
-    for (const file of files.filter(file => file.data)) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const file of files.filter(file => file.data && imageMimes.has(file.mime))) input.push({ type: 'image', url: `data:${file.mime};base64,${file.data}` })
+    for (const file of files.filter(file => !file.range && file.data && file.kind === 'audio' && file.mime)) {
+      input.push({ type: 'audio', url: `data:${file.mime};base64,${file.data}`, mimeType: file.mime })
+    }
     for (const { name, path } of skills) input.push({ type: 'skill', name, path })
     return input
   }
@@ -414,6 +637,7 @@ export class CodexChat {
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
+      ...(this.summary && { summary: this.summary }),
       approvalPolicy, approvalsReviewer,
     }, 45_000)
     const status = result?.turn?.status
@@ -425,7 +649,7 @@ export class CodexChat {
     if (this.turn && this.cancelRequested) await this.cancel()
   }
 
-  async command(name) {
+  async command(name, text = '') {
     if (name === 'compact') {
       this.turn = null
       this.reportedError = null
@@ -433,6 +657,35 @@ export class CodexChat {
       this.compacting = true
       try { await this.rpc.request('thread/compact/start', { threadId: this.thread }) }
       catch (error) { this.compacting = false; throw error }
+    } else if (name === 'goal') {
+      const objective = String(text || '').trim()
+      if (!objective) {
+        const res = await this.rpc.request('thread/goal/get', { threadId: this.thread })
+        const g = res?.goal ?? res
+        const info = g?.objective ? `Goal (${g.status || 'active'}): ${g.objective}` : 'No active goal.'
+        this.context.item(this.context.id(), { role: 'plan', text: info })
+        this.context.finish(true)
+      } else if (/^(?:clear|off|stop|cancel)$/i.test(objective)) {
+        await this.rpc.request('thread/goal/clear', { threadId: this.thread })
+        this.context.item(this.context.id(), { role: 'plan', text: 'Goal cleared.' })
+        this.context.finish(true)
+      } else {
+        await this.rpc.request('thread/goal/set', { threadId: this.thread, objective, status: 'active', origin: 'user' })
+        this.context.item(this.context.id(), { role: 'plan', text: `Goal (active): ${objective}` })
+        this.context.finish(true)
+      }
+    } else if (name === 'persistent') {
+      const current = await this.rpc.request('thread/goal/get', { threadId: this.thread }).catch(() => null)
+      const g = current?.goal ?? current
+      const nextStatus = g?.status === 'active' ? 'paused' : 'active'
+      await this.rpc.request('thread/goal/set', {
+        threadId: this.thread,
+        ...(g?.objective ? { objective: g.objective } : {}),
+        status: nextStatus,
+        origin: 'user',
+      })
+      this.context.item(this.context.id(), { role: 'plan', text: `Persistent mode: ${nextStatus}` })
+      this.context.finish(true)
     } else throw new Fault('UTR-242', 'This command needs the native CLI.')
   }
 
@@ -464,7 +717,7 @@ export class CodexChat {
         this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
         return
       }
-      this.context.touch?.()
+      this.context.providerAlive?.()
     } catch (error) {
       if (error?.code === 'ETIMEDOUT' && this.context.info.status === 'working') {
         this.#finishTurn(false, error.message)
@@ -569,18 +822,60 @@ export class AntigravityChat {
     if (persistStale && Object.keys(stale).length) this.context.saveSettings?.(stale)
   }
 
+  acpHttpMcpConfig() {
+    if (!this.canHttpMcp || !this.context.info?.project) return { mcpServers: [], eagerMcpServers: [] }
+    const active = this.sandbox?.shared?.pluginIndex?.activePlugins?.(this.context.info.project) ?? []
+    const mcpServers = []
+    const eagerMcpServers = []
+    for (const plugin of active) {
+      if (!plugin.mcp || typeof plugin.mcp !== 'object') continue
+      for (const [name, cfg] of Object.entries(plugin.mcp)) {
+        if (!cfg || typeof cfg.url !== 'string' || !/^https?:\/\//i.test(cfg.url) || cfg.command) continue
+        const serverName = `utaru-plugin-${plugin.id}-${name}`
+        const headers = cfg.headers && typeof cfg.headers === 'object'
+          ? Object.entries(cfg.headers).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').map(([k, v]) => ({ name: k, value: v }))
+          : []
+        mcpServers.push({ type: 'http', name: serverName, url: cfg.url, headers })
+        if (cfg.eager === true) eagerMcpServers.push(serverName)
+      }
+    }
+    return { mcpServers, eagerMcpServers }
+  }
+
   async open(chat, saved) {
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
-    const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
+    const result = await this.rpc.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: { mcpCapabilities: { http: true }, elicitation: { form: {} } },
+      clientInfo: { name: 'utaru', title: 'Utaru', version: '1' },
+    })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
     const capabilities = result.agentCapabilities ?? {}
     this.canLoadSession = Boolean(capabilities.loadSession)
-    this.context.options({ attachments: { image: capabilities.promptCapabilities?.image === true, text: true } })
+    this.canAudio = capabilities.promptCapabilities?.audio === true
     this.embedded = capabilities.promptCapabilities?.embeddedContext === true
+    this.canHttpMcp = capabilities.mcpCapabilities?.http === true
+    this.canFork = Boolean(capabilities.sessionCapabilities?.fork || capabilities.session_capabilities?.fork)
+    this.context.options({
+      attachments: {
+        image: capabilities.promptCapabilities?.image === true,
+        // Files are also available at the project upload path without inline ACP support.
+        audio: true,
+        video: true,
+        pdf: true,
+        text: true,
+      },
+      canFork: this.canFork,
+    })
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
-    const base = { cwd: this.context.cwd, mcpServers: [] }
+    const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
+    const base = {
+      cwd: this.context.cwd,
+      mcpServers,
+      ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
+    }
     this.session = chat
+    const times = chat && this.promptTimes(chat)
     this.replaying = Boolean(chat)
     this.replayMessages.clear()
     const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
@@ -591,7 +886,7 @@ export class AntigravityChat {
     this.replayMessages.clear()
     this.lastMessage = null
     this.context.identify(this.session)
-    if (chat) this.context.restoreAntigravityHistory(await this.promptTimes(chat))
+    if (chat) this.context.restoreAntigravityHistory(await times)
     this.configure(opened)
     if (!chat && !savedSettings.mode && this.options?.mode?.values?.some(option => option.id === 'auto')) {
       if (this.options.mode.current !== 'auto') {
@@ -628,6 +923,16 @@ export class AntigravityChat {
       if (this.turbo) options.mode = { ...options.mode, current: 'turbo' }
     }
     this.variants = null
+    this.modelEfforts = new Map()
+    if (Array.isArray(this.models?.availableModels)) {
+      for (const row of this.models.availableModels) {
+        if (typeof row?.modelId !== 'string') continue
+        const { base, variant } = antigravityModelVariant(row.modelId)
+        const list = this.modelEfforts.get(base) ?? []
+        if (variant && !list.includes(variant)) list.push(variant)
+        this.modelEfforts.set(base, list)
+      }
+    }
     if (!this.categories.has('effort') && options.model.values.length) {
       const byBase = new Map()
       for (const option of options.model.values) {
@@ -643,6 +948,19 @@ export class AntigravityChat {
           entries[0].label.replace(/\s*\(?(?:low|medium|high|xhigh|max)\)?$/i, '').trim() || entries[0].label)), selected.base)
         options.effort = withDefault((byBase.get(selected.base) ?? []).filter(entry => entry.variant)
           .map(entry => selector(entry.variant)), selected.variant)
+        for (const [base, entries] of byBase) {
+          this.modelEfforts.set(base, entries.filter(entry => entry.variant).map(entry => entry.variant))
+        }
+      }
+    } else if (options.model.current) {
+      this.modelEfforts.set(options.model.current, options.effort.values.map(entry => entry.id))
+    }
+    if (this.modelEfforts.size && options.model.values.length) {
+      options.model = {
+        ...options.model,
+        values: options.model.values.map(item => this.modelEfforts.has(item.id)
+          ? { ...item, efforts: [...this.modelEfforts.get(item.id)] }
+          : item),
       }
     }
     this.options = options
@@ -701,18 +1019,55 @@ export class AntigravityChat {
 
   variant(model, effort) {
     const entries = this.variants?.get(model) ?? []
-    return entries.find(entry => entry.variant === effort) ?? entries.find(entry => entry.variant === 'medium') ?? entries[0]
+    if (effort) return entries.find(entry => entry.variant === effort) ?? entries[0]
+    return entries[0]
+  }
+
+  async fork(messageId = null) {
+    if (!this.canFork) throw new Fault('UTR-241', 'This chat option is unavailable.')
+    const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
+    const params = { sessionId: this.session, cwd: this.context.cwd, mcpServers }
+    if (messageId || eagerMcpServers.length) {
+      params._meta = {
+        ...(messageId ? { jetbrains: { air: { fork: { messageId } } } } : {}),
+        ...(eagerMcpServers.length ? { antigravity: { eagerMcpServers } } : {}),
+      }
+    }
+    const result = await this.rpc.request('session/fork', params, 45_000)
+    const id = result?.sessionId
+    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+    return id
+  }
+
+  #preferredEffortFor(levels, desired) {
+    if (!Array.isArray(levels) || !levels.length) return ''
+    if (desired && levels.includes(desired)) return desired
+    if (levels.includes('high')) return 'high'
+    if (levels.includes('medium')) return 'medium'
+    return levels[0]
   }
 
   nextOptions(pending) {
     const options = { ...this.options }
     for (const [kind, value] of Object.entries(pending)) {
-      if (options[kind]?.values.some(option => option.id === value)) options[kind] = { ...options[kind], current: value }
+      if (kind !== 'effort' && options[kind]?.values.some(option => option.id === value)) {
+        options[kind] = { ...options[kind], current: value }
+      }
     }
-    if (pending.model && this.variants) {
-      const efforts = (this.variants.get(options.model.current) ?? []).filter(entry => entry.variant).map(entry => selector(entry.variant))
-      const desired = pending.effort ?? this.options.effort.current
-      options.effort = withDefault(efforts, this.variant(options.model.current, desired)?.variant)
+    if (pending.model) {
+      const targetModel = options.model?.current
+      if (this.variants) {
+        const efforts = (this.variants.get(targetModel) ?? []).filter(entry => entry.variant).map(entry => selector(entry.variant))
+        const desired = pending.effort ?? this.options.effort.current
+        options.effort = withDefault(efforts, this.variant(targetModel, desired)?.variant)
+      } else if (this.modelEfforts?.has(targetModel)) {
+        const levels = this.modelEfforts.get(targetModel) ?? []
+        const efforts = levels.map(level => selector(level))
+        const desired = this.#preferredEffortFor(levels, pending.effort ?? this.options.effort?.current)
+        options.effort = withDefault(efforts, desired)
+      }
+    } else if (pending.effort && options.effort?.values.some(option => option.id === pending.effort)) {
+      options.effort = { ...options.effort, current: pending.effort }
     }
     return options
   }
@@ -720,17 +1075,10 @@ export class AntigravityChat {
   #replayEntry(id) {
     let entry = this.replayMessages.get(id)
     if (!entry) {
-      entry = { text: '', textFiles: [], images: [] }
+      entry = { text: '', images: [] }
       this.replayMessages.set(id, entry)
     }
     return entry
-  }
-
-  #mergeReplayFiles(entry) {
-    if (!entry.images.length) return entry.textFiles
-    const merged = entry.images.map((image, index) => entry.textFiles[index] ?? image)
-    if (entry.textFiles.length > entry.images.length) merged.push(...entry.textFiles.slice(entry.images.length))
-    return merged
   }
 
   event(method, params) {
@@ -747,27 +1095,32 @@ export class AntigravityChat {
       if (role === 'user' && this.lastMessage?.id !== id) this.planId = undefined
       this.lastMessage = { id, role }
       if (update.content?.type === 'text') {
-        this.context.append(id, role, update.content.text)
-        if (role === 'user' && typeof update.content.text === 'string') {
+        if (role === 'user') {
           const entry = this.#replayEntry(id)
-          entry.text += update.content.text
-          entry.textFiles = textUploadImages(this.context.info.project, entry.text)
-          const merged = this.#mergeReplayFiles(entry)
-          if (merged.length) this.context.item(id, { role, files: merged })
+          entry.text += update.content.text || ''
+          this.context.item(id, { ...userPresentation(this.context.info.project, entry.text, entry.images), ...(update.messageId && { acpMessageId: update.messageId }) })
+        } else {
+          if (!this.replaying) this.context.setPhase?.(role === 'thought' ? 'thinking' : 'responding')
+          this.context.append(id, role, update.content.text, update.messageId ? { acpMessageId: update.messageId } : undefined)
+          if (this.pendingUsageCommand && role === 'agent') {
+            this.usageCommandBuffer = (this.usageCommandBuffer || '') + update.content.text
+            const parsed = parseAgyUsageText(this.usageCommandBuffer)
+            if (parsed) this.context.options({ contextUsage: parsed })
+          }
         }
       } else if (update.content?.type === 'image') {
         const mime = typeof update.content.mimeType === 'string' ? update.content.mimeType.trim().toLowerCase() : ''
-        const url = typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
+        const persisted = role === 'agent' && typeof update.content.data === 'string' && update.content.data.length > 0
+          ? persistPublicImage(this.sandbox, this.context.info.project, mime, update.content.data)
+          : null
+        const url = !persisted && typeof update.content.data === 'string' && update.content.data.length > 0 && imageMimes.has(mime)
           ? `data:${mime};base64,${update.content.data}`
           : ''
-        const image = url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' }
-        if (role === 'user') {
-          const entry = this.#replayEntry(id)
-          entry.images.push(image)
-          this.context.item(id, { role, files: this.#mergeReplayFiles(entry) })
-        } else {
-          this.context.item(id, { role, files: [image] })
-        }
+        const image = persisted || (url && dataImageUrl.test(url) ? { type: 'image', url } : { type: 'image' })
+        const entry = this.#replayEntry(id)
+        entry.images.push(image)
+        this.context.item(id, role === 'user' ? userPresentation(this.context.info.project, entry.text, entry.images)
+          : { role, files: [...entry.images] })
       }
     } else if (type === 'tool_call' || type === 'tool_call_update') {
       if (this.suppressReplay) return
@@ -776,19 +1129,60 @@ export class AntigravityChat {
         ? [item.path, item.oldText, item.newText].filter(Boolean).join('\n') : item.content?.text).filter(Boolean).join('\n')
       if (update.toolCallId) {
         const prev = this.toolCalls.get(update.toolCallId)
+        const meta = update._meta?.antigravity
+        const child = meta?.subagent ?? update.subagent
+        const name = meta?.toolName ?? update.toolName ?? update.title ?? ''
+        const delegate = child || /^(?:(?:spawn|run|call|delegate(?:_to)?)[ _-]?(?:sub)?agent|subagent|task)(?:\b|:)/i.test(name)
+        const agentId = prev?.agentId ?? (delegate ? child?.id || meta?.subagentId || update.toolCallId : null)
+        if (agentId) {
+          const status = agentStatus(child?.status ?? update.status)
+          this.context.trackAgent?.(agentId, {
+            title: child?.name || update.rawInput?.name || update.title,
+            role: child?.role || update.rawInput?.subagent_type,
+            task: child?.task || update.rawInput?.prompt || update.rawInput?.description,
+            result: child?.result || update.rawOutput?.result || (status === 'completed' ? text : ''),
+            status: this.replaying && status === 'working' ? 'idle' : status,
+          })
+        }
         this.toolCalls.set(update.toolCallId, {
+          agentId,
           kind: update.kind ?? prev?.kind,
           title: update.title ?? prev?.title,
         })
         if (this.toolCalls.size > 200) this.toolCalls.delete(this.toolCalls.keys().next().value)
+        if (!this.replaying && ['pending', 'in_progress'].includes(update.status)) {
+          this.context.setPhase?.(agentId ? 'agents' : (update.kind ?? prev?.kind) === 'execute' ? 'command' : 'tool',
+            update.title ?? prev?.title ?? update.kind ?? '')
+        } else if (!this.replaying && ['completed', 'failed'].includes(update.status)) {
+          this.context.setPhase?.('thinking')
+        }
+        const autoReview = update.autoReview ?? update._meta?.antigravity?.autoReview
+        if (autoReview && !this.replaying) {
+          this.context.recordAutoReview?.({
+            title: update.title ?? prev?.title ?? update.kind,
+            decision: autoReview.decision ?? (autoReview.escalated ? 'escalated' : 'approved'),
+            reason: autoReview.reason ?? autoReview.trigger ?? '',
+          })
+        }
         this.context.item(`tool:${update.toolCallId}`, { role: 'tool', kind: update.kind, title: update.title,
-          ...(text && { text }), status: update.status, warning: reportedWarning(update) })
+          ...(text && { text }), status: update.status, warning: reportedWarning(update),
+          ...(autoReview ? { autoReview: { decision: autoReview.decision ?? (autoReview.escalated ? 'escalated' : 'approved'), reason: autoReview.reason ?? autoReview.trigger ?? '' } } : {}) })
       }
     } else if (type === 'plan') {
       if (this.suppressReplay) return
+      const entries = (update.entries ?? []).map(row => ({
+        title: row.content,
+        status: row.status === 'completed' ? 'done' : row.status === 'in_progress' ? 'in_progress' : row.status === 'skipped' ? 'skipped' : row.status === 'failed' ? 'failed' : 'pending',
+      }))
+      this.context.setSteps?.(entries)
       this.planId ??= this.context.id()
       this.context.item(this.planId, { role: 'plan', text: (update.entries ?? [])
         .map(row => (row.status === 'completed' ? '✓ ' : '• ') + row.content).join('\n') })
+    } else if (type === 'usage_update') {
+      const used = update.used ?? update.usedTokens ?? update.contextUsed ?? update.usage?.inputTokens
+      const limit = update.size ?? update.limit ?? update.contextWindow ?? update.usage?.contextWindow
+      const usage = computeContextUsage(used, limit)
+      if (usage) this.context.options({ contextUsage: usage })
     } else if (type === 'available_commands_update') {
       this.commands = commandNames(update.availableCommands)
       this.context.options({ commands: this.commands })
@@ -800,7 +1194,121 @@ export class AntigravityChat {
     }
   }
 
+  #parseElicitationQuestions(params) {
+    const schema = params?.requestedSchema
+    const props = schema && typeof schema.properties === 'object' && schema.properties ? schema.properties : {}
+    const requiredSet = new Set(Array.isArray(schema?.required) ? schema.required : [])
+    const entries = Object.entries(props)
+    const questions = []
+    const specs = new Map()
+    const extractChoices = node => {
+      if (!node || typeof node !== 'object') return []
+      const variants = Array.isArray(node.oneOf) ? node.oneOf : Array.isArray(node.anyOf) ? node.anyOf : null
+      if (variants) {
+        return variants
+          .filter(item => item && typeof item === 'object' && item.const !== undefined)
+          .map(item => ({
+            label: String(item.title || item.const),
+            description: typeof item.description === 'string' ? item.description : '',
+            value: String(item.const),
+          }))
+      }
+      if (Array.isArray(node.enum)) {
+        const names = Array.isArray(node.enumNames) ? node.enumNames : []
+        return node.enum.map((val, idx) => ({
+          label: names[idx] !== undefined ? String(names[idx]) : String(val),
+          description: '',
+          value: String(val),
+        }))
+      }
+      return []
+    }
+    for (const [fieldId, prop] of entries) {
+      if (!prop || typeof prop !== 'object') continue
+      const type = prop.type
+      const required = requiredSet.has(fieldId)
+      const secret = prop.format === 'password'
+      const title = typeof prop.title === 'string' && prop.title.trim() ? prop.title.trim() : fieldId
+      const text = typeof prop.description === 'string' && prop.description.trim()
+        ? prop.description.trim()
+        : (entries.length === 1 && typeof params?.message === 'string' ? params.message.trim() : '')
+      let options = []
+      let multi = false
+      let kind = 'string'
+      let allowOther = true
+      if (type === 'array') {
+        options = extractChoices(prop.items)
+        multi = true
+        kind = 'array'
+      } else if (type === 'boolean') {
+        options = [
+          { label: 'Yes', description: '', value: 'true' },
+          { label: 'No', description: '', value: 'false' },
+        ]
+        kind = 'boolean'
+        allowOther = false
+      } else {
+        options = extractChoices(prop)
+        if (type === 'number' || type === 'integer') kind = type
+      }
+      questions.push({ id: fieldId, title, text, secret, multi, required, allowOther, options })
+      specs.set(fieldId, { kind, multi, required })
+    }
+    return { questions, specs }
+  }
+
   request(method, params, id) {
+    if (method === 'elicitation/create') {
+      if (params?.sessionId && params.sessionId !== this.session) {
+        return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
+      }
+      if (params?.mode && params.mode !== 'form') {
+        return this.rpc.reply(id, { action: 'decline' })
+      }
+      const { questions, specs } = this.#parseElicitationQuestions(params)
+      if (!questions.length) {
+        return this.context.approve(id, {
+          title: params?.title || '',
+          text: typeof params?.message === 'string' ? params.message : '',
+          options: [
+            { id: 'accept', label: 'allow', kind: 'allow_once' },
+            { id: 'decline', label: 'deny', kind: 'reject_once' },
+            { id: 'cancel', label: 'cancel', kind: 'cancel' },
+          ],
+        }, optionId => this.rpc.reply(id, { action: optionId }),
+        () => this.rpc.reply(id, { action: 'cancel' }))
+      }
+      return this.context.approve(id, {
+        title: params?.title || '',
+        ...(questions.length > 1 && typeof params?.message === 'string' && params.message.trim() ? { text: params.message.trim() } : {}),
+        questions,
+        cancellable: true,
+      }, answer => {
+        if (answer === '__cancel__') return this.rpc.reply(id, { action: 'cancel' })
+        const content = {}
+        for (const [fieldId, spec] of specs) {
+          const val = answer?.[fieldId]
+          if (spec.multi) {
+            const arr = Array.isArray(val) ? val.map(v => String(v)).filter(Boolean)
+              : (typeof val === 'string' && val.trim() ? [val.trim()] : [])
+            if (arr.length || spec.required) content[fieldId] = arr
+          } else if (spec.kind === 'boolean') {
+            if (val === 'true' || val === true) content[fieldId] = true
+            else if (val === 'false' || val === false) content[fieldId] = false
+          } else if (spec.kind === 'number' || spec.kind === 'integer') {
+            const raw = String(val ?? '').trim()
+            if (raw) {
+              const num = Number(raw)
+              content[fieldId] = Number.isFinite(num) ? (spec.kind === 'integer' ? Math.trunc(num) : num) : raw
+            }
+          } else {
+            const raw = String(val ?? '')
+            if (raw.trim() || spec.required) content[fieldId] = raw
+          }
+        }
+        return this.rpc.reply(id, { action: 'accept', content })
+      }, () => this.rpc.reply(id, { action: 'cancel' }))
+    }
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }
@@ -825,8 +1333,18 @@ export class AntigravityChat {
       const onceIndex = options.findIndex(option => option.kind === 'allow_once')
       options.splice(onceIndex + 1, 0, { id: alwaysOptionId, label: 'Always allow', kind: 'allow_always' })
     }
+    const autoReview = params.autoReview ?? params._meta?.antigravity?.autoReview
+    if (autoReview) {
+      this.context.recordAutoReview?.({
+        title: params.toolCall?.title || meta?.title,
+        decision: 'escalated',
+        reason: autoReview.reason ?? autoReview.trigger ?? '',
+      })
+    }
     this.context.approve(id, {
+      ...(meta?.agentId && { agentId: meta.agentId }),
       title: params.toolCall?.title || meta?.title,
+      ...(autoReview?.reason || autoReview?.trigger ? { text: String(autoReview.reason || autoReview.trigger) } : {}),
       options,
     }, optionId => {
       if (allowOnce && (optionId === alwaysOptionId || rawOptions.find(option => option.optionId === optionId)?.kind === 'allow_always')) {
@@ -840,12 +1358,25 @@ export class AntigravityChat {
   async prompt(text, files) {
     const seq = ++this.promptSeq
     this.lastMessage = null
+    this.replayMessages.clear()
     this.planId = undefined
     const message = [text, uploadedPaths(files)].filter(Boolean).join('\n\n')
-    this.context.item(this.context.id(), { role: 'user', text: message, files: promptAttachmentFiles(this.context.info.project, files) })
+    const user = userPresentation(this.context.info.project, message)
+    if (!user.files.length) user.files = files.map(file => file.data
+      ? { type: 'image', name: file.name, url: `data:${file.mime};base64,${file.data}` } : file.name)
+    this.context.item(this.context.id(), user)
     const prompt = message ? [{ type: 'text', text: message }] : []
     for (const file of files) {
-      if (file.data) prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
+      if (file.range && file.path) continue
+      if (file.data && file.kind === 'audio' && this.canAudio) {
+        prompt.push({ type: 'audio', data: file.data, mimeType: file.mime })
+      } else if (file.data && (file.kind === 'video' || file.mime === 'application/pdf') && this.embedded) {
+        prompt.push({ type: 'resource', resource: {
+          uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), blob: file.data, mimeType: file.mime,
+        } })
+      } else if (file.data && imageMimes.has(file.mime)) {
+        prompt.push({ type: 'image', data: file.data, mimeType: file.mime })
+      } else if (file.text === undefined) continue
       else if (this.embedded) prompt.push({ type: 'resource', resource: {
         uri: 'urn:utaru:attachment:' + encodeURIComponent(file.name), text: file.text, mimeType: 'text/plain',
       } })
@@ -855,15 +1386,25 @@ export class AntigravityChat {
     try {
       result = await this.rpc.request('session/prompt', { sessionId: this.session, prompt }, null)
     } catch (error) {
+      this.pendingUsageCommand = false
       if (seq !== this.promptSeq) return
       throw error
     }
+    this.pendingUsageCommand = false
     if (seq !== this.promptSeq) return
+    const turnUsage = result?.usage ?? result?._meta?.antigravity?.turnUsage
+    const ctxUsage = computeContextUsage(
+      turnUsage?.contextUsed ?? turnUsage?.inputTokens ?? turnUsage?.promptTokens,
+      turnUsage?.contextWindow ?? turnUsage?.contextLimit,
+    )
+    if (ctxUsage) this.context.options({ contextUsage: ctxUsage })
     this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
   }
 
   async command(name, text) {
     if (!this.commands?.includes(name)) throw new Fault('UTR-242', 'This command needs the native CLI.')
+    this.pendingUsageCommand = name === 'usage' || name === 'context'
+    this.usageCommandBuffer = ''
     await this.prompt('/' + name + (text ? ' ' + text : ''), [])
   }
 

@@ -117,6 +117,7 @@ window.UtaruAppearanceMenu = function ({ button, menu, position, preview = () =>
     }
   });
   menu.addEventListener('toggle', event => {
+    button.setAttribute('aria-expanded', String(event.newState === 'open'));
     if (event.newState !== 'open') return;
     position();
     menu.style.visibility = '';

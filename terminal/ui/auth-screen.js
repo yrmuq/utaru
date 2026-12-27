@@ -15,7 +15,6 @@
     const setupCodeInput = id('web-auth-setup-code');
     const codeRow = id('web-auth-code-row');
     const codeInput = id('web-auth-code');
-    const toggleCode = id('web-auth-toggle-code');
     const submitBtn = id('web-auth-submit');
     const errorEl = id('web-auth-error');
     const langSelect = id('web-auth-lang');
@@ -64,14 +63,7 @@
     const notifFirebaseBox = id('notif-firebase-box');
     const notifNtfyBox = id('notif-ntfy-box');
     const notifSaState = id('notif-sa-state');
-    const notifSaClear = id('notif-sa-clear');
-    const notifSaFile = id('notif-sa-file');
-    const notifSaJson = id('notif-sa-json');
-    const notifGsFile = id('notif-gs-file');
-    const notifFbProject = id('notif-fb-project');
-    const notifFbApp = id('notif-fb-app');
-    const notifFbKey = id('notif-fb-key');
-    const notifFbSender = id('notif-fb-sender');
+    const notifFbHint = id('notif-fb-hint');
     const notifNtfyUrl = id('notif-ntfy-url');
     const notifNtfyTopic = id('notif-ntfy-topic');
     const notifNtfyAuth = id('notif-ntfy-auth');
@@ -86,7 +78,6 @@
 
     let authStatus = { setupRequired: false, authenticated: false };
     let showTotpField = false;
-    let clearSavedSa = false;
 
     function showAlert(el, message) {
       if (!el) return;
@@ -108,7 +99,6 @@
       setupCodeRow.hidden = !needSetupCode;
       setupCodeInput.required = needSetupCode;
       codeRow.hidden = setup || !showTotpField;
-      toggleCode.hidden = setup || showTotpField;
       passInput.autocomplete = setup ? 'new-password' : 'current-password';
     }
 
@@ -129,12 +119,6 @@
 
     langSelect.value = localStorage.getItem('utaru.language') || 'auto';
     langSelect.onchange = () => onLanguage?.(langSelect.value);
-
-    toggleCode.onclick = () => {
-      showTotpField = true;
-      renderGate();
-      codeInput.focus();
-    };
 
     form.onsubmit = async event => {
       event.preventDefault();
@@ -225,6 +209,7 @@
       totpDisableBtn.hidden = !enabled;
       if (enabled) totpSetupBox.hidden = true;
 
+      const isRu = () => document.documentElement.lang === 'ru';
       const groups = new Map();
       for (const item of (list.sessions || []).sort((a, b) => Number(Boolean(b.current)) - Number(Boolean(a.current)) || b.lastSeenAt - a.lastSeenAt)) {
         if (!groups.has(item.ip)) groups.set(item.ip, []);
@@ -239,6 +224,9 @@
           formatDate(item.lastSeenAt),
           item.current ? t(641) : '',
           item.current ? null : async btn => {
+            const label = item.userAgent || t(742);
+            const prompt = isRu() ? `Отключить сеанс «${label}»?` : `Disconnect session "${label}"?`;
+            if (!window.confirm(prompt)) return;
             btn.disabled = true;
             try {
               await api('/auth/sessions/revoke', { id: item.id });
@@ -262,6 +250,8 @@
             [dev.platform, formatDate(dev.lastSeenAt)].filter(Boolean).join(' · '),
             dev.hasPush ? 'FCM' : '',
             async btn => {
+              const prompt = isRu() ? `Отключить устройство «${dev.name}»?` : `Disconnect device "${dev.name}"?`;
+              if (!window.confirm(prompt)) return;
               btn.disabled = true;
               try {
                 await api('/auth/devices/revoke', { id: dev.id });
@@ -421,11 +411,19 @@
     };
 
     logoutBtn.onclick = async () => {
+      const prompt = document.documentElement.lang === 'ru'
+        ? 'Выйти из аккаунта на этом устройстве?'
+        : 'Sign out on this device?';
+      if (!window.confirm(prompt)) return;
       await api('/auth/logout', {});
       requireLogin();
     };
 
     logoutAllBtn.onclick = async () => {
+      const prompt = document.documentElement.lang === 'ru'
+        ? 'Завершить все сеансы и отключить все устройства?'
+        : 'Sign out everywhere and disconnect all devices?';
+      if (!window.confirm(prompt)) return;
       await api('/auth/logout-all', { includeDevices: true });
       requireLogin();
     };
@@ -440,48 +438,13 @@
     notifChannel.onchange = syncNotifVisibility;
     notifNtfyAuth.onchange = syncNotifVisibility;
 
-    notifSaFile.onchange = async () => {
-      const file = notifSaFile.files?.[0];
-      if (!file) return;
-      notifSaJson.value = await file.text();
-      clearSavedSa = false;
-      notifSaFile.value = '';
-    };
-
-    notifGsFile.onchange = async () => {
-      const file = notifGsFile.files?.[0];
-      if (!file) return;
-      showAlert(notifError, '');
-      try {
-        const parsed = JSON.parse(await file.text());
-        const info = parsed?.project_info;
-        const client = Array.isArray(parsed?.client) ? parsed.client[0] : null;
-        const appId = client?.client_info?.mobilesdk_app_id;
-        const apiKey = client?.api_key?.[0]?.current_key;
-        if (!info?.project_id || !appId || !apiKey || !info?.project_number) throw new Error('Invalid');
-        notifFbProject.value = info.project_id;
-        notifFbApp.value = appId;
-        notifFbKey.value = apiKey;
-        notifFbSender.value = info.project_number;
-      } catch {
-        showAlert(notifError, t(661));
-      } finally {
-        notifGsFile.value = '';
-      }
-    };
-
-    notifSaClear.onclick = () => {
-      clearSavedSa = true;
-      notifSaJson.value = '';
-      notifSaState.textContent = '';
-      notifSaClear.hidden = true;
-    };
-
     async function loadNotifications() {
       showAlert(notifError, '');
       showAlert(notifStatus, '');
-      clearSavedSa = false;
       const data = await api('/notifications');
+      for (const input of notifForm.querySelectorAll('[data-proxy-alert]')) {
+        input.checked = data.proxy?.[input.dataset.proxyAlert] !== false;
+      }
       notifEnabled.checked = Boolean(data.enabled);
       id('notif-weekly').checked = data.weeklyReset !== false;
       id('notif-five-hour').checked = data.fiveHourReset !== false;
@@ -492,13 +455,8 @@
       notifLang.value = data.language || 'ru';
 
       const fb = data.firebase || {};
-      notifSaState.textContent = fb.hasServiceAccount ? t(681, { email: fb.serviceAccountEmail || '' }) : '';
-      notifSaClear.hidden = !fb.hasServiceAccount;
-      notifSaJson.value = '';
-      notifFbProject.value = fb.client?.projectId || '';
-      notifFbApp.value = fb.client?.appId || '';
-      notifFbKey.value = fb.client?.apiKey || '';
-      notifFbSender.value = fb.client?.messagingSenderId || '';
+      notifSaState.textContent = fb.configured ? t(1401, { email: fb.serviceAccountEmail || '' }) : '';
+      notifFbHint.hidden = Boolean(fb.configured);
 
       const ntfy = data.ntfy || {};
       notifNtfyUrl.value = ntfy.url || 'https://ntfy.sh';
@@ -518,6 +476,7 @@
       showAlert(notifStatus, '');
       const payload = {
         enabled: notifEnabled.checked,
+        proxy: Object.fromEntries([...notifForm.querySelectorAll('[data-proxy-alert]')].map(e => [e.dataset.proxyAlert, e.checked])),
         weeklyReset: id('notif-weekly').checked,
         fiveHourReset: id('notif-five-hour').checked,
         weeklyMinimum: id('notif-minimum').valueAsNumber,
@@ -525,16 +484,6 @@
         channel: notifChannel.value,
         detailLevel: notifDetail.value,
         language: notifLang.value,
-        firebase: {
-          ...(clearSavedSa ? { clearServiceAccount: true } : {}),
-          ...(notifSaJson.value.trim() ? { serviceAccountJson: notifSaJson.value.trim() } : {}),
-          client: {
-            projectId: notifFbProject.value.trim(),
-            appId: notifFbApp.value.trim(),
-            apiKey: notifFbKey.value.trim(),
-            messagingSenderId: notifFbSender.value.trim(),
-          },
-        },
         ntfy: {
           url: notifNtfyUrl.value.trim(),
           topic: notifNtfyTopic.value.trim(),
