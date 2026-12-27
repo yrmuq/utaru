@@ -328,7 +328,14 @@ export class ProjectPolicy {
   }
 
   unread() { return this.db.prepare('SELECT count(*) AS n FROM security_events WHERE unread=1').get().n }
-  prune() { this.db.prepare('DELETE FROM security_events WHERE at<?').run(Date.now()-this.settings().retention*86400000) }
+  prune() {
+    try {
+      this.db.prepare('DELETE FROM security_events WHERE at<?').run(Date.now()-this.settings().retention*86400000)
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') throw error
+      console.warn('UTR-691: Could not remove expired security events. Retrying later.')
+    }
+  }
 
   journal({ action, before, profile, project, tool, through }) {
     if (action === 'clear' || action === 'read') {

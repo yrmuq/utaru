@@ -553,7 +553,7 @@ export class Bots {
               .prepare('UPDATE bot_tasks SET next=?,result=? WHERE id=?')
               .run(Date.now() + 5 * min, 'UTR-612', t.id)
             console.warn('UTR-612', t.id)
-          })
+          }).catch(() => console.warn('UTR-613'))
       }
       if (this.dispatching) {
         this.dispatchAgain = true

@@ -9,6 +9,41 @@ import { test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { importBuilds, initializeBuildStorage } from '../scripts/builds.mjs'
 import { startingResponse } from '../scripts/startup.mjs'
+import { NativeApi } from '../scripts/native-api.mjs'
+import { ProjectPolicy } from '../scripts/project-policy.mjs'
+import { watchProxy } from '../scripts/proxy-client.mjs'
+
+test('a busy database defers cleanup and proxy event setup without aborting startup', async t => {
+  const { dir } = fixture(t)
+  const path = join(dir, 'busy.sqlite')
+  const db = new DatabaseSync(path)
+  const writer = new DatabaseSync(path)
+  t.after(() => { writer.close(); db.close() })
+  db.exec(`PRAGMA journal_mode=WAL;
+    CREATE TABLE auth_devices(id TEXT, last_seen_at INTEGER);
+    CREATE TABLE project_policy(project TEXT PRIMARY KEY, policy TEXT NOT NULL);
+    INSERT INTO auth_devices VALUES ('v1_expired', 0)`)
+  const policy = new ProjectPolicy({ db, preferences: () => ({}) })
+  const native = new NativeApi({ db })
+  db.exec(`INSERT INTO security_events(at) VALUES(0);
+    INSERT INTO native_requests VALUES('test', 'old', 0);
+    INSERT INTO auth_devices VALUES ('v1_old', 0)`)
+  writer.exec('BEGIN IMMEDIATE')
+  await policy.initialize()
+  native.prune()
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const timer = watchProxy(db, {}, null, join(dir, 'offline.sock'))
+  t.after(() => clearInterval(timer))
+  const rows = table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n
+  const counts = () => ['security_events', 'native_requests', 'auth_devices'].map(rows)
+  assert.deepEqual(counts(), [1, 1, 1])
+  writer.exec('ROLLBACK')
+  t.mock.timers.tick(5000)
+  assert.equal(rows('proxy_events'), 0)
+  policy.prune()
+  native.prune()
+  assert.deepEqual(counts(), [0, 0, 0])
+})
 
 function fixture(t, type = 'ext4') {
   const dir = mkdtempSync(join(tmpdir(), 'boot-'))

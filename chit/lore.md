@@ -1,5 +1,7 @@
 ## Required Behavior
 
+- Retry nonessential database housekeeping when storage is busy. Reject connections if their session cannot be verified. Expiration checks remain mandatory even when cleanup is deferred.
+
 - Serve only startup status and a waiting page while preparing data. Use `/livez` for process liveness and `/healthz` for readiness. Refuse requests and socket upgrades until account initialization and offline migration finish.
 - Keep the server running if optional build or tool storage fails. Block project moves and deletion if a mounted build store is unavailable. Revalidate each exchange path before granting access.
 - Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.

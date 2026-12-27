@@ -1344,7 +1344,9 @@ server.on('upgrade', (request, socket, head) => {
   if (request.url.startsWith('/ws/v1/')) {
     return native.upgrade(request, socket, head, { webChats, notifications, track: trackAuthConnection, heartbeat: markWsAlive })
   }
-  const authContext = auth.authenticate(request)
+  let authContext
+  try { authContext = auth.authenticate(request) }
+  catch { return socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n') }
   if (!authContext || !sameOrigin(request, authContext.kind === 'cookie')) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return

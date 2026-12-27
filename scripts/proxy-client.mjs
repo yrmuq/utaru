@@ -45,15 +45,20 @@ export function proxyRequest(body, path = '/run/utaru-proxy/control.sock', inter
   })
 }
 
-export function watchProxy(db, notifications, onChange) {
-  db.exec('CREATE TABLE IF NOT EXISTS proxy_events (slot INTEGER PRIMARY KEY, last TEXT)')
+export function watchProxy(db, notifications, onChange, path) {
+  let initialized = false
+  let warned = false
   let checking = false
   let lastPhase = null
   async function poll() {
     if (checking) return
     checking = true
     try {
-      const { events, phase, settings } = await proxyRequest({ action: 'status' }, undefined, true)
+      if (!initialized) {
+        db.exec('CREATE TABLE IF NOT EXISTS proxy_events (slot INTEGER PRIMARY KEY, last TEXT)')
+        initialized = true
+      }
+      const { events, phase, settings } = await proxyRequest({ action: 'status' }, path, true)
       if (phase !== lastPhase) {
         if (lastPhase !== null) onChange?.()
         lastPhase = phase
@@ -68,7 +73,13 @@ export function watchProxy(db, notifications, onChange) {
         db.prepare('INSERT OR REPLACE INTO proxy_events VALUES (1,?)').run(event.id)
       }
       if (fresh.length) onChange?.()
-    } catch { /* The helper can restart independently. */ }
+      warned = false
+    } catch (error) {
+      if (error.code === 'ERR_SQLITE_ERROR' && !warned) {
+        console.warn('UTR-693: Proxy notification history unavailable. Retrying later.')
+        warned = true
+      }
+    }
     finally { checking = false }
   }
   void poll()

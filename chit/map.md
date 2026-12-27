@@ -1,5 +1,7 @@
 # Map
 
+- `tests/startup.test.mjs` also exercises deferred device, journal and proxy event maintenance under database contention. `tests/releases.test.mjs` covers interrupted update checks.
+
 - `scripts/builds.mjs` allocates project output and private caches, tracks live use, expires inactive builds and starts the unprivileged receiver for `scripts/utaru-tool.py`. `migration/builds.py` imports supported caches, versioned software and ignored outputs on upgrade. `tests/startup.test.mjs` covers import, failure handling and the waiting page. `scripts/build-env.sh`, `scripts/build-bin/cargo` and `scripts/utaru-builds.gradle` route Cargo and Gradle output.
 - `scripts/server.mjs` serves the authenticated web application, project/account APIs and terminal WebSockets. The web and v1 handlers share the same domain operations. `scripts/startup.mjs` serves the localized waiting page and temporary API response until startup finishes.
 - `scripts/api-contract.mjs` defines the native HTTP allowlist, Zod request validation, socket messages and OpenAPI output. `scripts/native-api.mjs` handles admission, synchronization cursors, duplicate request IDs and native event and chat sockets. `docs/native-api.md` describes the client protocol.

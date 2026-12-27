@@ -95,8 +95,13 @@ export class NativeApi {
   }
 
   prune() {
-    this.auth.db.prepare('DELETE FROM native_requests WHERE at <= ?').run(Date.now() - 86400000)
-    this.auth.db.prepare("DELETE FROM auth_devices WHERE id GLOB 'v1_*' AND last_seen_at <= ?").run(Date.now() - NATIVE_TTL_MS)
+    try {
+      this.auth.db.prepare('DELETE FROM native_requests WHERE at <= ?').run(Date.now() - 86400000)
+      this.auth.db.prepare("DELETE FROM auth_devices WHERE id GLOB 'v1_*' AND last_seen_at <= ?").run(Date.now() - NATIVE_TTL_MS)
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') throw error
+      console.warn('UTR-692: Could not remove expired device and request records. Retrying later.')
+    }
     for (const [id, rate] of this.#rates) if (!rate.active && rate.until <= Date.now()) this.#rates.delete(id)
   }
 
@@ -217,15 +222,18 @@ export class NativeApi {
         const detach = track(context, () => client.close(4001, 'Session revoked'))
         let expiry
         const expire = () => {
-          const row = this.auth.db.prepare('SELECT last_seen_at FROM auth_devices WHERE id = ?').get(context.device.id)
+          let row
+          try { row = this.auth.db.prepare('SELECT last_seen_at FROM auth_devices WHERE id = ?').get(context.device.id) }
+          catch { return client.close(1011, 'Session check unavailable') }
           if (!row) return client.close(4001, 'Session revoked')
           const left = row.last_seen_at + NATIVE_TTL_MS - Date.now()
           if (left <= 0) client.close(4001, 'Session expired')
           else expiry = setTimeout(expire, Math.min(left, 0x7fffffff)).unref()
         }
-        expire()
         client.once('close', () => { clearTimeout(expiry); detach() })
         client.on('error', () => client.terminate())
+        expire()
+        if (client.readyState !== 1) return
         let since = 0, count = 0
         client.on('message', (message, binary) => {
           if (Date.now() - since >= 1000) { count = 0; since = Date.now() }
@@ -240,7 +248,7 @@ export class NativeApi {
         } else chat.attach(client)
       })
     } catch (error) {
-      const status = error instanceof Fault ? error.status : 400
+      const status = error instanceof Fault ? error.status : error.code === 'ERR_SQLITE_ERROR' ? 503 : 400
       const extra = [
         `X-Utaru-API: 1`,
         `X-Request-Id: ${requestId}`,

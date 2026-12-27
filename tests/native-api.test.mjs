@@ -216,7 +216,7 @@ test('sync cursors coalesce changes, reset on restart and ignore polling operati
 })
 
 test('native event sockets authenticate at upgrade and publish changes without secrets', async t => {
-  const { api, token } = await fixture(t)
+  const { api, auth: owner, token } = await fixture(t)
   const server = createServer()
   let revoke
   server.on('upgrade', (req, socket, head) => api.upgrade(req, socket, head, {
@@ -233,6 +233,10 @@ test('native event sockets authenticate at upgrade and publish changes without s
     const [error] = await once(bad, 'error')
     assert.match(error.message, new RegExp(String(expected)))
   }
+  owner.db.exec('UPDATE auth_devices SET last_seen_at=last_seen_at-120000; PRAGMA query_only=ON')
+  const blocked = new WebSocket(base + 'events', { headers })
+  assert.match((await once(blocked, 'error'))[0].message, /503/)
+  owner.db.exec('PRAGMA query_only=OFF')
   const ws = new WebSocket(base + 'events', { headers })
   const [first] = await once(ws, 'message')
   assert.deepEqual(JSON.parse(first), { type: 'ready', cursor: api.changes.cursor })

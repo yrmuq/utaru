@@ -250,3 +250,6 @@
 | `UTR-688` | This scheduled message has already started sending and cannot be changed or cancelled. |
 | `UTR-689` | Could not store the Utaru update check. The server will retry. |
 | `UTR-690` | The server is preparing data during startup. Retry after the interval in the response. |
+| `UTR-691` | Database access failed while removing expired security events. Cleanup will retry. |
+| `UTR-692` | The server could not remove old request and device records. Expired sessions remain invalid. |
+| `UTR-693` | The proxy notification monitor could not access its event history. It will retry. |
