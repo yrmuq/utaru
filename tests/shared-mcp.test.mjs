@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createConnection } from 'node:net'
+import { createInterface } from 'node:readline'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -180,57 +181,207 @@ test('SharedAuth transparently recovers expired remote MCP sessions without drop
   assert.equal(inits, 2)
 })
 
-test('MCP reconnect failures and client disconnects stay local to one socket', { timeout: 5000 }, async t => {
-  const root = mkdtempSync(join(tmpdir(), 'utaru-mcp-close-'))
-  const auth = new SharedAuth(join(root, 'data'), join(root, 'runtime'), { close() {} })
+async function remoteFixture(t, url = 'https://fixture.invalid/mcp') {
+  const root = mkdtempSync(join(tmpdir(), 'mcptest-'))
+  const auth = new SharedAuth(join(root, 'd'), join(root, 'r'), { close() {} })
   t.after(() => { auth.close(); rmSync(root, { force: true, recursive: true }) })
-  auth.add({ name: 'fixture', kind: 'remote', url: 'https://mcp.example', bearer: 'fixture' }, 'https://utaru.example')
+  auth.add({ name: 'fixture', kind: 'remote', url, bearer: 'test-only' }, 'https://utaru.example')
   await auth.listen()
-
-  for (const reason of ['disconnect', 'send failure', 'init error']) {
-    const pending = Promise.withResolvers()
-    const closed = Promise.withResolvers()
-    const unexpected = []
-    const mock = t.mock.method(RemoteMcp.prototype, 'transport', () => ({
-      async start() {},
-      async close() { if (this.replacement) closed.resolve() },
-      async send(message) {
-        if (message.id === 1) {
-          this.onmessage({ jsonrpc: '2.0', id: 1, result: {} })
-        } else if (message.method === 'tools/list') {
-          this.onerror(new Error('SSE stream disconnected'))
-        } else if (message.method === 'initialize') {
-          this.replacement = true
-          if (reason === 'send failure') throw new Error('fetch failed')
-          if (reason === 'init error') {
-            this.onmessage({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Unavailable' } })
-            return
-          }
-          pending.resolve()
-          await closed.promise
-        } else {
-          unexpected.push(message.method)
-        }
-      },
-    }))
-    const socket = createConnection(auth.socketPath)
-    t.after(() => socket.destroy())
-    await once(socket, 'connect')
-    socket.write('remote fixture\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n')
-    assert.equal(JSON.parse((await once(socket, 'data'))[0]).id, 1)
-    const finished = once(socket, 'close')
-    socket.resume()
-    socket.write('{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')
-    if (reason === 'disconnect') {
-      await pending.promise
-      socket.destroy()
-    }
-    await finished
-    await closed.promise
-    assert.equal(mock.mock.callCount(), 2)
-    assert.deepEqual(unexpected, [])
-    mock.mock.restore()
+  const socket = createConnection(auth.openBoundSocket('chat-fixture').socketPath)
+  t.after(() => socket.destroy())
+  const lines = createInterface({ input: socket })[Symbol.asyncIterator]()
+  const write = (id, method, params = {}) => socket.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+  const read = async () => {
+    const { done, value } = await lines.next()
+    assert.equal(done, false, 'the agent must keep its original connection')
+    return JSON.parse(value)
   }
+  socket.write('remote fixture\n')
+  write(1, 'initialize', { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'test', version: '1' } })
+  assert.equal((await read()).id, 1)
+  write(undefined, 'notifications/initialized')
+  return { auth, socket, read, write }
+}
+
+test('remote tools survive a restart and an ambiguous result never replays the operation', { timeout: 12_000 }, async t => {
+  let session, launches = 0, mode = 'online', executed = 0
+  const retrying = Promise.withResolvers()
+  const http = createServer(async (req, res) => {
+    res.setHeader('Connection', 'close')
+    if (req.method !== 'POST') return res.writeHead(405).end()
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const { id, method, params } = JSON.parse(raw)
+    const reply = result => res.writeHead(200, {
+      'content-type': 'application/json', 'mcp-session-id': session,
+    }).end(JSON.stringify({ jsonrpc: '2.0', id, result }))
+    if (method === 'initialize') {
+      if (mode === 'starting') {
+        retrying.resolve()
+        return res.writeHead(503).end('Still starting')
+      }
+      session = 'server-' + ++launches
+      return reply({ protocolVersion: params.protocolVersion, capabilities: {}, serverInfo: { name: 'fixture', version: '1' } })
+    }
+    if (req.headers['mcp-session-id'] !== session) {
+      if (session === 'reset') return res.writeHead(400).end(JSON.stringify({
+        jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Bad Request: Server not initialized' },
+      }))
+      return res.writeHead(404).end('Session expired')
+    }
+    if (id === undefined) return res.writeHead(202).end()
+    if (method === 'tools/list') return reply({ tools: [] })
+    executed++
+    if (mode === 'lost') return req.socket.destroy()
+    if (mode === 'starting') return res.writeHead(503).end('Upstream unavailable')
+    if (mode === 'tool-error') return res.writeHead(404).end('Workflow ran but the user session expired')
+    return reply({ content: [{ type: 'text', text: 'ok' }] })
+  })
+  async function stop() {
+    if (!http.listening) return
+    const closed = once(http, 'close')
+    http.close()
+    http.closeAllConnections()
+    await closed
+  }
+  const start = async port => {
+    http.listen(port, '127.0.0.1')
+    await once(http, 'listening')
+  }
+  await start(0)
+  t.after(stop)
+  const port = http.address().port
+  const { write, read, auth } = await remoteFixture(t, 'http://127.0.0.1:' + port + '/mcp')
+  let approvals = 0
+  auth.setAuthorizer(async () => { approvals++; return true })
+  const run = async id => { write(id, 'tools/call', { name: 'run' }); return read() }
+  assert.ok((await run(2)).result)
+  session = 'invalidated'
+  assert.ok((await run(3)).result)
+  assert.equal(launches, 2)
+  assert.equal(executed, 2)
+  await stop()
+  const reconnect = Promise.withResolvers()
+  const transport = RemoteMcp.prototype.transport
+  t.mock.method(RemoteMcp.prototype, 'transport', function () {
+    reconnect.resolve()
+    return transport.call(this)
+  })
+  const paused = run(4)
+  await reconnect.promise
+  await start(port)
+  assert.ok((await paused).result)
+  assert.equal(executed, 3)
+  mode = 'lost'
+  assert.match((await run(5)).error.message, /^UTR-695:/)
+  mode = 'online'
+  write(6, 'tools/list')
+  assert.ok((await read()).result)
+  assert.equal(executed, 4)
+  mode = 'starting'
+  assert.match((await run(7)).error.message, /^UTR-695:/)
+  await retrying.promise
+  mode = 'online'
+  assert.ok((await run(8)).result)
+  session = 'reset'
+  assert.ok((await run(9)).result)
+  mode = 'tool-error'
+  assert.match((await run(10)).error.message, /^UTR-695:/)
+  assert.equal(executed, 8)
+  assert.equal(approvals, 8)
+})
+
+test('recovery retries failed handshakes and stops when the agent disconnects', { timeout: 6000 }, async t => {
+  const pending = Promise.withResolvers()
+  const closed = Promise.withResolvers()
+  let launches = 0
+  t.mock.method(RemoteMcp.prototype, 'transport', () => {
+    const index = ++launches
+    return {
+      async start() {},
+      async close() { if (index === 5) closed.resolve() },
+      async send(message) {
+        if (message.method === 'notifications/initialized') return
+        if (message.method === 'tools/list' && index !== 4) return this.onerror(new Error('SSE stream disconnected'))
+        if (message.method === 'ping') return this.onclose()
+        if (index === 2) throw new Error('fetch failed')
+        if (index === 3) return this.onmessage({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: 'Unavailable' } })
+        if (index === 5) {
+          pending.resolve()
+          return closed.promise
+        }
+        this.onmessage({ jsonrpc: '2.0', id: message.id, result: {} })
+      },
+    }
+  })
+  const { socket, read, write } = await remoteFixture(t)
+  write(2, 'tools/list')
+  assert.deepEqual(await read(), { jsonrpc: '2.0', id: 2, result: {} })
+  assert.equal(launches, 4)
+  write(3, 'ping')
+  await pending.promise
+  socket.destroy()
+  await closed.promise
+  assert.equal(launches, 5)
+})
+
+test('parallel requests share one recovery and respect cancellation, expiry and revoked access', { timeout: 5000 }, async t => {
+  const reconnect = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  const queued = Promise.withResolvers()
+  const waiting = Promise.withResolvers()
+  const calls = []
+  let launches = 0
+  t.mock.method(RemoteMcp.prototype, 'transport', () => {
+    const index = ++launches
+    return {
+      async start() {},
+      async close() {},
+      async send(message) {
+        if (message.method === 'notifications/initialized') return
+        if (message.method === 'initialize' && index > 1) {
+          reconnect.resolve()
+          await resume.promise
+        }
+        if (index === 1 && message.method === 'tools/list') return this.onclose()
+        if (message.method === 'tools/call') calls.push(message.id)
+        this.onmessage({ jsonrpc: '2.0', id: message.id, result: {} })
+      },
+    }
+  })
+  const { auth, socket, read, write } = await remoteFixture(t)
+  let access = true
+  auth.mayDiscover = () => access
+  auth.setAuthorizer(async request => {
+    if (request.signature === 'fixture:expires') waiting.resolve()
+    if (request.signature === 'fixture:last') queued.resolve()
+    return true
+  })
+  write(2, 'tools/list')
+  await reconnect.promise
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  write(5, 'tools/call', { name: 'expires' })
+  await waiting.promise
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(15_001)
+  const expired = await read()
+  assert.equal(expired.id, 5)
+  assert.match(expired.error.message, /^UTR-696:/)
+  t.mock.timers.reset()
+  write(3, 'tools/call', { name: 'cancelled' })
+  write(undefined, 'notifications/cancelled', { requestId: 3 })
+  write(4, 'tools/call', { name: 'last' })
+  await queued.promise
+  access = false
+  resume.resolve()
+  const replies = [await read(), await read()].sort((a, b) => a.id - b.id)
+  assert.deepEqual(replies.map(r => r.id), [2, 4])
+  assert.match(replies[1].error.message, /UTR-647/)
+  assert.equal(launches, 2)
+  assert.deepEqual(calls, [])
+  const closed = once(socket, 'close')
+  auth.remove('fixture')
+  await closed
 })
 
 test('SharedAuth stores SSH and API secrets privately and scrubs echoes from secret HTTP responses', async context => {

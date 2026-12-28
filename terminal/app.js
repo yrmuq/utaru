@@ -2364,7 +2364,7 @@ function renderChat(project, chat) {
     indicators.append(badge)
   }
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
-  button.append(indicators, element('span', 'chat-row-title', foreign ? clampHeaderPart(title) : title))
+  button.append(indicators, element('span', 'chat-row-title', foreign ? clampHeaderPart(title, 15, '') : title))
   if (foreign) {
     const ro = element('span', 'ro-badge', 'ro')
     ro.title = t(31)
@@ -2893,11 +2893,11 @@ function renderAccount(account, projects) {
 }
 
 const headerSegments = Intl.Segmenter && new Intl.Segmenter(undefined, { granularity: 'grapheme' })
-function clampHeaderPart(value, limit = 15) {
+function clampHeaderPart(value, limit = 15, suffix = '…') {
   if (!value) return ''
   let prefix = '', length = 0
   for (const part of headerSegments?.segment(String(value)) ?? String(value)) {
-    if (length++ === limit) return prefix.trimEnd() + '…'
+    if (length++ === limit) return prefix.trimEnd() + suffix
     prefix += part.segment ?? part
   }
   return prefix
@@ -3084,7 +3084,6 @@ function render() {
   const botHeader = !loginOpen && !projectsHeader && !session ? botUi.header() : null
   const chatSession = !loginOpen && !projectsHeader && ['new', 'resume'].includes(session?.mode)
   const splitHeader = loginOpen || Boolean(projectsHeader) || chatSession || !session
-  header.hidden = false
   policyUi.sync()
   header.toggleAttribute('data-chat', splitHeader)
   const showRightTools = Boolean(botHeader || projectsHeader)
@@ -3129,9 +3128,8 @@ function render() {
       control('⋯', t(920), () => void botHeader.openMenu(), 'icon-btn'),
       control(t(806), t(806), () => void botHeader.openTasks(), 'action'),
     )
-  } else {
-    identity.append(element('span', 'active-session-label', t(1176)))
   }
+  header.hidden = !identity.hasChildNodes()
   renderUsage()
   renderReleases()
   accountLogin.render()

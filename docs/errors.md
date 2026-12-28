@@ -254,3 +254,5 @@
 | `UTR-692` | The server could not remove old request and device records. Expired sessions remain invalid. |
 | `UTR-693` | The proxy notification monitor could not access its event history. It will retry. |
 | `UTR-694` | The automatic chat title could not be saved. The provider title remains available. |
+| `UTR-695` | The MCP server may have completed the operation. Utaru did not repeat it. Check the result before retrying. |
+| `UTR-696` | The MCP server is reconnecting. The request is no longer queued. Retry once the server is available. |

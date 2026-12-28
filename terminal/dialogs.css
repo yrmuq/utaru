@@ -658,6 +658,7 @@ dialog.local-preview[open] {
 }
 :root body dialog[open]#schedule-dialog {
   --ideal: 558px;
+  height: fit-content !important;
   overflow: hidden;
 }
 :root body dialog[open]#settings-dialog {
@@ -667,8 +668,7 @@ dialog.local-preview[open] {
   background: #07102152;
 }
 #schedule-dialog .schedule-dialog-box {
-  height: 100%;
-  max-height: 100%;
+  max-height: calc(var(--side) - 2px);
   overflow: auto;
 }
 #schedule-dialog .schedule-dialog-box > * {
@@ -1840,11 +1840,9 @@ dialog.local-preview[open] {
   line-height: 0;
 }
 :root body dialog[open]#schedule-dialog:has(#schedule-list:empty) {
-  height: fit-content !important;
   max-height: calc((100dvh - 28px) / var(--interface-scale, 1)) !important;
 }
 :root body dialog[open]#schedule-dialog:has(#schedule-list:empty) .schedule-dialog-box {
-  height: auto;
   max-height: calc((100dvh - 30px) / var(--interface-scale, 1));
 }
 #schedule-dialog #schedule-list:empty {

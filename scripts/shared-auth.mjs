@@ -5,7 +5,8 @@ import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { JSONRPCMessageSchema, isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js'
+import { isJSONRPCRequest } from '@modelcontextprotocol/sdk/types.js'
+import { openRemoteSession } from './mcp-session.mjs'
 import { Fault } from './fault.mjs'
 import { prepareDirectory } from './sandbox.mjs'
 import { RemoteMcp, webUrl } from './shared-mcp.mjs'
@@ -132,13 +133,6 @@ function scrubText(text, secrets) {
     }
   }
   return out
-}
-
-function isRecoverableMcpError(error) {
-  const code = error?.code
-  const message = String(error?.message || '')
-  return code === 400 || code === 404 || code === 502 || code === 503 ||
-    /session|sse stream|disconnected|fetch failed|econnreset|socket|terminated|404|400/i.test(message)
 }
 
 export class SharedAuth {
@@ -654,193 +648,38 @@ export class SharedAuth {
   }
 
   #attachRemote(remote, socket, send, ctx = null) {
-    let transport = null
-    let closing = false
-    let reconnecting = null
-    let initRequest = null
-    let initialized = false
-    let initializedNotification = null
-    let reinitSeq = 0
-    let unexpectedCloses = []
-    let inFlight = 0
-    const pendingRequests = new Map()
-    let pendingInit = null
-    const endClient = () => { if (!closing && !socket.destroyed) socket.end() }
-    const currentSecrets = () => [remote.entry?.bearer, remote.entry?.clientSecret, remote.entry?.tokens?.access_token].filter(Boolean)
-
-    const detachTransport = target => {
-      if (!target) return
-      target.onmessage = () => {}
-      target.onerror = () => {}
-      target.onclose = () => {}
-    }
-
-    const bindTransport = target => {
-      target.onmessage = message => {
-        if (pendingInit && message?.id === pendingInit.id) {
-          if (message.error) {
-            pendingInit.reject(new Error('MCP re-initialize failed.'))
-            return
-          }
-          if (message.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-          pendingInit.resolve()
-          return
+    const name = remote.name
+    const key = 'mcp:' + name
+    const allowed = message => ['server/discover','initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
+      || !this.mayDiscover || this.mayDiscover(ctx, key)
+    const authorize = async message => {
+      if (message.method !== 'tools/call') {
+        if (allowed(message)) return
+        if (isJSONRPCRequest(message) && !String(message.method).endsWith('/list')) {
+          await this.#authorize(ctx, { kind:'vault:mcp', title:'MCP · ' + name, signature:name + ':' + message.method })
         }
-        if (message?.result?.protocolVersion) target.setProtocolVersion(message.result.protocolVersion)
-        if (message?.id !== undefined) {
-          const request = pendingRequests.get(message.id)
-          pendingRequests.delete(message.id)
-          if (request?.method === 'initialize' && !message.error) initialized = true
-        }
-        send(message)
+        throw new Fault('UTR-647', 'Access denied by project or task policy.', 403)
       }
-      target.onerror = error => {
-        if (closing || socket.destroyed) return
-        if (initialized && initRequest && !reconnecting && isRecoverableMcpError(error)) {
-          void reconnect().catch(endClient)
-        }
-      }
-      target.onclose = () => {
-        if (closing || target !== transport || socket.destroyed) return
-        pendingInit?.reject(new Error('MCP transport closed.'))
-        const now = Date.now()
-        unexpectedCloses = unexpectedCloses.filter(at => now - at < 15_000)
-        unexpectedCloses.push(now)
-        if (!initialized || !initRequest || unexpectedCloses.length > 3) {
-          socket.end()
-          return
-        }
-        void reconnect().catch(endClient)
-      }
-      return target
-    }
-
-    const reconnect = async () => {
-      if (closing || socket.destroyed) return null
-      if (reconnecting) return reconnecting
-      reconnecting = (async () => {
-        const previous = transport
-        transport = null
-        detachTransport(previous)
-        if (previous) void previous.close().catch(() => {})
-        const fresh = bindTransport(remote.transport())
-        transport = fresh
-        await fresh.start()
-        if (closing || socket.destroyed) return null
-        if (initRequest) {
-          const internalId = `__utaru_reinit_${++reinitSeq}`
-          const { promise, resolve, reject } = Promise.withResolvers()
-          pendingInit = { id: internalId, resolve, reject }
-          const timer = setTimeout(() => reject(new Error('MCP re-initialize timed out.')), 20_000)
-          try {
-            // The client may close while the HTTP send is still pending.
-            await Promise.all([promise, fresh.send({ ...initRequest, id: internalId })])
-          } finally {
-            clearTimeout(timer)
-            pendingInit = null
-          }
-          if (closing || socket.destroyed) return null
-          await fresh.send(initializedNotification ?? { jsonrpc: '2.0', method: 'notifications/initialized' })
-        }
-        return fresh
-      })().finally(() => { reconnecting = null })
-      return reconnecting
-    }
-
-    transport = bindTransport(remote.transport())
-    void transport.start().catch(endClient)
-
-    const deliver = async (message, attempts = 0) => {
-      if (closing || socket.destroyed) return
-      const active = reconnecting ? await reconnecting : transport
-      if (closing || socket.destroyed) return
-      if (!active) throw new Fault('UTR-094', 'The shared MCP connection closed.')
-      try {
-        await active.send(message)
-      } catch (error) {
-        if (!closing && !socket.destroyed && initialized && initRequest && message.method !== 'initialize' &&
-            attempts < 2 && isRecoverableMcpError(error)) {
-          await reconnect()
-          return deliver(message, attempts + 1)
-        }
-        throw error
+      if (!isJSONRPCRequest(message)) throw new Fault('UTR-094', 'MCP tool calls require a request ID.')
+      const tool = String(message.params?.name || '')
+      const args = message.params?.arguments
+      if (!await this.#authorize(ctx, {
+        kind: 'vault:mcp',
+        signature: name + ':' + tool,
+        allSignature: name + ':*',
+        title: 'MCP · ' + name,
+        text: tool + (args && typeof args === 'object' ? '\n' + JSON.stringify(args).slice(0, 240) : ''),
+      })) {
+        if (!allowed(message)) throw new Fault('UTR-647', 'Access denied by project or task policy.', 403)
+        throw new Fault('UTR-389', 'MCP tool call denied by user.', 403)
       }
     }
-
-    const forwardLine = async message => {
-      if (closing || socket.destroyed) return
-      const name = remote.name || remote.entry?.name || ''
-      const discovery = ['server/discover','initialize','ping','tools/list','notifications/initialized','notifications/cancelled'].includes(message.method)
-      if (!discovery && message.method !== 'tools/call' && this.mayDiscover && !this.mayDiscover(ctx, 'mcp:' + name)) {
-        if (isJSONRPCRequest(message)) {
-          pendingRequests.delete(message.id)
-          if (!String(message.method).endsWith('/list')) await this.#authorize(ctx, {
-            kind:'vault:mcp', title:'MCP · ' + name, signature:name + ':' + message.method,
-          })
-          send({ jsonrpc:'2.0',id:message.id,error:{code:-32001,message:'UTR-647: Access denied by project or task policy.'} })
-        }
-        return
-      }
-      if (message.method === 'tools/call' && !isJSONRPCRequest(message)) return
-      if (message.method === 'tools/call' && isJSONRPCRequest(message)) {
-        const serverName = remote.name || remote.entry?.name || ''
-        const tool = String(message.params?.name || '')
-        const args = message.params?.arguments
-        const allowed = await this.#authorize(ctx, {
-          kind: 'vault:mcp',
-          signature: `${serverName}:${tool}`,
-          allSignature: `${serverName}:*`,
-          title: `MCP · ${serverName}`,
-          text: `${tool}${args && typeof args === 'object' ? '\n' + JSON.stringify(args).slice(0, 240) : ''}`,
-        })
-        if (!allowed) {
-          pendingRequests.delete(message.id)
-          send({ jsonrpc: '2.0', id: message.id, error: { code: -32001, message: this.#denial(ctx,'mcp:' + serverName,'UTR-389: MCP tool call denied by user.') } })
-          return
-        }
-      }
-      await deliver(message)
+    const detail = error => {
+      const entry = remote.entry
+      const secrets = [entry.bearer, entry.clientSecret, entry.tokens?.access_token].filter(Boolean)
+      return scrubText(error?.message || '', secrets).replace(/\s+/g, ' ').trim().slice(0, 300)
     }
-
-    return {
-      onLine(line) {
-        let message
-        try { message = JSONRPCMessageSchema.parse(JSON.parse(line)) } catch { socket.destroy(); return }
-        if (message.method === 'initialize') initRequest = message
-        else if (message.method === 'notifications/initialized') initializedNotification = message
-        if (isJSONRPCRequest(message)) pendingRequests.set(message.id, message)
-        if (++inFlight > 64) { socket.destroy(); return }
-        void forwardLine(message).catch(error => {
-          const detail = scrubText(error?.message || '', currentSecrets()).replace(/\s+/g, ' ').trim().slice(0, 300)
-          if (!(error instanceof Fault)) {
-            console.warn('UTR-094', remote.name || remote.entry?.name || '', message.method || '', detail)
-          }
-          if (isJSONRPCRequest(message)) {
-            pendingRequests.delete(message.id)
-            send({
-              jsonrpc: '2.0', id: message.id, error: {
-                code: -32000, message: error instanceof Fault ? error.code + ': ' + error.message
-                  : 'UTR-094: The shared MCP server could not complete the request.' + (detail ? ` (${detail})` : ''),
-              },
-            })
-          }
-        }).finally(() => { inFlight -= 1 })
-      },
-      close() {
-        closing = true
-        pendingInit?.reject(new Error('Client closed.'))
-        const target = transport
-        transport = null
-        detachTransport(target)
-        if (target) {
-          const finish = target.sessionId ? Promise.race([
-            target.terminateSession().catch(() => {}),
-            new Promise(resolve => setTimeout(resolve, 1000).unref()),
-          ]) : Promise.resolve()
-          void finish.then(() => target.close().catch(() => {}))
-        }
-      },
-    }
+    return openRemoteSession(remote, socket, send, { authorize, allowed, detail })
   }
 
   #prepareSsh(entry, command = '', connectTimeout = 15) {

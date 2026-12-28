@@ -83,6 +83,22 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('an empty workspace has no header gap and reopening a chat restores its title', async t => {
+    const { page } = await setup(browser, t)
+    const header = page.locator('#active-session-bar')
+    const title = header.locator('.contour-title')
+    await title.waitFor()
+    const label = await title.textContent()
+    await page.evaluate(() => selectSession(null))
+    assert.ok(await header.isHidden())
+    assert.ok(await page.locator('#empty').isVisible())
+    assert.equal(await page.locator('#session-controls').evaluate(el => el.offsetHeight), 0)
+    await page.evaluate(() => selectSession('A'))
+    await title.waitFor()
+    assert.equal(await title.textContent(), label)
+    assert.equal(await header.locator('.contour-project').textContent(), 'sample')
+  })
+
   await t.test('storage, provider preference and short titles keep full names available', async t => {
     const { page, handlers } = await setup(browser, t)
     let scans = 0
@@ -163,9 +179,18 @@ test('browser operations remain attached to their original chats and dialogs', {
     }, title)
     const own = page.locator('.chat-row-btn:not(:has(.ro-badge)) .chat-row-title').filter({ hasText: title })
     assert.ok(await own.evaluate(el => el.clientWidth >= el.scrollWidth))
-    assert.equal(await page.locator('.chat-row-btn:has(.ro-badge) .chat-row-title').first().textContent(), 'Проверяю загруз…')
-    await page.evaluate(() => setSidebarWidth(215))
-    assert.ok(await own.evaluate(el => el.clientWidth < el.scrollWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+    const readOnly = page.locator('.chat-row-btn:has(.ro-badge) .chat-row-title').first()
+    assert.equal(await readOnly.textContent(), 'Проверяю загруз')
+    await page.evaluate(() => {
+      snapshot.profiles[0].signedIn = true
+      setSidebarWidth(215)
+      render()
+    })
+    for (const label of [own, readOnly]) {
+      await label.hover()
+      assert.ok(await label.evaluate(el => el.clientWidth > 0 && el.clientWidth < el.scrollWidth && getComputedStyle(el).textOverflow === 'clip'))
+      assert.equal(await label.evaluate(el => el.closest('button').title), title)
+    }
     const proxy = page.locator('.contour-proxy')
     assert.ok(await proxy.isHidden())
     await page.evaluate(() => openSettingsDialog('appearance'))
@@ -621,6 +646,19 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.locator('#schedule-empty').waitFor()
     assert.deepEqual(posts.find(post => post.endpoint === '/schedule/delete').body,
       { id: 'B', chat: 'B', project: 'sample', profile: 'one' })
+
+    handlers['/schedule'] = () => ({ json: list('B') })
+    await page.locator('#schedule-tab-timer').click()
+    await page.locator('#schedule-timer-minutes').fill('15')
+    await page.locator('#schedule-text').fill('Task B')
+    await page.locator('#schedule-submit').click()
+    await page.locator('.schedule-item').waitFor()
+    const gap = await page.locator('#schedule-dialog').evaluate(dialog => {
+      const last = dialog.querySelector('.schedule-item:last-child')
+      const padding = parseFloat(getComputedStyle(dialog.querySelector('.schedule-dialog-box')).paddingBottom)
+      return dialog.getBoundingClientRect().bottom - last.getBoundingClientRect().bottom - padding - dialog.clientTop
+    })
+    assert.ok(Math.abs(gap) <= 1, 'the dialog should end just below the last scheduled message')
   })
 
   await t.test('file reads block send, only submitted files clear, draft versions survive a late reply', async t => {

@@ -261,6 +261,8 @@ Credentials are stored in `/core/shared-auth` with root-only file permissions. E
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
 
+If a connected MCP server restarts, Utaru reconnects in the same chat. A request can wait up to 15 seconds for the connection to return. After that, Utaru drops the request and keeps trying to reconnect. If the server may have run a tool before the reply was lost, Utaru reports `UTR-695` and skips the automatic retry. Check the result before repeating the action.
+
 ### Account skills and memory
 
 Utaru turns off personal cross-chat memory in Codex and in Antigravity versions that support this setting. The usual account skill and memory directories are read-only. Add reusable skills to `/skills` and grant access per project. Chat history, built-in tools, plugins and the memory window of each bot task are preserved.

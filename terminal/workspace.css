@@ -2341,6 +2341,9 @@ dialog,
 #sidebar .chat-row-title {
   flex: 0 1 auto;
 }
+#sidebar .project-children .chat-row-title {
+  text-overflow: clip;
+}
 
 /* Keep each action in the tab order without changing row width on hover. */
 @media (hover: hover) and (pointer: fine) {
