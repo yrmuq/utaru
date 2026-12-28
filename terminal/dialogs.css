@@ -435,27 +435,22 @@ dialog.local-preview[open] {
     overflow-wrap: anywhere;
   }
 }
-/* Room for the marker within the same first line. */
+/* Anchor the center of the avatar to the first line without changing text flow. */
 #web-chat-items .reply-square {
   float: left;
   position: relative;
   width: 32px;
   height: 32px;
   display: grid;
-  place-items: start center;
-  margin: 6px 0 -32px -43px;
+  place-items: center;
+  margin: 0 0 -32px -43px;
+  top: .5lh;
+  transform: translateY(-50%);
   border-radius: 10px;
   background: color-mix(in srgb, var(--layout-accent) 13%, var(--cap-paper));
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--layout-accent) 13%, transparent);
   pointer-events: none;
   user-select: none;
-}
-#web-chat-items .reply-square .reply-emoji {
-  margin: 0;
-  width: 100%;
-  height: auto;
-  float: none;
-  top: calc(var(--chat-font-size, 15px) * 0.54 - 3px);
 }
 @media (max-width: 940px) {
   #web-chat-items .reply-square {
@@ -570,6 +565,25 @@ dialog.local-preview[open] {
   #topbar #usage-strip .limits-issue-label small {
     font-size: 9px;
     letter-spacing: -0.02em;
+  }
+}
+#topbar #usage-strip .usage-card.limits-problem[data-stale] {
+  flex: 0 0 330px;
+  min-width: 330px;
+  max-width: none;
+  grid-template-columns: minmax(0, 1fr) 112px auto 19px 22px;
+}
+#topbar #usage-strip .limits-problem[data-stale] .usage-meters {
+  grid-area: 1/2;
+}
+@media (max-width: 1120px) {
+  #topbar #usage-strip .usage-card.limits-problem[data-stale] {
+    flex-basis: 258px;
+    min-width: 258px;
+    grid-template-columns: 1fr 22px 22px 112px;
+  }
+  #topbar #usage-strip .limits-problem[data-stale] .usage-meters {
+    grid-area: 1/4/3/5;
   }
 }
 #usage-issue-popover {
@@ -1805,7 +1819,7 @@ dialog.local-preview[open] {
 #web-chat-model-list[popover] {
   padding: 7px;
 }
-#project-menu :is(#project-remote-toggle, #project-remote-link) {
+#project-menu #project-remote-link {
   display: none !important;
 }
 #app #topbar #security-log span:not([hidden]) {
@@ -2641,3 +2655,12 @@ dialog.bot-dialog[open].task-log .bot-fields > .bot-line span {
 @media (max-width: 460px) {
   .storage-sizes :is(th,td) { white-space: normal; font-size: 12px; }
 }
+
+#settings-panel-dev .dev-presets {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 10px 0;
+}
+.dev-presets strong { margin-inline-end: auto; }

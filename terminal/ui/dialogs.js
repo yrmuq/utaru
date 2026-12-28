@@ -311,8 +311,15 @@
       mark(action, key, 14)
     }
   }
+  let nextFieldId = 0
   function numberInput(el) {
     if (el.closest('.value-stepper')) return
+    // Keep the label bound to its field when the minus button becomes its first child.
+    const caption = el.closest('label')
+    if (caption && !caption.htmlFor) {
+      el.id ||= 'number-field-' + ++nextFieldId
+      caption.htmlFor = el.id
+    }
     const wrap = node('span', 'value-stepper')
     const label =
       el.closest('.settings-row,.bot-field')?.querySelector('.pref-native-label,span')?.textContent?.trim() ||

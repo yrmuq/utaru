@@ -278,8 +278,10 @@
                       data-label="320" hidden></button>
                     <button type="button" id="web-chat-model" popovertarget="web-chat-model-list"
                       data-label="308" hidden></button>
-                    <button type="button" class="action" id="web-chat-enqueue" hidden data-label="1304" data-title="1413" data-text="1304"></button>
-                    <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
+                    <div class="send-stack">
+                      <button type="button" class="action" id="web-chat-enqueue" hidden data-label="1304" data-title="1413">+1</button>
+                      <button type="submit" class="action" id="web-chat-send" data-title="312"><span aria-hidden="true">↑</span></button>
+                    </div>
                   </div>
                 </div>
               </form>
@@ -434,7 +436,7 @@
             </label>
             <label class="settings-row">
               <span data-text="296"></span>
-              <input id="terminal-width" type="number" min="320" max="7680" value="830" placeholder="—" data-title="90" data-label="296">
+              <input id="terminal-width" type="number" min="320" max="7680" data-previous="830" placeholder="—" data-title="90" data-label="296">
             </label>
             <div class="settings-row">
               <span data-text="7"></span>
@@ -821,29 +823,34 @@
         </section>
         <section id="settings-panel-dev" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-dev" hidden>
           <div class="settings-fieldset" id="dev-settings-fields">
+            <div class="dev-presets">
+              <strong data-text="1770"></strong>
+              <button type="button" class="action" id="dev-previous" data-text="1768" data-title="1771"></button>
+              <button type="button" class="action" id="dev-current" data-text="1769" data-title="1772"></button>
+            </div>
             <label class="settings-row">
               <span data-text="389"></span>
               <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
             </label>
             <label class="settings-row">
               <span data-text="541"></span>
-              <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="30">
+              <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="22" data-previous="30">
             </label>
             <label class="settings-row">
               <span data-text="542"></span>
-              <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="17">
+              <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="10" data-previous="17">
             </label>
             <label class="settings-row">
               <span data-text="543"></span>
-              <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="22">
+              <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="3" data-previous="22">
             </label>
             <label class="settings-row">
               <span data-text="544"></span>
-              <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="15">
+              <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="12" data-previous="15">
             </label>
             <label class="settings-row">
               <span data-text="545"></span>
-              <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="23">
+              <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="5" data-previous="23">
             </label>
             <label class="settings-row">
               <span data-text="297"></span>
@@ -851,7 +858,7 @@
             </label>
             <label class="settings-row">
               <span data-text="298"></span>
-              <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="39">
+              <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="40" data-previous="39">
             </label>
             <label class="settings-row">
               <span data-text="386"></span>
@@ -863,15 +870,15 @@
             </label>
             <label class="settings-row">
               <span data-text="409"></span>
-              <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="32">
+              <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="34" data-previous="32">
             </label>
             <label class="settings-row">
               <span data-text="390"></span>
-              <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="75">
+              <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="80" data-previous="75">
             </label>
             <label class="settings-row">
               <span data-text="391"></span>
-              <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="75">
+              <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="100" data-previous="75">
             </label>
             <button id="reset-dev-settings" type="button" class="action danger" data-text="410"></button>
           </div>

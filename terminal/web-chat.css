@@ -169,6 +169,7 @@
   --chat-input: var(--utaru-input, #fafbfd);
 }
 #web-chat-scroll {
+  overflow-anchor: none;
   flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain;
   padding-block-end: calc(var(--chat-dock-height, 0px) + var(--chat-phase-offset, 0px));
   scroll-padding-block-start: var(--chat-header-inset);
@@ -348,9 +349,9 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-overlay {
   position: absolute; inset: auto 0 calc(100% + var(--chat-overlay-gap));
-  --work-size: max(34px, var(--chat-work-row-height, 32px));
+  --work-size: var(--chat-work-row-height, 34px);
   --jump-space: calc(var(--work-size) * var(--interface-scale, 1));
-  display: grid; grid-template-columns: minmax(0, var(--chat-agent-width, 75%)) minmax(var(--jump-space), 1fr) auto;
+  display: grid; grid-template-columns: minmax(0, min(75%, var(--chat-agent-width, 75%))) minmax(var(--jump-space), 1fr) auto;
   gap: 8px; align-items: end;
 }
 #web-chat-elapsed {
@@ -396,7 +397,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-resizer:focus-visible { outline: none; }
 #web-chat #web-chat-jump {
   grid-area: 1 / 2; justify-self: center;
-  display: grid; place-items: center; width: var(--work-size); height: var(--work-size); padding: 0; border-radius: 50%;
+  display: grid; place-items: center; width: var(--work-size); height: var(--work-size); min-height: 0; padding: 0; border-radius: 50% !important;
   background: var(--chat-input); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border);
 }
 #web-chat #web-chat-jump:hover:not(:disabled) {

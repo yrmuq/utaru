@@ -76,7 +76,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | **Recover chats** in **Settings** | Review hidden or damaged chats found at startup, assign them to a project or permanently delete unwanted chats. The scan lists skipped accounts. Bulk recovery shows progress and lets you retry failed items. |
 | Clock beside **+** | Schedule a message by server time or timer. Check the date and time zone before saving. Changing only the text preserves the exact time of a pending message. Use a timer when the clocks skip or repeat an hour. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
-| **Send** while busy | **Send** can steer a running Codex turn. **Queue** waits for the next turn. Antigravity queues follow-ups while busy. |
+| **Send** while busy | **Send** can steer a running Codex turn. **+1** above **Send** queues a message for the next Codex turn. Antigravity queues follow-ups while busy. |
 | Reopen a chat | Utaru verifies the account and project before showing a saved preview while the CLI reconnects. You can type and send immediately. New messages wait for the provider. A failed connection or a previous paused queue requires manual resumption. Use the history button to load earlier turns in batches of 25. |
 | Queued messages | Edit text, files, ranges and skills in place. The editor restores the previous draft when closed and resumes the queue if it paused it. Before switching chats, discard the edit or stay to save it. Send a selected message now to steer Codex or confirm interruption when steering is unavailable. The remaining items keep their order. |
 | **Resume queue** | Unsent messages survive a restart, stop or failed turn. Resume them explicitly after reopening the chat. Each chat can hold 20 messages with up to 64 MiB of serialized data. |
@@ -84,15 +84,17 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | Subagents | Expand the activity summary to view names, tasks, elapsed times, approval waits and results when reported. Select an indexed child to open it in Split View on desktop or in the main pane on mobile. |
 | Timer above the composer | Click the elapsed time, then **Stop** to interrupt the current turn. |
 | Message formatting in Utaru | Render Markdown with GitHub-style tables, task lists, and strikethrough, alongside sanitized HTML. |
-| **CLI** beside a native command or **Utaru** in the terminal header | Switch the current conversation between views using its existing account and history. A busy chat switches once its current turn ends. |
+| **CLI** beside a native command | Temporarily open the conversation in the terminal. Reopen the chat to return to Utaru. A busy chat switches once its current turn ends. |
+| Scroll in chat | New replies follow the bottom until you scroll up. Scroll back to the end or click **↓** to follow again. |
 | Chat row | Resume the saved chat through its original account. A filled dot marks completed work until you view the chat. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
-| Account usage in the header | Click the card to refresh. After an error, open the details to see when the next retry is allowed. |
+| Account usage in the header | Click the card to refresh. When refresh fails, the last known percentages are marked **Outdated**. Open the error to copy its details or check the next retry. |
 | Press and hold a supported Codex usage card or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
 | **⋯** beside a project | Open project settings, manage access to tools, skills and plugins, or delete the project. |
 | **⋯** beside a chat | Open the menu without switching chats. Rename, restart, open in Split View, archive, restore or delete the chat. Click **⋯** again to close the menu. |
-| Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
+| Chat and terminal width | The field shows the automatic width until you choose a fixed maximum in pixels. Clear it to use all available width. |
+| **Settings → Dev** | Click the logo in **About** five times to show this tab. **Old values** applies the earlier sizes and 830 px limit. **New values** restores current sizes and automatic width. Both keep your other options. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
 | **Theme** in **Settings** | Choose an Utaru theme in the Utaru view or a native theme for the active account in CLI. Browse dark themes first, then light and adaptive themes. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |

@@ -32,7 +32,8 @@
       destination = target;
       if (!smooth || !animate()) {
         cancel();
-        pane.scrollTop = Math.min(end(), target);
+        const goal = Math.min(end(), target);
+        if (pane.scrollTop !== goal) pane.scrollTop = goal;
       } else if (!frame && Math.abs(Math.min(end(), target) - pane.scrollTop) >= 1) {
         expected = pane.scrollTop;
         last = performance.now();
@@ -40,7 +41,7 @@
       }
     }
     for (const event of ['pointerdown', 'touchstart', 'keydown']) pane.addEventListener(event, cancel, { passive: true });
-    // The browser owns manual scrolling. Only programmatic jumps and streaming use animation.
+    // Let the browser handle manual scrolling and interrupt any programmatic jump.
     pane.addEventListener('wheel', cancel, { passive: true });
     return { cancel, bottom: (smooth = true) => move(Infinity, smooth),
       get following() { return Boolean(frame && destination === Infinity); } };
@@ -1344,16 +1345,17 @@
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
     }
 
-    const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
     const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3;
 
-    function followLatest(smooth = true) {
+    // Animate an explicit jump, but keep a settled transcript flush with new text in the same frame.
+    function followLatest(smooth = motion.following) {
+      pinnedBottom = true;
       motion.bottom(smooth);
       lastScrollTop = scroll.scrollTop;
     }
 
     function updateJump() {
-      const hidden = !active || !messages.lastElementChild || nearBottom();
+      const hidden = !active || !messages.lastElementChild || atBottom();
       if (jump.hidden !== hidden) jump.hidden = hidden;
     }
 
@@ -1383,8 +1385,7 @@
     }
 
     function jumpToLatest() {
-      pinnedBottom = true;
-      followLatest();
+      followLatest(true);
     }
 
     function inputHeightBounds() {
@@ -1395,7 +1396,7 @@
 
     function fitDraft() {
       if (!active || wrapper.hidden) return;
-      const follow = atBottom();
+      const follow = pinnedBottom || atBottom();
       const { min, max } = inputHeightBounds();
       const priorScroll = input.scrollTop;
       const preferred = preferredInputHeight === undefined ? '' : `${Math.min(max, Math.max(min, preferredInputHeight))}px`;
@@ -2129,9 +2130,18 @@
         if (packet.info && !isBusy(current?.info?.status)) autoExpandWorking = false;
         showElapsed(current?.info?.status, current?.taskElapsedMs, current?.phase);
       }
-      const previousHeight = scroll.scrollHeight;
       const previousScroll = scroll.scrollTop;
-      const follow = pinnedBottom || atBottom();
+      const follow = (pinnedBottom && (motion.following || previousScroll >= lastScrollTop)) || atBottom();
+      // A full refresh can append replies as well as prepend history. Anchor the same message.
+      let anchorId, anchorTop;
+      if (packet.full && !follow) {
+        for (const [id, row] of elements) {
+          if (row.parentElement !== messages || row.hidden) continue;
+          anchorId = id;
+          anchorTop = row.offsetTop;
+          break;
+        }
+      }
       const reset = packet.full && !records.size;
       if (reset) pinnedBottom = true;
       if (packet.full) {
@@ -2154,12 +2164,12 @@
       renderQueue();
       renderApprovals();
       sizeDock(false);
-      const heightChange = scroll.scrollHeight - previousHeight;
       if (reset) followLatest(false);
-      else if (follow && (packet.full || heightChange || pinnedBottom)) followLatest();
-      else if (packet.full && !follow) {
-        const top = previousScroll + heightChange;
+      else if (follow) followLatest();
+      else if (packet.full) {
         motion.cancel();
+        const anchor = elements.get(anchorId);
+        const top = previousScroll + (anchor?.parentElement === messages ? anchor.offsetTop - anchorTop : 0);
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
       updateJump();
@@ -2459,7 +2469,7 @@
       updateControls();
       if (accepted && active?.id === id) {
         jumpToLatest();
-        requestAnimationFrame(() => { if (active?.id === id) followLatest(); });
+        requestAnimationFrame(() => { if (active?.id === id && pinnedBottom) followLatest(); });
       }
       if (active?.id === id) focusComposer();
     }
@@ -3005,7 +3015,7 @@
       if (!motion.following) {
         if (atBottom()) {
           pinnedBottom = true;
-        } else if (currentTop < lastScrollTop - 2) {
+        } else if (currentTop < lastScrollTop) {
           pinnedBottom = false;
         }
       }
@@ -3013,7 +3023,12 @@
       updateJump();
     }, { passive: true });
     scroll.addEventListener('wheel', event => {
-      if (event.deltaY < 0) pinnedBottom = false;
+      if (event.deltaY < 0 && !event.ctrlKey && !event.shiftKey && scroll.scrollTop > 0) {
+        for (let node = event.target; node && node !== scroll; node = node.parentElement) {
+          if (node.scrollTop > 0) return;
+        }
+        pinnedBottom = false;
+      }
     }, { passive: true });
     const transcriptResize = new ResizeObserver(() => {
       if (pinnedBottom) followLatest();
@@ -3082,7 +3097,7 @@
     function toggleThinking(next) {
       showThinking = typeof next === 'boolean' ? next : !showThinking;
       localStorage.setItem('utaru.showThinking', String(showThinking));
-      const follow = nearBottom();
+      const follow = pinnedBottom || atBottom();
       for (const [id, item] of records) {
         if (item.role === 'thought') {
           const el = elements.get(id);
@@ -3098,7 +3113,7 @@
     bindSubmenu(addList, skillsTrigger, skillsList);
     return { show, canLeave, receive, connection, fitDraft, syncVoice: syncVoiceVisibility, showThinking: () => showThinking, toggleThinking, fork: forkChat, canFork: () => Boolean(current?.settings?.canFork), status: () => current?.info?.status, sizeDock: () => sizeDock(false), setDensity: value => {
       if (density === value) return;
-      const follow = nearBottom();
+      const follow = pinnedBottom || atBottom();
       density = value;
       renderTimeline();
       if (follow) followLatest();

@@ -169,6 +169,194 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.deepEqual((await cancelled).postDataJSON(), { id: 'A' })
   })
 
+  await t.test('streaming follows the end, preserves reading position and never moves on usage refresh', async t => {
+    const { page, state } = await setup(browser, t)
+    const pane = page.locator('#web-chat-scroll')
+    const jump = page.locator('#web-chat-jump')
+    const gap = el => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop)
+    const items = Array.from({ length: 28 }, (_, i) => ({ id: 'm' + i, role: 'agent', text: 'Row ' + i }))
+    const deliver = (items, full = false) => page.evaluate(({ items, full }) => {
+      webChat.receive({ type: 'web-chat', full, items })
+    }, { items, full })
+    await deliver(items, true)
+    await page.evaluate(() => applyDevPreferences({ headerHeightPx: 80 }))
+    await page.waitForFunction(() => document.getElementById('topbar').offsetHeight === 80)
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight })
+    await page.evaluate(() => { renderUsage(); render() })
+    assert.equal(await pane.evaluate(gap), 0)
+    await pane.evaluate(el => { el.scrollTop -= 48 })
+    await jump.waitFor()
+    assert.equal(await jump.evaluate(btn => getComputedStyle(btn).borderRadius), '50%')
+    const reading = await pane.evaluate(el => el.scrollTop)
+    const more = { id: 'reply', role: 'agent', text: 'Growing reply. '.repeat(190) }
+    await deliver([more])
+    assert.equal(await pane.evaluate(el => el.scrollTop), reading)
+    await deliver([...items, more, { ...more, id: 'another' }], true)
+    assert.equal(await pane.evaluate(el => el.scrollTop), reading)
+    const before = await pane.evaluate(el => el.scrollHeight)
+    await deliver([{ ...more, id: 'early' }, ...items, more, { ...more, id: 'another' }], true)
+    assert.ok(Math.abs(await pane.evaluate(el => el.scrollTop - el.scrollHeight) - (reading - before)) <= 1)
+    await jump.click()
+    await jump.waitFor({ state: 'hidden' })
+    state.sessions[0].status = 'working'
+    await page.evaluate(() => webChat.receive({ type: 'web-chat', info: { ...activeSession(), status: 'working' } }))
+    for (let i = 1; i <= 4; i++) {
+      await deliver([{ ...more, id: 'another', text: more.text.repeat(i) }])
+      assert.ok(Math.abs(await pane.evaluate(gap)) <= 2)
+    }
+    await pane.hover()
+    await page.mouse.wheel(0, -180)
+    await jump.waitFor()
+    await page.mouse.wheel(0, 900)
+    await jump.waitFor({ state: 'hidden' })
+    await deliver([{ ...more, id: 'last' }])
+    assert.equal(await pane.evaluate(gap), 0)
+  })
+
+  await t.test('Dev dimensions round-trip and the width label cannot click minus', async t => {
+    const { page } = await setup(browser, t)
+    await page.setViewportSize({ width: 1400, height: 840 })
+    await page.evaluate(() => { settingsTabDev.hidden = false; openSettingsDialog('main') })
+    const width = page.locator('#terminal-width')
+    const wrap = page.locator('.value-stepper').filter({ has: width })
+    const actual = () => page.locator('#web-chat-transcript').evaluate(el => el.offsetWidth)
+    const initial = await actual()
+    assert.equal(Number(await width.inputValue()), initial)
+    await page.locator('label[for="terminal-width"] [data-text="296"]').click()
+    assert.equal(Number(await width.inputValue()), initial)
+    assert.ok(await width.evaluate(el => el === document.activeElement))
+    await wrap.locator('button').last().click()
+    assert.equal(await actual(), initial + 1)
+    await wrap.locator('button').first().click()
+    assert.equal(await actual(), initial)
+    await page.locator('#settings-tab-dev').click()
+    const toggle = page.locator('#sidebar-show-add-buttons')
+    await toggle.evaluate(el => el.click())
+    const selected = await toggle.isChecked()
+    const read = () => page.evaluate(() => [Number(widthInput.value), ...devInputs.filter(el => el.type === 'number').map(el => Number(el.value))])
+    const current = await read()
+    assert.deepEqual(current, [initial, 22, 10, 3, 12, 5, 54, 40, -1, -2, 34, 80, 100])
+    await page.locator('#dev-previous').click()
+    assert.deepEqual(await read(), [830, 30, 17, 22, 15, 23, 54, 39, -1, -2, 32, 75, 75])
+    assert.equal(await actual(), 830)
+    await page.locator('#dev-current').click()
+    assert.deepEqual(await read(), current)
+    assert.equal(await actual(), initial)
+    assert.equal(await toggle.isChecked(), selected)
+    await page.setViewportSize({ width: 1000, height: 840 })
+    await page.waitForFunction(() => Number(widthInput.value) === document.getElementById('web-chat-transcript').offsetWidth)
+  })
+
+  await t.test('avatar is centered on the first line and +1 still queues for the next turn', async t => {
+    const { page, state } = await setup(browser, t)
+    state.sessions[0].status = 'working'
+    await page.evaluate(() => webChat.receive({
+      type: 'web-chat', full: true, info: { ...activeSession(), status: 'working' },
+      items: [{ id: 'test', role: 'agent', text: 'The first line.\n\nA second paragraph.' }],
+    }))
+    await page.locator('#web-chat-input').fill('Next please')
+    const queue = page.locator('#web-chat-enqueue')
+    assert.equal(await queue.innerText(), '+1')
+    const submit = page.locator('#web-chat-send')
+    const [a, b] = await Promise.all([queue.boundingBox(), submit.boundingBox()])
+    assert.ok(a.y + a.height < b.y)
+    assert.equal(a.x, b.x)
+    assert.equal(a.width, b.width)
+    assert.ok(await page.evaluate(() => {
+      const avatar = document.querySelector('#web-chat-items .reply-square').getBoundingClientRect()
+      const p = document.querySelector('#web-chat-items p')
+      const center = p.getBoundingClientRect().top + parseFloat(getComputedStyle(p).lineHeight) / 2
+      return Math.abs(avatar.y + avatar.height / 2 - center) < 1
+    }))
+    const request = page.waitForRequest('**/api/chat/prompt')
+    await queue.click()
+    const body = (await request).postDataJSON()
+    assert.equal(body.queue, true)
+    assert.equal(body.text, 'Next please')
+  })
+
+  await t.test('usage keeps the last percentages next to the error and retry time', async t => {
+    const { page } = await setup(browser, t)
+    await page.evaluate(() => {
+      quotas.set('one', {
+        unavailable: true, issue: 'network', detail: 'Temporary outage', retryAt: Date.now() + 60_000,
+        windows: [{ label: '5h', remaining: 47 }, { label: '7d', remaining: 89 }],
+      })
+      renderUsage()
+    })
+    const card = page.locator('[data-usage-account="one"]')
+    for (const width of [1400, 960]) {
+      await page.setViewportSize({ width, height: 800 })
+      assert.match(await card.innerText(), /Устарело/)
+      assert.match(await card.innerText(), /Повтор в/)
+      assert.deepEqual(await card.locator('.usage-meter strong').allInnerTexts(), ['47%', '89%'])
+      assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
+    }
+    await card.locator('.usage-issue').click()
+    assert.equal(await page.locator('#usage-issue-detail').innerText(), 'Temporary outage')
+    assert.ok(await page.locator('#usage-issue-copy').isVisible())
+    assert.ok(await page.locator('#usage-issue-retry').isDisabled())
+  })
+
+  await t.test('the correct chat menu stays open on refresh and active Remote Control can only be disabled', async t => {
+    const { page, posts } = await setup(browser, t)
+    await page.evaluate(() => {
+      snapshot.projects[0].chats = ['A', 'B'].map(id => ({ id, profile: 'one', title: 'Same' }))
+      expanded.add('sample')
+      render()
+    })
+    const actions = page.locator('[data-chat-key="sample/one/B"]')
+    const toggle = actions.locator('.chat-row-actions-toggle')
+    const tray = actions.locator('.chat-row-actions-tray:popover-open')
+    await actions.locator('..').hover()
+    await toggle.click()
+    await tray.locator('.chat-restart-btn').focus()
+    await page.evaluate(() => render())
+    assert.ok(await tray.isVisible())
+    assert.ok(await tray.locator('.chat-restart-btn').evaluate(el => el === document.activeElement))
+    assert.equal(await page.evaluate(() => active), 'A')
+    await toggle.click()
+    assert.equal(await tray.count(), 0)
+    await toggle.click()
+    await page.keyboard.press('Escape')
+    assert.equal(await tray.count(), 0)
+    await page.evaluate(() => {
+      showProjectMenu(snapshot.projects[0], document.querySelector('.project-more'))
+    })
+    const remote = page.locator('#project-remote-toggle')
+    assert.ok(await remote.isHidden())
+    await page.evaluate(() => {
+      snapshot.remote.push({ project: 'sample', status: 'enabled' })
+      syncProjectMenu()
+    })
+    assert.ok(await remote.isVisible())
+    const request = page.waitForRequest('**/api/projects/remote')
+    await remote.click()
+    assert.deepEqual((await request).postDataJSON(), { project: 'sample', enabled: false })
+    assert.equal(posts.filter(p => p.endpoint === '/projects/remote').length, 1)
+  })
+
+  await t.test('CLI is temporary and reopening the same conversation requests Utaru', async t => {
+    const { page, handlers, state, posts } = await setup(browser, t)
+    handlers['/chats/view'] = ({ view }) => {
+      state.sessions[0].view = view
+      return { json: state.sessions[0] }
+    }
+    await page.evaluate(() => switchChat('cli'))
+    assert.equal(await page.evaluate(() => activeSession().view), 'cli')
+    assert.equal(await page.evaluate(() => localStorage.getItem('utaru.chatViewOverrides')), null)
+    await page.evaluate(() => {
+      selectSession('B')
+      snapshot.projects[0].chats = [{ id: 'A', profile: 'one', title: 'Reopen' }]
+      expanded.add('sample')
+      render()
+    })
+    await page.locator('.chat-row-btn').filter({ hasText: 'Reopen' }).click()
+    await page.waitForFunction(() => activeSession()?.id === 'A' && activeSession()?.view === 'utaru')
+    assert.deepEqual(posts.filter(p => p.endpoint === '/chats/view').map(p => p.body.view), ['cli', 'utaru'])
+    assert.equal(await page.evaluate(() => localStorage.getItem('utaru.chatViewOverrides')), null)
+  })
+
   await t.test('startup retries transient responses without showing a login form or reloading', async t => {
     const { page, handlers, posts } = await setup(browser, t)
     let checks = 0

@@ -136,7 +136,7 @@ let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
 let socketPingTimer, socketPongTimer, socketSyncTimer
 let disposeTerminalAuth, authPositionFrame, terminalScreen
 let switchingChat, pendingChatSwitch
-const chatViewOverrides = readChatViewOverrides()
+localStorage.removeItem('utaru.chatViewOverrides')
 const chatNativeFallback = new Set()
 let pollRequested = false
 let loading = false
@@ -181,15 +181,6 @@ let rememberedUtaruTheme = chatTheme.initialTheme
 let rememberedUtaruLightTheme = chatTheme.initialLightTheme || 'light'
 let rememberedUtaruDarkTheme = chatTheme.initialDarkTheme || 'dark'
 let builtInChatThemes, customChatThemes, appearanceRequest = 0, appearanceDemo
-
-function readChatViewOverrides() {
-  try {
-    const saved = JSON.parse(localStorage.getItem('utaru.chatViewOverrides'))
-    if (Array.isArray(saved)) return new Map(saved.filter(item => Array.isArray(item) &&
-      typeof item[0] === 'string' && ['cli', 'utaru'].includes(item[1])).slice(-300))
-  } catch { /* Ignore a malformed browser preference. */ }
-  return new Map()
-}
 
 function readLastChatTheme() {
   try {
@@ -242,9 +233,12 @@ function settingNumber(input, value) {
 }
 
 function applyHeaderHeight() {
-  // Measure the natural height with the preferred minimum lifted.
-  topbar.style.setProperty('--header-height', '0px')
-  headerHeightInput.min = Math.max(34, Math.ceil(topbar.getBoundingClientRect().height / interfaceScale()))
+  // Shrinking the live header even for one layout pass clamps the transcript's scrollTop.
+  const style = getComputedStyle(topbar)
+  const inset = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth']
+    .reduce((sum, prop) => sum + parseFloat(style[prop]), 0)
+  const content = Math.max(...Array.from(topbar.children, el => el.getBoundingClientRect().height))
+  headerHeightInput.min = Math.max(34, Math.ceil(content / interfaceScale() + inset))
   const height = settingNumber(headerHeightInput, preferredHeaderHeight)
   topbar.style.setProperty('--header-height', height + 'px')
   if (document.activeElement !== headerHeightInput) headerHeightInput.value = height
@@ -263,25 +257,11 @@ function applyDevPreferences(values) {
   let resizeHeader = false
   for (const input of devInputs) {
     if (!Object.hasOwn(values, input.name)) continue
-    if (values[input.name] === null) {
-      localStorage.removeItem('utaru.' + input.name)
-      if (input.type === 'checkbox') input.checked = input.defaultChecked
-      else {
-        input.value = input.defaultValue
-        if (input === headerHeightInput) {
-          preferredHeaderHeight = Number(input.defaultValue)
-          resizeHeader = true
-        } else if (input === logoSizeInput) {
-          topbar.style.removeProperty('--brand-logo-size')
-          resizeHeader = true
-        } else {
-          webChatPane.style.removeProperty('--' + input.id)
-        }
-      }
-      continue
-    }
-    const value = devValue(input, values[input.name])
-    localStorage.setItem('utaru.' + input.name, String(value))
+    const reset = values[input.name] === null
+    const fallback = input.type === 'checkbox' ? input.defaultChecked : input.defaultValue
+    const value = devValue(input, reset ? fallback : values[input.name])
+    if (reset) localStorage.removeItem('utaru.' + input.name)
+    else localStorage.setItem('utaru.' + input.name, String(value))
     if (input.type === 'checkbox') input.checked = value
     else {
       input.value = value
@@ -419,7 +399,7 @@ function handleDeepLink() {
   render()
   const live = snapshot.sessions.find(s => s.project === target.project && (!target.chat || s.chat === target.chat))
   if (live) {
-    selectSession(live.id)
+    selectSavedChat(live)
     return
   }
   if (target.chat) {
@@ -497,7 +477,7 @@ byId('subagent-days').onchange = event => {
 const policyUi = window.UtaruPolicy({ api,t,report,element,control,state:() => snapshot,refresh,plugins:pluginUi,
   go(event,live) {
     if (event.bot) return botUi.open(event.bot,event.task)
-    if (live) return selectSession(live.id)
+    if (live) return selectSavedChat(live)
     pendingDeepLink = event
     handleDeepLink()
   },
@@ -923,9 +903,11 @@ function renderUsage() {
       retry.disabled = quotaRequests.has(account.id) || data.retryAt > now
       retry.hidden = data.retryAt === null
       const details = element('span', 'limits-issue-label')
-      details.append(element('strong', '', t(1733)), element('small', '', quotaRetryText(data)))
+      const stale = Boolean(data.windows?.length)
+      details.append(element('strong', '', t(stale ? 752 : 1733)), element('small', '', quotaRetryText(data)))
       card.append(details, issue, retry)
-      return card
+      if (!stale) return card
+      card.dataset.stale = ''
     }
     const windows = data?.windows ?? []
     const weeklyEmpty = windows.some(
@@ -1510,13 +1492,13 @@ function updateProjectMenu(project) {
   byId('move-project-down').disabled = index < 0 || index === siblings.length - 1
   const remote = projectRemote(project.name)
   const enabled = remoteEnabled(remote)
-  const label = t({ starting: 63, stopping: 76 }[remote?.status] ?? (enabled ? 62 : 61))
+  const label = t(remote?.status === 'stopping' ? 76 : 62)
   projectRemoteToggle.classList.toggle('danger', enabled)
   projectRemoteToggle.textContent = label
   projectRemoteToggle.title = remote?.displayName ? `${label} · ${remote.displayName}` : label
   projectRemoteToggle.dataset.state = remote?.status ?? 'disabled'
   projectRemoteToggle.setAttribute('aria-pressed', String(enabled))
-  projectRemoteToggle.hidden = true
+  projectRemoteToggle.hidden = !project.profile || (!enabled && remote?.status !== 'stopping')
   projectRemoteToggle.disabled = remoteRequests.has(project.name) || remote?.status === 'stopping'
   const url = project.profile && enabled && remote?.url
   projectRemoteLink.hidden = true
@@ -1563,11 +1545,11 @@ byId('delete-project').onclick = () => projectAction(deleteProject)
 projectRemoteToggle.onclick = async () => {
   const project = currentProject()
   if (!project?.profile || projectRemoteToggle.disabled) return
-  const enabled = !remoteEnabled(projectRemote(project.name))
+  if (!remoteEnabled(projectRemote(project.name))) return
   remoteRequests.add(project.name)
   updateProjectMenu(project)
   try {
-    await api('/projects/remote', { project: project.name, enabled })
+    await api('/projects/remote', { project: project.name, enabled: false })
     await refresh()
   } catch (error) {
     report(error)
@@ -1849,7 +1831,7 @@ async function openInSplit(project, chat) {
   const existing = snapshot.sessions.find(item => item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
   const main = activeSession()
   if (narrow.matches || !main || main.view !== 'utaru') {
-    if (existing) selectSession(existing.id)
+    if (existing) selectSavedChat(existing)
     else await start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
     return
   }
@@ -2316,7 +2298,7 @@ function renderSession(session, project) {
   const isChat = ['new', 'resume'].includes(session.mode)
   const ownChat = project?.profile === session.profile && isChat
   const label = sessionLabel(session, !ownChat)
-  const pick = control('', label, () => selectSession(session.id), 'chat-row-btn')
+  const pick = control('', label, () => selectSavedChat(session), 'chat-row-btn')
   const unread = session.unread && session.id !== active && session.status === 'idle'
   const indicators = element('span', 'chat-row-indicators')
   indicators.append(activityDot(unread ? 'unread' : session.status))
@@ -2343,6 +2325,17 @@ function collapseChatRowActions(exceptKey = null) {
   }
 }
 
+function openChatRowActions(actions) {
+  const toggle = actions.querySelector('.chat-row-actions-toggle')
+  const tray = actions.querySelector('.chat-row-actions-tray')
+  collapseChatRowActions(actions.dataset.chatKey)
+  actions.dataset.expanded = 'true'
+  toggle.setAttribute('aria-expanded', 'true')
+  tray.inert = false
+  tray.showPopover()
+  positionPopover(tray, toggle, { beside: true })
+}
+
 function renderChat(project, chat) {
   const owner = profile(chat.profile)
   const row = element('div', 'chat-row')
@@ -2355,7 +2348,7 @@ function renderChat(project, chat) {
     '',
     title,
     () => {
-      if (session) selectSession(session.id)
+      if (session) selectSavedChat(session)
       else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
     },
     'chat-row-btn',
@@ -2412,14 +2405,8 @@ function renderChat(project, chat) {
     '',
     t(729),
     () => {
-      const nextOpen = actions.dataset.expanded !== 'true'
-      collapseChatRowActions(nextOpen ? chatKey : null)
-      if (!nextOpen) return
-      actions.dataset.expanded = 'true'
-      toggle.setAttribute('aria-expanded', 'true')
-      tray.inert = false
-      tray.showPopover()
-      positionPopover(tray, toggle, { beside: true })
+      if (actions.dataset.expanded === 'true') collapseChatRowActions()
+      else openChatRowActions(actions)
     },
     'icon-btn chat-row-actions-toggle',
     t(729),
@@ -3017,6 +3004,9 @@ function render() {
   }
   if (!drag && !accountDrag && !listDrag && !botUi.dragging()) {
     const scroll = layout.scrollTop
+    const openActions = expandedChatActions && layout.querySelector('.chat-row-actions[data-expanded="true"]')
+    const openKey = openActions?.dataset.chatKey
+    const focusedAction = openActions ? [...openActions.querySelectorAll('button')].indexOf(document.activeElement) : -1
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
     const query = chatSearchQuery.trim()
     const botSidebar = query ? null : botUi.sidebar()
@@ -3068,7 +3058,13 @@ function render() {
     UtaruLayout.decorateTree?.(layout)
     if (layout.scrollTop !== scroll) layout.scrollTop = scroll
     syncProjectMenu()
-    if (priorFocus) {
+    if (openKey) {
+      const current = layout.querySelector('.chat-row-actions[data-chat-key="' + CSS.escape(openKey) + '"]')
+      if (current?.getClientRects().length) {
+        openChatRowActions(current)
+        current.querySelectorAll('button')[focusedAction]?.focus({ preventScroll: true })
+      } else collapseChatRowActions()
+    } else if (priorFocus) {
       [...layout.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === priorFocus)?.focus({ preventScroll: true })
     }
   }
@@ -3144,9 +3140,9 @@ function render() {
     const queued = snapshot.sessions.find(item => item.id === pendingChatSwitch.id)
     if (!queued) pendingChatSwitch = null
     else if (queued.status === 'idle' && !switchingChat && !webChatEdit.open) {
-      const { view, id, remember } = pendingChatSwitch
+      const { view, id } = pendingChatSwitch
       pendingChatSwitch = null
-      void switchChat(view, id, remember)
+      void switchChat(view, id)
     }
   }
 }
@@ -3322,6 +3318,13 @@ function connect(id) {
   }
 }
 
+// CLI is an explicit rescue action. Reopening a saved chat always requests the web view.
+function selectSavedChat(session) {
+  if (selectSession(session.id) === false) return false
+  if (!session.chat || !['new', 'resume'].includes(session.mode)) return
+  if (session.view !== 'utaru' || pendingChatSwitch?.id === session.id) void switchChat('utaru', session.id)
+}
+
 function selectSession(id, skipRender = false) {
   if (!skipRender && id !== active && !webChat.canLeave()) return false
   botUi.close()
@@ -3416,15 +3419,7 @@ async function start(payload) {
   }
 }
 
-function saveChatView(session, view, remember) {
-  const key = session.profile + '/' + session.chat
-  chatViewOverrides.delete(key)
-  if (remember) chatViewOverrides.set(key, view)
-  if (chatViewOverrides.size > 300) chatViewOverrides.delete(chatViewOverrides.keys().next().value)
-  localStorage.setItem('utaru.chatViewOverrides', JSON.stringify([...chatViewOverrides]))
-}
-
-async function switchChat(view, id = active, remember = true) {
+async function switchChat(view, id = active) {
   const session = snapshot.sessions.find(item => item.id === id)
   if (!session || !['new', 'resume'].includes(session.mode)) return
   if (!session.chat) {
@@ -3432,7 +3427,6 @@ async function switchChat(view, id = active, remember = true) {
     return
   }
   if (!switchingChat && (session.view ?? 'cli') === view) {
-    saveChatView(session, view, remember)
     if (pendingChatSwitch?.id === id) {
       pendingChatSwitch = null
       status()
@@ -3441,7 +3435,7 @@ async function switchChat(view, id = active, remember = true) {
     return
   }
   if (switchingChat || session.status !== 'idle') {
-    pendingChatSwitch = { id, view, remember }
+    pendingChatSwitch = { id, view }
     status(() => t(332))
     render()
     return
@@ -3451,7 +3445,6 @@ async function switchChat(view, id = active, remember = true) {
   render()
   try {
     const next = await api('/chats/view', { id, view })
-    saveChatView(session, view, remember)
     chatNativeFallback.delete(session.profile + '/' + session.chat)
     if (pendingChatSwitch?.id === id) pendingChatSwitch.id = next.id
     snapshot.sessions = snapshot.sessions.filter(item => item.id !== id)
@@ -3464,7 +3457,7 @@ async function switchChat(view, id = active, remember = true) {
       await refresh()
       const current = snapshot.sessions.find(item => item.id === id)
       if (current && current.status !== 'idle') {
-        pendingChatSwitch ??= { id, view, remember }
+        pendingChatSwitch ??= { id, view }
         status(() => t(332))
       } else report(error)
     } else report(error)
@@ -5082,13 +5075,30 @@ for (const input of devInputs) {
 if (legacyDevPreferences.headerHeightPx === undefined && previousHeaderInset >= 1 && previousHeaderInset <= 18) {
   legacyDevPreferences.headerHeightPx = devValue(headerHeightInput, preferredHeaderHeight)
 }
-applyDevPreferences(legacyDevPreferences)
-byId('reset-dev-settings').onclick = () => {
-  for (const input of devInputs) delete legacyDevPreferences[input.name]
-  const cleared = Object.fromEntries(devInputs.map(input => [input.name, null]))
-  applyDevPreferences(cleared)
-  updatePreferences(cleared)
+// The fields define both the rendered defaults and the reset values.
+const devDefaults = Object.fromEntries(devInputs.map(input => [input.name, null]))
+applyDevPreferences({ ...devDefaults, ...legacyDevPreferences })
+function applySizePreset(previous, resetAll = false) {
+  localStorage.removeItem('utaru.headerHeight')
+  const values = {}
+  for (const input of devInputs) {
+    if (!resetAll && input.type !== 'number') continue
+    delete legacyDevPreferences[input.name]
+    values[input.name] = previous ? Number(input.dataset.previous ?? input.defaultValue) : null
+  }
+  applyDevPreferences(values)
+  updatePreferences(values)
+  if (previous) {
+    widthInput.value = widthInput.dataset.previous
+    widthInput.onchange()
+  } else {
+    localStorage.removeItem('utaru.terminalMaxWidth')
+    setTerminalWidth(null)
+  }
 }
+byId('dev-previous').onclick = () => applySizePreset(true)
+byId('dev-current').onclick = () => applySizePreset(false)
+byId('reset-dev-settings').onclick = () => applySizePreset(false, true)
 byId('font-size').value = fontSize
 webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)
 byId('font-size').onchange = event => {
@@ -5102,18 +5112,33 @@ byId('font-size').onchange = event => {
   resizeTerminal()
 }
 const widthInput = byId('terminal-width')
+const workspaceStyle = byId('workspace').style
+function syncAutomaticWidth() {
+  if (workspaceStyle.getPropertyValue('--terminal-max-width') || document.activeElement === widthInput) return
+  const transcript = byId('web-chat-transcript')
+  const limit = transcript.offsetWidth || byId('terminal-view').offsetWidth || parseFloat(getComputedStyle(transcript).maxWidth)
+  if (Number.isFinite(limit) && widthInput.valueAsNumber !== Math.round(limit)) widthInput.value = String(Math.round(limit))
+}
 function setTerminalWidth(value) {
-  const width = settingNumber(widthInput, value)
-  widthInput.value = value === '' ? '' : width
-  byId('workspace').style.setProperty('--contour-chat-max',widthInput.value ? (width === 830 ? 'var(--default-max)' : width + 'px') : '100%')
-  byId('workspace').style.setProperty('--terminal-max-width', widthInput.value ? `${width}px` : 'none')
+  if (value === null) {
+    workspaceStyle.removeProperty('--terminal-max-width')
+    syncAutomaticWidth()
+  } else {
+    widthInput.value = value === '' ? '' : settingNumber(widthInput, value)
+    workspaceStyle.setProperty('--terminal-max-width', widthInput.value ? widthInput.value + 'px' : '100%')
+  }
   resizeTerminal()
 }
-setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth') ?? widthInput.defaultValue)
+setTerminalWidth(localStorage.getItem('utaru.terminalMaxWidth'))
 widthInput.onchange = () => {
   setTerminalWidth(widthInput.value)
   localStorage.setItem('utaru.terminalMaxWidth', widthInput.value)
 }
+widthInput.addEventListener('blur', syncAutomaticWidth)
+const widthObserver = new ResizeObserver(syncAutomaticWidth)
+widthObserver.observe(byId('web-chat-transcript'))
+widthObserver.observe(byId('terminal-view'))
+window.addEventListener('resize', syncAutomaticWidth)
 dark.addEventListener('change', applyTheme)
 document.addEventListener('visibilitychange', syncAccountTheme)
 document.addEventListener('visibilitychange', recoverVisibleQuotas)
