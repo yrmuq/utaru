@@ -292,6 +292,15 @@ test('browser operations remain attached to their original chats and dialogs', {
       assert.deepEqual(await card.locator('.usage-meter strong').allInnerTexts(), ['47%', '89%'])
       assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
     }
+    await page.evaluate(async () => {
+      languageValue = 'en'
+      await applyLanguage()
+      quotas.get('one').manualOnly = true
+      renderUsage()
+    })
+    assert.match(await card.innerText(), /Manual retry at/)
+    assert.ok(await card.evaluate(el => [...el.children].every(child =>
+      child.offsetLeft >= 0 && child.offsetLeft + child.offsetWidth <= el.clientWidth + 1)))
     await card.locator('.usage-issue').click()
     assert.equal(await page.locator('#usage-issue-detail').innerText(), 'Temporary outage')
     assert.ok(await page.locator('#usage-issue-copy').isVisible())

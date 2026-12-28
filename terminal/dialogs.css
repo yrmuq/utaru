@@ -545,6 +545,7 @@ dialog.local-preview[open] {
 }
 @media (max-width: 1120px) {
   #topbar #usage-strip .usage-card.limits-problem {
+    min-width: min-content;
     grid-template-columns: 1fr 22px 22px;
     grid-template-rows: 18px 22px;
     gap: 1px 3px;
@@ -569,9 +570,9 @@ dialog.local-preview[open] {
 }
 #topbar #usage-strip .usage-card.limits-problem[data-stale] {
   flex: 0 0 330px;
-  min-width: 330px;
+  min-width: min-content;
   max-width: none;
-  grid-template-columns: minmax(0, 1fr) 112px auto 19px 22px;
+  grid-template-columns: minmax(66px, 1fr) 112px auto 19px 22px;
 }
 #topbar #usage-strip .limits-problem[data-stale] .usage-meters {
   grid-area: 1/2;
@@ -579,7 +580,6 @@ dialog.local-preview[open] {
 @media (max-width: 1120px) {
   #topbar #usage-strip .usage-card.limits-problem[data-stale] {
     flex-basis: 258px;
-    min-width: 258px;
     grid-template-columns: 1fr 22px 22px 112px;
   }
   #topbar #usage-strip .limits-problem[data-stale] .usage-meters {
