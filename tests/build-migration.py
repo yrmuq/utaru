@@ -12,6 +12,10 @@ def put(path, text='value'):
     path.write_text(text)
 
 
+assert storage.progress_bytes('    6,324,224B  75%   6.15MB/s    0:00:00') == 6324224
+assert storage.progress_bytes('       6324224  75%   6.15MB/s    0:00:00') == 6324224
+assert storage.progress_bytes('sending incremental file list') is None
+
 with tempfile.TemporaryDirectory() as test:
     base = Path(test).resolve()
     builds, tools, projects, core = [base / s for s in ('builds', 'versions', 'projects', 'core')]
@@ -94,7 +98,7 @@ with tempfile.TemporaryDirectory() as test:
     cache = projects / 'demo/.tools/gradle-home/caches'
     put(cache / 'modules-2/cache')
     put(projects / 'demo/.tools/gradle-home/gradle.properties', 'private')
-    put(core / 'agy-1/.cache/go-build/data')
+    put(core / 'agy-1/.cache/go-build/data', 'test' * 262144)
     (builds / 'cache/go/20002').mkdir(parents=True)
     events = []
     storage.migrate(*args, report=events.append)
@@ -107,6 +111,7 @@ with tempfile.TemporaryDirectory() as test:
     assert {e['phase'] for e in events} >= {'scan', 'copy', 'verify', 'done'}
     assert events[-1]['completed'] == 3 and events[-1]['processedBytes'] == events[-1]['totalBytes']
     assert events[-1]['movedBytes'] > 0
+    assert any(e['phase'] == 'copy' and 0 < e['currentBytes'] < e['totalBytes'] for e in events)
     assert (builds / '.imported-v2').is_file()
     storage.migrate(*args, report=lambda e: events.clear())
     assert events

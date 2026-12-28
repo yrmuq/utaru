@@ -61,15 +61,21 @@ def prefix(path, limit):
         return handle.read(limit)
 
 
+def progress_bytes(line):
+    # Some rsync versions append a B even in byte mode.
+    match = re.match(r'^\s*([0-9][0-9,]*)B?\s+\d+%', line)
+    return int(match[1].replace(',', '')) if match else None
+
+
 def copy_tree(options, source, stage, update):
-    command = ['rsync', *options, '--info=progress2', '--outbuf=N', '--', str(source) + '/', stage]
+    command = ['rsync', *options, '--info=progress2', '--no-human-readable', '--outbuf=N', '--', str(source) + '/', stage]
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           text=True, errors='replace', env=dict(os.environ, LC_ALL='C')) as proc:
         last = 0
         for line in proc.stdout:
-            match = re.match(r'^\s*([0-9,]+)\s+\d+%', line)
-            if match and time.monotonic() - last >= .5:
-                update('copy', int(match[1].replace(',', '')))
+            count = progress_bytes(line)
+            if count is not None and time.monotonic() - last >= .5:
+                update('copy', count)
                 last = time.monotonic()
         if proc.wait():
             raise subprocess.CalledProcessError(proc.returncode, command)
