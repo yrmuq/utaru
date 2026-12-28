@@ -2,7 +2,7 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { withPluginRules } from './plugins.mjs'
 import { Fault } from './fault.mjs'
@@ -83,6 +83,7 @@ export class Sandbox {
   #installing = new Map()
   #installProgress = new Map()
   #retired = new Set()
+  #unprepared = new Set()
   #sidebarHistory = new Map()
   #skillsAccess
 
@@ -115,6 +116,15 @@ export class Sandbox {
       if (error.code !== 'ENOENT') throw error
     }
     prepareDirectory(home, { owner: profile.uid, group: installerUid })
+    try {
+      const report = execFileSync('/usr/bin/python3', ['-IB', rootPath + '/scripts/account_storage.py', profile.folder, String(profile.uid)],
+        { encoding: 'utf8', timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'] })
+      if (Object.values(JSON.parse(report)).some(Boolean)) console.log('Personal account data cleaned:', profile.folder, report.trim())
+      this.#unprepared.delete(profile.id)
+    } catch {
+      this.#unprepared.add(profile.id)
+      console.error('UTR-060: Check personal skill and memory directories for', profile.folder)
+    }
   }
 
   retireProfile(profile) {
@@ -217,9 +227,37 @@ export class Sandbox {
     try { chmodSync(codexPackage, 0o755) } catch (error) {
       if (error.code !== 'ENOENT') throw error
     }
+    if (lstatSync(this.binary('codex'), { throwIfNoEntry: false })) await this.#bundledSkills()
+  }
+
+  async #bundledSkills() {
+    // Let the installed CLI unpack its own system skills under the installer identity, without account data.
+    const command = ['/usr/bin/bash', rootPath + '/scripts/codex-skills.sh']
+    try {
+      await run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command), { timeout: 15000 })
+    } catch {
+      console.warn('UTR-060: Could not refresh the bundled Codex skills.')
+    }
+  }
+
+  #managedStorage(profile) {
+    // A user with write access to the parent could have renamed a protected directory.
+    const directories = profile.provider === 'codex'
+      ? ['.codex/skills', '.codex/memories']
+      : ['.gemini/skills', '.gemini/config/skills', '.gemini/antigravity-cli/skills', '.gemini/antigravity-cli/memory']
+    try {
+      return ['.agents/skills', ...directories].every(relative => {
+        const path = join(this.accountsPath, profile.folder, relative)
+        const info = lstatSync(path)
+        return info.isDirectory() && info.uid === 0 && (info.mode & 0o777) === 0o555 && realpathSync(path) === path
+      })
+    } catch { return false }
   }
 
   terminalArguments(profile, options, command) {
+    if (this.#unprepared.has(profile.id) || (options.project && !options.bot && !this.#managedStorage(profile))) {
+      throw new Fault('UTR-060', 'Could not isolate personal skills and memories.', 503)
+    }
     return this.#arguments(this.#profileOptions(profile, options), command)
   }
 
@@ -373,7 +411,7 @@ export class Sandbox {
 
   async #readHistory(profile, action, payload) {
     const command = ['/usr/local/bin/node', '/opt/utaru/scripts/history.mjs', profile.provider, action, JSON.stringify(payload)]
-    const { stdout } = await run('/usr/bin/setpriv', this.terminalArguments(profile, {}, command),
+    const { stdout } = await run('/usr/bin/setpriv', this.#arguments(this.#profileOptions(profile, {}), command),
       { maxBuffer: 16 * 1024 * 1024, timeout: 45_000 })
     return JSON.parse(stdout)
   }
@@ -436,7 +474,8 @@ export class Sandbox {
         this.#installProgress.set(provider, step)
       }
     })
-    const work = execution.then(result => {
+    const work = execution.then(async result => {
+      if (provider === 'codex') await this.#bundledSkills()
       this.onInstall?.(provider)
       return result
     }).catch(error => {

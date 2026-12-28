@@ -349,10 +349,14 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-approvals { display: grid; min-height: 0; gap: 8px; max-height: 45dvh; overflow: auto; padding: 8px 18px; }
 #web-chat-overlay {
   position: absolute; inset: auto 0 calc(100% + var(--chat-overlay-gap));
+  container-type: inline-size;
   --work-size: var(--chat-work-row-height, 34px);
   --jump-space: calc(var(--work-size) * var(--interface-scale, 1));
+  --work-gap: 8px;
+  /* The overlay matches the composer. Its buttons apply their own interface zoom. */
+  --jump-start: calc((50cqi - var(--jump-space) / 2) / var(--interface-scale, 1));
   display: grid; grid-template-columns: minmax(0, min(75%, var(--chat-agent-width, 75%))) minmax(var(--jump-space), 1fr) auto;
-  gap: 8px; align-items: end;
+  gap: var(--work-gap); align-items: end;
 }
 #web-chat-elapsed {
   font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -396,7 +400,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 #web-chat-resizer:focus-visible { outline: none; }
 #web-chat #web-chat-jump {
-  grid-area: 1 / 2; justify-self: center;
+  grid-area: 1 / 1 / 2 / 3; justify-self: start;
+  margin-inline-start: clamp(0px, var(--jump-start), 100% - var(--work-size));
   display: grid; place-items: center; width: var(--work-size); height: var(--work-size); min-height: 0; padding: 0; border-radius: 50% !important;
   background: var(--chat-input); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border);
 }
@@ -618,24 +623,57 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-command-list:popover-open, #web-chat-mode-list:popover-open,
 #web-chat-model-list:popover-open, #web-chat-effort-list:popover-open, #web-chat-summary-list:popover-open,
 #schedule-mode-list:popover-open, #schedule-model-list:popover-open, #schedule-effort-list:popover-open { display: grid; }
-#schedule-model-items { display: grid; gap: 4px; }
+/* The effort selector stays outside the scrolling model choices. */
+:is(#web-chat-model-list, #schedule-model-list)[popover]:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#web-chat-model-items, #schedule-model-items {
+  display: grid;
+  grid-auto-rows: max-content;
+  gap: 4px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+:is(#web-chat-model-list, #schedule-model-list) > button { flex: none; }
 .web-message-fork { opacity: .65; font-size: 13px; }
 .web-message-fork:hover { opacity: 1; }
 .split-chat-approvals { max-height: 40dvh; overflow: auto; --chat-approval: var(--bar-bg); }
 .split-chat-status { font-size: 12px; padding: 5px 12px; background: var(--bar-bg); color: var(--bar-fg); overflow-wrap: anywhere; }
 #web-chat-status {
-  grid-area: 1 / 1; inline-size: 100%; min-width: 0; justify-self: start;
+  grid-area: 1 / 1; inline-size: 100%; max-inline-size: 100%; min-width: 0; justify-self: start;
+  overflow: hidden;
   display: flex; align-items: center; gap: 7px; padding: 4px 10px;
   min-height: var(--work-size); font-size: var(--chat-work-title-size); text-align: start;
   cursor: pointer; opacity: 1;
   background: var(--window-bg, var(--bar-bg));
+}
+#web-chat-jump:not([hidden]) + #web-chat-status {
+  max-inline-size: calc(var(--jump-start) - var(--work-gap) / var(--interface-scale, 1));
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-pref-motion='off']) #web-chat-overlay:has(#web-chat-status:not([hidden])) {
+    --status-slide: 125ms;
+    --jump-fade: 65ms;
+  }
+  #web-chat-status {
+    transition: max-inline-size var(--status-slide, 0s) cubic-bezier(.2, .8, .25, 1) var(--jump-fade, 0s);
+  }
+  #web-chat-jump:not([hidden]) + #web-chat-status { transition-delay: 0s; }
+  #web-chat #web-chat-jump {
+    transition: opacity var(--jump-fade, 0s) ease-out, display var(--jump-fade, 0s) allow-discrete;
+  }
+  #web-chat #web-chat-jump:not([hidden]) { transition-delay: var(--status-slide, 0s); }
+  #web-chat #web-chat-jump[hidden] { opacity: 0; pointer-events: none; }
+  @starting-style { #web-chat-jump:not([hidden]) { opacity: 0; } }
 }
 #web-chat-status:disabled { cursor: default; opacity: 1; }
 #web-chat-status[aria-expanded]::after { content: "▸"; }
 #web-chat-status[aria-expanded="true"]::after { transform: rotate(90deg); }
 .web-work-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .web-work-time { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
-#web-chat-overlay:has(#web-chat-status[hidden]) { grid-template-columns: 1fr auto minmax(max-content, 1fr); }
 .web-steps-card:not([hidden]) { margin-bottom: 6px; }
 .web-steps-details {
   border: 1px solid var(--border);
@@ -730,7 +768,6 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   border-color: var(--utaru-accent, var(--accent));
   color: var(--selected-fg, var(--bar-fg));
 }
-#web-chat-model-items { display: grid; gap: 4px; }
 .web-menu-option {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: start; padding: 5px 8px;
   border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--submenu-fg, var(--bar-fg)); font-size: 12px;
@@ -757,7 +794,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .session-view-toggle { white-space: nowrap; flex-shrink: 0; }
 @media (max-width: 680px) {
   #web-chat { --chat-gutter: 9px; }
-  #web-chat #web-chat-dock #web-chat-overlay:has(#web-chat-status:not([hidden])) { grid-template-columns: minmax(0, 1fr) var(--jump-space) fit-content(65%); gap: 4px; }
+  #web-chat-overlay { --work-gap: 4px; }
+  #web-chat #web-chat-dock #web-chat-overlay:has(#web-chat-status:not([hidden])) { grid-template-columns: minmax(0, 1fr) var(--jump-space) fit-content(65%); }
   #web-chat #web-chat-interrupt { max-width: 100%; min-width: 0; padding: 6px 11px; font-size: 11px; }
   #web-chat-items > .web-work-group { min-width: 0; }
   #web-chat-status { gap: 4px; padding-inline: 5px; }

@@ -184,6 +184,62 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await page.evaluate(() => localStorage.getItem('utaru.prefProxy')), 'off')
   })
 
+  await t.test('model menus grow upward and scroll only the choices above the effort control', async t => {
+    const { page, handlers } = await setup(browser, t)
+    await page.setViewportSize({ width: 1280, height: 980 })
+    await page.evaluate(() => webChat.receive({
+      type: 'web-chat', full: true, info: activeSession(), items: [],
+      settings: {
+        commands: [],
+        model: { current: 'model-1', values: Array.from({ length: 14 }, (_, i) =>
+          ({ id: 'model-' + i, label: 'Model ' + i, efforts: ['medium', 'high'] })) },
+        effort: { current: 'high', values: [{ id: 'medium' }, { id: 'high' }] },
+      },
+    }))
+    const menu = page.locator('#web-chat-model-list')
+    const choices = page.locator('#web-chat-model-items')
+    const trigger = page.locator('#web-chat-model')
+    await trigger.click()
+    const tall = await menu.boundingBox()
+    assert.ok(tall.height > 500 && tall.y >= 7)
+    assert.ok(Math.abs(tall.y + tall.height + 6 - (await trigger.boundingBox()).y) <= 1)
+    assert.equal(await choices.locator('button').count(), 14)
+    assert.ok(await choices.evaluate(el => el.scrollHeight <= el.clientHeight + 1))
+
+    async function checkScroll(prefix) {
+      const list = page.locator('#' + prefix + '-model-items')
+      const effort = page.locator('#' + prefix + '-effort-trigger')
+      await page.waitForFunction(id => {
+        const items = document.getElementById(id)
+        return items.clientHeight > 0 && items.scrollHeight > items.clientHeight + 1
+      }, prefix + '-model-items')
+      const before = await effort.boundingBox()
+      const box = await page.locator('#' + prefix + '-model-list').boundingBox()
+      assert.ok(box.y >= 7 && before.y + before.height <= box.y + box.height)
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await page.mouse.move(2, 2)
+      const last = await list.locator('button').last().boundingBox()
+      assert.ok(last.y + last.height <= before.y + 1)
+      assert.ok(await list.evaluate(el => el.scrollTop > 0 && el.parentElement.scrollTop === 0))
+      assert.deepEqual(await effort.boundingBox(), before)
+      await effort.click()
+      await page.locator('#' + prefix + '-effort-list:popover-open').waitFor()
+      assert.ok(await list.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1))
+      await page.locator('#' + prefix + '-effort-list button').first().click()
+      await page.locator('#' + prefix + '-model-list').waitFor({ state: 'hidden' })
+    }
+
+    await page.setViewportSize({ width: 1280, height: 435 })
+    await checkScroll('web-chat')
+    await page.setViewportSize({ width: 1280, height: 710 })
+    handlers['/schedule'] = () => ({ json: { timezone: 'UTC', serverNow: Date.now(), items: [] } })
+    await page.locator('#web-chat-schedule').click()
+    await page.locator('#schedule-model-btn').click()
+    await page.locator('#schedule-model-items button').nth(1).click()
+    await page.locator('#schedule-model-btn').click()
+    await checkScroll('schedule')
+  })
+
   await t.test('chat scroll honors reduced motion and the original timer confirms before stopping', async t => {
     const { page, posts } = await setup(browser, t)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -207,22 +263,50 @@ test('browser operations remain attached to their original chats and dialogs', {
       return el.scrollTop > 300 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2
     })
     const bottom = await pane.evaluate(el => el.scrollTop)
-    await page.evaluate(() => { window.liveStatus = document.getElementById('web-chat-status') })
+    const initial = await page.evaluate(() => {
+      window.liveStatus = document.getElementById('web-chat-status')
+      window.statusSlides = 0
+      liveStatus.addEventListener('transitionrun', event => {
+        if (event.target === liveStatus) window.statusSlides++
+      })
+      return { width: liveStatus.getBoundingClientRect().width, timer: document.getElementById('web-chat-interrupt').getBoundingClientRect().right }
+    })
     await pane.hover()
     await page.mouse.wheel(0, -220)
     await page.waitForFunction(top => document.getElementById('web-chat-scroll').scrollTop <= top - 218, bottom)
-    await page.locator('#web-chat-jump').waitFor()
+    const jumpButton = page.locator('#web-chat-jump')
+    await jumpButton.waitFor()
+    await page.waitForFunction(() => getComputedStyle(document.getElementById('web-chat-jump')).opacity === '1')
+    const checkCenter = async () => {
+      const { offset, gap, width } = await page.evaluate(() => {
+        const rect = id => document.getElementById('web-chat-' + id).getBoundingClientRect()
+        const input = rect('input-panel'), jump = rect('jump'), status = rect('status')
+        return { offset: jump.x + jump.width / 2 - input.x - input.width / 2, gap: jump.x - status.right, width: status.width }
+      })
+      assert.ok(Math.abs(offset) < 0.5)
+      assert.ok(Math.abs(gap - 8) < 0.5)
+      assert.ok(width < initial.width)
+    }
+    await checkCenter()
     const layout = await page.evaluate(() => {
       const rect = id => document.getElementById('web-chat-' + id).getBoundingClientRect()
       const status = rect('status'), jump = rect('jump'), timer = rect('interrupt')
       return [document.querySelectorAll('.web-work-label').length, liveStatus === document.getElementById('web-chat-status'),
         status.bottom === timer.bottom, jump.bottom === timer.bottom, jump.height === status.height,
-        rect('input-panel').top - timer.bottom]
+        rect('input-panel').top - timer.bottom, timer.right]
     })
-    assert.deepEqual(layout, [1, true, true, true, true, 8])
+    assert.deepEqual(layout, [1, true, true, true, true, 8, initial.timer])
+    await jumpButton.click()
+    await jumpButton.waitFor({ state: 'hidden' })
+    await page.waitForFunction(width => liveStatus.getBoundingClientRect().width === width, initial.width)
+    assert.equal(await page.evaluate(() => statusSlides), 2)
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    await page.locator('#web-chat-jump').click()
+    await pane.evaluate(el => { el.scrollTop -= 220 })
+    await jumpButton.waitFor()
+    await checkCenter()
+    await jumpButton.click()
     assert.ok(Math.abs((await pane.evaluate(el => el.scrollTop)) - bottom) <= 2)
+    assert.equal(await page.evaluate(() => statusSlides), 2)
     await stop.click()
     assert.equal(await stop.getAttribute('data-armed'), 'true')
     await page.mouse.move(0, 0)
@@ -795,6 +879,51 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await error.count(), 1)
     assert.match(await error.textContent(), /UTR-609/)
     assert.match(await page.locator('.gh-section .gh-item-text').textContent(), /Visible issue/)
+  })
+
+  await t.test('horizontal bots share the fold state and keep two equal columns on hover', async t => {
+    const { page, state } = await setup(browser, t)
+    state.preferences.botLayout = 'horizontal'
+    state.bots = ['Alpha', 'A long bot name that must fit in one cell', 'Gamma'].map((title, i) => ({
+      id: 'bot' + i, title, paused: i === 1, unread: i === 1,
+    }))
+    await page.reload()
+    const toggle = page.locator('.bot-toggle')
+    const grid = page.locator('.bot-grid')
+    const rows = grid.locator('.bot-row')
+    await grid.waitFor()
+    assert.equal(await toggle.locator('small').textContent(), '3')
+    assert.ok(await page.locator('.bot-header-row .bot-add-btn').isVisible())
+    const bounds = () => rows.evaluateAll(nodes => nodes.map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return { x, y, width, height }
+    }))
+    for (const width of [200, 320, 560]) {
+      await page.evaluate(width => setSidebarWidth(width), width)
+      const before = await bounds()
+      const [a, b, c] = before
+      assert.equal(a.y, b.y)
+      assert.ok(b.x >= a.x + a.width && c.y >= a.y + a.height)
+      assert.equal(c.x, a.x)
+      assert.ok(before.every(rect => Math.abs(rect.width - a.width) < 1 && rect.height === 34))
+      assert.ok(await grid.evaluate(el => el.scrollWidth === el.clientWidth))
+      await rows.first().hover()
+      assert.deepEqual(await bounds(), before)
+      assert.equal(await rows.first().evaluate(el => getComputedStyle(el, '::before').inset), '0px')
+    }
+    await toggle.click()
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'false')
+    assert.ok(await grid.isHidden())
+    await page.reload()
+    await toggle.waitFor()
+    assert.ok(await grid.isHidden())
+    await page.evaluate(() => { snapshot.preferences.botLayout = 'vertical'; render() })
+    assert.ok(await page.locator('.bot-column').isHidden())
+    await toggle.click()
+    assert.ok(await page.locator('.bot-column').isVisible())
+    await page.reload()
+    await grid.waitFor()
+    assert.equal(await toggle.getAttribute('aria-expanded'), 'true')
   })
 
   await t.test('bot polling preserves loaded pages and a new draft in an inactive task', async t => {

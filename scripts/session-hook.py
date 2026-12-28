@@ -25,15 +25,9 @@ def ensure_vault_skill(provider):
         config = home / ".gemini" / "config"
         manifest = config / "skills.json"
         settings = json.loads(manifest.read_text()) if manifest.exists() else {}
-        entries = settings.setdefault("entries", [])
-        changed = False
-        for root in (Path("/skills"), BUILTIN_SKILLS_ROOT, home / ".agents" / "skills"):
-            if root == home / ".agents" / "skills" and not root.is_dir():
-                continue
-            if not any(Path(entry["path"]) == root for entry in entries):
-                entries.append({"path": str(root)})
-                changed = True
-        if changed:
+        entries = [{"path": "/skills"}, {"path": str(BUILTIN_SKILLS_ROOT)}]
+        if settings.get("entries") != entries:
+            settings["entries"] = entries
             write_json(manifest, settings)
     else:
         codex_skills = Path(os.environ["CODEX_HOME"]) / "skills"
@@ -443,6 +437,23 @@ def report_child(event, payload, identifier):
     return True
 
 
+def handle_drafts(event, payload, chat, output, runtime):
+    from account_storage import tracked_drafts
+    marker = runtime / f"{chat}.drafts"
+    try:
+        if event == "PreInvocation":
+            if payload.get("invocationNum", 0) == 0:
+                write_json(marker, tracked_drafts(Path.home(), chat))
+        elif payload.get("fullyIdle") is not False and output.get("decision") not in ("continue", "block"):
+            previous = json.loads(marker.read_text())
+            marker.unlink()
+            if (isinstance(previous, list) and not payload.get("error")
+                    and payload.get("terminationReason") not in ("USER_CANCELED", "ERROR")):
+                tracked_drafts(Path.home(), chat, set(previous))
+    except (OSError, ValueError, TypeError):
+        pass  # Missing draft state must not affect status reporting.
+
+
 def publish(event):
     session = os.environ.get("UTARU_SESSION_ID", "")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
@@ -455,6 +466,9 @@ def publish(event):
     output = portable_output(event, payload, identifier, output)
     if output or "hookEventName" in payload:
         print(json.dumps(output, ensure_ascii=False))
+    if (event in ("PreInvocation", "Stop") and runtime and payload.get("conversationId")
+            and CONVERSATION.fullmatch(identifier) and re.fullmatch(r"/core/agy-[1-9]\d*", str(Path.home()))):
+        handle_drafts(event, payload, identifier, output, Path(runtime))
     if report_child(event, payload, identifier):
         return
     if not runtime or not SESSION.fullmatch(session):

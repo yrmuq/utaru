@@ -261,9 +261,17 @@ Credentials are stored in `/core/shared-auth` with root-only file permissions. E
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
 
+### Account skills and memory
+
+Utaru turns off personal cross-chat memory in Codex and in Antigravity versions that support this setting. The usual account skill and memory directories are read-only. Add reusable skills to `/skills` and grant access per project. Chat history, built-in tools, plugins and the memory window of each bot task are preserved.
+
+**Startup cleanup permanently removes personal skills and memories from the managed account folders.** Move any skills you want to keep into `/skills` before upgrading. No archive is created.
+
+Utaru also clears leftover Antigravity drafts at startup. After a successful turn, it removes only new account-owned `.md` and `.txt` drafts directly inside that conversation's scratch folder. Interrupted or failed turns keep their drafts until the next startup. The cleanup skips common project files, nested directories, Git worktrees, links and mounted data. The `/shared` exchange stays outside this cleanup.
+
 ### Project access and security journal
 
-Choose access when creating a project or edit it later from the project menu. New projects start with all entries unchecked. On upgrade, existing projects keep access to the current catalog. Newly added integrations, shared skills and plugins require explicit selection. Personal and built-in skills are unaffected.
+Choose access when creating a project or edit it later from the project menu. New projects start with all entries unchecked. On upgrade, existing projects keep access to the current catalog. Newly added integrations, shared skills and plugins require explicit selection. Built-in skills remain available.
 
 - Choose GitHub, individual MCP servers, SSH connections and secrets. Agents can see restricted integrations and are instructed to avoid them. A blocked local MCP server advertises a placeholder tool so its command and credentials stay private. Discovery alone creates no alert.
 - The broker denies requests before saved approvals or Turbo mode can take effect. For permitted integrations the usual confirmation rules apply. Removing access also clears related saved project approvals.

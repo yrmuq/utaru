@@ -3035,7 +3035,14 @@
       updateJump();
     });
     transcriptResize.observe(messages);
-    const dockResize = new ResizeObserver(() => sizeDock());
+    // The status width animates while scrolling. Only its height affects the transcript.
+    let statusHeight;
+    const dockResize = new ResizeObserver(entries => {
+      const status = entries.find(entry => entry.target === statusBar);
+      if (status && entries.length === 1 && status.contentRect.height === statusHeight) return;
+      if (status) statusHeight = status.contentRect.height;
+      sizeDock();
+    });
     dockResize.observe(dock);
     dockResize.observe(scroll);
     dockResize.observe(cancel);

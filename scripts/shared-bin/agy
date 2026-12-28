@@ -1,3 +1,8 @@
 #!/usr/bin/env bash
 /usr/bin/python3 /opt/utaru/scripts/session-hook.py mcp antigravity
-exec /core/cli/antigravity/.local/bin/agy "$@"
+cli=/core/cli/antigravity/.local/bin/agy
+# Older CLI builds reject this global flag. ACP requires it before the subcommand.
+if timeout 4 "$cli" --disable-memory --version </dev/null >/dev/null 2>&1; then
+    set -- --disable-memory "$@"
+fi
+exec "$cli" "$@"

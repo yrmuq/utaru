@@ -56,7 +56,7 @@
 | `UTR-057` | Confirm permanent deletion of the chat. |
 | `UTR-058` | Wait for the project’s jobs before editing its chats. |
 | `UTR-059` | Disable Remote Control for this project first. |
-| `UTR-060` | Could not configure account integrations. |
+| `UTR-060` | Could not configure account integrations. If an account cannot start, check the server log for unexpected mounts, links or ownership changes in its skill and memory folders. |
 | `UTR-061` | This CLI is being updated. |
 | `UTR-062` | Choose whether to enable project Remote Control. |
 | `UTR-063` | Assign the project to an account before enabling Remote Control. |

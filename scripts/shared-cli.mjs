@@ -128,13 +128,15 @@ if (action === 'gh') {
   const envEntries = Object.entries(forwardedEnv).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(',')
   const ctxOverrides = chatScoped && envEntries ? ['-c', `shell_environment_policy.set={${envEntries}}`] : []
   const envSuffix = envEntries ? `,env={${envEntries}}` : ''
+  const memory = ['features.memories', 'features.external_agent_memory_import',
+    'memories.generate_memories', 'memories.use_memories'].flatMap(key => ['-c', key + '=false'])
   const overrides = catalog.flatMap(({ name, kind }) => ['-c',
     'mcp_servers.utaru-' + name + '={command="/usr/local/bin/node",args=["/opt/utaru/scripts/shared-cli.mjs",' +
       JSON.stringify(kind) + ',' + JSON.stringify(name) + ']' + envSuffix + ',startup_timeout_sec=60}'])
   const [binary, ...native] = args
   const execArgs = native[0] === 'app-server'
-    ? [binary, 'app-server', ...overrides, ...ctxOverrides, ...native.slice(1)]
-    : [binary, ...overrides, ...ctxOverrides, ...native]
+    ? [binary, 'app-server', ...overrides, ...ctxOverrides, ...native.slice(1), ...memory]
+    : [binary, ...overrides, ...ctxOverrides, ...memory, ...native]
   process.execve(binary, execArgs, process.env)
 } else if (action === 'local') {
   const local = await broker('local ' + args[0])

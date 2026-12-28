@@ -250,8 +250,8 @@
   overflow-x: auto;
 }
 :root[data-pref-compact='on'] #sidebar :is(.chat-row, .project-row, .chat-row-btn) {
-  height: 26px !important;
-  min-height: 26px !important;
+  height: var(--compact-row-height, 26px) !important;
+  min-height: var(--compact-row-height, 26px) !important;
   padding-block: 0 !important;
 }
 @media (min-width: 681px) {

@@ -390,7 +390,7 @@ dialog,
   border-block-width: 2px;
 }
 .account,
-.bot-sidebar.is-vertical {
+.bot-sidebar {
   background: var(--header-bg);
   color: var(--header-fg);
   border: 1px solid var(--stroke);
@@ -532,7 +532,7 @@ dialog,
   transform: rotate(45deg);
   margin-bottom: 2px;
 }
-#sidebar .bot-sidebar.is-vertical {
+#sidebar .bot-sidebar {
   margin: 0 0 3px;
   padding: 4px 7px;
 }
@@ -1772,7 +1772,7 @@ dialog,
   height: 7px;
 }
 #sidebar-scroll .account,
-#sidebar-scroll .bot-sidebar.is-vertical {
+#sidebar-scroll .bot-sidebar {
   background: var(--layout-window);
   color: var(--layout-ink);
   margin: 0;
@@ -1953,7 +1953,7 @@ dialog,
 #sidebar .active .chat-row-actions-toggle {
   color: color-mix(in srgb, var(--account-outline, var(--layout-accent)) 82%, var(--layout-ink));
 }
-#sidebar-scroll .bot-sidebar.is-vertical {
+#sidebar-scroll .bot-sidebar {
   --account-outline: var(--layout-bot-color);
   padding: 1px 6px;
   gap: 0;
@@ -2110,7 +2110,7 @@ dialog,
 #sidebar .bot-column {
   padding-left: 14px;
 }
-#sidebar .is-vertical:has(.bot-column:not([hidden])) {
+#sidebar .bot-sidebar:has(.bot-toggle[aria-expanded='true']) {
   padding-bottom: 4px;
 }
 #sidebar-footer {
@@ -2144,7 +2144,7 @@ dialog,
 :root[data-contour='dark']
   :is(
     #sidebar-scroll .account,
-    #sidebar-scroll .bot-sidebar.is-vertical,
+    #sidebar-scroll .bot-sidebar,
     #sidebar-mode-menu,
     #add-menu,
     #account-menu,
@@ -2160,7 +2160,7 @@ dialog,
 :root[data-contour^='custom:']
   :is(
     #sidebar-scroll .account,
-    #sidebar-scroll .bot-sidebar.is-vertical,
+    #sidebar-scroll .bot-sidebar,
     #sidebar-mode-menu,
     #add-menu,
     #account-menu,
@@ -2226,7 +2226,7 @@ dialog,
 }
 @media (max-height: 702px) {
   #sidebar-scroll .account,
-  #sidebar-scroll .bot-sidebar.is-vertical {
+  #sidebar-scroll .bot-sidebar {
     padding-block: 0 2px;
   }
   #sidebar-header {
@@ -3145,7 +3145,11 @@ dialog,
 #sidebar #sidebar-scroll .chat-row-actions-toggle {
   max-height: 24px;
 }
-#sidebar #sidebar-scroll .bot-sidebar.is-vertical {
+#sidebar #sidebar-scroll .bot-grid .bot-row:is(:hover, .active)::before {
+  inset: 0;
+  border-radius: inherit;
+}
+#sidebar #sidebar-scroll .bot-sidebar {
   margin: 0;
 }
 #sidebar #sidebar-scroll .bot-sidebar:has(+ .account),

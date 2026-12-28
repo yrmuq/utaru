@@ -297,17 +297,7 @@
 }
 
 .bot-sidebar {
-  padding: 0;
   margin-bottom: 10px;
-}
-.bot-sidebar.is-horizontal {
-  margin-top: 4px;
-  margin-bottom: 12px;
-}
-.bot-sidebar.is-horizontal:has(+ .account-drop) {
-  margin-bottom: 0;
-}
-.bot-sidebar.is-vertical {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 3px 0;
@@ -332,46 +322,23 @@
   line-height: 1;
 }
 .bot-grid {
-  display: flex;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  align-items: center;
-  gap: 8px;
-  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 6px;
+  padding-block: 2px 4px;
+  --compact-row-height: 30px;
 }
-.bot-grid::-webkit-scrollbar { display: none; }
-.bot-grid .bot-row {
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 10px;
-  background: var(--tab-bg);
-  color: var(--buttons-fg, var(--bar-fg));
-  border: 1px solid var(--border);
-  padding: 0;
-  max-width: 190px;
-}
-.bot-grid .chat-row-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 11px;
-  width: auto;
+#sidebar #sidebar-scroll .bot-grid .bot-row {
   height: auto;
-  border-radius: 10px;
-  text-align: center;
+  padding: 0;
+  background: var(--tab-bg);
 }
-.bot-grid .bot-row .bot-avatar {
-  width: 22px;
-  height: 22px;
-  font-size: 18px;
-  line-height: 1;
-  flex: none;
+#sidebar .bot-grid .chat-row-btn {
+  height: auto;
+  padding: 6px 4px;
+  gap: 4px;
+  justify-content: center;
 }
-.bot-grid .bot-row > .icon-btn { display: none; }
 .bot-grid .chat-row-title {
   flex: 0 1 auto;
   display: inline;
@@ -382,22 +349,23 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.bot-grid .chat-row-indicators {
-  position: static;
-  margin-inline-start: 2px;
+#sidebar .bot-grid .chat-row-indicators {
+  width: auto;
+  min-width: 0;
+}
+.bot-grid .activity-dot {
+  margin: 0;
+}
+@container tree (max-width: 290px) {
+  #sidebar .bot-grid .chat-row-btn {
+    gap: 2px;
+    padding-inline: 3px 1px;
+  }
 }
 .bot-grid .bot-muted {
   position: static;
   font-size: 11px;
   color: var(--buttons-muted, var(--subtle));
-}
-.bot-grid .bot-row:hover {
-  background: var(--tab-active-bg);
-  color: var(--selected-fg, var(--bar-fg));
-}
-.bot-grid .bot-row.active {
-  background: var(--tab-bg);
-  border-color: var(--border);
 }
 .bot-drop { outline: 2px solid var(--link); }
 .bot-toggle { color: inherit; background: transparent; border: 0; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 3px 2px; }
@@ -412,7 +380,7 @@
 }
 .bot-task-tabs > button { flex: none; max-width: 24em; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .bot-task-tabs [aria-pressed=true] { border-color: var(--link); background: var(--tab-active-bg); }
-.bot-composer[hidden], .bot-column[hidden], #security-log span[hidden] { display: none; }
+.bot-composer[hidden], .bot-column[hidden], .bot-grid[hidden], #security-log span[hidden] { display: none; }
 details.bot-card { display: block; }
 details.bot-card > summary { cursor: pointer; }
 details.bot-card[open] > summary { margin-bottom: 12px; }

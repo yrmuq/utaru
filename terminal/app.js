@@ -4600,23 +4600,25 @@ function centerPopover(popover, maxHeight = Infinity) {
   popover.style.top = `${(oy + Math.max(margin, (vh - height) / 2)) / scale}px`
 }
 
-function positionPopover(popover, button, { beside = false, maxHeight = Infinity } = {}) {
+function positionPopover(popover, button, { beside = false, maxHeight = Infinity, preferAbove = false } = {}) {
   if (narrow.matches) return centerPopover(popover, maxHeight)
   const scale = interfaceScale()
   const margin = 8
   const gap = 6
   const anchor = button.getBoundingClientRect()
+  const above = Math.max(0, anchor.top - gap - margin)
+  const below = Math.max(0, innerHeight - anchor.bottom - gap - margin)
+  // Measuring at full viewport height can reset a scrolled model list when its submenu opens.
+  const limit = preferAbove ? Math.max(above, below) : innerHeight - margin * 2
   popover.style.left = '0px'
   popover.style.top = '0px'
-  popover.style.maxHeight = `${Math.min(maxHeight, (innerHeight - margin * 2) / scale)}px`
+  popover.style.maxHeight = `${Math.min(maxHeight, limit / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
   const left = opensBeside ? anchor.right + gap : Math.min(anchor.left, innerWidth - width - margin)
   let top = Math.min(anchor.top, innerHeight - height - margin)
   if (!opensBeside) {
-    const above = Math.max(0, anchor.top - gap - margin)
-    const below = Math.max(0, innerHeight - anchor.bottom - gap - margin)
-    const opensBelow = below >= height || below >= above
+    const opensBelow = preferAbove ? above < height && below > above : below >= height || below >= above
     const available = opensBelow ? below : above
     popover.style.maxHeight = `${Math.min(maxHeight, available / scale)}px`
     top = opensBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, available)
@@ -4891,7 +4893,7 @@ function positionSettingsPopovers() {
     positionSubmenu(webChatSkillsList, webChatSkillsTrigger, webChatAddList, 320, { alignBottom: true })
   }
   if (webChatModelList.matches(':popover-open')) {
-    positionPopover(webChatModelList, webChatModel, { maxHeight: 360 })
+    positionPopover(webChatModelList, webChatModel, { preferAbove: true })
   }
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
@@ -4900,7 +4902,7 @@ function positionSettingsPopovers() {
     positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
   }
   if (scheduleModelList?.matches(':popover-open')) {
-    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
+    positionPopover(scheduleModelList, scheduleModelBtn, { preferAbove: true })
   }
   if (scheduleEffortList?.matches(':popover-open')) {
     positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
@@ -4991,13 +4993,6 @@ if (scheduleEffortList) {
     }
   })
 }
-if (scheduleModelList) {
-  scheduleModelList.addEventListener('scroll', () => {
-    if (scheduleEffortList?.matches(':popover-open')) {
-      positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
-    }
-  }, { passive: true })
-}
 webChatSkillsList.addEventListener('submenu-position', positionSettingsPopovers)
 webChatSkillsList.addEventListener('toggle', positionSettingsPopovers)
 bindPopoverTrigger(webChatModel, webChatModelList, positionSettingsPopovers)
@@ -5013,15 +5008,6 @@ webChatEffortList.addEventListener('toggle', event => {
 webChatEffortList.addEventListener('submenu-position', () => {
   if (webChatEffortList.matches(':popover-open')) {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
-  }
-  if (scheduleModeList?.matches(':popover-open')) {
-    positionPopover(scheduleModeList, scheduleModeBtn, { maxHeight: 320 })
-  }
-  if (scheduleModelList?.matches(':popover-open')) {
-    positionPopover(scheduleModelList, scheduleModelBtn, { maxHeight: 360 })
-  }
-  if (scheduleEffortList?.matches(':popover-open')) {
-    positionSubmenu(scheduleEffortList, scheduleEffortTrigger, scheduleModelList, 320, { alignBottom: true })
   }
 })
 if (webChatSummaryList) {
@@ -5040,14 +5026,6 @@ if (webChatSummaryList) {
     }
   })
 }
-webChatModelList.addEventListener('scroll', () => {
-  if (webChatEffortList.matches(':popover-open')) {
-    positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
-  }
-  if (webChatSummaryList?.matches(':popover-open')) {
-    positionSubmenu(webChatSummaryList, webChatSummaryTrigger, webChatModelList, 320, { alignBottom: true })
-  }
-}, { passive: true })
 bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
 bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
 bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)
@@ -5225,6 +5203,8 @@ new ResizeObserver(() => { if (openUsageIssue) positionUsageIssue() }).observe(u
 const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)
 settingsObserver.observe(byId('sidebar-footer'))
+settingsObserver.observe(webChatModelList)
+if (scheduleModelList) settingsObserver.observe(scheduleModelList)
 applyMobileViewport()
 document.addEventListener('DOMContentLoaded', () => {
   setSidebar(sidebarOpen)

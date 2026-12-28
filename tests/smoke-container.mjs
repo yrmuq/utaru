@@ -183,7 +183,8 @@ try {
   assert.equal(upgrade.folder, 'codex-1')
   assert.ok(Number.isInteger(upgrade.uid))
   docker('exec', openContainer, 'sh', '-ec', `
-    mkdir -p /core/codex-1/.npm/_cacache
+    mkdir -p /core/codex-1/.codex/skills/extra /core/codex-1/.npm/_cacache
+    printf 'old' > /core/codex-1/.codex/skills/extra/SKILL.md
     printf 'preserved' > /core/codex-1/.npm/_cacache/data
     git init -q /projects/previous
     cd /projects/previous
@@ -208,6 +209,9 @@ try {
   const restartedOrigin = 'http://' + docker('port', openContainer, '7681/tcp')
   await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
   docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
+  docker('exec', openContainer, 'test', '!', '-e', '/core/.personal-review')
+  const oldSkill = '/core/codex-1/.codex/skills/extra/SKILL.md'
+  docker('exec', openContainer, 'test', '!', '-e', oldSkill)
   assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
   docker('exec', openContainer, 'test', '-f', '/builds/.imported-v3')
@@ -404,15 +408,10 @@ try {
   assert.match(docker('exec', name, 'git', 'config', '--system', '--get-all', 'credential.https://github.com.helper'), /!\/usr\/bin\/gh auth git-credential/)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
-    mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
     install -d -o 1000 -g 1000 -m 2700 /skills/shared
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' 'shared' > /skills/shared/SKILL.md
-    printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
     printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
-    ln -s /skills /core/${codex.folder}/.codex/skills
-    chown -R ${operator.uid}:1000 /core/${operator.folder}/.gemini
-    chown -R ${codex.uid}:1000 /core/${codex.folder}/.codex
   `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
@@ -448,7 +447,7 @@ try {
   await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && ! mkdir ~/.gemini/config/skills/personal 2>/dev/null && ! mkdir ~/.agents/skills/personal 2>/dev/null && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
@@ -462,7 +461,7 @@ try {
     'UTARU_TOOL_REUSED')
   const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
-    { path: '/personal-skills' }, { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
+    { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
   ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
@@ -578,7 +577,7 @@ try {
     "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && ! mkdir ~/.codex/skills/personal 2>/dev/null && ! touch ~/.codex/memories/MEMORY.md 2>/dev/null && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
   await terminal(codex.id, 'one', 'shell', null,
     "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
     'UTARU_DETACH_OK')
@@ -612,6 +611,7 @@ try {
     }
     const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
     fixture('antigravity', 'agy', [
+      'if test "$1" = --disable-memory; then shift; if test "$1" = --version; then echo 1.6.4; exit 0; fi; fi',
       'if test "$1" = --help; then echo "  --no-server   Standalone session"; exit 0; fi',
       'if test "$1" = --no-server; then shift; fi',
       'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
@@ -655,9 +655,14 @@ try {
       'fi',
     ])
     fixture('codex', 'codex', [
-      'if test "$1" = -c; then',
+      'if test "$1" = -c && test "$2" != features.memories=false; then',
       '  test "$UTARU_SHARED_AUTH_CHAT" = 1 && test -S "$UTARU_SHARED_AUTH_SOCK" || exit 1',
       '  case "$2" in shell_environment_policy.set=*UTARU_SHARED_AUTH_SOCK=*"$UTARU_SHARED_AUTH_SOCK"*) shift 2 ;; *) exit 1 ;; esac',
+      'fi',
+      'if test "$1" = -c; then',
+      '  test "$2" = features.memories=false && test "$4" = features.external_agent_memory_import=false || exit 1',
+      '  test "$6" = memories.generate_memories=false && test "$8" = memories.use_memories=false || exit 1',
+      '  shift 8',
       'fi',
       'case "$HOME" in /run/utaru/bot-*/home)',
       '  set -e',
@@ -787,9 +792,10 @@ try {
     assert.deepEqual(policy.plugins,[])
     await api('/api/policy',{project,policy:{...policy,plugins:['shared']}})
   }
-  for (const profile of [operator, codex]) {
-    docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
-  }
+  docker('exec', name, 'chown', String(operator.uid) + ':1000',
+    '/core/' + operator.folder + '/.gemini/antigravity-cli/conversation_summaries.db')
+  docker('exec', name, 'chown', String(codex.uid) + ':1000',
+    '/core/' + codex.folder + '/.codex/auth.json', '/core/' + codex.folder + '/.codex/state_5.sqlite')
   docker('exec', name, 'chown', '-R', '1000:1000', '/core/cli/antigravity')
   const codexTheme = '/api/profiles/' + codex.id + '/theme'
   await api(codexTheme, { theme: 'tokyo night' }, 400)
