@@ -71,8 +71,8 @@ from pathlib import Path
 base = Path(__file__).parent
 data = json.load(sys.stdin)
 assert data == {'profiles':[{'uid':20001,'folder':'codex-1'}], 'assignments': {'demo':20001, 'unbound':None}}
-print(json.dumps(dict(phase='copy', kind='cache', total=2, totalBytes=4194304, currentBytes=1048576, private='secret')), flush=True)
 (base / 'copying').touch()
+print(json.dumps(dict(phase='copy', kind='cache', total=2, totalBytes=4194304, currentBytes=1048576, private='secret')), flush=True)
 for _ in range(500):
     if (base / 'finish').exists():
         (base / 'builds/.imported-v1').touch()
