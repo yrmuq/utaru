@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { rmSync, chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { rmSync, chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,15 +28,34 @@ function privateDir(parent, uid, key) {
   return path
 }
 
+export function recoveryId(apps, project) {
+  if (!validProject(project) || !realDirectory(join(apps, project))) return
+  const path = join(apps, project, '.recovery-id')
+  const meta = lstatSync(path, { throwIfNoEntry: false })
+  if (!meta?.isFile() || meta.size !== 32) return
+  const id = readFileSync(path, 'utf8')
+  return /^[a-f0-9]{32}$/.test(id) ? id : undefined
+}
+
 export class Builds extends ProjectDirectories {
-  constructor(root) {
+  constructor(root, utilities) {
     super(join(ensureDirectory(root), 'apps'))
+    this.versions = utilities && join(utilities, 'versions')
     this.cache = ensureDirectory(join(root, 'cache'))
     this.trash = ensureDirectory(join(root, '.retired'), 0o700)
     for (const key of Object.keys(caches)) ensureDirectory(join(this.cache, key), 0o711)
   }
 
-  prepare(project, uid, bot = false) {
+  recovered(project, includeTools = true) {
+    const id = recoveryId(this.root, project)
+    if (!id) return []
+    const bases = [this.root, join(this.cache, 'projects')]
+    if (includeTools && this.versions) bases.push(this.versions)
+    return bases.filter(base => realDirectory(base) && realDirectory(join(base, '.recovered')))
+      .map(base => join(base, '.recovered', id)).filter(realDirectory)
+  }
+
+  prepare(project, uid, bot = false, writableProject = false) {
     const key = (bot ? 'bot-' : '') + uid
     try {
       if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid build owner')
@@ -49,6 +68,7 @@ export class Builds extends ProjectDirectories {
       const now = new Date()
       utimesSync(lease, now, now)
       const writable = [dir]
+      if (writableProject && !bot) writable.push(...this.recovered(project, false))
       const env = ['UTARU_BUILD_DIR=' + dir, 'CARGO_TARGET_DIR=' + join(dir, 'cargo', '_root'),
         'UTARU_PROJECT=' + project, 'TMPDIR=' + dir, 'TMPPREFIX=' + join(dir, 'zsh')]
       for (const [tool, name] of Object.entries(caches)) {
@@ -172,9 +192,10 @@ function logImport(progress) {
 
 export async function importBuilds(state, script = new URL('../migration/builds.py', import.meta.url).pathname, report = () => {}) {
   const profiles = state.profiles().filter(p => !p.deleting).map(({ uid, folder }) => ({ uid, folder }))
-  const assignments = Object.fromEntries(state.db.prepare(
+  const assigned = new Map(state.db.prepare(
     'SELECT projects.name, profiles.uid FROM projects JOIN profiles ON projects.profile = profiles.id'
   ).all().map(row => [row.name, row.uid]))
+  const assignments = Object.fromEntries(state.projectNames().map(name => [name, assigned.get(name) ?? null]))
   const payload = JSON.stringify({ profiles, assignments })
   const child = spawn('/usr/bin/python3', ['-IB', script], {
     env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'ignore'],
@@ -199,7 +220,7 @@ export async function initializeBuildStorage(shared, runtime, state, {
   try {
     mounts = new Map(readMounts().trim().split('\n').map(line => [line.split(' ')[4], line]))
     if (!mounts.has(root)) return
-    shared.builds = new Builds(root)
+    shared.builds = new Builds(root, shared.utilities)
   } catch {
     shared.buildsUnavailable = true
     console.warn('UTR-681: Build storage unavailable. Check the mount and permissions before moving projects.')
@@ -214,8 +235,9 @@ export async function initializeBuildStorage(shared, runtime, state, {
   const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
   shared.persistentBuilds = persistent(root) && persistent(shared.utilities)
   if (!shared.persistentBuilds) return
-  const marker = join(root, '.imported-v2')
-  if (existsSync(join(root, '.imported-v1')) && lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
+  const marker = join(root, '.imported-v3')
+  if (['.imported-v1', '.imported-v2', '.imported-v3'].every(file =>
+    lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile())) {
     try { shared.buildSummary = counters(JSON.parse(readFileSync(marker, 'utf8'))) } catch { /* Optional report. */ }
     return
   }
@@ -227,7 +249,7 @@ export async function initializeBuildStorage(shared, runtime, state, {
       if (!['scan', 'copy', 'verify', 'error', 'failed', 'done'].includes(event.phase)) return
       const changed = progress.phase !== event.phase
       if (event.phase === 'copy') progress.transferring ??= Date.now()
-      const kind = ['cargo', 'gradle', 'tools', 'cache'].includes(event.kind) ? event.kind : ''
+      const kind = ['cargo', 'gradle', 'appimage', 'tools', 'cache'].includes(event.kind) ? event.kind : ''
       Object.assign(progress, counters(event), { phase: event.phase, kind })
       if (changed || event.phase === 'error') logImport(progress)
     })

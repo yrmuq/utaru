@@ -5,7 +5,7 @@ import { importStatus } from './builds.mjs'
 
 const catalogs = new Map()
 const phases = { scan: 1743, copy: 1744, verify: 1745, done: 1746, error: 1747, failed: 1747 }
-const kinds = { cache: 1755, tools: 1756, gradle: 1757, cargo: 1757 }
+const kinds = { cache: 1755, tools: 1756, gradle: 1757, cargo: 1757, appimage: 1757 }
 const duration = s => [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60]
   .map(part => String(part).padStart(2, '0')).join(':')
 

@@ -163,7 +163,7 @@ export class Sandbox {
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
     const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
-    const builds = options.project && !options.installer && this.shared.builds?.prepare(options.project, uid, options.bot)
+    const builds = options.project && !options.installer && this.shared.builds?.prepare(options.project, uid, options.bot, options.writable && !options.worktree)
     const sharedAuth = !options.installer && options.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [

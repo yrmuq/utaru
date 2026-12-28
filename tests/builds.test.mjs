@@ -63,6 +63,50 @@ test('a live build lock protects even an old directory and extends its lifetime'
   assert.ok(existsSync(dir))
 })
 
+test('recovered files follow the project, remain private and stay outside automatic cleanup', async t => {
+  const { State } = await import('../scripts/state.mjs')
+  const { measureStorage } = await import('../scripts/storage.mjs')
+  const root = fixture(t)
+  const projects = join(root, 'projects')
+  mkdirSync(join(projects, 'demo'), { recursive: true })
+  const builds = new Builds(join(root, 'builds'), join(root, 'utilities'))
+  const key = '2a'.repeat(16)
+  const dirs = ['builds/apps', 'builds/cache/projects', 'utilities/versions'].map(base => join(root, base, '.recovered', key))
+  for (const dir of dirs) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dirs[0], 'artifact'), Buffer.alloc(65536))
+  mkdirSync(builds.path('demo'))
+  writeFileSync(join(builds.path('demo'), '.recovery-id'), key)
+  symlinkSync(join(dirs[0], 'artifact'), join(projects, 'demo', 'previous'))
+  const access = new Map()
+  const sandbox = { shared: { builds }, metadata: async () => [],
+    assignAccess: (path, previous, next) => access.set(path, next?.id) }
+  const state = new State(root, projects, sandbox, { forProject: () => false, list: () => [] })
+  t.after(() => state.db.close())
+  const owner = state.addProfile('codex', 'A')
+  const next = state.addProfile('codex', 'B')
+  await state.bind('demo', owner.id)
+  for (const dir of dirs) assert.equal(access.get(dir), owner.id)
+  await state.mutate('rename', 'demo', 'moved')
+  assert.deepEqual(builds.recovered('moved'), dirs)
+  assert.equal(readFileSync(join(projects, 'moved', 'previous')).length, 65536)
+  const data = await measureStorage([], ['moved'], root)
+  assert.ok(data.projects[0].builds >= 65536)
+  const writable = builds.prepare('moved', uid, false, true).writable
+  assert.ok(writable.includes(dirs[0]) && writable.includes(dirs[1]) && !writable.includes(dirs[2]))
+  for (const args of [[false, false], [true, true]]) {
+    const job = builds.prepare('moved', uid, ...args)
+    assert.ok(job.writable.every(dir => !dirs.includes(dir)))
+  }
+  await state.bind('moved', next.id)
+  for (const dir of dirs) assert.equal(access.get(dir), next.id)
+  await state.bind('moved', null)
+  for (const dir of dirs) assert.equal(access.get(dir), undefined)
+  await builds.prune(() => 1, () => false, Date.now() + 10 * day)
+  assert.ok(existsSync(join(dirs[0], 'artifact')))
+  writeFileSync(join(builds.path('moved'), '.recovery-id'), '../invalid')
+  assert.deepEqual(builds.recovered('moved'), [])
+})
+
 test('parallel installs publish one version once and reject escaping symlinks', async t => {
   const root = fixture(t)
   const server = await startToolPublisher(root, root)

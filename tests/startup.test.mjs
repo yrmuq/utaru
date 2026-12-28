@@ -64,13 +64,13 @@ test('build import keeps the startup page responsive without accepting work', as
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
   db.exec("CREATE TABLE projects(name,profile); CREATE TABLE profiles(id,uid); INSERT INTO projects VALUES('demo','p'); INSERT INTO profiles VALUES('p',20001)")
-  const state = { db, profiles: () => [{ uid: 20001, folder: 'codex-1' }, { deleting: true }] }
+  const state = { db, projectNames: () => ['demo', 'unbound'], profiles: () => [{ uid: 20001, folder: 'codex-1' }, { deleting: true }] }
   const script = join(dir, 'slow.py')
   writeFileSync(script, `import json, sys, time
 from pathlib import Path
 base = Path(__file__).parent
 data = json.load(sys.stdin)
-assert data == {'profiles':[{'uid':20001,'folder':'codex-1'}], 'assignments': {'demo':20001}}
+assert data == {'profiles':[{'uid':20001,'folder':'codex-1'}], 'assignments': {'demo':20001, 'unbound':None}}
 print(json.dumps(dict(phase='copy', kind='cache', total=2, totalBytes=4194304, currentBytes=1048576, private='secret')), flush=True)
 (base / 'copying').touch()
 for _ in range(500):
@@ -116,6 +116,7 @@ test('temporary and already imported volumes do not move existing data', async t
     if (type === 'ext4') {
       writeFileSync(join(root, '.imported-v1'), '')
       writeFileSync(join(root, '.imported-v2'), '{}')
+      writeFileSync(join(root, '.imported-v3'), '{}')
     }
     let runs = 0
     await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { runs++ } })
@@ -124,9 +125,10 @@ test('temporary and already imported volumes do not move existing data', async t
   }
 })
 
-test('v1 storage is scanned again on persistent mounts', async t => {
+test('v2 storage is scanned again on persistent mounts', async t => {
   const { dir, shared, root, readMounts } = fixture(t)
   writeFileSync(join(root, '.imported-v1'), '')
+  writeFileSync(join(root, '.imported-v2'), '{}')
   let ran = false
   await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { ran = true } })
   assert.equal(ran, true)

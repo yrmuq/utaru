@@ -119,6 +119,71 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(scans, 2)
   })
 
+  await t.test('rendering usage and toggling a project cannot inflate the header', async t => {
+    const { page } = await setup(browser, t)
+    await page.evaluate(() => {
+      expanded.add('sample')
+      render()
+      interfaceScaleValue = '150'
+      applyInterfaceScale()
+    })
+    await page.evaluate(() => document.fonts.ready)
+    const header = page.locator('#topbar')
+    const measure = () => header.evaluate(el => [el.getBoundingClientRect().height, headerHeightInput.value])
+    for (const width of [1440, 980]) {
+      await page.setViewportSize({ width, height: 850 })
+      await page.evaluate(() => renderUsage())
+      const initial = await measure()
+      await page.locator('.account-more').first().hover()
+      await page.evaluate(() => {
+        for (let i = 0; i < 12; i++) {
+          document.querySelector('.project-name').click()
+          renderUsage()
+        }
+      })
+      assert.deepEqual(await measure(), initial)
+    }
+    await page.evaluate(() => {
+      applyDevPreferences({ headerHeightPx: 90 })
+      renderUsage()
+      applyDevPreferences({ headerHeightPx: 54 })
+    })
+    assert.deepEqual(await measure(), [81, '54'])
+  })
+
+  await t.test('writable chat titles use the available width and the Xray shortcut is opt-in', async t => {
+    const { page } = await setup(browser, t)
+    const title = 'Проверяю загрузку файлов'
+    await page.evaluate(title => {
+      snapshot.projects[0].chats = ['one', 'two'].map(profile => ({ id: 'A', title, profile }))
+      showAllChats = true
+      expanded.add('sample')
+      setSidebarWidth(460)
+      render()
+    }, title)
+    const own = page.locator('.chat-row-btn:not(:has(.ro-badge)) .chat-row-title').filter({ hasText: title })
+    assert.ok(await own.evaluate(el => el.clientWidth >= el.scrollWidth))
+    assert.equal(await page.locator('.chat-row-btn:has(.ro-badge) .chat-row-title').first().textContent(), 'Проверяю загруз…')
+    await page.evaluate(() => setSidebarWidth(215))
+    assert.ok(await own.evaluate(el => el.clientWidth < el.scrollWidth && getComputedStyle(el).textOverflow === 'ellipsis'))
+    const proxy = page.locator('.contour-proxy')
+    assert.ok(await proxy.isHidden())
+    await page.evaluate(() => openSettingsDialog('appearance'))
+    const toggle = page.locator('.pref-entry').filter({ hasText: 'Кнопка прокси в шапке' })
+    assert.match(await toggle.evaluate(el => el.previousElementSibling.innerText), /Показ среды аккаунта/)
+    await toggle.click()
+    assert.ok(await proxy.isVisible())
+    assert.ok(await proxy.evaluate(el => el.nextElementSibling.id === 'new-account'))
+    await page.reload()
+    await page.waitForFunction(() => snapshot.sessions.length === 3)
+    await proxy.click()
+    assert.ok(await page.locator('#settings-panel-proxy').isVisible())
+    await page.locator('#settings-tab-appearance').click()
+    await toggle.click()
+    assert.ok(await proxy.isHidden())
+    assert.equal(await page.evaluate(() => localStorage.getItem('utaru.prefProxy')), 'off')
+  })
+
   await t.test('chat scroll honors reduced motion and the original timer confirms before stopping', async t => {
     const { page, posts } = await setup(browser, t)
     await page.emulateMedia({ reducedMotion: 'no-preference' })

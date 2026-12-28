@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { join, relative } from 'node:path'
 import { promisify } from 'node:util'
+import { recoveryId } from './builds.mjs'
 
 const run = promisify(execFile)
 const groups = [
@@ -37,7 +38,11 @@ export async function measureStorage(profiles, projects, root = '/') {
   return {
     sizes, partial, accounts: [...accounts.values()],
     apps: values.get('builds/apps') ?? null, cache: values.get('builds/cache') ?? null,
-    projects: projects.map(name => ({ name, folder: values.get('projects/' + name) ?? null,
-      builds: values.get('builds/apps/' + name) ?? 0 })),
+    projects: projects.map(name => {
+      const id = recoveryId(join(root, 'builds/apps'), name)
+      const recovered = id ? values.get('builds/apps/.recovered/' + id) ?? 0 : 0
+      return { name, folder: values.get('projects/' + name) ?? null,
+        builds: (values.get('builds/apps/' + name) ?? 0) + recovered }
+    }),
   }
 }

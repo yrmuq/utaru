@@ -115,3 +115,101 @@ with tempfile.TemporaryDirectory() as test:
     assert (builds / '.imported-v2').is_file()
     storage.migrate(*args, report=lambda e: events.clear())
     assert events
+
+# v3 recovers builds that the earlier import could not associate with an account.
+with tempfile.TemporaryDirectory() as test:
+    base = Path(test).resolve()
+    builds, tools, projects, core = [base / s for s in ('builds', 'versions', 'projects', 'core')]
+    for path in [builds / 'apps', builds / 'cache', tools, projects, core]:
+        path.mkdir(parents=True, exist_ok=True)
+    for n in (1, 2):
+        put(builds / f'.imported-v{n}', '{}')
+    home = core / 'codex-1'
+    profiles = [{'uid': 20001, 'folder': 'codex-1'}]
+
+    def cargo(path):
+        put(path / 'CACHEDIR.TAG', 'Signature: 8a477f597d28d172789f06886806bc55')
+        put(path / '.rustc_info.json')
+        put(path / 'debug/.cargo-lock')
+        put(path / 'debug/build/example', 'compiled')
+
+    cargo(home / '.cache/other-project-dev')
+    cargo(home / '.cache/mixed')
+    put(home / '.cache/mixed/debug/PG_VERSION')
+    put(home / '.cache/ordinary/debug/build/example')
+    put(tools / 'java/21/bin/java', 'shared')
+    put(home / 'jdk/release', 'JAVA_VERSION="21"')
+    put(home / 'jdk/bin/java', 'private variant')
+    target = projects / 'orphan'
+    subprocess.run(['git', 'init', '-q', target], check=True)
+    put(target / '.gitignore', '/target/\n/app/build/\n/.gradle/\n')
+    put(target / 'Cargo.toml')
+    cargo(target / 'target')
+    put(target / 'app/build.gradle.kts')
+    put(target / 'app/build/outputs/app.apk')
+    put(target / 'app/build/intermediates/manifest')
+    cache = target / '.gradle/local/caches'
+    put(cache / 'CACHEDIR.TAG')
+    put(cache / 'modules-2/file')
+    put(target / '.gradle/local/wrapper/dists/archive')
+    put(target / '.gradle/local/gradle.properties', 'private')
+    custom = projects / 'custom'
+    jdk = custom / '.tools/jdk'
+    put(jdk / 'release', 'JAVA_VERSION="21"')
+    put(jdk / 'bin/java', 'local')
+    sdk = custom / '.tools/sdk/build-tools/35.0.0'
+    put(sdk / 'source.properties', 'Pkg.Revision = 35.0.0')
+    put(custom / '.tools/pgtest/db/PG_VERSION')
+    put(custom / '.tools/db/credentials.toml')
+    put(custom / '.tools/sdk/platforms/android-35/source.properties', 'Pkg.Revision = 2')
+    (custom / '.tools/sdk/platforms/android-35/link').symlink_to('/etc/passwd')
+    repo = custom / 'desktop'
+    subprocess.run(['git', 'init', '-q', repo], check=True)
+    put(repo / '.gitignore', '/packaging/appimage/build/\n')
+    bundle = repo / 'packaging/appimage/build'
+    for name in ['AppDir/AppRun', 'AppDir/demo.desktop', 'artifacts.jsonl']:
+        put(bundle / name)
+    other = projects / 'external/.tools/jdk'
+    put(other / 'bin/java')
+    put(other / 'release', 'JAVA_VERSION="21"')
+
+    args = (core, builds, tools, projects, profiles, {'orphan': None, 'custom': 20001, 'external': None})
+    events = []
+    with patch.object(storage, 'mounted_projects', return_value={'external'}):
+        with patch.object(Path, 'symlink_to', side_effect=OSError('Interrupted linking')):
+            try:
+                storage.migrate(*args)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('An interrupted import must be retried')
+        assert not (builds / '.imported-v3').exists()
+        assert not (target / 'target').is_symlink()
+        assert (target / 'target/debug/build/example').read_text() == 'compiled'
+        assert (jdk / 'bin/java').read_text() == 'local'
+        storage.migrate(*args, report=events.append)
+    assert (builds / '.imported-v3').is_file()
+    assert events[-1]['failed'] == 0 and events[-1]['completed'] == 9
+    assert (home / '.cache/other-project-dev').resolve() == builds / 'cache/cargo/20001/targets/other-project-dev'
+    assert not (home / '.cache/mixed').is_symlink()
+    assert not (home / '.cache/ordinary').is_symlink()
+    assert (home / 'jdk').is_symlink() and (home / 'jdk/bin/java').read_text() == 'private variant'
+    assert (tools / 'java/21/bin/java').read_text() == 'shared'
+    assert (home / 'jdk').resolve().name.startswith('21-import-')
+    key = (builds / 'apps/orphan/.recovery-id').read_text()
+    assert (target / 'target').resolve() == builds / 'apps/.recovered' / key / 'target'
+    assert (target / 'target/debug/build/example').read_text() == 'compiled'
+    assert (target / 'app/build').is_symlink() and (target / 'app/build/outputs/app.apk').is_file()
+    assert cache.resolve() == builds / 'cache/projects/.recovered' / key / '.gradle/local/caches'
+    assert (target / '.gradle/local/wrapper/dists').is_symlink()
+    assert (target / '.gradle/local/gradle.properties').read_text() == 'private'
+    assert not (builds / 'apps/orphan/20001').exists()
+    assert jdk.is_symlink() and jdk.resolve().is_relative_to(tools / '.recovered')
+    assert (jdk / 'bin/java').read_text() == 'local' and sdk.is_symlink()
+    assert (custom / '.tools/pgtest/db/PG_VERSION').is_file()
+    assert (custom / '.tools/db/credentials.toml').is_file()
+    assert not (custom / '.tools/sdk/platforms/android-35').is_symlink()
+    assert not other.is_symlink()
+    assert bundle.is_symlink() and (bundle / 'AppDir/AppRun').is_file()
+    storage.migrate(*args, report=lambda e: events.clear())
+    assert events

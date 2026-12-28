@@ -792,7 +792,8 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
 .active-session-label { flex: 1; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
 .avatar { width: 22px; height: 22px; flex: 0 0 auto; object-fit: contain; }
 #usage-strip {
-  display: flex; align-self: stretch; gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
+  /* Measure the usage cards independently of the header's current height. */
+  display: flex; align-self: center; gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
   padding: 1px 6px 1px 0;
 }
 .usage-card {

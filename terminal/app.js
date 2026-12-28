@@ -2364,7 +2364,7 @@ function renderChat(project, chat) {
     indicators.append(badge)
   }
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
-  button.append(indicators, element('span', 'chat-row-title', clampHeaderPart(title)))
+  button.append(indicators, element('span', 'chat-row-title', foreign ? clampHeaderPart(title) : title))
   if (foreign) {
     const ro = element('span', 'ro-badge', 'ro')
     ro.title = t(31)

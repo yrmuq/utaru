@@ -185,7 +185,19 @@ try {
   docker('exec', openContainer, 'sh', '-ec', `
     mkdir -p /core/codex-1/.npm/_cacache
     printf 'preserved' > /core/codex-1/.npm/_cacache/data
-    unlink /builds/.imported-v2
+    git init -q /projects/previous
+    cd /projects/previous
+    printf '/target/\\n' > .gitignore
+    mkdir -p target/debug/build
+    touch Cargo.toml target/.rustc_info.json target/debug/.cargo-lock
+    printf 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG
+    printf 'recovered' > target/debug/build/result
+    mkdir -p .tools/jdk/bin
+    printf '/.tools/\\n' >> .gitignore
+    printf 'JAVA_VERSION="21"' > .tools/jdk/release
+    printf 'sample' > .tools/jdk/bin/java
+    chmod -R a+rX /projects/previous
+    unlink /builds/.imported-v3
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -198,6 +210,10 @@ try {
   docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
   assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v3')
+  assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/target'), /^\/builds\/apps\/\.recovered\//)
+  assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/.tools/jdk'), /^\/utilities\/versions\/\.recovered\//)
+  assert.equal(docker('exec', openContainer, 'cat', '/projects/previous/target/debug/build/result'), 'recovered')
   console.log('Verified persistent build and tool volumes on first launch and restart with an existing account.')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
@@ -205,8 +221,9 @@ try {
   assert.equal((await fetch(restartedOrigin + '/api/storage')).status, 401)
   const storage = await (await fetch(restartedOrigin + '/api/storage', cookie)).json()
   assert.equal(storage.persistent, true)
-  assert.ok(storage.summary.completed >= 1 && storage.summary.failed === 0)
+  assert.ok(storage.summary.completed >= 3 && storage.summary.failed === 0)
   assert.ok(storage.sizes.core > 0 && storage.cache > 0)
+  assert.ok(storage.projects.some(project => project.name === 'previous' && project.builds > 0))
   assert.equal((await fetch(restartedOrigin + '/api/skills')).status, 401)
   assert.deepEqual(await (await fetch(restartedOrigin + '/api/skills', cookie)).json(),
     [{ name: 'Shared', path: '/skills/imported/SKILL.md' }])

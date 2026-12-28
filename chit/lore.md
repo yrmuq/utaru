@@ -7,6 +7,7 @@
 - Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.
 
 - Keep build cleanup disabled by default. Expire only managed inactive output. Preserve live sessions, recent reads and writes, caches and tools. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
+- Recover ignored output and private caches from unassigned projects without choosing an account. Follow later assignment and rename operations. Skip external mounts. Keep project-local tools separate from the shared installation catalog and preserve distinct component sets of the same version.
 - Import recognized ignored builds and supported caches only on persistent build storage. Verify each copy before removing the source. Never execute installers or project code as the server during import. Leave project caches private, keep links for old paths and keep existing output separate from recovered builds. Expose only aggregate transfer progress before authentication.
 
 - Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
@@ -38,6 +39,7 @@
 - Use Codex device authorization for the Utaru sign-in card so users can complete sign-in when their browsers cannot reach the container's loopback callback.
 - Use the Codex request error for quota diagnostics. Startup warnings about bubblewrap also appear on successful reads. Count the short retry of a failed initial connection against the five-attempt limit.
 - Read structured Antigravity quota replies even on exit 1. Count retries for silent exits within the same five-attempt budget. Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
+- Measure the natural height of the usage cards independently of the current header height. Refreshes and sidebar actions must not inflate the header at fractional scales.
 - Keep header usage aligned with the sidebar's configured right edge on desktop (`> 680px`), including while the sidebar is collapsed; on narrow mobile viewports (`<= 680px`), place header usage directly beside the title instead.
 - Retry connection failures, temporary service errors, malformed replies and empty usage results up to five times, retaining the last known percentages as stale. Exhausted retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.
 - Send one reset alert per account for simultaneous resets. Skip unused 5h windows and require a fresh weekly balance at or above the configured threshold to avoid alerts when the account cannot work.
@@ -78,7 +80,7 @@
 - Validate the original account, project and chat against provider storage before serving a preview. Sidebar caches can be stale and cannot authorize a session.
 - Keep one status row above the composer throughout scrolling. Manual wheel input takes control immediately. Keep the end in view during streaming and header updates. Animate explicit jumps when motion is enabled. Preserve the reading position during background refreshes.
 - Use the numeric fields in Settings as the defaults for chat dimensions. Show the effective automatic width before a manual override. Keep the two Dev presets limited to numeric dimensions and width.
-- Derive a new Utaru title from the first accepted prompt, up to 15 grapheme clusters. Preserve existing and manually assigned names. Shorten long project and chat names only for display.
+- Derive a new Utaru title from the first accepted prompt, up to 15 grapheme clusters. Preserve existing and manually assigned names. Keep the 15-character display limit in the open chat header and for read-only chat rows. Let writable chat rows use all available space.
 - Store pending prompts and their attachments per account, project and conversation. Recheck skill access at dispatch. Keep a durable copy until the provider acknowledges the turn. Pause after stop, failure or restart so a reconnect cannot replay pending work. A paused queue must survive idle session eviction.
 - Persist chat composer drafts (text and selected skills, including new-chat drafts) per account, project and conversation in SQLite with monotonic timestamps, clear-tombstone propagation across web and mobile clients, conditional clearing of the submitted revision, and cleanup on project rename or deletion. Expire only cleared drafts. Reject saves to missing or moving projects so a delayed write cannot obstruct a later rename.
 - Move related drafts, scheduled messages, pending prompts and metadata when recovering a chat. Check destination conflicts before changing provider history so neither copy is overwritten.

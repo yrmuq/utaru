@@ -318,6 +318,9 @@ export class State {
       for (const { name } of projects) {
         const path = join(this.projects, name)
         if (realDirectory(path)) this.sandbox.assignAccess?.(path, profile, null)
+        for (const dir of this.sandbox.shared?.builds?.recovered?.(name) ?? []) {
+          this.sandbox.assignAccess?.(dir, profile, null)
+        }
       }
       await this.sandbox.deleteProfile(profile)
       this.db.exec('BEGIN')
@@ -858,12 +861,18 @@ export class State {
 
   #applyBind(name, current, next, profile, list = null) {
     const previous = current === null ? null : this.profile(current)
-    const path = join(this.projects, name)
+    const paths = [join(this.projects, name), ...(this.sandbox.shared?.builds?.recovered?.(name) ?? [])]
+    const touched = []
     try {
-      this.sandbox.assignAccess?.(path, previous, next)
+      for (const path of paths) {
+        touched.push(path)
+        this.sandbox.assignAccess?.(path, previous, next)
+      }
     } catch (error) {
-      try { this.sandbox.assignAccess?.(path, next, previous) } catch (rollback) {
-        console.error('UTR-022', 'Could not restore project ACLs:', rollback.message)
+      for (const path of touched.reverse()) {
+        try { this.sandbox.assignAccess?.(path, next, previous) } catch (rollback) {
+          console.error('UTR-022', 'Could not restore project ACLs:', rollback.message)
+        }
       }
       throw error
     }

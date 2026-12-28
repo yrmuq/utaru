@@ -1,4 +1,5 @@
 """One-time, offline import. Never execute code from a project or a toolchain."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -86,9 +87,17 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
         return False
     if public and (not target.name or target.name.startswith('.')):
         return False
+    verified = False
+    if public and directory(target):
+        update('verify', size)
+        verified = same(source, target)
+        if not verified:
+            target = tool_variant(source, target)
     if os.path.lexists(target) and (not directory(target) or public or any(target.iterdir())):
         update('verify', size)
-        if not public or not directory(target) or not same(source, target):
+        if not link or not directory(target) or not (verified or same(source, target)):
+            return False
+        if os.getuid() == 0 and target.stat().st_uid != uid:
             return False
     else:
         check_space(size, scratch)
@@ -110,7 +119,7 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             if os.path.lexists(target) and (public or not directory(target) or any(target.iterdir())):
                 return False
             stage.rename(target)
-    # Replacing a toolchain with a link preserves existing rustup and SDK paths.
+    # Preserve the old path only after verifying the destination.
     if link:
         with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
             old = Path(tmp) / 'original'
@@ -140,15 +149,17 @@ def ignored(repo, relative, uid):
             subprocess.run([*git, 'check-ignore', '-q', '--', relative], **opts).returncode == 0)
 
 
-def candidates(repo, uid):
-    cargo = repo / 'target'
-    if (regular(repo / 'Cargo.toml') and directory(cargo) and regular(cargo / 'CACHEDIR.TAG')
-            and regular(cargo / '.rustc_info.json') and prefix(cargo / 'CACHEDIR.TAG', 43)
-            == b'Signature: 8a477f597d28d172789f06886806bc55'
+def cargo_output(cargo):
+    return (directory(cargo) and regular(cargo / 'CACHEDIR.TAG') and regular(cargo / '.rustc_info.json')
+            and prefix(cargo / 'CACHEDIR.TAG', 43) == b'Signature: 8a477f597d28d172789f06886806bc55'
             and set(os.listdir(cargo)) <= {'debug', 'release', 'tmp', 'CACHEDIR.TAG', '.rustc_info.json',
                                            '.future-incompat-report.json'}
-            and any(regular(cargo / d / '.cargo-lock') and directory(cargo / d / 'build') for d in ('debug', 'release'))
-            and ignored(repo, 'target', uid)):
+            and any(regular(cargo / d / '.cargo-lock') and directory(cargo / d / 'build') for d in ('debug', 'release')))
+
+
+def candidates(repo, uid):
+    cargo = repo / 'target'
+    if regular(repo / 'Cargo.toml') and cargo_output(cargo) and ignored(repo, 'target', uid):
         yield cargo, 'cargo'
     for module in (repo, repo / 'app'):
         output = module / 'build'
@@ -159,6 +170,13 @@ def candidates(repo, uid):
                         or re.fullmatch(r'\d+_\d+\.compiler\.options', name) for name in os.listdir(output))
                 and ignored(repo, str(output.relative_to(repo)), uid)):
             yield output, 'gradle'
+
+    bundle = repo / 'packaging/appimage/build'
+    if (directory(bundle) and set(os.listdir(bundle)) == {'AppDir', 'artifacts.jsonl'}
+            and regular(bundle / 'artifacts.jsonl') and directory(bundle / 'AppDir')
+            and regular(bundle / 'AppDir/AppRun') and any(regular(p) for p in (bundle / 'AppDir').glob('*.desktop'))
+            and ignored(repo, str(bundle.relative_to(repo)), uid)):
+        yield bundle, 'appimage'
 
 
 def project_caches(project):
@@ -175,32 +193,73 @@ def project_caches(project):
         yield registry
 
 
-def import_project(project, uid, builds, scratch, plan):
+def recovery_area(builds, project, base, owner):
+    # A stable key keeps links working when a project is renamed or another project reuses its name.
+    parent = ensure(builds / 'apps' / project.name, mode=0o711)
+    marker = parent / '.recovery-id'
+    if not os.path.lexists(marker):
+        with tempfile.TemporaryDirectory(dir=parent) as tmp:
+            key = Path(tmp) / 'id'
+            key.write_text(os.urandom(16).hex())
+            key.replace(marker)
+    if not regular(marker) or not re.fullmatch(rb'[a-f0-9]{32}', prefix(marker, 33)):
+        raise ValueError('Invalid recovery key')
+    return ensure(ensure(base / '.recovered', mode=0o711) / marker.read_text(), owner)
+
+
+def transfer_path(base, relative, owner):
+    for part in relative.parent.parts:
+        base = ensure(base / part, owner)
+    return base / relative.name
+
+
+def eligible_project_path(project, source, reader):
+    if any(os.path.lexists(parent / '.git') for parent in (source, *source.parents)
+           if project in parent.parents):
+        return False
+    return not os.path.lexists(project / '.git') or ignored(project, str(source.relative_to(project)), reader)
+
+
+def import_project(project, uid, builds, scratch, plan, tools, publishers):
     if not directory(project):
         return
     repos = [project] if directory(project / '.git') else [
         sub for sub in project.iterdir() if not sub.name.startswith('.') and directory(sub) and directory(sub / '.git')]
-    # Keep project-local caches private, separate from executable shared versions.
+    # Unassigned projects are readable by the shared project group, never run Git as root.
+    reader = uid if uid is not None else 65534
+    owner = uid if uid is not None else 1000
     for source in project_caches(project):
-        relative = source.relative_to(project)
-        if any(os.path.lexists(parent / '.git') for parent in source.parents
-               if parent != project and project in parent.parents):
+        if not eligible_project_path(project, source, reader) or not clean_tree(source, private_cache=True):
             plan.skip()
             continue
-        if os.path.lexists(project / '.git') and not ignored(project, str(relative), uid):
+        base = ensure(builds / 'cache/projects', mode=0o711)
+        if uid is None:
+            dest = recovery_area(builds, project, base, owner)
+        else:
+            dest = ensure(ensure(base / str(uid), uid) / project.name, uid)
+        target = transfer_path(dest, source.relative_to(project), owner)
+        plan.add('cache', source, target, owner, scratch, link=True)
+
+    # Never publish project binaries as the default install for other projects.
+    for source, _, _ in known_tools(project):
+        if project / '.tools' not in source.parents:
             continue
-        if not clean_tree(source, private_cache=True):
+        if not eligible_project_path(project, source, reader) or not safe_tool(source):
             plan.skip()
             continue
-        dest = ensure(ensure(builds / 'cache/projects', mode=0o711) / str(uid), uid)
-        for part in (project.name, *relative.parent.parts):
-            dest = ensure(dest / part, uid)
-        plan.add('cache', source, dest / source.name, uid, scratch, link=True)
+        area = recovery_area(builds, project, tools, owner)
+        target = transfer_path(area, source.relative_to(project / '.tools'), owner)
+        plan.add('tools', source, target, owner, publishers, link=True)
+
     for repo in repos:
-        for source, kind in candidates(repo, uid):
-            # Leave mixed output (including nested checkouts and databases) alone.
+        for source, kind in candidates(repo, reader):
             if not clean_tree(source):
                 plan.skip()
+                continue
+            if uid is None or kind == 'appimage':
+                area = recovery_area(builds, project, builds / 'apps', owner)
+                target = transfer_path(area, source.relative_to(project), owner)
+                plan.add(kind, source, target, owner, scratch, link=True)
                 continue
             parent = ensure(builds / 'apps' / project.name, mode=0o711)
             area = ensure(parent / str(uid), uid)
@@ -236,6 +295,32 @@ def clean_tree(root, *, private_cache=False):
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 return False
     return True
+
+
+def safe_tool(source):
+    if not clean_tree(source):
+        return False
+    for parent, dirs, files in os.walk(source):
+        for name in dirs + files:
+            path = Path(parent) / name
+            if path.is_symlink() and (os.path.isabs(os.readlink(path)) or not path.resolve().is_relative_to(source)):
+                return False
+    return True
+
+
+def tool_variant(source, target):
+    # Toolchains with the same version may contain different targets and components.
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob('*')):
+        digest.update(os.fsencode(path.relative_to(source)) + b'\0')
+        if path.is_symlink():
+            digest.update(b'L' + os.fsencode(os.readlink(path)) + b'\0')
+        elif path.is_file():
+            with path.open('rb') as file:
+                digest.update(b'F' + hashlib.file_digest(file, 'sha256').digest())
+        else:
+            digest.update(b'D')
+    return target.with_name(target.name + '-import-' + digest.hexdigest()[:16])
 
 
 def known_tools(home):
@@ -311,10 +396,22 @@ class ImportPlan:
             raise RuntimeError('One or more imports failed')
 
 
+def mounted_projects(projects):
+    # A bind mount can share a device number with /projects.
+    external = set()
+    for line in Path('/proc/self/mountinfo').read_text(errors='replace').splitlines():
+        raw = line.split(' ')[4]
+        path = Path(re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), raw))
+        if projects in path.parents:
+            external.add(path.relative_to(projects).parts[0])
+    return external
+
+
 def migrate(core, builds, tools, projects, profiles, assignments, report=lambda event: None):
     legacy = builds / '.imported-v1'
-    marker = builds / '.imported-v2'
-    if regular(legacy) and regular(marker):
+    previous = builds / '.imported-v2'
+    marker = builds / '.imported-v3'
+    if regular(legacy) and regular(previous) and regular(marker):
         return
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
@@ -322,7 +419,7 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
     active = {p['uid']: p['folder'] for p in profiles if re.fullmatch(r'(?:agy|codex)-[1-9]\d*', p['folder'])
               and 20001 <= p['uid'] <= 59999}
     assignments = {name: uid for name, uid in assignments.items()
-                   if name and not name.startswith('.') and '/' not in name and uid in active}
+                   if name and not name.startswith('.') and '/' not in name and (uid is None or uid in active)}
     plan = ImportPlan(report, len(active) + len(assignments))
     plan.send('scan')
     for uid, folder in active.items():
@@ -342,8 +439,19 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
                 if leaf:
                     dest = ensure(dest, uid) / leaf
                 plan.add('cache', home / src, dest, uid, scratch, link=True)
+            cache = home / '.cache'
+            if directory(cache):
+                for source in cache.iterdir():
+                    if not cargo_output(source):
+                        continue
+                    if not clean_tree(source):
+                        plan.skip()
+                        continue
+                    base = ensure(ensure(builds / 'cache/cargo', mode=0o711) / str(uid), uid)
+                    dest = ensure(base / 'targets', uid) / source.name
+                    plan.add('cargo', source, dest, uid, scratch, link=True)
             for source, tool, version in known_tools(home):
-                if clean_tree(source):
+                if safe_tool(source):
                     dest = ensure(tools / tool, 65534, 0o755) / version
                     plan.add('tools', source, dest, 65534, publishers, public=True, link=True)
                 else:
@@ -352,9 +460,13 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
             plan.stats['failed'] += 1
         plan.stats['scanned'] += 1
         plan.send('scan')
+    external = mounted_projects(projects)
     for name, uid in assignments.items():
         try:
-            import_project(projects / name, uid, builds, scratch, plan)
+            if name in external:
+                plan.skip()
+            else:
+                import_project(projects / name, uid, builds, scratch, plan, tools, publishers)
         except IMPORT_ERRORS:
             plan.stats['failed'] += 1
         plan.stats['scanned'] += 1
@@ -362,6 +474,8 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
     plan.run()
     if not os.path.lexists(legacy):
         legacy.touch(exist_ok=False)
+    if not os.path.lexists(previous):
+        previous.touch(exist_ok=False)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         summary = Path(tmp) / 'summary'
         summary.write_text(json.dumps(plan.stats))

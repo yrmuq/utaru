@@ -63,7 +63,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
 | **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, and interface scale. |
-| **Appearance** in **Settings** | Choose a theme or follow the system with separate light and dark themes. New chats use the Utaru conversation view. Turn on **Show account provider** to add Codex or Antigravity beside account names in the sidebar. |
+| **Appearance** in **Settings** | Choose a theme or follow the system with separate light and dark themes. New chats use the Utaru conversation view. Turn on **Show account provider** to add Codex or Antigravity beside account names. **Proxy button in the header** shows an Xray shortcut beside **+**. Both options start off. |
 | Font and theme menus | Hover over an option to preview it and select it to keep your choice. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
 | Chat title | Utaru uses the first 15 characters of the first accepted message for new chat names. Hover over a shortened heading to see the full saved name. You can rename a chat at any time. |
@@ -165,7 +165,9 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 
 **Build storage on upgrade.** Update the Compose configuration as well as the image. Existing deployments without the dedicated `/builds` mount keep their old builds in place. On the first start with persistent `/builds` and `/utilities`, Utaru checks assigned projects and account folders. This update also checks installations that completed the first import. The startup page and container logs show the current stage, progress, elapsed time and a time estimate once copying starts. Wait for the page to refresh automatically. The Docker health check uses `/livez` to detect a responsive process. Wait for `/healthz` to return 200 before sending work.
 
-Utaru imports recognized Cargo and Android outputs ignored by Git, selected npm, Cargo, Gradle, Go, uv and pip caches, and compatible Rust, Java and Android tools from account homes. Project caches stay private. Links preserve the original cache and tool paths. If a new build already occupies the destination, older output goes into a separate `imported` directory. Mixed folders, unrecognized data and conflicting tool versions stay in place. Allow space for one verified copy at a time plus 128 MiB for other writes. An incomplete import retries on restart.
+This upgrade scans existing installations once more, including projects without an assigned account. Utaru checks ignored Cargo, Android and AppImage builds, local Gradle and Cargo caches, Cargo output in account caches, and supported Rust, Java and Android tools. It skips separately mounted projects and leaves mixed folders and databases in place.
+
+Utaru checks the copy before replacing the original. Recovered files from unassigned projects keep their old paths through links and follow project assignments and renames. Project tools stay separate from shared installations. Two toolchains with the same version and different components get separate copies. Allow space for one verified copy at a time plus 128 MiB for other writes. An incomplete import retries on restart.
 
 Open **Settings → Data → Disk usage** to check the last transfer, compare directory sizes, and expand the project and account breakdowns. Select **Refresh** to recalculate. Totals include data outside the listed projects and accounts. Links do not count their targets twice.
 

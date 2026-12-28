@@ -55,7 +55,7 @@
     visuals.append(el(key).closest('.settings-row'))
   appearance.append(theme, visuals)
   const actions = []
-  for (const key of ['prefVoice', 'prefWrap', 'prefMotion', 'prefCompact', 'prefProvider']) {
+  for (const key of ['prefVoice', 'prefWrap', 'prefMotion', 'prefCompact', 'prefProvider', 'prefProxy']) {
     const value = localStorage.getItem('utaru.' + key)
     if (value === 'on' || value === 'off') root.dataset[key] = value
   }
@@ -243,6 +243,13 @@
     1741,
     () => root.dataset.prefProvider === 'on',
     (value) => preference('prefProvider', value),
+  )
+  toggle(
+    themeOptions,
+    'globe',
+    1773,
+    () => root.dataset.prefProxy === 'on',
+    (value) => preference('prefProxy', value),
   )
   const chatOptions = group(style, 1178)
   toggle(
