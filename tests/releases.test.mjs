@@ -152,3 +152,34 @@ test('the first-use installer leaves an installed CLI alone before checking upst
     assert.doesNotMatch(result.stderr, /\+\s+(agy_version|codex_tag)\b/)
   }
 })
+
+test('dev and stable updates use separate caches and compare only builds on their own channel', async () => {
+  const db = new DatabaseSync(':memory:')
+  const digest = 'sha256:' + 'a'.repeat(64)
+  const configDigest = 'sha256:' + 'b'.repeat(64)
+  let version = '0.6.0-dev.10'
+  const fetchImage = async url => {
+    if (url.startsWith('https://ghcr.io/token?')) return Response.json({ token: 'test' })
+    if (url.endsWith('manifests/dev')) return Response.json({ manifests: [
+      { digest, platform: { os: 'linux', architecture: process.arch === 'arm64' ? 'arm64' : 'amd64' } },
+    ] })
+    if (url.endsWith('manifests/' + digest)) return Response.json({ config: { digest: configDigest } })
+    if (url.endsWith('blobs/' + configDigest)) {
+      return Response.json({ config: { Labels: { 'org.opencontainers.image.version': version } } })
+    }
+    throw new Error('unexpected URL')
+  }
+  try {
+    const stable = new AppRelease(db, '0.6.0', async () => Response.json({ tag_name: '0.7.0' }))
+    const dev = new AppRelease(db, '0.6.0-dev.9', fetchImage)
+    await stable.check(1)
+    await dev.check(1)
+    assert.equal(dev.status().update.version, version)
+    assert.equal(new AppRelease(db, version).status().update, null)
+    version = '0.9.0'
+    await dev.check(86_400_001)
+    assert.equal(dev.status().checkFailed, true)
+    assert.equal(dev.status().update.version, '0.6.0-dev.10')
+    assert.equal(stable.status().update.version, '0.7.0')
+  } finally { db.close() }
+})

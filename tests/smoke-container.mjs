@@ -270,7 +270,7 @@ try {
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   const shellScripts = [...markup.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
+    '/ui/icons.js', '/ui/workspace.js', '/ui/dialogs.js', '/ui/settings.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
     '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
     assert.ok(shellScripts.includes(script), script)
   }
@@ -281,7 +281,7 @@ try {
     await asset.arrayBuffer()
   }
   const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
-  for (const style of ['/style.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+  for (const style of ['/style.css', '/workspace.css', '/dialogs.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
     assert.ok(shellStyles.includes(style), style)
   }
   for (const style of shellStyles) {

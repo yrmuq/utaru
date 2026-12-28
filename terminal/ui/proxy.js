@@ -304,6 +304,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   }
 
   function render(next, force = false) {
+    document.querySelector('.contour-proxy')?.setAttribute('data-phase', next.phase || 'off')
     state = next
     const key = JSON.stringify([next, document.documentElement.lang, saving])
     if (key === signature && !force) return

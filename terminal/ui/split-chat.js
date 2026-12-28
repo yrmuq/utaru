@@ -53,6 +53,7 @@
     header.append(identity, headerActions);
 
     const scroll = node('div', 'split-chat-scroll');
+    const motion = window.UtaruTranscriptScroll(scroll);
     const itemsBox = node('div', 'split-chat-items');
     const history = btn('', '', async () => {
       if (!active || history.disabled) return;
@@ -129,10 +130,6 @@
 
     function nearBottom() {
       return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 64;
-    }
-
-    function scrollToBottom() {
-      scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
     }
 
     function clearSocket() {
@@ -215,7 +212,8 @@
     }
 
     function renderTranscript(prepending = false) {
-      const follow = nearBottom();
+      const first = !itemsBox.childElementCount;
+      const follow = first || motion.following || nearBottom();
       const height = scroll.scrollHeight;
       const top = scroll.scrollTop;
       history.hidden = !current?.settings?.history;
@@ -225,7 +223,7 @@
         if (el) rendered.push(el);
       }
       itemsBox.replaceChildren(...rendered);
-      if (follow) scrollToBottom();
+      if (follow) motion.bottom(!first);
       else if (prepending) scroll.scrollTop = top + scroll.scrollHeight - height;
     }
 
@@ -409,6 +407,7 @@
       active = session;
       owner = sessionOwner;
       current = { info: session };
+      motion.cancel();
       records.clear();
       itemsBox.replaceChildren();
       stepsBox.hidden = true;
@@ -427,6 +426,7 @@
       active = null;
       owner = null;
       current = null;
+      motion.cancel();
       records.clear();
       clearSocket();
       pane.hidden = true;

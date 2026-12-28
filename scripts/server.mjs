@@ -217,6 +217,7 @@ const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: 
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 releases.onChange = () => native.changes.change('state')
+let proxyPhase = 'off'
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
 const scheduler = new MessageScheduler({
   state,
@@ -514,6 +515,8 @@ const assets = new Map([
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
+  ['/workspace.css', 'terminal/workspace.css'],
+  ['/dialogs.css', 'terminal/dialogs.css'],
   ['/ui-design.css', 'terminal/ui-design.css'],
   ['/ui/ui-design.js', 'terminal/ui/ui-design.js'],
   ['/manifest.webmanifest', 'terminal/manifest.webmanifest'],
@@ -528,11 +531,14 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'md-preview', 'chat-files', 'chat-sounds', 'model-label', 'emoji-picker', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'icons', 'workspace', 'settings', 'dialogs', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'md-preview', 'chat-files', 'chat-sounds', 'model-label', 'emoji-picker', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/vendor/emoji-en.json', 'node_modules/emojibase-data/en/data.json')
 assets.set('/vendor/emoji-ru.json', 'node_modules/emojibase-data/ru/data.json')
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/md-preview.css', 'terminal/md-preview.css')
+for (const font of ['inter-latin', 'inter-cyrillic', 'onest-latin', 'onest-cyrillic', 'emoji']) {
+  assets.set('/ui/' + font + '.woff2', 'terminal/ui/' + font + '.woff2')
+}
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/packages.js', 'terminal/ui/packages.js')
@@ -863,7 +869,7 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/skills') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
-      const all = await skills.list()
+      const all = await skills.list({ icons: Boolean(project) && !request.native })
       const allowed = policy.read(project).skills
       return json(response, 200, project ? all.filter(s => allowed.includes(s.path)) : all)
     }
@@ -877,7 +883,7 @@ const server = createServer(async (request, response) => {
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: [], usageGeneration, releases: releases.list(),
-        appRelease: appRelease.status(), sharedAuth: true })
+        appRelease: appRelease.status(), sharedAuth: true, ...(!request.native && { proxyPhase }) })
     }
     if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/') || path.startsWith('/shared/'))) {
       return projectFile(request, response, path, state, shared)
@@ -1434,7 +1440,7 @@ async function cleanupHistory() {
 }
 setTimeout(cleanupHistory, 60_000).unref()
 void pollUsage()
-const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy')) : null
+const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy'), undefined, phase => { proxyPhase = phase }) : null
 const usageTimer = setInterval(pollUsage, 60_000)
 usageTimer.unref()
 for (const provider of PROVIDERS) void releases.check(provider)

@@ -162,6 +162,7 @@
     };
 
     const entry = {
+      trigger,
       wrap,
       list,
       close,
@@ -258,7 +259,12 @@
   window.addEventListener('resize', () => closeAllMenus());
   window.addEventListener('scroll', event => {
     for (const entry of openMenus) {
-      if (!entry.list.contains(event.target)) entry.close();
+      if (entry.list.contains(event.target)) continue;
+      if (!event.target.contains(entry.trigger)) continue;
+      const bounds = entry.trigger.getBoundingClientRect();
+      const host = entry.trigger.closest('dialog[open]')?.getBoundingClientRect();
+      if (bounds.bottom <= (host?.top ?? 0) || bounds.top >= (host?.bottom ?? innerHeight)) entry.close();
+      else positionMenu(entry.trigger, entry.list);
     }
   }, true);
 
@@ -391,7 +397,7 @@
   function enhanceSlider(input) {
     if (!(input instanceof HTMLInputElement) || input.type !== 'range') return;
     if (input._uiSliderEnhanced) return;
-    if (input.id === 'theme-editor-hue' || input.hasAttribute('data-native-slider')) return;
+    if (input.hasAttribute('data-native-slider')) return;
     input._uiSliderEnhanced = true;
 
     const wrap = document.createElement('div');
@@ -469,7 +475,7 @@
     if (root instanceof HTMLInputElement && root.type === 'range') enhanceSlider(root);
     else root.querySelectorAll('.sound-volume-control input[type="range"]').forEach(enhanceSlider);
 
-    const tabSelector = '.settings-tabs, .bot-tabs, .schedule-kind-tabs';
+    const tabSelector = '.settings-tabs, .schedule-kind-tabs';
     if (root instanceof HTMLElement && root.matches(tabSelector)) enhanceTabDock(root);
     else root.querySelectorAll(tabSelector).forEach(enhanceTabDock);
   }

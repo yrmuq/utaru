@@ -21,6 +21,8 @@
   <link rel="stylesheet" href="/proxy.css">
   <link rel="stylesheet" href="/github-projects.css">
   <link rel="stylesheet" href="/ui-design.css">
+  <link rel="stylesheet" href="/workspace.css">
+  <link rel="stylesheet" href="/dialogs.css">
   <script defer src="/vendor/xterm.js"></script>
   <script defer src="/vendor/fit.js"></script>
   <script defer src="/vendor/marked.js"></script>
@@ -28,7 +30,7 @@
   <script defer src="/ui/i18n.js"></script>
   <script defer src="/ui/theme-colors.js"></script>
   <script defer src="/ui/appearance-menu.js"></script>
-  <script defer src="/ui/theme-editor.js"></script>
+
   <script defer src="/ui/theme-demo.js"></script>
   <script defer src="/ui/auth-text.js"></script>
   <script defer src="/ui/copy-selection.js"></script>
@@ -50,7 +52,11 @@
   <script defer src="/ui/split-chat.js"></script>
   <script defer src="/ui/bots.js"></script>
   <script defer src="/ui/ui-design.js"></script>
+  <script defer src="/ui/icons.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/ui/workspace.js"></script>
+  <script defer src="/ui/settings.js"></script>
+  <script defer src="/ui/dialogs.js"></script>
 </head>
 <body>
   <div id="web-auth-gate" hidden>
@@ -100,8 +106,22 @@
         <button id="sidebar-toggle-btn" type="button" aria-controls="sidebar" aria-pressed="true" data-title="1"></button>
         <span class="brand">
           <button id="brand-logo" type="button" aria-label="Utaru"><img src="/assets/sheep-logo.png" alt="" width="39" height="39"></button>
-          Utaru
+          <button type="button" id="sidebar-title" class="sidebar-mode-btn" popovertarget="sidebar-mode-menu" aria-haspopup="menu" data-title="1209">
+              <span id="sidebar-mode-label" data-text="1178"></span>
+            </button>
         </span>
+        <div class="header-actions">
+          <button id="security-log" class="icon-btn" type="button" data-title="1113" data-label="1113">
+              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M11.19 1.36l-7 3.11C3.47 4.79 3 5.51 3 6.3V11c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6.3c0-.79-.47-1.51-1.19-1.83l-7-3.11c-.51-.23-1.11-.23-1.62 0zM12 11.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
+              </svg><span hidden></span>
+            </button>
+          <button type="button" class="icon-btn" id="open-settings" data-title="295" data-label="295" aria-haspopup="dialog">
+              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M19.5 12c0-.23-.01-.45-.03-.68l1.86-1.41c.4-.3.51-.86.26-1.3l-1.87-3.23a.987.987 0 0 0-1.25-.42l-2.15.91c-.37-.26-.76-.49-1.17-.68l-.29-2.31c-.06-.5-.49-.88-.99-.88h-3.73c-.51 0-.94.38-1 .88l-.29 2.31c-.41.19-.8.42-1.17.68l-2.15-.91c-.46-.2-1-.02-1.25.42L2.41 8.62c-.25.44-.14.99.26 1.3l1.86 1.41a7.343 7.343 0 0 0 0 1.35l-1.86 1.41c-.4.3-.51.86-.26 1.3l1.87 3.23c.25.44.79.62 1.25.42l2.15-.91c.37.26.76.49 1.17.68l.29 2.31c.06.5.49.88.99.88h3.73c.5 0 .93-.38.99-.88l.29-2.31c.41-.19.8-.42 1.17-.68l2.15.91c.46.2 1 .02 1.25-.42l1.87-3.23c.25-.44.14-.99-.26-1.3l-1.86-1.41c.03-.23.04-.45.04-.68zm-7.46 3.5c-1.93 0-3.5-1.57-3.5-3.5s1.57-3.5 3.5-3.5 3.5 1.57 3.5 3.5-1.57 3.5-3.5 3.5z"/>
+              </svg>
+            </button>
+        </div>
       </div>
       <section id="usage-strip" data-label="53" hidden></section>
     </header>
@@ -115,17 +135,15 @@
       <aside id="sidebar">
         <div id="sidebar-header">
           <div class="project-heading">
-            <button type="button" id="sidebar-title" class="sidebar-mode-btn" popovertarget="sidebar-mode-menu" aria-haspopup="menu" data-title="1209">
-              <span id="sidebar-mode-label" data-text="1178"></span>
+
+            <button type="button" class="icon-btn" id="chat-search-toggle" data-title="1234" data-label="1234" aria-pressed="false">
+              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l4.25 4.25c.41.41 1.08.41 1.49 0 .41-.41.41-1.08 0-1.49L15.5 14zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
+              </svg>
             </button>
             <button type="button" class="icon-btn" id="chat-filter" data-title="263" aria-pressed="false">
               <svg class="sidebar-hdr-icon filter-funnel-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M4.25 5.61C6.27 8.2 10 13 10 13v6c0 .55.45 1 1 1h2c.55 0 1-.45 1-1v-6s3.72-4.8 5.74-7.39A.998.998 0 0 0 18.95 4H5.04c-.83 0-1.3.95-.79 1.61z"/>
-              </svg>
-            </button>
-            <button type="button" class="icon-btn" id="chat-search-toggle" data-title="1234" data-label="1234" aria-pressed="false">
-              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M15.5 14h-.79l-.28-.27a6.5 6.5 0 1 0-.7.7l.27.28v.79l4.25 4.25c.41.41 1.08.41 1.49 0 .41-.41.41-1.08 0-1.49L15.5 14zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>
               </svg>
             </button>
             <button type="button" class="icon-btn" id="github-repo-filter" popovertarget="github-repo-filter-menu" aria-haspopup="menu" data-title="1180" data-label="1180" aria-pressed="false" hidden>
@@ -135,21 +153,13 @@
             </button>
           </div>
           <div class="sidebar-header-actions">
+            <button type="button" class="contour-proxy" data-phase="off" data-title="1000" aria-haspopup="dialog">Xray</button>
             <button type="button" class="icon-btn" id="new-account" data-title="1173" data-label="1173" popovertarget="add-menu" aria-haspopup="menu">
               <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M18 13h-5v5c0 .55-.45 1-1 1s-1-.45-1-1v-5H6c-.55 0-1-.45-1-1s.45-1 1-1h5V6c0-.55.45-1 1-1s1 .45 1 1v5h5c.55 0 1 .45 1 1s-.45 1-1 1z"/>
               </svg>
             </button>
-            <button id="security-log" class="icon-btn" type="button" data-title="1113" data-label="1113">
-              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M11.19 1.36l-7 3.11C3.47 4.79 3 5.51 3 6.3V11c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V6.3c0-.79-.47-1.51-1.19-1.83l-7-3.11c-.51-.23-1.11-.23-1.62 0zM12 11.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z"/>
-              </svg><span hidden></span>
-            </button>
-            <button type="button" class="icon-btn" id="open-settings" data-title="295" data-label="295" aria-haspopup="dialog">
-              <svg class="sidebar-hdr-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M19.5 12c0-.23-.01-.45-.03-.68l1.86-1.41c.4-.3.51-.86.26-1.3l-1.87-3.23a.987.987 0 0 0-1.25-.42l-2.15.91c-.37-.26-.76-.49-1.17-.68l-.29-2.31c-.06-.5-.49-.88-.99-.88h-3.73c-.51 0-.94.38-1 .88l-.29 2.31c-.41.19-.8.42-1.17.68l-2.15-.91c-.46-.2-1-.02-1.25.42L2.41 8.62c-.25.44-.14.99.26 1.3l1.86 1.41a7.343 7.343 0 0 0 0 1.35l-1.86 1.41c-.4.3-.51.86-.26 1.3l1.87 3.23c.25.44.79.62 1.25.42l2.15-.91c.37.26.76.49 1.17.68l.29 2.31c.06.5.49.88.99.88h3.73c.5 0 .93-.38.99-.88l.29-2.31c.41-.19.8-.42 1.17-.68l2.15.91c.46.2 1 .02 1.25-.42l1.87-3.23c.25-.44.14-.99-.26-1.3l-1.86-1.41c.03-.23.04-.45.04-.68zm-7.46 3.5c-1.93 0-3.5-1.57-3.5-3.5s1.57-3.5 3.5-3.5 3.5 1.57 3.5 3.5-1.57 3.5-3.5 3.5z"/>
-              </svg>
-            </button>
+
           </div>
         </div>
         <div id="chat-search-bar" hidden>
@@ -314,8 +324,7 @@
   <div id="web-chat-model-list" popover>
     <div id="web-chat-model-items"></div>
     <button type="button" id="web-chat-orchestrator-btn" class="web-menu-option" data-text="1273" hidden></button>
-    <button type="button" id="web-chat-summary-trigger" class="web-menu-option web-effort-trigger" hidden></button>
-    <div id="web-chat-summary-list" popover></div>
+
     <button type="button" id="web-chat-effort-trigger" class="web-menu-option web-effort-trigger" hidden></button>
     <div id="web-chat-effort-list" popover></div>
   </div>
@@ -375,12 +384,7 @@
       <div id="settings-dialog-body">
         <section id="settings-panel-main" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-main">
           <div class="settings-fieldset">
-            <div class="settings-row">
-              <span data-text="303"></span>
-              <button id="chat-view-preference" class="action appearance-trigger" type="button"
-                popovertarget="chat-view-menu" aria-haspopup="menu" data-label="303"></button>
-              <div id="chat-view-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="chat-view-preference"></div>
-            </div>
+
             <label class="settings-row">
               <span data-text="1091"></span>
               <select id="subagent-days">
@@ -426,7 +430,7 @@
             </div>
             <label class="settings-row">
               <span data-text="56"></span>
-              <input id="font-size" type="number" min="8" max="32" value="13">
+              <input id="font-size" type="number" min="8" max="32" value="15">
             </label>
             <label class="settings-row">
               <span data-text="296"></span>
@@ -462,9 +466,7 @@
               <button id="theme-dark" class="action appearance-trigger" type="button" popovertarget="theme-dark-menu" aria-haspopup="menu" data-label="1405"></button>
               <div id="theme-dark-menu" class="sidebar-menu appearance-menu" popover role="menu" aria-labelledby="theme-dark"></div>
             </div>
-            <div class="settings-btn-row">
-              <button type="button" class="action" id="open-theme-editor" data-text="435" aria-haspopup="dialog"></button>
-            </div>
+
           </div>
           <div class="settings-fieldset" id="voice-settings-section">
             <h3 class="settings-fieldset-title" data-text="1258"></h3>
@@ -838,7 +840,7 @@
             </label>
             <label class="settings-row">
               <span data-text="297"></span>
-              <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="46">
+              <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="54">
             </label>
             <label class="settings-row">
               <span data-text="298"></span>
@@ -1084,38 +1086,7 @@
     <a id="project-remote-link" target="_blank" rel="noopener noreferrer" data-text="75" hidden></a>
     <button id="delete-project" class="danger" type="button" data-text="294"></button>
   </div>
-  <dialog id="theme-editor" aria-labelledby="theme-editor-title">
-    <header id="theme-editor-handle">
-      <h2 id="theme-editor-title" data-text="435"></h2>
-      <button type="button" id="theme-editor-close" class="icon-btn" data-title="27">×</button>
-    </header>
-    <form id="theme-editor-form">
-      <div id="theme-editor-details">
-        <label class="settings-row"><span data-text="304"></span><select id="theme-editor-source"></select></label>
-        <label id="theme-editor-name-row" class="settings-row"><span data-text="413"></span><input id="theme-editor-name" required maxlength="80"></label>
-        <label class="settings-row"><span data-text="555"></span><select id="theme-editor-tone"></select></label>
-        <label class="settings-row"><span data-text="558"></span><input id="theme-editor-bg-enabled" type="checkbox"></label>
-        <div id="theme-editor-bg-fields" hidden>
-          <label class="settings-row"><span data-text="559"></span><select id="theme-editor-bg-mode"></select></label>
-          <div class="settings-row">
-            <span data-text="562"></span>
-            <div class="theme-editor-upload">
-              <button type="button" id="theme-editor-bg-pick" class="action" data-text="563"></button>
-              <span id="theme-editor-bg-name"></span>
-              <input id="theme-editor-bg-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif,image/png,image/jpeg,image/webp,image/gif,image/avif" hidden>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div id="theme-editor-picker">
-        <div id="theme-editor-spectrum" data-label="414" tabindex="0"><span></span></div>
-        <input id="theme-editor-hue" type="range" min="0" max="359" data-label="415">
-      </div>
-      <div id="theme-editor-colors"></div>
-      <p id="theme-editor-error" role="alert" hidden></p>
-      <footer><button type="submit" class="action primary" data-text="14"></button></footer>
-    </form>
-  </dialog>
+
   <dialog id="schedule-dialog" aria-labelledby="schedule-dialog-title">
     <div class="schedule-dialog-box">
       <header class="schedule-dialog-header">

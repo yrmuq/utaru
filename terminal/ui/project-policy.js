@@ -217,7 +217,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
             for (const at of event.times) details.append(el('div','bot-muted',time(at)))
             row.append(details)
           }
-          row.append(open)
+          row.append(open);UtaruLayout.securityRow?.(row,event,open)
           body.append(row)
         }
         footer.replaceChildren(action(1117,() => load('read')),action(1118,() => {

@@ -5,8 +5,6 @@ const layout = byId('sidebar-scroll')
 const workspace = byId('terminal-view')
 const terminalPane = byId('terminal-pane')
 const terminalAuth = byId('terminal-auth')
-const chatViewPreference = byId('chat-view-preference')
-const chatViewMenu = byId('chat-view-menu')
 const chatTheme = window.UtaruChatTheme
 const fontButton = byId('font')
 const fontMenu = byId('font-menu')
@@ -21,7 +19,7 @@ const soundDoneMenu = byId('sound-done-menu')
 const soundWaitingMenu = byId('sound-waiting-menu')
 const soundErrorMenu = byId('sound-error-menu')
 const scaleChoices = ['80', '90', '100', '110', '120', '130', '150']
-let chatViewValue = 'utaru'
+const chatViewValue = 'utaru'
 let chatDensityValue = 'compact'
 let languageValue = localStorage.getItem('utaru.language') || 'auto'
 let interfaceScaleValue = scaleChoices.includes(localStorage.getItem('utaru.interfaceScale')) ? localStorage.getItem('utaru.interfaceScale') : '100'
@@ -144,14 +142,14 @@ let pollRequested = false
 let loading = false
 let statePollTimer
 let statusMessage, statusError
-let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 300
+let sidebarWidth = Number(localStorage.getItem('utaru.sidebarWidth')) || 306
 let sidebarOpen = (localStorage.getItem('utaru.sidebarOpen') ?? String(!narrow.matches)) === 'true'
 const previousHeaderInset = Number(localStorage.getItem('utaru.headerHeight'))
 let preferredHeaderHeight = localStorage.getItem('utaru.headerHeightPx') ??
   (previousHeaderInset >= 1 && previousHeaderInset <= 18 ? 54 + 2 * (previousHeaderInset - 7) : headerHeightInput.defaultValue)
 let preferenceTimer, savingPreferences, preferenceDraft = {}, preferenceLoaded = false
 let font = localStorage.getItem('utaru.font') || ''
-let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 13))
+let fontSize = Math.max(8, Math.min(32, Number(localStorage.getItem('utaru.fontSize')) || 15))
 let fontFace, fontRequest = 0, fontSelection = 0, appliedFont = '', previewFontName = null, availableFonts = []
 const fontFaces = new Map()
 let selectedAccount
@@ -182,7 +180,7 @@ let lastChatTheme = readLastChatTheme()
 let rememberedUtaruTheme = chatTheme.initialTheme
 let rememberedUtaruLightTheme = chatTheme.initialLightTheme || 'light'
 let rememberedUtaruDarkTheme = chatTheme.initialDarkTheme || 'dark'
-let builtInChatThemes, customChatThemes, appearanceRequest = 0, editorPalette, appearanceDemo
+let builtInChatThemes, customChatThemes, appearanceRequest = 0, appearanceDemo
 
 function readChatViewOverrides() {
   try {
@@ -224,16 +222,6 @@ function control(symbol, title, action, className = 'icon-btn', label = title) {
   node.setAttribute('aria-label', label)
   node.addEventListener('click', action)
   return node
-}
-
-function treeToggle(label, children, expanded, action) {
-  const toggle = control('', label, action, 'icon-btn tree-toggle')
-  const caret = element('span')
-  caret.setAttribute('aria-hidden', 'true')
-  toggle.append(caret)
-  toggle.setAttribute('aria-controls', children.id)
-  toggle.setAttribute('aria-expanded', String(expanded))
-  return toggle
 }
 
 function interfaceScale() {
@@ -545,7 +533,7 @@ const webChat = window.UtaruWebChat({ api, t, report, errorText, activityDot,
 const splitChat = window.UtaruSplitChat({
   pane: byId('split-chat-pane'),
   resizer: byId('split-resizer'),
-  t, api, report, activityDot, avatar,
+  t, api, report, activityDot, avatar:owner=>avatar(owner?.id ? profile(owner.id) || owner : owner),
   getTitle: session => sessionLabel(session, true),
   getScale: interfaceScale,
   onPromote: id => selectSession(id),
@@ -568,6 +556,7 @@ async function refresh() {
       snapshotKey = key
       const previous = snapshot
       snapshot = next
+      document.querySelector('.contour-proxy').dataset.phase = next.proxyPhase || 'off'
       if (previous.usageGeneration !== next.usageGeneration) {
         quotas.clear()
         quotaRequests.clear()
@@ -641,7 +630,8 @@ function listBadge(emoji = null) {
 }
 
 function avatar(account) {
-  if (!account?.avatar) return badge(account)
+  if (!account) return badge(account)
+  if (!account.avatar) account={...account,avatar:'👤'}
   const node = element('span', 'avatar emoji-avatar', account.avatar)
   node.setAttribute('aria-hidden', 'true')
   return node
@@ -667,7 +657,7 @@ function updatePreferences(patch) {
 function applyPreferences(prefs = {}) {
   byId('build-days').value = preferenceDraft.buildDays ?? prefs.buildDays ?? 0
   byId('subagent-days').value = prefs.subagentDays ?? 2
-  byId('bot-layout').value = prefs.botLayout || 'horizontal'
+  byId('bot-layout').value = prefs.botLayout || 'vertical'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
   if (Array.isArray(prefs.expanded)) {
     expanded.clear()
@@ -686,11 +676,6 @@ function applyPreferences(prefs = {}) {
     showAllChats = prefs.showAllChats
     localStorage.setItem('utaru.showAllChats', String(showAllChats))
     byId('chat-filter')?.setAttribute('aria-pressed', String(showAllChats))
-  }
-  if (['cli', 'utaru'].includes(prefs.chatView) && chatViewValue !== prefs.chatView) {
-    if (!activeSession()) hideThemeMenus()
-    chatViewValue = prefs.chatView
-    chatViewPicker.select(chatViewValue)
   }
   if (isValidUtaruTheme(prefs.chatTheme)) {
     rememberUtaruTheme(prefs.chatTheme)
@@ -777,7 +762,9 @@ function recoverVisibleQuotas() {
 const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272, network: 1682 }
 
 function positionUsageIssue() {
-  const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(button => button.dataset.usageIssue === openUsageIssue?.id)
+  const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(
+    (button) => button.dataset.usageIssue === openUsageIssue?.id,
+  )
   if (!anchor) return closeUsageIssue()
   const quota = quotas.get(openUsageIssue.id)
   const text = t(usageIssueLabels[quota?.issue] ?? 267)
@@ -789,14 +776,27 @@ function positionUsageIssue() {
   }
   byId('usage-issue-link').hidden = quota?.issue !== 'flags'
   usageIssuePopover.setAttribute('aria-label', text)
-  usageIssueRetry.hidden = quota?.issue !== 'unknown'
-  if (!usageIssueRetry.hidden) {
-    const waiting = Date.now() < quota.retryAt
-    usageIssueRetry.disabled = waiting || quotaRequests.has(openUsageIssue.id)
-    usageIssueRetry.textContent = waiting ? t(302, { time: resetTime(quota.retryAt) }) : t(54)
+  usageIssueRetry.hidden = quota?.retryAt === null
+  usageIssueRetry.disabled = quotaRequests.has(openUsageIssue.id) || quota?.retryAt > Date.now()
+  usageIssueRetry.textContent = t(54)
+  let next = byId('usage-next-time')
+  if (!next) {
+    next = element('p', '')
+    next.id = 'usage-next-time'
+    usageIssueRetry.before(next)
   }
+  next.textContent = quotaRetryText(quota)
+  next.hidden = false
+  const stale = document.querySelector('#usage-last-values') || element('p', '')
+  if (!stale.id) {
+    stale.id = 'usage-last-values'
+    next.before(stale)
+  }
+  stale.hidden = !quota?.windows?.length
+  if (!stale.hidden)
+    stale.textContent = t(1730) + ' · ' + quota.windows.map((w) => w.label + ' ' + w.remaining + '%').join(' · ')
   const scale = interfaceScale()
-  const bounds = anchor.getBoundingClientRect()
+  const bounds = anchor.closest('.usage-card').getBoundingClientRect()
   usageIssuePopover.style.maxWidth = `${Math.min(340, (innerWidth - 16) / scale)}px`
   if (narrow.matches) return centerPopover(usageIssuePopover)
   const width = usageIssuePopover.getBoundingClientRect().width
@@ -854,55 +854,95 @@ function usageIssueButton(account, issue) {
 function resetTime(value) {
   const minutes = Math.max(0, Math.ceil((value - Date.now()) / 60_000))
   if (minutes >= 1440) return t(71, { days: Math.floor(minutes / 1440), hours: Math.floor(minutes / 60) % 24 })
-  if (minutes >= 60) return t(72, { hours: Math.floor(minutes / 60), minutes: minutes % 60 })
+  if (minutes >= 60) return t(72, { hours: Math.floor(minutes / 60), minutes: String(minutes % 60).padStart(2,"0") })
   return t(73, { minutes })
 }
 
+function quotaRetryText(data) {
+  if (data?.retryAt === null) return t(1739)
+  if (!Number.isFinite(data?.retryAt) || data.retryAt <= Date.now()) return data?.manualOnly ? t(1731) : t(1732)
+  const time = new Date(data.retryAt).toLocaleTimeString(document.documentElement.lang, {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  })
+  return t(data.manualOnly ? 1740 : 1729, { time })
+}
 function renderUsage() {
   clearTimeout(usageReadyTimer)
   const now = Date.now()
   let nextReady = Infinity
   usageStrip.hidden = !snapshot.profiles.length
-  const cards = snapshot.profiles.map(account => {
+  const cards = snapshot.profiles.map((account) => {
     const data = quotas.get(account.id)
     const needsLogin = account.provider === 'codex' && account.signedIn === false
-    const card = needsLogin ? control('', t(88, { name: account.label }), () => chooseLogin(account), 'usage-card') :
-      data?.unavailable ? element('div', 'usage-card') :
-      control('', `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`, () => void loadQuota(account, true), 'usage-card')
+    const card = needsLogin
+      ? control('', t(88, { name: account.label }), () => chooseLogin(account), 'usage-card')
+      : data?.unavailable
+        ? element('div', 'usage-card')
+        : control(
+            '',
+            `${providerLabel(account.provider)} · ${account.label} · ${t(54)}`,
+            () => void updateCardQuota(account),
+            'usage-card',
+          )
     if (!data?.unavailable) card.removeAttribute('title')
     card.dataset.usageAccount = account.id
     card.style.setProperty('--provider', account.accent ?? providerColors[account.provider])
-    if (account.provider === 'codex' && !data?.unavailable && Number.isSafeInteger(data?.availableResets)) {
+    if (!needsLogin && !data?.unavailable) {
       attachUsageReset(card, account)
+    } else if (data?.unavailable && !needsLogin) {
+      card.tabIndex = 0
+      card.setAttribute('role', 'group')
+      const retry = (event) => {
+        if (!event.target.closest('button')) void updateCardQuota(account)
+      }
+      card.addEventListener('click', retry)
+      card.addEventListener('keydown', (e) => {
+        if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault()
+          retry(e)
+        }
+      })
     }
     const identity = element('span', 'usage-identity')
-    identity.append(avatar(account), element('span', 'usage-name', account.label))
+    identity.append(
+      avatar(account),
+      element('span', 'usage-name', account.label),
+      element('small', 'provider-label', providerLabel(account.provider)),
+    )
+    const badge = identity.querySelector('.badge[data-provider]')
+    if (badge) badge.innerHTML = UtaruLayout.icon(account.provider === 'codex' ? 'codex' : 'spark', 16)
     card.append(identity)
-    if (data?.manualOnly && data.issue !== 'unknown') {
-      const ready = now >= data.retryAt
-      const label = ready ? t(54) : t(273, { time: resetTime(data.retryAt) })
-      const reload = control('⟳', label, () => recoverQuota(account), 'icon-btn usage-action usage-reload')
-      reload.setAttribute('aria-disabled', String(!ready))
-      if (!ready) nextReady = Math.min(nextReady, data.retryAt)
-      card.append(reload)
+    if (!needsLogin && (data?.unavailable || data?.issue)) {
+      card.classList.add('limits-problem')
+      if (data.retryAt > now) nextReady = Math.min(nextReady, data.retryAt)
+      const issue = usageIssueButton(account, data.issue || 'unknown')
+      const retry = control('', t(54), () => void updateCardQuota(account), 'icon-btn usage-action usage-reload')
+      retry.innerHTML = UtaruLayout.icon('refresh', 15)
+      retry.disabled = quotaRequests.has(account.id) || data.retryAt > now
+      retry.hidden = data.retryAt === null
+      const details = element('span', 'limits-issue-label')
+      details.append(element('strong', '', t(1733)), element('small', '', quotaRetryText(data)))
+      card.append(details, issue, retry)
+      return card
     }
-    if (data?.issue && data.issue !== 'setup') {
-      if (data.issue === 'unknown' && now < data.retryAt) nextReady = Math.min(nextReady, data.retryAt)
-      card.append(usageIssueButton(account, data.issue))
-    }
-    if (data?.unavailable && data.windows.length) {
-      card.dataset.stale = ''
-      identity.append(element('span', 'usage-stale', t(752)))
-    } else if (data?.issue && card.querySelector('.usage-action')) return card
     const windows = data?.windows ?? []
-    const weeklyEmpty = windows.some(w => /(?:w|d)$|^weekly$/i.test(String(w.label ?? '').trim()) && w.remaining <= 0)
+    const weeklyEmpty = windows.some(
+      (w) => /(?:w|d)$|^weekly$/i.test(String(w.label ?? '').trim()) && w.remaining <= 0,
+    )
     const meters = element('span', 'usage-meters')
     for (const window of windows) {
       const meter = element('span', 'usage-meter')
       const head = element('span', 'usage-meter-label')
       const duration = /^(\d+)([hwdm])$/.exec(window.label ?? '')
-      const label = duration ? t({ h: 382, w: 383, d: 394, m: 395 }[duration[2]], { count: duration[1] }) : window.label || t(53)
-      head.append(element('span', '', label), element('strong', '', window.remaining + '%'))
+      const label = duration
+        ? t({ h: 382, w: 383, d: 394, m: 395 }[duration[2]], { count: duration[1] })
+        : window.label || t(53)
+      head.append(
+        element('span', '', label.replace(/^(\d+)([а-яa-z])$/, '$1 $2')),
+        element('strong', '', window.remaining + '%'),
+      )
       const track = element('span', 'usage-track')
       const level = element('span', 'usage-level')
       const isShort = /(?:h|m)$/i.test(String(window.label ?? '').trim())
@@ -912,53 +952,111 @@ function renderUsage() {
       if (window.resetAt) meter.append(element('span', 'usage-reset', resetTime(window.resetAt)))
       meters.append(meter)
     }
-    if (!meters.childElementCount) meters.append(element('span', 'usage-unavailable', needsLogin ? t(37) : data ? t(52) : '…'))
+    if (!meters.childElementCount)
+      meters.append(element('span', 'usage-unavailable', needsLogin ? t(37) : data ? t(52) : '…'))
     card.append(meters)
     return card
   })
   const activeCard = document.activeElement?.closest('[data-usage-account]')?.dataset.usageAccount
   usageStrip.replaceChildren(...cards)
   applyHeaderHeight()
-  const target = cards.find(card => card.dataset.usageAccount === activeCard)
+  const target = cards.find((card) => card.dataset.usageAccount === activeCard)
   const focus = target?.querySelector('button') ?? target
   focus?.focus({ preventScroll: true })
   if (openUsageIssue) positionUsageIssue()
   if (Number.isFinite(nextReady)) usageReadyTimer = setTimeout(renderUsage, Math.max(0, nextReady - Date.now()))
 }
 
-function attachUsageReset(card, account) {
-  let hold, x, y, opened = false
-  const stop = () => clearTimeout(hold)
-  const open = () => {
-    const data = quotas.get(account.id)
-    if (!card.isConnected || dialog.open || data?.unavailable || !Number.isSafeInteger(data?.availableResets)) return
-    opened = true
-    showUsageReset(account, data.availableResets)
+async function updateCardQuota(account) {
+  if (quotaRequests.has(account.id)) return
+  const previous = quotas.get(account.id)
+  if (previous?.unavailable && (previous.retryAt === null || previous.retryAt > Date.now())) {
+    const issue = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(
+      (button) => button.dataset.usageIssue === account.id,
+    )
+    if (!openUsageIssue?.pinned) issue?.click()
+    return
   }
-  card.setAttribute('aria-keyshortcuts', 'Shift+Enter')
-  card.setAttribute('aria-label', `${card.getAttribute('aria-label') || ''} · ${t(289)}`)
-  card.addEventListener('pointerdown', event => {
-    if (event.pointerType !== 'mouse' || event.button !== 0) return
-    opened = false
-    x = event.clientX
-    y = event.clientY
-    hold = setTimeout(open, 1000)
-  })
-  card.addEventListener('pointermove', event => {
-    if (Math.hypot(event.clientX - x, event.clientY - y) > 8) stop()
-  })
-  for (const event of ['pointerup', 'pointerleave', 'pointercancel']) card.addEventListener(event, stop)
-  card.addEventListener('click', event => {
-    if (!opened || !event.detail) return
-    opened = false
-    event.stopImmediatePropagation()
-  }, true)
-  card.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || !event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
-    event.preventDefault()
-    open()
-  })
+  await loadQuota(account, true)
+  const updated = quotas.get(account.id)
+  if (!updated) return
+  if (updated.unavailable) {
+    const button = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(
+      (e) => e.dataset.usageIssue === account.id,
+    )
+    if (button && !openUsageIssue?.pinned) button.click()
+  } else UtaruLayout.usageNotice(account.id)
 }
+
+function attachUsageReset(card, account) {
+  card.setAttribute('aria-keyshortcuts', 'Shift+Enter')
+  card.setAttribute('aria-label', (card.getAttribute('aria-label') || '') + ' · ' + t(289))
+}
+function openCardReset(id) {
+  const account = profile(id),
+    data = quotas.get(id)
+  if (!account || account.signedIn === false || data?.unavailable || dialog.open) return false
+  const count =
+    account.provider === 'codex' && Number.isSafeInteger(data?.availableResets)
+      ? Math.max(0, data.availableResets)
+      : 0
+  showUsageReset(account, count)
+  return true
+}
+;(() => {
+  let hold = null,
+    suppress = null
+  const stop = () => {
+    clearTimeout(hold?.timer)
+    hold = null
+  }
+  const target = (e) => e.target.closest('button.usage-card[aria-keyshortcuts]')
+  usageStrip.addEventListener('pointerdown', (e) => {
+    stop()
+    suppress = null
+    const card = target(e)
+    if (!card || e.button !== 0 || !e.isPrimary) return
+    const id = card.dataset.usageAccount
+    hold = {
+      pointer: e.pointerId,
+      x: e.clientX,
+      y: e.clientY,
+      id,
+      timer: setTimeout(() => {
+        stop()
+        if (openCardReset(id)) suppress = id
+      }, 650),
+    }
+  })
+  usageStrip.addEventListener('pointermove', (e) => {
+    if (hold && (hold.pointer !== e.pointerId || Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > 8)) stop()
+  })
+  for (const name of ['pointerup', 'pointercancel', 'pointerleave', 'scroll'])
+    usageStrip.addEventListener(name, stop)
+  window.addEventListener('blur', stop)
+  document.addEventListener('visibilitychange', stop)
+  usageStrip.addEventListener('contextmenu', (e) => {
+    if (hold || suppress) e.preventDefault()
+  })
+  usageStrip.addEventListener(
+    'click',
+    (e) => {
+      if (suppress && e.detail && target(e)?.dataset.usageAccount === suppress) {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+      }
+      suppress = null
+    },
+    true,
+  )
+  usageStrip.addEventListener('keydown', (e) => {
+    const card = target(e)
+    if (card && !e.repeat && e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault()
+      openCardReset(card.dataset.usageAccount)
+    }
+  })
+})()
 
 function resetRequestId() {
   if (crypto.randomUUID) return crypto.randomUUID()
@@ -1049,7 +1147,7 @@ function ask(title, fields, action, { main = t(14), danger = false, accountForm 
   dialogSave.classList.toggle('danger', danger)
   dialog.toggleAttribute('data-account-form', accountForm)
   dialogCancel.hidden = accountForm
-  dialogClose.hidden = !accountForm
+  dialogClose.hidden = false
   dialogAction = form => action(form)
   dialogSave.disabled = dialogClose.disabled = false
   dialog.showModal()
@@ -1057,87 +1155,190 @@ function ask(title, fields, action, { main = t(14), danger = false, accountForm 
 }
 
 function accountForm(account) {
-  const providerField = account ? null : field('provider', t(15), {
-    values: [['antigravity', 'Antigravity'], ['codex', 'ChatGPT (Codex)']],
-  })
-  const provider = providerField?.querySelector('select')
-  const avatars = element('fieldset', 'account-form-group')
-  const avatarHidden = document.createElement('input')
-  avatarHidden.type = 'hidden'
-  avatarHidden.name = 'avatar'
-  avatarHidden.value = account?.avatar || ''
-  const avatarRow = element('div', 'emoji-field-row')
-  const pickAvatarBtn = element('button', 'emoji-pick-btn')
-  pickAvatarBtn.type = 'button'
-  const avatarPreview = element('span', 'emoji-pick-preview')
-  const avatarBtnLabel = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
-  const clearAvatarBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
-  clearAvatarBtn.type = 'button'
-  const syncAvatarPreview = () => {
-    const val = avatarHidden.value.trim()
-    const prov = account?.provider ?? provider?.value ?? 'antigravity'
-    avatarPreview.replaceChildren(val ? avatar({ avatar: val }) : badge({ provider: prov }))
-    clearAvatarBtn.hidden = !val
+  let provider = account?.provider || 'antigravity'
+  const fields = []
+  const block = (name, ...nodes) => {
+    const node = element('div', 'edit-group')
+    node.append(element('span', 'edit-label', name), ...nodes)
+    return node
   }
-  pickAvatarBtn.append(avatarPreview, avatarBtnLabel)
-  pickAvatarBtn.onclick = () => {
-    window.UtaruEmojiPicker?.open({
-      current: avatarHidden.value.trim() || null,
-      language: document.documentElement.lang,
-      onSelect: emoji => {
-        avatarHidden.value = emoji || ''
-        syncAvatarPreview()
-      },
-    })
+  const line = (...children) => {
+    const l = element('div', 'edit-line')
+    l.append(...children)
+    return l
   }
-  clearAvatarBtn.onclick = () => {
-    avatarHidden.value = ''
-    syncAvatarPreview()
+  const defaultColor = () => providerColors[provider].toLowerCase()
+  const providerPick = element('div', 'provider-pick')
+  providerPick.setAttribute('role','group')
+  providerPick.setAttribute('aria-label',t(15))
+  const providerField = element('input')
+  providerField.type = 'hidden'
+  providerField.name = 'provider'
+  providerPick.onkeydown = event => {
+    const index = ['End', 'ArrowRight'].includes(event.key) ? 1 : ['Home', 'ArrowLeft'].includes(event.key) ? 0 : -1
+    if (index < 0) return
+    event.preventDefault()
+    const target = providerPick.children[index]
+    target.focus()
+    target.click()
   }
-  avatarRow.append(avatarHidden, pickAvatarBtn, clearAvatarBtn)
-  avatars.append(element('legend', '', t(276)), avatarRow)
-
-  const accent = element('fieldset', 'account-form-group')
+  if (!account) {
+    for (const [key, title] of [
+      ['antigravity', 'Antigravity'],
+      ['codex', 'ChatGPT (Codex)'],
+    ]) {
+      const button = control(
+        '',
+        title,
+        () => {
+          const custom = hex.value.toLowerCase() !== defaultColor()
+          provider = key
+          if (!custom) hex.value = defaultColor()
+          sync()
+        },
+        'edit-provider',
+      )
+      button.dataset.key = key
+      button.innerHTML = UtaruLayout.icon(key === 'codex' ? 'codex' : 'spark', 17)
+      button.append(element('span', '', title))
+      providerPick.append(button)
+    }
+    fields.push(block(t(15), providerPick), providerField)
+  }
+  const label = element('input')
+  label.name = 'label'
+  label.value = account?.label || ''
+  label.maxLength = 64
+  label.required = true
+  label.autocomplete = 'off'
+  label.placeholder = t(16)
+  label.setAttribute('aria-label', t(16))
+  const avatarTitle = t(1724)
+  let picture = account?.avatar || ''
+  const pick = control(
+    '',
+    avatarTitle,
+    () =>
+      window.UtaruEmojiPicker.open({
+        current: picture || null,
+        language: document.documentElement.lang,
+        onSelect(value) {
+          picture = value || ''
+          sync()
+        },
+      }),
+    'edit-picture',
+  )
+  pick.setAttribute('aria-haspopup', 'dialog')
+  fields.push(block(t(1174), line(pick, label)))
+  const hex = element('input', 'hex-field')
+  hex.name = 'hex'
+  hex.autocomplete = 'off'
+  hex.spellcheck = false
+  hex.maxLength = 7
+  hex.value = account?.accent || defaultColor()
+  hex.setAttribute('aria-label', t(277))
   const color = element('input')
   color.type = 'color'
   color.name = 'accent'
-  color.setAttribute('aria-label', t(277))
-  const useDefault = element('input')
-  useDefault.type = 'checkbox'
-  useDefault.checked = !account?.accent
-  const defaultLabel = element('label', 'default-accent')
-  defaultLabel.append(useDefault, element('span', '', t(278)))
-  const syncColor = () => {
-    color.disabled = useDefault.checked
-    if (useDefault.checked) color.value = providerColors[account?.provider ?? provider.value]
-  }
-  if (account?.accent) color.value = account.accent
-  useDefault.onchange = syncColor
-  if (provider) {
-    provider.onchange = () => {
-      syncColor()
-      syncAvatarPreview()
+  color.setAttribute('aria-label', t(1725))
+  const swatch = element('label', 'edit-swatch')
+  swatch.append(color)
+  const reset = control(
+    '',
+    t(278),
+    () => {
+      hex.value = defaultColor()
+      sync()
+    },
+    'edit-reset',
+  )
+  reset.innerHTML = UtaruLayout.icon('trash', 17)
+  const error = element('small', 'edit-invalid', t(1726))
+  fields.push(block(t(1727), line(swatch, hex, reset), error))
+  if (account) {
+    const ops = line()
+    ops.classList.add('account-ops')
+    const action = (key, title, symbol) => {
+      const b = control(
+        '',
+        title,
+        () => {
+          selectedAccount = account.id
+          dialog.close()
+          accountAction(key)
+        },
+        'edit-operation ' + key,
+      )
+      b.innerHTML = UtaruLayout.icon(symbol, 16)
+      b.append(title)
+      ops.append(b)
     }
+    if (account.signedIn) action('logout', t(617), 'logout')
+    action('delete', t(1069), 'trash')
+    fields.push(ops)
   }
-  syncColor()
-  syncAvatarPreview()
-  accent.append(element('legend', '', t(277)), color, defaultLabel)
-
-  const fields = [field('label', t(16), { required: true, limit: 64, value: account?.label }), avatars, accent]
-  if (providerField) fields.unshift(providerField)
-  ask(t(account ? 275 : 10), fields, async form => {
-    const pickedAvatar = String(form.get('avatar') || '').trim() || null
-    const details = {
-      label: form.get('label'),
-      avatar: pickedAvatar,
-      accent: form.get('accent'),
-    }
-    let created
-    if (account) await api('/profiles/edit', { profile: account.id, ...details })
-    else created = await api('/profiles', { provider: form.get('provider'), ...details })
-    await refresh()
-    if (created) chooseLogin(created)
-  }, { main: t(account ? 14 : 299), accountForm: true })
+  const normal = () => {
+    const v = hex.value.trim().toLowerCase()
+    return v.startsWith('#') ? v : '#' + v
+  }
+  function sync() {
+    const value = normal(),
+      valid = /^#[0-9a-f]{6}$/.test(value)
+    const changed =
+      !account ||
+      label.value.trim() !== account.label ||
+      picture !== (account.avatar || '') ||
+      value !== (account.accent || defaultColor()).toLowerCase()
+    providerField.value = provider
+    for (const btn of providerPick.children) btn.setAttribute('aria-pressed', String(btn.dataset.key === provider))
+    pick.replaceChildren()
+    if (picture) pick.append(avatar({ avatar: picture }))
+    else pick.innerHTML = UtaruLayout.icon(provider === 'codex' ? 'codex' : 'spark', 24)
+    if (valid) color.value = value
+    error.hidden = valid
+    hex.setAttribute('aria-invalid', String(!valid))
+    reset.hidden = value === defaultColor()
+    dialogSave.hidden = !changed
+    dialogSave.disabled = !valid || !label.value.trim() || !changed
+  }
+  label.oninput = hex.oninput = sync
+  hex.onchange = () => {
+    if (/^#[0-9a-f]{6}$/.test(normal())) hex.value = normal()
+    sync()
+  }
+  color.oninput = color.onchange = () => {
+    hex.value = color.value
+    sync()
+  }
+  ask(
+    t(account ? 275 : 10),
+    fields,
+    async () => {
+      const details = {
+        label: label.value.trim(),
+        avatar: picture || null,
+        accent: normal() === defaultColor() ? null : normal(),
+      }
+      let created
+      if (account) await api('/profiles/edit', { profile: account.id, ...details })
+      else created = await api('/profiles', { provider, ...details })
+      await refresh()
+      if (created) chooseLogin(created)
+    },
+    { main: t(account ? 14 : 299), accountForm: true },
+  )
+  dialogCancel.hidden = false
+  dialogCancel.textContent = t(1728)
+  dialog.addEventListener(
+    'close',
+    () => {
+      dialogCancel.textContent = t(12)
+    },
+    { once: true },
+  )
+  sync()
+  label.focus()
 }
 
 function showAccountMenu(account, button) {
@@ -1201,7 +1402,7 @@ function listForm(list = null) {
   const pickBtn = element('button', 'emoji-pick-btn')
   pickBtn.type = 'button'
   const preview = element('span', 'emoji-pick-preview')
-  const labelSpan = element('span', '', document.documentElement.lang === 'ru' ? 'Выбрать эмодзи' : 'Choose emoji')
+  const labelSpan = element('span', '', t(1724))
   const clearBtn = element('button', 'action danger', document.documentElement.lang === 'ru' ? 'Убрать' : 'Clear')
   clearBtn.type = 'button'
   const syncEmoji = () => {
@@ -1315,10 +1516,10 @@ function updateProjectMenu(project) {
   projectRemoteToggle.title = remote?.displayName ? `${label} · ${remote.displayName}` : label
   projectRemoteToggle.dataset.state = remote?.status ?? 'disabled'
   projectRemoteToggle.setAttribute('aria-pressed', String(enabled))
-  projectRemoteToggle.hidden = !project.profile
+  projectRemoteToggle.hidden = true
   projectRemoteToggle.disabled = remoteRequests.has(project.name) || remote?.status === 'stopping'
   const url = project.profile && enabled && remote?.url
-  projectRemoteLink.hidden = !url
+  projectRemoteLink.hidden = true
   if (url) projectRemoteLink.href = url
   else projectRemoteLink.removeAttribute('href')
 }
@@ -1326,7 +1527,7 @@ function updateProjectMenu(project) {
 function syncProjectMenu() {
   if (!projectMenu.matches(':popover-open')) return
   const project = currentProject()
-  const button = layout.querySelector(`.project-name[data-project="${CSS.escape(selectedProject)}"]`)
+  const button = layout.querySelector(`.project-more[data-project="${CSS.escape(selectedProject)}"]`)
   if (!project || !button?.getClientRects().length) {
     projectMenu.hidePopover()
     return
@@ -2135,56 +2336,30 @@ function collapseChatRowActions(exceptKey = null) {
     const toggle = box.querySelector('.chat-row-actions-toggle')
     const tray = box.querySelector('.chat-row-actions-tray')
     toggle?.setAttribute('aria-expanded', 'false')
-    if (tray) tray.inert = true
+    if (tray) {
+      tray.inert = true
+      if (tray.matches(':popover-open')) tray.hidePopover()
+    }
   }
-}
-
-function triangleIcon() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('class', 'session-tools-triangle')
-  svg.setAttribute('viewBox', '0 0 12 12')
-  svg.setAttribute('aria-hidden', 'true')
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
-  path.setAttribute('d', 'M8.5 2L3 6l5.5 4V2z')
-  path.setAttribute('fill', 'currentColor')
-  svg.append(path)
-  return svg
-}
-
-function splitIcon() {
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
-  svg.setAttribute('width', '14')
-  svg.setAttribute('height', '14')
-  svg.setAttribute('viewBox', '0 0 16 16')
-  svg.setAttribute('fill', 'none')
-  svg.setAttribute('stroke', 'currentColor')
-  svg.setAttribute('stroke-width', '1.5')
-  svg.setAttribute('aria-hidden', 'true')
-  const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect')
-  rect.setAttribute('x', '1.75')
-  rect.setAttribute('y', '2.5')
-  rect.setAttribute('width', '12.5')
-  rect.setAttribute('height', '11')
-  rect.setAttribute('rx', '1.5')
-  const line = document.createElementNS('http://www.w3.org/2000/svg', 'line')
-  line.setAttribute('x1', '8')
-  line.setAttribute('y1', '2.5')
-  line.setAttribute('x2', '8')
-  line.setAttribute('y2', '13.5')
-  svg.append(rect, line)
-  return svg
 }
 
 function renderChat(project, chat) {
   const owner = profile(chat.profile)
   const row = element('div', 'chat-row')
-  const session = snapshot.sessions.find(item => item.chat === chat.id && item.profile === chat.profile && item.project === project.name)
+  const session = snapshot.sessions.find(
+    (item) => item.chat === chat.id && item.profile === chat.profile && item.project === project.name,
+  )
   if (session?.id && session.id === active) row.classList.add('active')
   const title = chat.title || t(30)
-  const button = control('', title, () => {
-    if (session) selectSession(session.id)
-    else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
-  }, 'chat-row-btn')
+  const button = control(
+    '',
+    title,
+    () => {
+      if (session) selectSession(session.id)
+      else void start({ profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume' })
+    },
+    'chat-row-btn',
+  )
   const foreign = chat.profile !== project.profile
   const indicators = element('span', 'chat-row-indicators')
   if (session && session.status !== 'idle') indicators.append(activityDot(session.status))
@@ -2204,42 +2379,78 @@ function renderChat(project, chat) {
     button.append(ro)
   }
   const chatKey = `${project.name}/${chat.profile}/${chat.id}`
-  const isOpen = expandedChatActions === chatKey
   const actions = element('div', 'chat-row-actions')
   actions.dataset.chatKey = chatKey
-  actions.dataset.expanded = String(isOpen)
+  actions.dataset.expanded = 'false'
   const tray = element('div', 'chat-row-actions-tray')
-  tray.inert = !isOpen
+  tray.inert = true
+  tray.setAttribute('popover', 'manual')
+  tray.setAttribute('aria-label', title)
   const inner = element('div', 'chat-row-actions-inner')
-  const restartBtn = control('', catalog?.code === 'ru' ? 'Перезапустить' : 'Restart', () => {
-    collapseChatRowActions()
-    void restartChat(project, chat)
-  }, 'icon-btn chat-restart-btn')
-  restartBtn.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/></svg>'
-  const splitBtn = control('', t(1270), () => { collapseChatRowActions(); void openInSplit(project, chat) }, 'icon-btn chat-split-btn')
-  splitBtn.append(splitIcon())
-  inner.append(
-    restartBtn,
-    control('✎', t(47), () => { collapseChatRowActions(); editChat(project, chat, 'title') }),
-    splitBtn,
-    control(chat.archived ? '↶' : '↓', t(chat.archived ? 50 : 49), () => { collapseChatRowActions(); editChat(project, chat, 'archive') }),
-    control('×', t(292), () => { collapseChatRowActions(); editChat(project, chat, 'delete') }, 'icon-btn danger', t(21, { name: title })),
-  )
+  function item(icon, label, action, style = '', description = label) {
+    const node = control(
+      '',
+      label,
+      () => {
+        collapseChatRowActions()
+        action()
+      },
+      ('icon-btn ' + style).trim(),
+      description,
+    )
+    node.innerHTML = UtaruLayout.icon(icon, 17)
+    node.append(element('span', 'row-caption', label))
+    inner.append(node)
+  }
+  item('edit', t(47), () => editChat(project, chat, 'title'))
+  item('refresh', t(1737), () => void restartChat(project, chat), 'chat-restart-btn')
+  item('panel', t(1270), () => void openInSplit(project, chat), 'chat-split-btn')
+  item('archive', t(chat.archived ? 50 : 49), () => editChat(project, chat, 'archive'))
+  item('trash', t(292), () => editChat(project, chat, 'delete'), 'danger', t(21, { name: title }))
   tray.append(inner)
-  const toggle = control('', t(729), () => {
-    const nextOpen = actions.dataset.expanded !== 'true'
-    collapseChatRowActions(nextOpen ? chatKey : null)
-    actions.dataset.expanded = String(nextOpen)
-    toggle.setAttribute('aria-expanded', String(nextOpen))
-    tray.inert = !nextOpen
-  }, 'icon-btn chat-row-actions-toggle', t(729))
-  toggle.setAttribute('aria-expanded', String(isOpen))
-  toggle.append(triangleIcon())
+  const toggle = control(
+    '',
+    t(729),
+    () => {
+      const nextOpen = actions.dataset.expanded !== 'true'
+      collapseChatRowActions(nextOpen ? chatKey : null)
+      if (!nextOpen) return
+      actions.dataset.expanded = 'true'
+      toggle.setAttribute('aria-expanded', 'true')
+      tray.inert = false
+      tray.showPopover()
+      positionPopover(tray, toggle, { beside: true })
+    },
+    'icon-btn chat-row-actions-toggle',
+    t(729),
+  )
+  toggle.setAttribute('aria-expanded', 'false')
+  toggle.setAttribute('aria-haspopup', 'menu')
+  tray.addEventListener('beforetoggle', (event) => {
+    if (event.newState !== 'closed') return
+    actions.dataset.expanded = 'false'
+    tray.inert = true
+    toggle.setAttribute('aria-expanded', 'false')
+    if (expandedChatActions === chatKey) expandedChatActions = null
+  })
   actions.append(tray, toggle)
   row.append(button, actions)
-  if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id)) row.append(control('⌘ CLI', t(306), () => void start({
-    profile: chat.profile, project: project.name, chat: chat.id, mode: 'resume', view: 'cli',
-  }), 'action web-cli-badge'))
+  if (!session && chatNativeFallback.has(chat.profile + '/' + chat.id))
+    row.append(
+      control(
+        '⌘ CLI',
+        t(306),
+        () =>
+          void start({
+            profile: chat.profile,
+            project: project.name,
+            chat: chat.id,
+            mode: 'resume',
+            view: 'cli',
+          }),
+        'action web-cli-badge',
+      ),
+    )
   return row
 }
 
@@ -2265,6 +2476,9 @@ function projectDrop(event, projects) {
   return { block, after, before: projects[index + Number(after)]?.name ?? null }
 }
 
+let lastFilter = ''
+const searchFolds = new Set()
+
 function renderProject(project) {
   const block = element('div', 'project-block')
   block.dataset.project = project.name
@@ -2273,54 +2487,113 @@ function renderProject(project) {
   children.id = 'project-chats-' + encodeURIComponent(project.name)
   wireProjectDrag(row, project)
   const query = chatSearchQuery.trim().toLowerCase()
-  const projectMatches = query ? (project.name.toLowerCase().includes(query) || (project.note || '').toLowerCase().includes(query)) : false
-  const isOpen = query ? true : expanded.has(project.name)
-  const toggle = treeToggle(t(388, { name: project.name }), children, isOpen, () => {
-    if (!expanded.delete(project.name)) expanded.add(project.name)
-    saveExpanded()
-    render()
-  })
+  const projectMatches = query
+    ? project.name.toLowerCase().includes(query) || (project.note || '').toLowerCase().includes(query)
+    : false
+  const filtering = Boolean(query)
+  const isOpen = filtering ? !searchFolds.has(children.id) : expanded.has(project.name)
   const displayName = project.note ? `${project.name} (${project.note})` : project.name
-  const identity = control('', displayName, event => showProjectMenu(project, event.currentTarget), 'project-name')
-  identity.append(project.name)
-  if (project.note) identity.append(' ', element('span', 'project-note', `(${project.note})`))
+  const identity = control(
+    '',
+    displayName,
+    () => {
+      if (filtering) {
+        if (isOpen) searchFolds.add(children.id)
+        else searchFolds.delete(children.id)
+      } else {
+        if (!expanded.delete(project.name)) expanded.add(project.name)
+        saveExpanded()
+      }
+      render()
+    },
+    'project-name',
+  )
+  const label = element('span', 'tree-project-text', project.name)
+  if (project.note) label.append(' ', element('span', 'project-note', `(${project.note})`))
+  identity.append(label)
   identity.dataset.project = project.name
-  identity.setAttribute('aria-controls', 'project-menu')
-  identity.setAttribute('aria-expanded', String(selectedProject === project.name && projectMenu.matches(':popover-open')))
-  const projectSessions = snapshot.sessions.filter(session => session.project === project.name)
+  identity.setAttribute('aria-controls', children.id)
+  identity.setAttribute('aria-expanded', String(isOpen))
+  const projectSessions = snapshot.sessions.filter((session) => session.project === project.name)
   const remote = projectRemote(project.name)
   const provider = profile(project.profile)?.provider
-  const ownStatus = projectSessions.filter(session => session.profile === project.profile).map(session => session.status)
-  if (snapshot.jobs.some(job => job.project === project.name && job.profile === project.profile) || remote?.activity === 'working') ownStatus.push('working')
+  const ownStatus = projectSessions
+    .filter((session) => session.profile === project.profile)
+    .map((session) => session.status)
+  if (
+    snapshot.jobs.some((job) => job.project === project.name && job.profile === project.profile) ||
+    remote?.activity === 'working'
+  )
+    ownStatus.push('working')
   const activity = ownStatus.includes('waiting') ? 'waiting' : ownStatus.includes('working') ? 'working' : null
-  row.append(toggle, identity)
+  row.append(identity)
   if (!isOpen && activity && provider) row.append(activityDot(activity))
+  const menuLabel = project.name + ' · ' + t(1734)
+  const more = control(
+    '⋯',
+    menuLabel,
+    (event) => showProjectMenu(project, event.currentTarget),
+    'icon-btn project-more',
+  )
+  more.dataset.project = project.name
+  more.setAttribute('aria-controls', 'project-menu')
+  more.setAttribute(
+    'aria-expanded',
+    String(selectedProject === project.name && projectMenu.matches(':popover-open')),
+  )
+  more.setAttribute('aria-haspopup', 'menu')
   if (project.profile) {
-    row.append(control('+', t(32), () => void start({ profile: project.profile, project: project.name, mode: 'new' }),
-      'icon-btn project-add-chat'))
+    const create = control(
+      '+',
+      t(32),
+      async (event) => {
+        const button = event.currentTarget
+        if (button.disabled) return
+        button.disabled = true
+        try {
+          if (filtering) searchFolds.delete(children.id)
+          if (!expanded.has(project.name)) {
+            expanded.add(project.name)
+            saveExpanded()
+          }
+          await start({ profile: project.profile, project: project.name, mode: 'new' })
+        } finally {
+          button.disabled = false
+        }
+      },
+      'icon-btn project-add-chat',
+    )
+    create.dataset.project = project.name
+    row.append(create)
   }
+  row.append(more)
   children.hidden = !isOpen
   block.append(row, children)
-  if (isOpen) {
-    const chats = project.chats.filter(chat => {
-      const visible = query || showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile))
+  if (isOpen || filtering) {
+    const chats = project.chats.filter((chat) => {
+      const visible =
+        query || showAllChats || (!chat.subagent && (!project.profile || chat.profile === project.profile))
       if (!visible) return false
       if (!query || projectMatches) return true
       return (chat.title || t(30)).toLowerCase().includes(query)
     })
-    const activeChats = chats.filter(chat => !chat.archived)
+    const activeChats = chats.filter((chat) => !chat.archived)
     for (const chat of activeChats) children.append(renderChat(project, chat))
-    const liveOnly = projectSessions.filter(session => {
-      const visible = (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
-        (!session.chat || !project.chats.some(chat => chat.id === session.chat && chat.profile === session.profile))
+    const liveOnly = projectSessions.filter((session) => {
+      const visible =
+        (showAllChats || !project.profile || session.profile === project.profile || session.mode === 'shell') &&
+        (!session.chat ||
+          !project.chats.some((chat) => chat.id === session.chat && chat.profile === session.profile))
       if (!visible) return false
       if (!query || projectMatches) return true
       return sessionLabel(session, true).toLowerCase().includes(query)
     })
     for (const session of liveOnly) children.append(renderSession(session, project))
-    const archived = (showAllChats || query) ? chats.filter(chat => chat.archived) : []
-    if (query && !projectMatches && activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0) return null
-    if (activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0) children.append(element('div', 'project-no-chats', t(34)))
+    const archived = showAllChats || query ? chats.filter((chat) => chat.archived) : []
+    if (query && !projectMatches && activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0)
+      return null
+    if (activeChats.length === 0 && archived.length === 0 && liveOnly.length === 0)
+      children.append(element('div', 'project-no-chats', t(34)))
     if (archived.length) {
       const archive = element('details', 'project-archive')
       archive.open = Boolean(query) || archives.has(project.name)
@@ -2342,6 +2615,7 @@ const projectTargets = new WeakMap()
 
 function wireProjectDrag(row, project) {
   row.addEventListener('pointerdown', start => {
+    if (start.target.closest('.project-more,.project-add-chat')) return
     if (!start.isPrimary || start.button !== 0 || drag || accountDrag || listDrag) return
     const { pointerId, clientX, clientY } = start
     const touch = start.pointerType === 'touch'
@@ -2438,20 +2712,13 @@ function renderList(list, projects) {
   const collapsedKey = 'utaru.listCollapsed.' + list.id
   children.id = 'list-projects-' + list.id
   children.hidden = localStorage.getItem(collapsedKey) === 'true'
-  header.append(treeToggle(t(385, { name: list.name }), children, !children.hidden, event => {
-    children.hidden = !children.hidden
-    event.currentTarget.setAttribute('aria-expanded', String(!children.hidden))
-    if (children.hidden) localStorage.setItem(collapsedKey, 'true')
-    else localStorage.removeItem(collapsedKey)
-    syncProjectMenu()
-  }))
   if (projects.length) group.dataset.hasProjects = ''
   const query = chatSearchQuery.trim()
   const lists = snapshot.projectLists || []
   if (!query && lists.length > 1) {
     group.classList.add('account-sortable')
     header.draggable = true
-    header.addEventListener('dragstart', event => {
+    header.addEventListener('dragstart', (event) => {
       listDrag = list.id
       accountMenu.hidePopover()
       listMenu.hidePopover()
@@ -2467,13 +2734,43 @@ function renderList(list, projects) {
       render()
     })
   }
-  const identity = control('', list.name, event => showListMenu(list, event.currentTarget), 'account-identity list-identity')
+  const identity = control(
+    '',
+    list.name,
+    () => {
+      children.hidden = !children.hidden
+      identity.setAttribute('aria-expanded', String(!children.hidden))
+      if (query) {
+        if (children.hidden) searchFolds.add(children.id)
+        else searchFolds.delete(children.id)
+      } else if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+      else localStorage.removeItem(collapsedKey)
+      syncProjectMenu()
+    },
+    'account-identity list-identity',
+  )
+  if (query) children.hidden = searchFolds.has(children.id)
   identity.dataset.list = list.id
-  identity.setAttribute('aria-controls', 'list-menu')
-  identity.setAttribute('aria-expanded', String(selectedList === list.id && listMenu.matches(':popover-open')))
+  identity.setAttribute('aria-controls', children.id)
+  identity.setAttribute('aria-expanded', String(!children.hidden))
   identity.append(listBadge(list.emoji), element('span', 'account-name', list.name))
-  header.append(identity)
-  const add = control('+', t(279, { name: list.name }), () => newProject(null, list), 'icon-btn account-add-project')
+  const dots = control(
+    '',
+    list.name + ' · ' + t(1735),
+    (e) => showListMenu(list, e.currentTarget),
+    'icon-btn list-more account-more',
+  )
+  dots.dataset.list = list.id
+  dots.setAttribute('aria-haspopup', 'menu')
+  dots.setAttribute('aria-controls', 'list-menu')
+  dots.setAttribute('aria-expanded', String(selectedList === list.id && listMenu.matches(':popover-open')))
+  header.append(identity, element('small', 'list-amount', String(projects.length)), dots)
+  const add = control(
+    '+',
+    t(279, { name: list.name }),
+    () => newProject(null, list),
+    'icon-btn account-add-project',
+  )
   add.setAttribute('aria-haspopup', 'dialog')
   header.append(add)
   group.append(header)
@@ -2501,14 +2798,25 @@ function renderAccount(account, projects) {
   const accountKey = account?.id ?? 'unassigned'
   const collapsedKey = 'utaru.accountCollapsed.' + accountKey
   children.id = 'account-projects-' + accountKey
-  children.hidden = localStorage.getItem(collapsedKey) === 'true'
-  header.append(treeToggle(t(385, { name: account?.label ?? t(17) }), children, !children.hidden, event => {
-    children.hidden = !children.hidden
-    event.currentTarget.setAttribute('aria-expanded', String(!children.hidden))
-    if (children.hidden) localStorage.setItem(collapsedKey, 'true')
-    else localStorage.removeItem(collapsedKey)
-    syncProjectMenu()
-  }))
+  const filtering = Boolean(chatSearchQuery.trim())
+  children.hidden = filtering ? searchFolds.has(children.id) : localStorage.getItem(collapsedKey) === 'true'
+  const identity = control(
+    '',
+    account?.label ?? t(17),
+    () => {
+      children.hidden = !children.hidden
+      identity.setAttribute('aria-expanded', String(!children.hidden))
+      if (filtering) {
+        if (children.hidden) searchFolds.add(children.id)
+        else searchFolds.delete(children.id)
+      } else if (children.hidden) localStorage.setItem(collapsedKey, 'true')
+      else localStorage.removeItem(collapsedKey)
+      syncProjectMenu()
+    },
+    'account-identity',
+  )
+  identity.setAttribute('aria-controls', children.id)
+  identity.setAttribute('aria-expanded', String(!children.hidden))
   if (projects.length) group.dataset.hasProjects = ''
   if (account) {
     group.classList.add('account-profile')
@@ -2517,7 +2825,7 @@ function renderAccount(account, projects) {
     if (snapshot.profiles.length > 1 && !account.deleting) {
       header.draggable = true
       header.title = t(256, { name: account.label })
-      header.addEventListener('dragstart', event => {
+      header.addEventListener('dragstart', (event) => {
         accountDrag = account.id
         accountMenu.hidePopover()
         listMenu.hidePopover()
@@ -2533,24 +2841,40 @@ function renderAccount(account, projects) {
         render()
       })
     }
-    const identity = control('', account.label, event => showAccountMenu(account, event.currentTarget), 'account-identity')
     identity.dataset.account = account.id
-    identity.setAttribute('aria-controls', 'account-menu')
-    identity.setAttribute('aria-expanded', String(selectedAccount === account.id && accountMenu.matches(':popover-open')))
     const icon = avatar(account)
     icon.draggable = false
     identity.append(icon, element('span', 'account-name', account.label))
-    header.append(identity)
+    const dots = control(
+      '⋯',
+      account.label + ' · ' + t(1736),
+      (event) => showAccountMenu(account, event.currentTarget),
+      'icon-btn account-more',
+    )
+    dots.dataset.account = account.id
+    dots.setAttribute(
+      'aria-expanded',
+      String(selectedAccount === account.id && accountMenu.matches(':popover-open')),
+    )
+    dots.setAttribute('aria-controls', 'account-menu')
+    dots.setAttribute('aria-haspopup', 'menu')
+    header.append(identity, element('small', 'provider-label', providerLabel(account.provider)), dots)
     if (account.deleting) {
       header.append(element('span', 'account-deleting', t(89)))
     } else if (snapshot.unavailable.includes(account.id)) {
       header.append(control('!', t(36), () => report({ code: 'UTR-018' })))
     }
   } else {
-    header.append(avatar(null), element('h2', '', t(17)))
+    identity.append(avatar(null), element('span', 'account-name', t(17)))
+    header.append(identity)
   }
   if (!account?.deleting && !needsSignIn) {
-    const add = control('+', t(279, { name: account?.label ?? t(17) }), () => newProject(account), 'icon-btn account-add-project')
+    const add = control(
+      '+',
+      t(279, { name: account?.label ?? t(17) }),
+      () => newProject(account),
+      'icon-btn account-add-project',
+    )
     add.setAttribute('aria-haspopup', 'dialog')
     header.append(add)
   }
@@ -2561,8 +2885,10 @@ function renderAccount(account, projects) {
     group.append(signInButton)
   }
   const query = chatSearchQuery.trim()
-  if (query) children.hidden = false
-  const accountSessions = account && !query ? snapshot.sessions.filter(session => session.profile === account.id && session.project === null) : []
+  const accountSessions =
+    account && !query
+      ? snapshot.sessions.filter((session) => session.profile === account.id && session.project === null)
+      : []
   for (const session of accountSessions) children.append(renderSession(session))
   if (!projects.length && !query) children.append(element('p', 'account-empty', t(needsSignIn ? 300 : 38)))
   let renderedCount = 0
@@ -2640,11 +2966,16 @@ function buildAppReleaseRow(release) {
   const row = element('div', 'cli-version app-version')
   row.append(element('strong', '', 'Utaru'), element('span', 'version', release.current))
   if (release.update) {
-    const link = element('a', 'icon-btn', '↑')
+    const link = element('a', 'cli-update app-update')
+    const arrow = element('span', '', '↑')
+    arrow.setAttribute('aria-hidden', 'true')
+    link.append(arrow, element('span', '', release.update.version))
+    const channel = release.current.includes('-dev.') ? 'dev' : 'latest'
+    link.dataset.channel = row.dataset.channel = channel
     link.href = release.update.url
     link.target = '_blank'
     link.rel = 'noopener noreferrer'
-    link.title = t(97, { version: release.update.version })
+    link.title = t(97, { version: release.update.version }) + ' · ' + channel
     link.setAttribute('aria-label', link.title)
     row.append(link)
   }
@@ -2685,6 +3016,7 @@ function render() {
     const priorFocus = layout.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
     const query = chatSearchQuery.trim()
     const botSidebar = query ? null : botUi.sidebar()
+    if (lastFilter !== query) { lastFilter = query; searchFolds.clear() }
     const actions = botSidebar ? [botSidebar] : []
     const reorderable = !query && snapshot.profiles.length > 1
     let matchedGroups = 0
@@ -2702,6 +3034,7 @@ function render() {
     for (const list of lists) {
       const rendered = renderList(list, snapshot.projects.filter(project => !project.profile && project.list === list.id))
       if (rendered) {
+        if (!actions.some(x=>x.classList?.contains('list-divider'))) actions.push(element('div','list-divider',t(1218)))
         if (listReorderable) actions.push(listDrop(list.id))
         actions.push(rendered)
         matchedGroups++
@@ -2728,6 +3061,7 @@ function render() {
       }, 'action'))
     }
     layout.replaceChildren(...actions)
+    UtaruLayout.decorateTree?.(layout)
     if (layout.scrollTop !== scroll) layout.scrollTop = scroll
     syncProjectMenu()
     if (priorFocus) {
@@ -2770,7 +3104,19 @@ function render() {
     const projectLabel = appearanceDemo ? t(432) : (session.project || owner?.label || '')
     const labelNode = element('span', 'active-session-label', projectLabel)
     if (projectLabel) labelNode.title = projectLabel
-    identity.append(avatar(owner), labelNode)
+    identity.append(avatar(owner), labelNode);identity.style.setProperty('--provider',owner?.accent||'var(--link)')
+    if(chatSession&&!appearanceDemo){
+      labelNode.classList.add('contour-project')
+      labelNode.removeAttribute('title')
+      const chatName=element('strong','contour-title',sessionLabel(session,false))
+      if(projectLabel)identity.append(element('span','crumb-divider','·'))
+      identity.append(chatName)
+    }else if(session.project&&!appearanceDemo){
+      labelNode.tabIndex=0;labelNode.role='button';labelNode.classList.add('contour-project')
+      const targetProject=snapshot.projects.find(p=>p.name===session.project)
+      labelNode.onclick=()=>targetProject&&showProjectMenu(targetProject,labelNode)
+      labelNode.onkeydown=e=>{if(['Enter',' '].includes(e.key))labelNode.click()}
+    }
   } else if (botHeader) {
     const labelNode = element('span', 'active-session-label', botHeader.name)
     labelNode.title = botHeader.name
@@ -3045,7 +3391,7 @@ async function start(payload) {
   status(() => t(42))
   try {
     if (['new', 'resume'].includes(payload.mode)) {
-      payload.view ??= chatViewOverrides.get(payload.profile + '/' + payload.chat) ?? chatViewValue
+      payload.view ??= chatViewValue
     }
     if (payload.view === 'utaru' && payload.mode === 'resume') payload.preview = true
     const result = await api('/sessions/start', payload)
@@ -3163,14 +3509,6 @@ function appearancePicker(button, menu, preview, commit) {
   })
 }
 
-const chatViewPicker = appearancePicker(chatViewPreference, chatViewMenu, null, view => {
-  chatViewValue = view
-  chatViewPicker.select(view)
-  hideThemeMenus()
-  applyTheme()
-  updatePreferences({ chatView: view })
-  void switchChat(view, active, false)
-})
 const chatDensityPicker = appearancePicker(chatDensityPreference, chatDensityMenu, null, density => {
   chatDensityValue = density
   chatDensityPicker.select(density)
@@ -3191,7 +3529,6 @@ const interfaceScalePicker = appearancePicker(interfaceScaleSelect, interfaceSca
 })
 
 function renderSettingsMenus() {
-  chatViewPicker.render([['', [['cli', 'CLI'], ['utaru', 'Utaru']]]], chatViewValue)
   chatDensityPicker.render([['', [['full', t(370)], ['compact', t(371)], ['minimal', t(372)]]]], chatDensityValue)
   languagePicker.render([['', [['auto', t(4)], ['en', t(392)], ['ru', t(393)]]]], languageValue)
   interfaceScalePicker.render([['', scaleChoices.map(value => [value, value + '%'])]], interfaceScaleValue)
@@ -3348,7 +3685,7 @@ function themeWithMode(theme) {
 
 function syncAppearanceDemo() {
   const session = activeSession()
-  const show = session?.view !== 'utaru' && Boolean(editorPalette || (usesUtaruTheme(session) && themePreview !== null))
+  const show = session?.view !== 'utaru' && (usesUtaruTheme(session) && themePreview !== null)
   if (show === Boolean(appearanceDemo)) return false
   if (show) {
     appearanceDemo = window.UtaruThemeDemo({ t, receive: webChat.receive })
@@ -3374,12 +3711,11 @@ function refreshAppearancePreview() {
 
 function closeAppearanceDemo() {
   hideThemeMenus()
-  themeEditor.close()
 }
 
 function paintUtaruTheme(theme) {
-  const custom = editorPalette ? editorPalette : utaruTheme(theme)
-  chatTheme.apply(editorPalette ? 'custom:preview' : theme, custom)
+  const custom = utaruTheme(theme)
+  chatTheme.apply(theme, custom)
   document.documentElement.removeAttribute('data-account-palette')
 }
 
@@ -3545,7 +3881,6 @@ async function applyLanguage(startup = false) {
   syncVoiceForm()
   chatSounds.language()
   appearanceDemo?.show()
-  themeEditor.language()
   projectsUi.rerender()
   authUi?.refreshLanguage()
   renderSettingsMenus()
@@ -3561,7 +3896,6 @@ function setSidebar(open) {
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
-    sidebarModeMenu.hidePopover()
     githubRepoFilterMenu.hidePopover()
     addMenu.hidePopover()
     projectMenu.hidePopover()
@@ -3635,7 +3969,7 @@ async function paintFont(name) {
   appliedFont = name
   const family = selectedFontFamily()
   if (terminal) terminal.options.fontFamily = family
-  webChatPane.style.setProperty('--chat-font-family', family)
+  webChatPane.style.setProperty('--chat-font-family', name?family:'var(--contour-font)')
   webChat.fitDraft()
   resizeTerminal()
 }
@@ -3664,9 +3998,18 @@ async function loadAppearance(refresh = false) {
   const { fonts, builtInThemes = [], themes, sounds } = await api(refresh ? '/appearance?refresh=1' : '/appearance')
   if (request !== appearanceRequest) return
   chatSounds.setSounds(sounds)
-  builtInChatThemes = new Map(builtInThemes.map(theme => [theme.id, themeWithMode(theme)]))
+  // The web workspace uses a softer light canvas. Native clients still receive the packaged palette.
+  builtInChatThemes = new Map(builtInThemes.map(theme => {
+    const palette = themeWithMode(theme)
+    if (theme.id === 'light') palette.colors = { ...palette.colors,
+      background: '#e0e4e9', header: '#e7ebef', sidebar: '#e7ebef', windows: '#e8ecf1', status: '#cbd2dc',
+      menu: '#ebeff4', submenu: '#d9dfe8', buttons: '#d6dce5', selected: '#c7d4ee', dark_text: '#18253a',
+      dark_muted: '#51627a', accent: '#345de6', link: '#264ec5', border: '#b8c2d0', success: '#118262',
+      agent_message: '#e0e4e9', approval: '#e9eef4', input: '#e8ecf1', code: '#d6dbe2',
+    }
+    return [theme.id, palette]
+  }))
   customChatThemes = new Map(themes.map(theme => [theme.id, themeWithMode(theme)]))
-  themeEditor.renderSources()
   availableFonts = fonts
   const preferenceFix = {}
   if (rememberedUtaruTheme !== 'auto' && customChatThemes.get(rememberedUtaruTheme)?.legacy) {
@@ -3700,83 +4043,6 @@ async function loadAppearance(refresh = false) {
   catch {
     if (previewFontName === null) await selectFont('')
   }
-}
-
-function readEditorPalette(theme = resolvedUtaruTheme()) {
-  const existing = utaruTheme(theme)
-  if (existing) {
-    return {
-      tone: existing.tone ?? (existing.mode === 'light' ? 'White' : 'Black'),
-      colors: { ...existing.colors },
-      backgroundImage: existing.backgroundImage ?? null,
-    }
-  }
-  chatTheme.apply(theme, existing)
-  const root = document.documentElement
-  root.removeAttribute('data-account-palette')
-  const pageStyle = getComputedStyle(root)
-  const chatStyle = getComputedStyle(webChatPane)
-  const chatRegions = {
-    agent_message: '--chat-agent',
-    approval: '--chat-approval',
-    vault_approval: '--chat-vault-approval',
-    code: '--chat-code',
-    input: '--chat-input',
-  }
-  const contrastDefaults = {
-    light_text: '#e4e6ed',
-    dark_text: '#20283a',
-    light_muted: '#a2aab9',
-    dark_muted: '#545d70',
-    light_border: '#d6dce8',
-    dark_border: '#283042',
-  }
-  const colors = Object.fromEntries(Object.entries(chatTheme.properties).map(([field, css]) => [
-    field,
-    chatRegions[field]
-      ? chatStyle.getPropertyValue(chatRegions[field]).trim()
-      : (pageStyle.getPropertyValue(css).trim() ||
-          contrastDefaults[field] ||
-          (field === 'accent'
-            ? chatStyle.getPropertyValue('--chat-user').trim()
-            : field === 'menu'
-              ? pageStyle.getPropertyValue('--tab-bg').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
-              : field === 'submenu'
-                ? pageStyle.getPropertyValue('--utaru-input').trim() || pageStyle.getPropertyValue('--bar-bg').trim()
-                : field === 'link'
-                  ? pageStyle.getPropertyValue('--link').trim() || pageStyle.getPropertyValue('--accent').trim() || pageStyle.getPropertyValue('--bar-fg').trim()
-                  : pageStyle.getPropertyValue('--bar-bg').trim())),
-  ]))
-  return {
-    tone: root.dataset.theme === 'light' ? 'White' : 'Black',
-    colors,
-    backgroundImage: null,
-  }
-}
-
-const themeEditor = window.UtaruThemeEditor({
-  t, scale: interfaceScale, errorText,
-  themes: () => customChatThemes?.values() ?? [],
-  palette: id => readEditorPalette(id || resolvedUtaruTheme()),
-  preview: value => { editorPalette = value; refreshAppearancePreview() },
-  async save({ id, name, tone, colors, backgroundImage }) {
-    const payload = id ? { id, tone, colors, backgroundImage } : { name, tone, colors, backgroundImage }
-    const theme = themeWithMode(await api('/appearance/themes', payload))
-    customChatThemes ??= new Map()
-    customChatThemes.set(theme.id, theme)
-    if (currentUtaruTheme() !== 'auto') selectUtaruTheme(theme.id)
-    else applyTheme()
-    void loadAppearance().catch(report)
-  },
-  end() {
-    editorPalette = undefined
-    refreshAppearancePreview()
-    if (document.activeElement === document.body && !settingsButton.closest('[hidden], .collapsed')) settingsButton.focus()
-  },
-})
-byId('open-theme-editor').onclick = () => {
-  closeSettingsDialog()
-  themeEditor.open()
 }
 
 byId('sidebar-toggle-btn').onclick = () => {
@@ -3949,7 +4215,7 @@ function closeOnBackdrop(modal, canClose = () => true) {
   })
   modal.addEventListener('close', () => { pressed = false })
 }
-closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogSave.disabled)
+closeOnBackdrop(dialog, () => dialog.hasAttribute('data-account-form') && !dialogClose.disabled)
 const permissionsDialog = byId('permissions-dialog')
 const permissionsList = byId('permissions-dialog-list')
 const permissionsEmpty = byId('permissions-dialog-empty')
@@ -4226,7 +4492,7 @@ async function openRecoveryDialog({ rescan = true } = {}) {
 
 function maybePromptStartupRecovery(next) {
   const gen = next?.usageGeneration || 'boot'
-  if (recoveryPromptCheckedFor === gen) return
+  if (localStorage.getItem('utaru.promptRecovery') === 'off' || recoveryPromptCheckedFor === gen) return
   const issues = next?.recovery?.issues ?? []
   if (!issues.length && !next?.recovery?.unavailable?.length) {
     recoveryPromptCheckedFor = gen
@@ -4255,7 +4521,7 @@ if (androidBridge && androidSettingsActions) {
   byId('android-app-settings').onclick = () => androidBridge.openSettings?.()
 }
 dialog.addEventListener('cancel', event => {
-  if (dialog.hasAttribute('data-account-form') && dialogSave.disabled) event.preventDefault()
+  if (dialog.hasAttribute('data-account-form') && dialogClose.disabled) event.preventDefault()
 })
 byId('dialog-form').onsubmit = async event => {
   event.preventDefault()
@@ -4297,9 +4563,9 @@ byId('sidebar-resizer').onpointerdown = event => {
 }
 setSidebarWidth(sidebarWidth)
 for (const [menu, selector, key, selection] of [
-  [accountMenu, '.account-identity:not(.list-identity)', 'account', () => selectedAccount],
-  [listMenu, '.list-identity', 'list', () => selectedList],
-  [projectMenu, '.project-name', 'project', () => selectedProject],
+  [accountMenu, '.account-more:not(.list-more)', 'account', () => selectedAccount],
+  [listMenu, '.list-more', 'list', () => selectedList],
+  [projectMenu, '.project-more', 'project', () => selectedProject],
 ]) {
   menu.addEventListener('toggle', event => {
     for (const button of layout.querySelectorAll(selector)) {
@@ -4397,7 +4663,7 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
 function appearanceMenus() {
   return [
     [themeMenu, themeButton], [themeLightMenu, themeLightButton], [themeDarkMenu, themeDarkButton], [fontMenu, fontButton],
-    [chatViewMenu, chatViewPreference], [chatDensityMenu, chatDensityPreference],
+    [chatDensityMenu, chatDensityPreference],
     [languageMenu, languageButton], [interfaceScaleMenu, interfaceScaleSelect],
     [soundDoneMenu, byId('sound-done')], [soundWaitingMenu, byId('sound-waiting')], [soundErrorMenu, byId('sound-error')],
   ]
@@ -4417,6 +4683,7 @@ function positionAppearanceMenus() {
 
 let settingsDrag = null
 function clampSettingsDialog(x, y) {
+  settingsDialog.setAttribute('data-moved', '')
   const scale = interfaceScale()
   const bounds = settingsDialog.getBoundingClientRect()
   const left = 6 + Math.min(Math.max(x - 6, 0), Math.max(0, innerWidth - bounds.width - 12))
@@ -4429,6 +4696,7 @@ function selectSettingsTab(tab) {
   if (tab !== 'main' && tab !== 'notifications') hideAppearanceMenus()
   const tabs = [
     ['main', settingsTabMain, settingsPanelMain],
+    ['appearance', byId('settings-tab-appearance'), byId('settings-panel-appearance')],
     ['proxy', proxyTab, proxyPanel],
     ['skills', skillTab, skillPanel],
     ['plugins', pluginTab, pluginPanel],
@@ -4445,6 +4713,7 @@ function selectSettingsTab(tab) {
     btn.setAttribute('aria-selected', String(selected))
     panel.hidden = !selected
   }
+  UtaruLayout.showSettingsPage(tab)
   if (tab === 'proxy') void proxyUi.open()
   if (tab === 'skills') void globalSkills.load()
   if (tab === 'plugins') void globalPlugins.load()
@@ -4456,8 +4725,9 @@ function openSettingsDialog(tab = 'main') {
   const wasOpen = settingsDialog.open
   if (!wasOpen) {
     settingsDialog.show()
-    const bounds = settingsDialog.getBoundingClientRect()
-    clampSettingsDialog((innerWidth - bounds.width) / 2, (innerHeight - bounds.height) / 2)
+    settingsDialog.removeAttribute('data-moved')
+    settingsDialog.style.removeProperty('left')
+    settingsDialog.style.removeProperty('top')
     void loadAppearance(true).catch(report)
     void loadVoiceConfig()
   }
@@ -4529,7 +4799,7 @@ settingsHandle.onlostpointercapture = () => { settingsDrag = null }
 function positionSettingsPopovers() {
   if (settingsDialog.open) {
     const bounds = settingsDialog.getBoundingClientRect()
-    clampSettingsDialog(bounds.left, bounds.top)
+    if (settingsDialog.hasAttribute('data-moved')) clampSettingsDialog(bounds.left, bounds.top)
   }
   if (sidebarModeMenu.matches(':popover-open')) {
     positionPopover(sidebarModeMenu, sidebarModeBtn)
@@ -4744,7 +5014,7 @@ byId('font-size').value = fontSize
 webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)
 byId('font-size').onchange = event => {
   const size = Number(event.target.value)
-  fontSize = Math.round(Math.max(8, Math.min(32, size || 13)))
+  fontSize = Math.round(Math.max(8, Math.min(32, size || 15)))
   event.target.value = fontSize
   localStorage.setItem('utaru.fontSize', String(fontSize))
   webChatPane.style.setProperty('--chat-font-size', `${fontSize}px`)
@@ -4756,6 +5026,7 @@ const widthInput = byId('terminal-width')
 function setTerminalWidth(value) {
   const width = settingNumber(widthInput, value)
   widthInput.value = value === '' ? '' : width
+  byId('workspace').style.setProperty('--contour-chat-max',widthInput.value ? (width === 830 ? 'var(--default-max)' : width + 'px') : '100%')
   byId('workspace').style.setProperty('--terminal-max-width', widthInput.value ? `${width}px` : 'none')
   resizeTerminal()
 }
@@ -4834,8 +5105,8 @@ usageIssuePopover.addEventListener('focusout', event => {
 })
 usageIssueRetry.onclick = () => {
   const account = profile(openUsageIssue?.id)
-  if (account && quotas.get(account.id)?.issue === 'unknown' && !usageIssueRetry.disabled) {
-    void loadQuota(account, true)
+  if (account && !usageIssueRetry.disabled) {
+    void updateCardQuota(account)
     positionUsageIssue()
   }
 }
@@ -4851,15 +5122,17 @@ const settingsObserver = new ResizeObserver(positionSettingsPopovers)
 settingsObserver.observe(sidebar)
 settingsObserver.observe(byId('sidebar-footer'))
 applyMobileViewport()
-setSidebar(sidebarOpen)
-applyTheme()
-authUi.refreshLanguage()
-void applyLanguage(true)
-  .then(() => authUi.checkStatus())
-  .then(status => {
-    if (!status.authenticated) return
-    return Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
-  })
-  .catch(error => { if (!authUi.startupError()) report(error) })
+document.addEventListener('DOMContentLoaded', () => {
+  setSidebar(sidebarOpen)
+  applyTheme()
+  authUi.refreshLanguage()
+  void applyLanguage(true)
+    .then(() => authUi.checkStatus())
+    .then(status => {
+      if (!status.authenticated) return
+      return Promise.all([loadAppearance(), loadThemeCatalog(), loadVoiceConfig(), refresh()])
+    })
+    .catch(error => { if (!authUi.startupError()) report(error) })
+}, { once: true })
 setInterval(() => { if (authUi.isAuthenticated()) void syncAccountTheme() }, 3000)
 setInterval(() => { if (authUi.isAuthenticated()) renderUsage() }, 60_000)

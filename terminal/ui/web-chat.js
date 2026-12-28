@@ -1,6 +1,66 @@
 'use strict';
 
 (function () {
+  // Retarget a single animation as streamed text grows. A reader can interrupt it at any time.
+  window.UtaruTranscriptScroll = function (pane) {
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const animate = () => !reduced.matches && document.documentElement.dataset.prefMotion !== 'off';
+    let frame = 0, last = 0, destination = 0, expected = 0;
+    const end = () => Math.max(0, pane.scrollHeight - pane.clientHeight);
+
+    function cancel() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    }
+    function step(now) {
+      frame = 0;
+      if (!pane.isConnected || !pane.clientHeight || Math.abs(pane.scrollTop - expected) > 2) return;
+      const goal = Math.min(end(), destination);
+      const delta = goal - pane.scrollTop;
+      if (!animate() || Math.abs(delta) < 2) {
+        pane.scrollTop = goal;
+        return;
+      }
+      const elapsed = Math.max(6, Math.min(64, now - last));
+      last = now;
+      const distance = Math.max(1, Math.abs(delta) * (1 - Math.exp(-elapsed / 47)));
+      pane.scrollTop += Math.sign(delta) * distance;
+      expected = pane.scrollTop;
+      frame = requestAnimationFrame(step);
+    }
+    function move(target, smooth) {
+      destination = target;
+      if (!smooth || !animate()) {
+        cancel();
+        pane.scrollTop = Math.min(end(), target);
+      } else if (!frame && Math.abs(Math.min(end(), target) - pane.scrollTop) >= 1) {
+        expected = pane.scrollTop;
+        last = performance.now();
+        frame = requestAnimationFrame(step);
+      }
+    }
+    for (const event of ['pointerdown', 'touchstart', 'keydown']) pane.addEventListener(event, cancel, { passive: true });
+    pane.addEventListener('wheel', event => {
+      // Preserve native trackpad gestures, nested scrollers and browser zoom.
+      if (event.ctrlKey || event.shiftKey || event.deltaX || !event.cancelable || event.defaultPrevented ||
+          !animate() || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(event.deltaY) < 60) {
+        cancel();
+        return;
+      }
+      for (let node = event.target; node && node !== pane; node = node.parentElement) {
+        if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)) return;
+      }
+      const start = frame && Number.isFinite(destination) ? destination : pane.scrollTop;
+      const target = Math.max(0, Math.min(end(), start + event.deltaY));
+      if (target === pane.scrollTop && !frame) return;
+      event.preventDefault();
+      move(target, true);
+    }, { passive: false });
+    return { cancel, bottom: (smooth = true) => move(Infinity, smooth),
+      get following() { return Boolean(frame && destination === Infinity); } };
+  };
+
+
   const phaseLabels = { thinking: 1249, tool: 1250, mcp: 1250, responding: 1251, command: 1316, retry: 1317, agents: 1318,
     offline: 1319, reconnecting: 1320, recovering: 1321, silent: 1322, stopping: 1323, error: 1324,
     quota: 1325, waiting: 1326, connecting: 1327, sending: 1334 };
@@ -250,7 +310,13 @@
       const modelLabel = activeModel ? modelText(activeModel) : t(308);
       const effortLabel = activeEffort?.id ? effortText(activeEffort) : '';
       const buttonLabel = effortLabel ? `${modelLabel} ${effortLabel}` : modelLabel;
-      modelButton.textContent = buttonLabel;
+      if(modelButton.id === 'web-chat-model'){
+        modelButton.innerHTML = '<span></span><span class="effort-value"></span>'+UtaruLayout.icon('down',14);
+        modelButton.querySelector('span').textContent = modelLabel.replace(/^GPT (?=\d)/i,'GPT-');
+        const effortValue=modelButton.querySelector('.effort-value');
+        effortValue.hidden = !effortLabel;
+        effortValue.textContent = effortLabel;
+      }else modelButton.textContent = buttonLabel;
       const aria = effortLabel ? `${t(308)}: ${modelLabel} · ${t(309)}: ${effortLabel}` : `${t(308)}: ${modelLabel}`;
       modelButton.title = aria;
       modelButton.setAttribute('aria-label', prefix + aria);
@@ -535,6 +601,7 @@
     const scheduleList = document.getElementById('schedule-list');
     const scheduleEmpty = document.getElementById('schedule-empty');
     const send = byId('send');
+    input.rows = 1;
     const enqueue = byId('enqueue');
     let queueEdit = null, queueLoading = false;
     const editingBar = node('div', 'web-queue-item');
@@ -552,7 +619,7 @@
     let showThinking = localStorage.getItem('utaru.showThinking') === 'true';
     let pinnedBottom = true;
     let autoExpandWorking = false;
-    let programmaticScroll = false;
+    const motion = window.UtaruTranscriptScroll(scroll);
     let lastScrollTop = 0;
     let active, provider, draft, current, localAction, previousApprovals = '', previousQueued = '', sending = false, settingsKey = '';
     let draftSyncTimer = null;
@@ -619,6 +686,7 @@
     }
 
     function voiceSupported() {
+      if (document.documentElement.dataset.prefVoice === 'off') return false;
       const cfg = getVoiceConfig?.() || { engine: 'browser' };
       return cfg.engine === 'custom' ? customVoiceSupported() : browserVoiceSupported();
     }
@@ -652,7 +720,8 @@
       const mode = voiceMode ? 'voice' : symbol;
       if (btn.dataset.actionFace !== mode) {
         btn.dataset.actionFace = mode;
-        btn.replaceChildren(voiceMode ? micIcon() : node('span', '', symbol));
+        if ((btn === send || btn === scheduleSubmit) && (voiceMode || symbol === '↑')) btn.innerHTML = UtaruLayout.icon(voiceMode?'mic':'arrowUp',voiceMode?19:22);
+        else btn.replaceChildren(voiceMode ? micIcon() : node('span', '', symbol));
         btn.firstElementChild.setAttribute('aria-hidden', 'true');
       }
       btn.dataset.voiceMode = voiceMode ? 'true' : 'false';
@@ -797,7 +866,7 @@
       const rec = new SpeechRec();
       rec.continuous = true;
       rec.interimResults = false;
-      rec.lang = document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US';
+      rec.lang = cfg.language || (document.documentElement.lang === 'ru' ? 'ru-RU' : 'en-US');
       rec.onresult = event => {
         let transcript = '';
         for (let i = event.resultIndex; i < event.results.length; i++) {
@@ -1133,7 +1202,6 @@
       }
       if (item.role === 'agent') {
         const canForkHere = current?.settings?.canFork && Boolean(item.forkTurn || item.acpMessageId);
-        if (!copyAction && !time && !canForkHere) return result;
         const row = node('div', 'web-message-row');
         const footer = node('div', 'web-message-footer');
         if (copyAction) footer.append(copyAction);
@@ -1153,6 +1221,7 @@
         }
         if (time) footer.append(time);
         row.append(result, footer);
+        UtaruLayout.decorateReply(result, footer, current?.info?.profile, item.sentAt);
         return row;
       }
       if (!time) return result;
@@ -1305,14 +1374,9 @@
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
     const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 3;
 
-    function followLatest() {
-      const target = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
-      if (Math.abs(scroll.scrollTop - target) >= 1) {
-        programmaticScroll = true;
-        scroll.scrollTop = target;
-        lastScrollTop = scroll.scrollTop;
-        requestAnimationFrame(() => { programmaticScroll = false; });
-      }
+    function followLatest(smooth = true) {
+      motion.bottom(smooth);
+      lastScrollTop = scroll.scrollTop;
     }
 
     function updateJump() {
@@ -1349,18 +1413,10 @@
       updateJump();
     }
 
-    function jumpToLatest(smooth = true) {
+    function jumpToLatest() {
       pinnedBottom = true;
-      programmaticScroll = true;
-      scroll.scrollTo({
-        top: scroll.scrollHeight,
-        behavior: smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant',
-      });
-      requestAnimationFrame(() => {
-        lastScrollTop = scroll.scrollTop;
-        programmaticScroll = false;
-        positionWorkStatus();
-      });
+      followLatest();
+      positionWorkStatus();
     }
 
     function inputHeightBounds() {
@@ -1603,19 +1659,13 @@
       if (!scheduleButton || !scheduleBadge) return;
       const missed = Number(summary?.missed || 0);
       const pending = Number(summary?.pending || 0);
-      if (missed > 0) {
-        scheduleButton.dataset.state = 'missed';
-        scheduleBadge.textContent = '!';
-        scheduleBadge.hidden = false;
-      } else if (pending > 0) {
-        scheduleButton.dataset.state = 'pending';
-        scheduleBadge.textContent = String(pending);
-        scheduleBadge.hidden = false;
-      } else {
-        delete scheduleButton.dataset.state;
-        scheduleBadge.textContent = '';
-        scheduleBadge.hidden = true;
-      }
+      scheduleButton.dataset.state = missed ? 'missed' : pending ? 'pending' : 'empty';
+      scheduleBadge.textContent = missed + pending ? String(missed + pending) : '';
+      scheduleBadge.hidden = !missed && !pending;
+      scheduleButton.dataset.missed = String(missed);
+      scheduleButton.dataset.pending = String(pending);
+      scheduleBadge.dataset.digits = String(scheduleBadge.textContent.length);
+      UtaruLayout.clockLabel?.();
     }
 
     function scheduleScope() {
@@ -2008,7 +2058,7 @@
           syncScheduleSubmit();
           scheduleText?.focus();
         }, 'icon-btn');
-        editBtn.title = t(726);
+        editBtn.innerHTML=UtaruLayout.icon('edit',16);editBtn.title = t(726);
         editBtn.setAttribute('aria-label', t(726));
         const expandBtn = button('', () => {
           const next = !scheduleExpanded.has(item.id);
@@ -2051,7 +2101,7 @@
         }, 'icon-btn danger');
         delBtn.title = t(29);
         delBtn.setAttribute('aria-label', t(29));
-        actions.append(editBtn, expandBtn, delBtn);
+        delBtn.innerHTML=UtaruLayout.icon('trash',16);actions.append(editBtn, expandBtn, delBtn);
         row.append(main, actions);
         return row;
       }));
@@ -2137,9 +2187,11 @@
       renderApprovals();
       sizeDock(false);
       const heightChange = scroll.scrollHeight - previousHeight;
-      if (reset || (follow && (packet.full || heightChange || pinnedBottom))) followLatest();
+      if (reset) followLatest(false);
+      else if (follow && (packet.full || heightChange || pinnedBottom)) followLatest();
       else if (packet.full && !follow) {
         const top = previousScroll + heightChange;
+        motion.cancel();
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
       positionWorkStatus();
@@ -2439,7 +2491,7 @@
       }
       updateControls();
       if (accepted && active?.id === id) {
-        jumpToLatest(false);
+        jumpToLatest();
         requestAnimationFrame(() => { if (active?.id === id) followLatest(); });
       }
       if (active?.id === id) focusComposer();
@@ -2459,6 +2511,7 @@
       showCaret(false);
       queueEdit = null;
       editingBar.hidden = true;
+      motion.cancel();
       active = session;
       link = session && !action ? 'connecting' : '';
       localAction = action;
@@ -2498,7 +2551,7 @@
         }
       }
       input.value = draft.text;
-      input.placeholder = t(307);
+      input.placeholder = t(1738);
       renderFiles();
       renderTimeline();
       renderQueue();
@@ -2911,6 +2964,17 @@
             scheduleDraftSync(active, draft);
             focusComposer();
           }, 'web-menu-option');
+          const fallback = node('span', 'skill-fallback');
+          fallback.innerHTML = UtaruLayout.icon('layers', 18);
+          if (skill.icon) {
+            const icon = document.createElement('img');
+            icon.className = 'skill-png';
+            icon.width = icon.height = 21;
+            icon.alt = '';
+            icon.onerror = () => icon.replaceWith(fallback);
+            icon.src = skill.icon;
+            entry.prepend(icon);
+          } else entry.prepend(fallback);
           entry.title = skill.path;
           entry.disabled = destination.skills.some(item => item.path === skill.path);
           return entry;
@@ -2970,7 +3034,7 @@
     }).observe(input);
     scroll.addEventListener('scroll', () => {
       const currentTop = scroll.scrollTop;
-      if (!programmaticScroll) {
+      if (!motion.following) {
         if (atBottom()) {
           pinnedBottom = true;
         } else if (currentTop < lastScrollTop - 2) {
@@ -3077,7 +3141,7 @@
       if (follow) followLatest();
       updateJump();
     }, language: () => {
-      input.placeholder = t(307);
+      input.placeholder = t(1738);
       delete draftCommand.dataset.command;
       if (active) {
         renderFiles();

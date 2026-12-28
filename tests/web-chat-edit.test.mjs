@@ -78,7 +78,7 @@ test('browser edits stay in Utaru through failures, reconnects and forks', async
   ])
   state.sessions = [session]
   await page.evaluate(() => refresh())
-  await page.locator('#web-chat-edit button[type=button]').click()
+  await page.locator('#web-chat-edit footer button[type=button]').click()
   edit = Promise.withResolvers()
   await page.evaluate(() => { pendingChatSwitch = { id: active, view: 'cli', remember: true } })
   await pencil.click()

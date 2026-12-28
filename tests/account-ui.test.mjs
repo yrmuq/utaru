@@ -17,7 +17,7 @@ test('account and recovery menus stay interactive in dialogs and quota errors ca
     unavailable: [], remote: [], releases: [], preferences: { chatView: 'utaru' } }
   const projects = Array.from({ length: 32 }, (_, i) => 'Проект с длинным названием ' + i)
   const issue = { profile: 'one', provider: 'codex', id: 'lost', title: 'История' }
-  const quota = { windows: [], issue: 'network', unavailable: true, detail: 'RPC -32603: connection reset' }
+  const quota = { windows: [], issue: 'network', unavailable: true, retryAt: Date.now() + 600_000, detail: 'RPC -32603: connection reset' }
   let reads = 0
   const restored = []
   const vendor = {
@@ -47,6 +47,8 @@ test('account and recovery menus stay interactive in dialogs and quota errors ca
   account.signedIn = true
   await page.evaluate(() => refresh())
   await page.locator('[data-usage-issue]').click()
+  assert.ok(await page.locator('#usage-issue-retry').isDisabled())
+  assert.match(await page.locator('#usage-next-time').textContent(), /\d+:\d+/)
   await page.locator('#usage-issue-copy').click()
   await page.locator('#usage-issue-copy[data-copied]').waitFor()
   const copied = await page.evaluate(() => navigator.clipboard.readText())
@@ -59,11 +61,10 @@ test('account and recovery menus stay interactive in dialogs and quota errors ca
       document.documentElement.style.setProperty('--interface-scale', scale / 100)
       accountForm()
     }, { theme, scale })
-    await page.locator('#dialog .ui-menu-trigger').click()
-    await page.keyboard.press('Escape')
-    assert.equal(await page.locator('#dialog').isVisible(), true)
-    await page.locator('#dialog .ui-menu-trigger').click()
-    await page.locator('.ui-menu-opt[data-value=codex]').click()
+    const provider = page.locator('#dialog .edit-provider[data-key=codex]')
+    await provider.click()
+    assert.equal(await provider.getAttribute('aria-pressed'), 'true')
+    assert.equal(await page.locator('#dialog .edit-provider[data-key=antigravity]').getAttribute('aria-pressed'), 'false')
     assert.equal(await page.evaluate(() => new FormData(document.querySelector('#dialog form')).get('provider')), 'codex')
     await page.locator('#dialog-close').click()
     await page.evaluate(() => openRecoveryDialog())

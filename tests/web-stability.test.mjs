@@ -83,6 +83,44 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('chat scroll honors reduced motion and the original timer confirms before stopping', async t => {
+    const { page, posts } = await setup(browser, t)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.evaluate(() => webChat.receive({
+      type: 'web-chat', full: true, info: { ...activeSession(), status: 'working' },
+      taskElapsedMs: 123000, settings: { commands: [] },
+      items: Array.from({ length: 32 }, (_, i) => ({ id: 'm' + i, role: i % 2 ? 'user' : 'agent', text: 'Row ' + i })),
+    }))
+    const stop = page.locator('#web-chat-interrupt')
+    await stop.waitFor()
+    assert.match(await stop.locator('#web-chat-elapsed').innerText(), /^2:\d{2}$/)
+    assert.equal(await page.locator('#web-chat-model > svg:first-child').count(), 0)
+    const pane = page.locator('#web-chat-scroll')
+    await page.waitForFunction(() => {
+      const el = document.getElementById('web-chat-scroll')
+      return el.scrollTop > 300 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2
+    })
+    const wheel = () => pane.evaluate(el => {
+      const event = new WheelEvent('wheel', { deltaY: -220, cancelable: true })
+      const before = el.scrollTop
+      el.dispatchEvent(event)
+      return { smoothed: event.defaultPrevented, stayed: el.scrollTop === before }
+    })
+    const bottom = await pane.evaluate(el => el.scrollTop)
+    assert.deepEqual(await wheel(), { smoothed: true, stayed: true })
+    await page.waitForFunction(top => document.getElementById('web-chat-scroll').scrollTop <= top - 218, bottom)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    assert.deepEqual(await wheel(), { smoothed: false, stayed: true })
+    await page.locator('#web-chat-jump').click()
+    assert.ok(Math.abs((await pane.evaluate(el => el.scrollTop)) - bottom) <= 2)
+    await stop.click()
+    assert.equal(await stop.getAttribute('data-armed'), 'true')
+    assert.ok(!posts.some(post => post.endpoint === '/chat/cancel'))
+    const cancelled = page.waitForRequest('**/api/chat/cancel')
+    await stop.click()
+    assert.deepEqual((await cancelled).postDataJSON(), { id: 'A' })
+  })
+
   await t.test('startup retries transient responses without showing a login form or reloading', async t => {
     const { page, handlers, posts } = await setup(browser, t)
     let checks = 0
@@ -391,9 +429,8 @@ test('browser operations remain attached to their original chats and dialogs', {
       dialog.close()
       accountForm()
     })
-    await page.locator('#dialog .ui-menu-trigger').first().click()
+    await page.locator('#dialog .edit-provider').first().focus()
     await page.keyboard.press('End')
-    await page.keyboard.press('Enter')
     await page.evaluate(() => saved.resolve())
     assert.ok(await page.locator('#dialog').isVisible())
     assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'codex')
