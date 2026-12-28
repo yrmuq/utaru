@@ -818,13 +818,18 @@ dialog,
 :root dialog.bot-compact::backdrop {
   background: transparent;
 }
-:root :is(.action, .settings-nav-item, button.ui-tab-btn) {
+:root :is(.action, .settings-nav-item, button.ui-tab-btn):where(:not(#web-chat-interrupt)) {
   border-radius: 10px !important;
 }
-:root button.danger:not(.primary):not(#dialog-save) {
-  background: color-mix(in srgb, var(--danger) 8%, transparent) !important;
-  color: var(--danger) !important;
-  border-color: transparent !important;
+/* The elapsed timer and its stop confirmation retain the original chat typography.
+   Their shape, armed state and transitions come from web-chat.css and ui-design.css. */
+#web-chat-interrupt {
+  font-family: var(--timer-font, 'JetBrains Mono', monospace);
+  letter-spacing: normal;
+}
+:root[data-contour='dark'] #web-chat-interrupt {
+  --warn: #f59e0b;
+  --warn-fg: #20283a;
 }
 :root
   :is(dialog, input, select, textarea):not(

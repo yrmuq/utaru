@@ -93,6 +93,11 @@ test('browser operations remain attached to their original chats and dialogs', {
     }))
     const stop = page.locator('#web-chat-interrupt')
     await stop.waitFor()
+    const timerStyle = () => stop.evaluate(button => {
+      const style = getComputedStyle(button)
+      return [style.borderRadius, style.letterSpacing, style.backgroundColor, style.color]
+    })
+    assert.deepEqual((await timerStyle()).slice(0, 2), ['999px', 'normal'])
     assert.match(await stop.locator('#web-chat-elapsed').innerText(), /^2:\d{2}$/)
     assert.equal(await page.locator('#web-chat-model > svg:first-child').count(), 0)
     const pane = page.locator('#web-chat-scroll')
@@ -115,6 +120,9 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.ok(Math.abs((await pane.evaluate(el => el.scrollTop)) - bottom) <= 2)
     await stop.click()
     assert.equal(await stop.getAttribute('data-armed'), 'true')
+    await page.mouse.move(0, 0)
+    await stop.evaluate(button => Promise.all(button.getAnimations().map(animation => animation.finished)))
+    assert.deepEqual(await timerStyle(), ['999px', 'normal', 'rgb(204, 25, 25)', 'rgb(255, 255, 255)'])
     assert.ok(!posts.some(post => post.endpoint === '/chat/cancel'))
     const cancelled = page.waitForRequest('**/api/chat/cancel')
     await stop.click()

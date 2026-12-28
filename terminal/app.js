@@ -3969,7 +3969,8 @@ async function paintFont(name) {
   appliedFont = name
   const family = selectedFontFamily()
   if (terminal) terminal.options.fontFamily = family
-  webChatPane.style.setProperty('--chat-font-family', name?family:'var(--contour-font)')
+  webChatPane.style.setProperty('--chat-font-family', name ? family : 'var(--contour-font)')
+  webChatPane.style.setProperty('--timer-font', family)
   webChat.fitDraft()
   resizeTerminal()
 }
