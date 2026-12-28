@@ -934,6 +934,7 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
           if (method === 'initialize') reply({ userAgent: 'codex' })
           else if (method === 'thread/start') reply({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
           else if (method === 'model/list') reply({ data: codexModels })
+          else if (method === 'turn/start') reply({ turn: { id: 'turn1' } })
         } else {
           if (method === 'initialize') {
             reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
@@ -946,6 +947,8 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
                 availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }],
               },
             })
+          } else if (method === 'session/prompt') {
+            reply({ stopReason: 'end_turn' })
           } else if (method === 'session/set_mode') {
             agySetModes.push(params.modeId)
             reply({})
@@ -990,6 +993,23 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
   assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'auto')
   await agyNew.session.act('settings', { kind: 'mode', value: 'plan' })
   assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'plan')
+
+  for (const { session, info } of [codexNew, agyNew]) {
+    const title = () => state.db.prepare('SELECT title FROM chat_auto_titles WHERE profile = ? AND conversation = ?')
+      .get(info.profile, chatId)?.title
+    await session.act('prompt', { text: '  Привет\n  👩‍💻1234567890' })
+    await until(() => title(), 2000)
+    assert.equal(title(), 'Привет 👩‍💻1234567')
+    state.saveAutomaticTitle(info, 'Follow-up')
+    assert.equal(title(), 'Привет 👩‍💻1234567')
+  }
+  const manual = 'My manually written title'
+  sandbox.metadata = async (_, action) => action === 'chat-title' ? 1 :
+    [{ project: 'p-codex', id: chatId, title: manual }]
+  const visible = async () => (await state.list()).projects.find(p => p.name === 'p-codex').chats[0].title
+  assert.equal(await visible(), 'Привет 👩‍💻1234567')
+  await state.editChat('chat-title', { project: 'p-codex', profile: codexProfile.id, id: chatId, title: manual })
+  assert.equal(await visible(), manual)
 })
 
 test('preserves upload image previews in Codex items and Antigravity history replay', async t => {

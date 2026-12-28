@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 
 def directory(path):
@@ -43,11 +44,15 @@ def same(source, destination):
         return check.wait() == 0
 
 
-def check_space(source, scratch):
+def source_size(source):
     # Keep room for the account database when data and builds share a filesystem.
     size = subprocess.run(['du', '-sb', '--', source], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, check=True, timeout=120)
-    if int(size.stdout.split(maxsplit=1)[0]) + 128 * 1024**2 > shutil.disk_usage(scratch).free:
+    return int(size.stdout.split(maxsplit=1)[0])
+
+
+def check_space(size, scratch):
+    if size + 128 * 1024**2 > shutil.disk_usage(scratch).free:
         raise OSError('Insufficient free space for a verified copy')
 
 
@@ -56,16 +61,31 @@ def prefix(path, limit):
         return handle.read(limit)
 
 
-def transfer(source, target, uid, scratch, *, link=False, public=False):
+def copy_tree(options, source, stage, update):
+    command = ['rsync', *options, '--info=progress2', '--outbuf=N', '--', str(source) + '/', stage]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, errors='replace', env=dict(os.environ, LC_ALL='C')) as proc:
+        last = 0
+        for line in proc.stdout:
+            match = re.match(r'^\s*([0-9,]+)\s+\d+%', line)
+            if match and time.monotonic() - last >= .5:
+                update('copy', int(match[1].replace(',', '')))
+                last = time.monotonic()
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, command)
+
+
+def transfer(source, target, uid, scratch, size, update, *, link=False, public=False):
     if not directory(source) or not directory(target.parent):
         return False
     if public and (not target.name or target.name.startswith('.')):
         return False
-    if os.path.lexists(target):
+    if os.path.lexists(target) and (not directory(target) or public or any(target.iterdir())):
+        update('verify', size)
         if not public or not directory(target) or not same(source, target):
             return False
     else:
-        check_space(source, scratch)
+        check_space(size, scratch)
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             stage = Path(tmp) / 'data'
             options = ['-rlHt', '--no-specials', '--no-devices']
@@ -75,12 +95,13 @@ def transfer(source, target, uid, scratch, *, link=False, public=False):
                 options += ['--chmod=Du=rwx,Fu=rwX,go=']
             if os.getuid() == 0:
                 options += ['-og', '--chown=' + str(uid) + ':1000']
-            subprocess.run(['rsync', *options, '--', str(source) + '/', stage], check=True, stderr=subprocess.DEVNULL)
+            copy_tree(options, source, stage, update)
+            update('verify', size)
             if not same(source, stage):
                 raise ValueError('Incomplete copy')
             if not public:
                 stage.chmod(0o700)
-            if os.path.lexists(target):
+            if os.path.lexists(target) and (public or not directory(target) or any(target.iterdir())):
                 return False
             stage.rename(target)
     # Replacing a toolchain with a link preserves existing rustup and SDK paths.
@@ -123,45 +144,87 @@ def candidates(repo, uid):
             and any(regular(cargo / d / '.cargo-lock') and directory(cargo / d / 'build') for d in ('debug', 'release'))
             and ignored(repo, 'target', uid)):
         yield cargo, 'cargo'
-    app = repo / 'app/build'
-    if (directory(app) and any(regular(repo / 'app' / name) for name in ['build.gradle', 'build.gradle.kts'])
-            and directory(app / 'intermediates') and directory(app / 'outputs')
-            and all(name in {'generated', 'intermediates', 'kotlin', 'kspCaches', 'outputs', 'reports',
-                             'test-results', 'tmp'} or re.fullmatch(r'\d+_\d+\.compiler\.options', name)
-                    for name in os.listdir(app)) and ignored(repo, 'app/build', uid)):
-        yield app, 'gradle'
+    for module in (repo, repo / 'app'):
+        output = module / 'build'
+        if (directory(output) and any(regular(module / name) for name in ['build.gradle', 'build.gradle.kts'])
+                and directory(output / 'intermediates') and directory(output / 'outputs')
+                and all(name in {'generated', 'intermediates', 'kotlin', 'kotlinToolingMetadata', 'kspCaches',
+                                 'outputs', 'reports', 'test-results', 'tmp'}
+                        or re.fullmatch(r'\d+_\d+\.compiler\.options', name) for name in os.listdir(output))
+                and ignored(repo, str(output.relative_to(repo)), uid)):
+            yield output, 'gradle'
 
 
-def import_project(project, uid, apps, scratch):
+def project_caches(project):
+    gradle = [project / '.tools/gradle-home', project / '.gradle']
+    if directory(project / '.gradle'):
+        gradle.extend(p for p in (project / '.gradle').iterdir() if directory(p))
+    for home in gradle:
+        if regular(home / 'caches/CACHEDIR.TAG') and directory(home / 'caches/modules-2'):
+            yield home / 'caches'
+            if directory(home / 'wrapper/dists'):
+                yield home / 'wrapper/dists'
+    registry = project / '.tools/rust/cargo/registry'
+    if regular(registry / 'CACHEDIR.TAG') and all(directory(registry / d) for d in ('index', 'src', 'cache')):
+        yield registry
+
+
+def import_project(project, uid, builds, scratch, plan):
     if not directory(project):
         return
     repos = [project] if directory(project / '.git') else [
         sub for sub in project.iterdir() if not sub.name.startswith('.') and directory(sub) and directory(sub / '.git')]
+    # Keep project-local caches private, separate from executable shared versions.
+    for source in project_caches(project):
+        relative = source.relative_to(project)
+        if any(os.path.lexists(parent / '.git') for parent in source.parents
+               if parent != project and project in parent.parents):
+            plan.skip()
+            continue
+        if os.path.lexists(project / '.git') and not ignored(project, str(relative), uid):
+            continue
+        if not clean_tree(source, private_cache=True):
+            plan.skip()
+            continue
+        dest = ensure(ensure(builds / 'cache/projects', mode=0o711) / str(uid), uid)
+        for part in (project.name, *relative.parent.parts):
+            dest = ensure(dest / part, uid)
+        plan.add('cache', source, dest / source.name, uid, scratch, link=True)
     for repo in repos:
         for source, kind in candidates(repo, uid):
             # Leave mixed output (including nested checkouts and databases) alone.
             if not clean_tree(source):
+                plan.skip()
                 continue
-            parent = ensure(apps / project.name, mode=0o711)
+            parent = ensure(builds / 'apps' / project.name, mode=0o711)
             area = ensure(parent / str(uid), uid)
             name = '_root' if repo == project else repo.name
             dest = ensure(area / kind, uid) / name
             if kind == 'gradle':
-                dest = ensure(ensure(dest, uid) / 'app', uid) / 'build'
+                for part in source.parent.relative_to(repo).parts:
+                    dest = ensure(dest, uid) / part
+                dest = ensure(dest, uid) / 'build'
             lease = parent / ('.active-' + str(uid))
             if lease.is_symlink() or (lease.exists() and not regular(lease)):
                 raise ValueError('Unsafe lease')
-            if transfer(source, dest, uid, scratch):
-                lease.touch()
+            if directory(dest) and any(dest.iterdir()):
+                # A session may already have populated the current output since v1.
+                dest = ensure(area / 'imported', uid)
+                for part in source.parent.relative_to(project).parts:
+                    dest = ensure(dest / part, uid)
+                dest = dest / source.name
+            plan.add(kind, source, dest, uid, scratch, lease=lease)
 
 
-def clean_tree(root):
+def clean_tree(root, *, private_cache=False):
     def fail(error):
         raise error
     for parent, dirs, files in os.walk(root, onerror=fail):
         for name in dirs + files:
             if (name in {'.git', '.env', '.ssh', 'PG_VERSION', '.npmrc', 'credentials.toml'}
-                    or name.endswith(('.db', '.sqlite', '.sqlite3', '.pem', '.key', '.jks', '.keystore'))):
+                    or name.endswith(('.jks', '.keystore'))
+                    or (not private_cache and name.endswith(('.db', '.sqlite', '.sqlite3', '.pem', '.key')))):
+                # Private dependency caches also contain package test fixtures and databases.
                 return False
             info = os.lstat(os.path.join(parent, name))
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
@@ -170,7 +233,7 @@ def clean_tree(root):
 
 
 def known_tools(home):
-    for base in (home / '.rustup/toolchains', home / 's-rust/toolchains'):
+    for base in (home / '.rustup/toolchains', home / 's-rust/toolchains', home / '.tools/rust/rustup/toolchains'):
         if not directory(base):
             continue
         for path in base.iterdir():
@@ -180,12 +243,12 @@ def known_tools(home):
             match = re.search(rb'\[pkg\.rust\]\s+version = "([0-9.]+) ', prefix(manifest, 2_000_000))
             if match:
                 yield path, 'rust', match[1].decode()
-    for path in (home / 'jdk', home / 'android/jdk'):
+    for path in (home / 'jdk', home / 'android/jdk', home / '.tools/jdk', *home.glob('jdk-*')):
         if regular(path / 'release') and regular(path / 'bin/java'):
             match = re.search(r'^JAVA_VERSION="([0-9.+_-]+)"', prefix(path / 'release', 65536).decode(), re.M)
             if match:
                 yield path, 'java', match[1]
-    for base in (home / 'android', home / 'android/sdk', home / 'Android/Sdk'):
+    for base in (home / 'android', home / 'android/sdk', home / 'Android/Sdk', home / 'android-sdk', home / '.tools/sdk'):
         for family in ['build-tools', 'platforms', 'ndk', 'cmdline-tools']:
             if not directory(base / family):
                 continue
@@ -196,50 +259,111 @@ def known_tools(home):
                         yield path, 'android-' + family, path.name + '-' + match[1]
 
 
-def migrate(core, builds, tools, projects, profiles, assignments):
-    marker = builds / '.imported-v1'
-    if marker.exists():
+IMPORT_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
+
+
+class ImportPlan:
+    def __init__(self, report, sources):
+        self.report = report
+        self.jobs = []
+        self.stats = dict(sources=sources, scanned=0, total=0, completed=0, skipped=0, failed=0,
+                          totalBytes=0, processedBytes=0, movedBytes=0)
+
+    def send(self, phase, kind='', current=0):
+        self.report(dict(self.stats, phase=phase, kind=kind, currentBytes=current))
+
+    def skip(self):
+        self.stats['skipped'] += 1
+
+    def add(self, kind, source, target, uid, scratch, *, lease=None, **options):
+        size = source_size(source)
+        self.jobs.append((kind, source, target, uid, scratch, size, lease, options))
+        self.stats['total'] += 1
+        self.stats['totalBytes'] += size
+        self.send('scan', kind)
+
+    def run(self):
+        for kind, source, target, uid, scratch, size, lease, options in self.jobs:
+            def progress(phase, count):
+                self.send(phase, kind, min(size, count))
+
+            self.send('copy', kind)
+            try:
+                if transfer(source, target, uid, scratch, size, progress, **options):
+                    self.stats['movedBytes'] += size
+                    self.stats['completed'] += 1
+                    if lease:
+                        lease.touch()
+                else:
+                    self.skip()
+            except IMPORT_ERRORS:
+                self.stats['failed'] += 1
+                self.send('error', kind)
+            self.stats['processedBytes'] += size
+        if self.stats['failed']:
+            self.send('failed')
+            raise RuntimeError('One or more imports failed')
+
+
+def migrate(core, builds, tools, projects, profiles, assignments, report=lambda event: None):
+    legacy = builds / '.imported-v1'
+    marker = builds / '.imported-v2'
+    if regular(legacy) and regular(marker):
         return
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
     publishers = ensure(tools / '.migration')
-    failed = False
-    for profile in profiles:
-        uid, folder = profile['uid'], profile['folder']
-        if not re.fullmatch(r'(?:agy|codex)-[1-9]\d*', folder) or not 20001 <= uid <= 59999:
-            continue
+    active = {p['uid']: p['folder'] for p in profiles if re.fullmatch(r'(?:agy|codex)-[1-9]\d*', p['folder'])
+              and 20001 <= p['uid'] <= 59999}
+    assignments = {name: uid for name, uid in assignments.items()
+                   if name and not name.startswith('.') and '/' not in name and uid in active}
+    plan = ImportPlan(report, len(active) + len(assignments))
+    plan.send('scan')
+    for uid, folder in active.items():
         home = core / folder
         if not directory(home):
+            plan.stats['scanned'] += 1
+            plan.send('scan')
             continue
         try:
             for src, kind, leaf in [('.npm/_cacache', 'npm', '_cacache'), ('.cargo/registry', 'cargo', 'registry'),
                                     ('.cache/uv', 'uv', ''), ('.cache/pip', 'pip', ''),
+                                    ('.cache/go-build', 'go', ''), ('go/pkg/mod', 'modules', ''),
                                     ('.gradle/caches', 'gradle', 'caches'), ('.gradle/wrapper', 'gradle', 'wrapper')]:
                 if not directory(home / src):
                     continue
                 dest = ensure(builds / 'cache' / kind, mode=0o711) / str(uid)
                 if leaf:
                     dest = ensure(dest, uid) / leaf
-                transfer(home / src, dest, uid, scratch, link=True)
+                plan.add('cache', home / src, dest, uid, scratch, link=True)
             for source, tool, version in known_tools(home):
                 if clean_tree(source):
                     dest = ensure(tools / tool, 65534, 0o755) / version
-                    transfer(source, dest, 65534, publishers, public=True, link=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            failed = True
+                    plan.add('tools', source, dest, 65534, publishers, public=True, link=True)
+                else:
+                    plan.skip()
+        except IMPORT_ERRORS:
+            plan.stats['failed'] += 1
+        plan.stats['scanned'] += 1
+        plan.send('scan')
     for name, uid in assignments.items():
-        if not name or name.startswith('.') or '/' in name or uid not in [p['uid'] for p in profiles]:
-            continue
         try:
-            import_project(projects / name, uid, builds / 'apps', scratch)
-        except (OSError, ValueError, subprocess.SubprocessError):
-            failed = True
-    if failed:
-        raise RuntimeError('One or more imports failed')
-    marker.touch()
+            import_project(projects / name, uid, builds, scratch, plan)
+        except IMPORT_ERRORS:
+            plan.stats['failed'] += 1
+        plan.stats['scanned'] += 1
+        plan.send('scan')
+    plan.run()
+    if not os.path.lexists(legacy):
+        legacy.touch(exist_ok=False)
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        summary = Path(tmp) / 'summary'
+        summary.write_text(json.dumps(plan.stats))
+        summary.replace(marker)
+    plan.send('done')
 
 
 if __name__ == '__main__':
     data = json.load(sys.stdin)
     migrate(Path('/core'), Path('/builds'), Path('/utilities/versions'), Path('/projects'),
-            data['profiles'], data['assignments'])
+            data['profiles'], data['assignments'], lambda event: print(json.dumps(event), flush=True))

@@ -410,3 +410,29 @@ test('native clients get a state change when a background Codex sign-in check fi
   await auth.verify(account)
   assert.equal(changes, 2)
 })
+
+test('Antigravity retries a silent exit and reads structured output even on exit 1', async t => {
+  let now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  const calls = []
+  const account = { id: 'silent', provider: 'antigravity' }
+  const success = '{"command":{"data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.65}]}]}}}'
+  const usage = new Usage({ binary: () => process.execPath, bus: async () => {},
+    runCli: async (_, args) => {
+      calls.push(args)
+      throw Object.assign(new Error('Command failed: /usr/bin/setpriv'), { code: 1, stderr: '',
+        stdout: calls.length === 2 ? '{"event":"started"}\n' + success + '\n{"event":"done"}' : '' })
+    },
+  })
+  const result = await usage.read(account)
+  assert.deepEqual(calls, [['usage', '--json'], ['usage', '--output-format', 'stream-json']])
+  assert.equal(result.windows[0].remaining, 65)
+  now += 300001
+  const stale = await usage.read(account)
+  assert.equal(stale.issue, 'cli-empty')
+  assert.equal(stale.windows[0].remaining, 65)
+  assert.equal(stale.lastSuccessAt, result.at)
+  assert.ok(stale.retryAt > now)
+  assert.equal(await usage.read(account, { force: true }), stale)
+  assert.equal(calls.length, 3)
+})

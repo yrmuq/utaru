@@ -63,6 +63,10 @@ export class State {
         digest TEXT NOT NULL, sentAt INTEGER NOT NULL, durationMs INTEGER, completed INTEGER,
         PRIMARY KEY (profile, conversation, ordinal)
       );
+      CREATE TABLE IF NOT EXISTS chat_auto_titles(
+        profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+        conversation TEXT NOT NULL, title TEXT NOT NULL, PRIMARY KEY(profile, conversation)
+      );
       CREATE TABLE IF NOT EXISTS web_chat_modes(
         profile TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
         project TEXT NOT NULL, conversation TEXT NOT NULL, mode TEXT NOT NULL,
@@ -662,6 +666,18 @@ export class State {
     }
   }
 
+  saveAutomaticTitle({ profile, chat }, text) {
+    if (!chat || !text) return
+    const line = text.replace(/[\s\p{Cc}]+/gu, ' ').trim()
+    let title = '', count = 0
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(line)) {
+      if (++count > 15 || title.length + segment.length > 120) break
+      title += segment
+    }
+    if (!title) return
+    this.db.prepare('INSERT OR IGNORE INTO chat_auto_titles VALUES (?, ?, ?)').run(profile, chat, title.trimEnd())
+  }
+
   async editChat(action, { project, profile, id, title, archived, confirm }, expiredBefore) {
     this.project(project)
     this.ensureAvailable(project)
@@ -682,6 +698,9 @@ export class State {
     await Promise.all(sessions.map(session => this.sessions.stopAndWait(session.id)))
     const count = await this.sandbox.metadata(owner, action, { oldName: project, id, title: value, archived, ...(expiredBefore && { expiredBefore }) })
     if (!count) throw new Fault('UTR-039', 'This chat does not belong to the selected account and project.', 404)
+    if (action === 'chat-title' || action === 'chat-delete') {
+      this.db.prepare('DELETE FROM chat_auto_titles WHERE profile = ? AND conversation = ?').run(owner.id, id)
+    }
     if (action === 'chat-delete') {
       this.db.prepare('DELETE FROM webhook_chats WHERE profile = ? AND conversation = ?').run(owner.id, id)
       this.db.prepare('DELETE FROM web_chat_timings WHERE profile = ? AND conversation = ?').run(owner.id, id)
@@ -998,6 +1017,10 @@ export class State {
         a.name.localeCompare(b.name))
   }
 
+  projectNames() {
+    return this.#workspaceProjects(this.#operations()).map(project => project.name)
+  }
+
   async scanRecovery() {
     const profiles = this.profiles().filter(profile => !profile.deleting)
     const workspaceProjects = this.#workspaceProjects(this.#operations())
@@ -1258,8 +1281,10 @@ export class State {
         unavailable.push(profile.id)
         return
       }
+      const titles = new Map(this.db.prepare('SELECT conversation, title FROM chat_auto_titles WHERE profile = ?')
+        .all(profile.id).map(row => [row.conversation, row.title]))
       for (const chat of result.value) byName.get(chat.project)?.chats.push({
-        ...chat, profile: profile.id, unread: isUnread(profile.id, chat.project, chat.id),
+        ...chat, title: titles.get(chat.id) ?? chat.title, profile: profile.id, unread: isUnread(profile.id, chat.project, chat.id),
       })
     })
     for (const project of projects) project.chats.sort((a, b) => b.updated - a.updated)

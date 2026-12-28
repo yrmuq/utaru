@@ -818,7 +818,7 @@ dialog,
 :root dialog.bot-compact::backdrop {
   background: transparent;
 }
-:root :is(.action, .settings-nav-item, button.ui-tab-btn):where(:not(#web-chat-interrupt)) {
+:root :is(.action, .settings-nav-item, button.ui-tab-btn):where(:not(#web-chat-interrupt, #web-chat-jump)) {
   border-radius: 10px !important;
 }
 /* The elapsed timer and its stop confirmation retain the original chat typography.
@@ -2378,9 +2378,6 @@ dialog,
 
 /* Composer */
 /* V1 composer. Keep the optional per-user spacing controls and resizer. */
-#web-chat #web-chat-controls {
-  padding-block-start: 12px;
-}
 #web-chat #web-chat-input-panel {
   margin-block-end: var(--chat-input-bottom-margin, clamp(16px, calc(3dvh + 1.74px), 36px));
   padding: 14px;
@@ -2971,7 +2968,7 @@ dialog,
 }
 @media (min-width: 1121px) {
   #topbar #top-left {
-    padding-right: clamp(7px, calc(var(--sidebar-width) - 276px), 15px);
+    padding-right: 15px;
   }
 }
 @media (max-width: 1120px) {
@@ -4367,5 +4364,26 @@ dialog,
 @container header (max-width: 335px) {
   #topbar #top-left, #topbar #usage-strip {
     grid-column: 1 / -1;
+  }
+}
+
+/* Use the same column for the header actions and the sidebar toolbar. */
+@media (min-width: 681px) {
+  #app #topbar {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+  #app #topbar #top-left .brand, #topbar #sidebar-title {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  #topbar #sidebar-mode-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (min-width: 681px) and (max-width: 980px) {
+  #app #topbar #top-left {
+    padding-right: 10.5px;
   }
 }

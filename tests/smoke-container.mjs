@@ -185,7 +185,7 @@ try {
   docker('exec', openContainer, 'sh', '-ec', `
     mkdir -p /core/codex-1/.npm/_cacache
     printf 'preserved' > /core/codex-1/.npm/_cacache/data
-    unlink /builds/.imported-v1
+    unlink /builds/.imported-v2
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -202,6 +202,11 @@ try {
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   const cookie = { headers: { Cookie: openCookie } }
+  assert.equal((await fetch(restartedOrigin + '/api/storage')).status, 401)
+  const storage = await (await fetch(restartedOrigin + '/api/storage', cookie)).json()
+  assert.equal(storage.persistent, true)
+  assert.ok(storage.summary.completed >= 1 && storage.summary.failed === 0)
+  assert.ok(storage.sizes.core > 0 && storage.cache > 0)
   assert.equal((await fetch(restartedOrigin + '/api/skills')).status, 401)
   assert.deepEqual(await (await fetch(restartedOrigin + '/api/skills', cookie)).json(),
     [{ name: 'Shared', path: '/skills/imported/SKILL.md' }])

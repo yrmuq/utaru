@@ -1,4 +1,5 @@
 import { createServer } from 'node:net'
+import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -14,6 +15,7 @@ const run = promisify(execFile)
 const caches = {
   npm: 'NPM_CONFIG_CACHE', pip: 'PIP_CACHE_DIR', uv: 'UV_CACHE_DIR', cargo: 'CARGO_HOME',
   gradle: 'GRADLE_USER_HOME', go: 'GOCACHE', modules: 'GOMODCACHE', xdg: 'XDG_CACHE_HOME',
+  projects: null, // Private, linked project caches keep their existing paths.
 }
 function privateDir(parent, uid, key) {
   const path = join(parent, key)
@@ -52,7 +54,7 @@ export class Builds extends ProjectDirectories {
       for (const [tool, name] of Object.entries(caches)) {
         const path = privateDir(join(this.cache, tool), uid, key)
         writable.push(path)
-        env.push(name + '=' + path)
+        if (name) env.push(name + '=' + path)
       }
       return { dir, writable, env }
     } catch {
@@ -140,19 +142,51 @@ export async function startToolPublisher(utilities, runtime) {
   }
 }
 
-export async function importBuilds(state, script = new URL('../migration/builds.py', import.meta.url).pathname) {
+const counts = ['sources', 'scanned', 'total', 'completed', 'skipped', 'failed', 'currentBytes', 'totalBytes', 'processedBytes', 'movedBytes']
+
+function counters(data) {
+  return Object.fromEntries(counts.map(k => [k, Number.isSafeInteger(data[k]) && data[k] >= 0 ? data[k] : 0]))
+}
+
+export function importStatus(progress, now = Date.now()) {
+  const { phase, started, transferring, ...stats } = progress
+  const bytes = Math.min(stats.totalBytes, stats.processedBytes + stats.currentBytes)
+  const percent = phase === 'scan' ? (stats.sources ? Math.floor(100 * stats.scanned / stats.sources) : null) :
+    phase === 'done' ? 100 :
+    Math.min(99, Math.floor(100 * bytes / Math.max(1, stats.totalBytes)))
+  const elapsed = Math.max(0, Math.floor((now - started) / 1000))
+  const eta = transferring && bytes > 0 && bytes < stats.totalBytes ?
+    Math.ceil((now - transferring) / 1000 * (stats.totalBytes - bytes) / bytes) : null
+  return { ...stats, phase, percent, elapsed, bytes, eta }
+}
+
+function logImport(progress) {
+  const p = importStatus(progress)
+  const mib = n => (n / 1048576).toFixed(1)
+  const current = p.phase === 'scan' ?
+    (p.percent === null ? 'starting' : p.percent + '% · ' + p.scanned + '/' + p.sources + ' scanned, found ' + p.total) :
+    p.percent + '% · ' + mib(p.bytes) + '/' + mib(p.totalBytes) + ' MiB processed'
+  console.log('Build storage:', p.phase, p.kind, current, '· moved', p.completed, '(' + mib(p.movedBytes) + ' MiB)',
+    '· skipped', p.skipped, '· errors', p.failed, '· elapsed', p.elapsed + 's', p.eta ? '· ETA ~' + p.eta + 's' : '')
+}
+
+export async function importBuilds(state, script = new URL('../migration/builds.py', import.meta.url).pathname, report = () => {}) {
   const profiles = state.profiles().filter(p => !p.deleting).map(({ uid, folder }) => ({ uid, folder }))
   const assignments = Object.fromEntries(state.db.prepare(
     'SELECT projects.name, profiles.uid FROM projects JOIN profiles ON projects.profile = profiles.id'
   ).all().map(row => [row.name, row.uid]))
   const payload = JSON.stringify({ profiles, assignments })
   const child = spawn('/usr/bin/python3', ['-IB', script], {
-    env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'ignore', 'ignore'],
+    env: { PATH: '/usr/bin:/bin' }, stdio: ['pipe', 'pipe', 'ignore'],
   })
   const closed = once(child, 'close')
   let failed = false
   child.stdin.on('error', () => { failed = true })
   child.stdin.end(payload)
+  const output = createInterface({ input: child.stdout, crlfDelay: Infinity })
+  for await (const line of output) {
+    try { report(JSON.parse(line)) } catch { failed = true }
+  }
   const [code] = await closed
   if (code !== 0 || failed) throw new Error('Build import incomplete')
 }
@@ -178,15 +212,31 @@ export async function initializeBuildStorage(shared, runtime, state, {
     return
   }
   const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
-  if (!persistent(root) || !persistent(shared.utilities) || existsSync(join(root, '.imported-v1'))) return
-  console.log('Preparing build storage. Existing files are verified before moving.')
-  const progress = setInterval(() => console.log('Build storage import is still running.'), 60_000)
+  shared.persistentBuilds = persistent(root) && persistent(shared.utilities)
+  if (!shared.persistentBuilds) return
+  const marker = join(root, '.imported-v2')
+  if (existsSync(join(root, '.imported-v1')) && lstatSync(marker, { throwIfNoEntry: false })?.isFile()) {
+    try { shared.buildSummary = counters(JSON.parse(readFileSync(marker, 'utf8'))) } catch { /* Optional report. */ }
+    return
+  }
+  const progress = shared.buildProgress = { started: Date.now(), phase: 'scan', kind: '', ...counters({}) }
+  logImport(progress)
+  const timer = setInterval(() => logImport(progress), 10_000)
   try {
-    await migrate(state)
-    console.log('Build storage ready.')
+    await migrate(state, undefined, event => {
+      if (!['scan', 'copy', 'verify', 'error', 'failed', 'done'].includes(event.phase)) return
+      const changed = progress.phase !== event.phase
+      if (event.phase === 'copy') progress.transferring ??= Date.now()
+      const kind = ['cargo', 'gradle', 'tools', 'cache'].includes(event.kind) ? event.kind : ''
+      Object.assign(progress, counters(event), { phase: event.phase, kind })
+      if (changed || event.phase === 'error') logImport(progress)
+    })
+    shared.buildSummary = counters(progress)
   } catch {
+    shared.buildSummary = { ...counters(progress), failed: Math.max(1, progress.failed) }
     console.warn('UTR-682: Build import incomplete. Retrying on restart.')
   } finally {
-    clearInterval(progress)
+    clearInterval(timer)
+    delete shared.buildProgress
   }
 }

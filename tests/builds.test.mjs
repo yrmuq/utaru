@@ -88,3 +88,29 @@ print(install('demo',sys.argv[2],['sh','-c',sys.argv[3]]))
 test('offline build migration, deduplication and recovery', async () => {
   await run('python3', ['-B', 'tests/build-migration.py'], { env: { ...process.env, PYTHONPATH: process.cwd() } })
 })
+
+test('storage report only exposes totals for known accounts and projects without following links', async t => {
+  const { measureStorage } = await import('../scripts/storage.mjs')
+  const root = fixture(t)
+  for (const dir of ['core/codex-1', 'core/secret', 'projects/demo', 'projects/.hidden', 'builds/apps/demo/20001',
+    'builds/cache/npm/20001', 'builds/cache/npm/20002', 'utilities', 'terminal', 'skills', 'uploads', 'plugins', 'shared']) {
+    mkdirSync(join(root, dir), { recursive: true })
+    writeFileSync(join(root, dir, 'private'), Buffer.alloc(65536))
+  }
+  symlinkSync(join(root, 'core'), join(root, 'projects/demo/home'))
+  const read = () => measureStorage([{ id: 'one', folder: 'codex-1', uid: 20001 }], ['demo'], root)
+  const data = await read()
+  assert.equal(data.partial, false)
+  assert.equal(data.projects.length, 1)
+  assert.ok(data.sizes.core > data.projects[0].folder)
+  assert.ok(data.accounts[0].home >= 65536)
+  assert.ok(data.accounts[0].cache < data.cache)
+  assert.ok(data.accounts[0].builds >= 65536 && data.accounts[0].builds <= data.projects[0].builds)
+  assert.ok(data.projects[0].builds >= 65536)
+  assert.doesNotMatch(JSON.stringify(data), /secret|codex-1|private|hidden|20002/)
+  rmSync(join(root, 'plugins'), { recursive: true })
+  const partial = await read()
+  assert.equal(partial.partial, true)
+  assert.equal(partial.sizes.plugins, null)
+  assert.equal(partial.sizes.core, data.sizes.core)
+})

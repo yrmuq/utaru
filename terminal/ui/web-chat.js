@@ -40,22 +40,8 @@
       }
     }
     for (const event of ['pointerdown', 'touchstart', 'keydown']) pane.addEventListener(event, cancel, { passive: true });
-    pane.addEventListener('wheel', event => {
-      // Preserve native trackpad gestures, nested scrollers and browser zoom.
-      if (event.ctrlKey || event.shiftKey || event.deltaX || !event.cancelable || event.defaultPrevented ||
-          !animate() || event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(event.deltaY) < 60) {
-        cancel();
-        return;
-      }
-      for (let node = event.target; node && node !== pane; node = node.parentElement) {
-        if (node.scrollHeight > node.clientHeight && /auto|scroll/.test(getComputedStyle(node).overflowY)) return;
-      }
-      const start = frame && Number.isFinite(destination) ? destination : pane.scrollTop;
-      const target = Math.max(0, Math.min(end(), start + event.deltaY));
-      if (target === pane.scrollTop && !frame) return;
-      event.preventDefault();
-      move(target, true);
-    }, { passive: false });
+    // The browser owns manual scrolling. Only programmatic jumps and streaming use animation.
+    pane.addEventListener('wheel', cancel, { passive: true });
     return { cancel, bottom: (smooth = true) => move(Infinity, smooth),
       get following() { return Boolean(frame && destination === Infinity); } };
   };
@@ -1239,76 +1225,62 @@
       return icon;
     }
 
-    function workGroup(key, children, cooked, problem, activity) {
+    function workGroup(key, children, problem) {
       const tag = children.length ? 'details' : 'article';
       let group = groups.get(key);
       if (group?.localName !== tag) {
         group = node(tag, 'web-work-group');
         group.append(node(children.length ? 'summary' : 'header'));
-        if (children.length) group.append(node('div', 'web-work-items'));
-        if (tag === 'details') {
+        if (children.length) {
+          group.append(node('div', 'web-work-items'));
           group.addEventListener('toggle', () => {
-            if (!group.hasAttribute('data-working')) {
-              if (pinnedBottom) requestAnimationFrame(() => { if (pinnedBottom) followLatest(); });
-              return;
-            }
-            if (group.open) {
-              if (pinnedBottom || atBottom()) {
-                pinnedBottom = true;
-                autoExpandWorking = true;
-                followLatest();
-                requestAnimationFrame(() => {
-                  if (pinnedBottom) followLatest();
-                  positionWorkStatus();
-                });
-              }
-            } else if (!group._programmaticToggle) {
-              autoExpandWorking = false;
-            }
-            positionWorkStatus();
+            if (pinnedBottom) requestAnimationFrame(() => { if (pinnedBottom) followLatest(); });
           });
         }
         groups.set(key, group);
       }
-      const label = cooked ? t(379) : '';
-      const state = cooked ? (problem ? 'warning' : 'completed') : '';
-      const title = group.firstElementChild;
-      group.toggleAttribute('data-working', !cooked);
-      const keyLabel = `${label}/${state}/${activity ?? ''}/${document.documentElement.lang}`;
+      const state = problem ? 'warning' : 'completed';
+      const keyLabel = state + '/' + document.documentElement.lang;
       if (group.dataset.label !== keyLabel) {
         group.dataset.label = keyLabel;
-        title.replaceChildren();
-        if (cooked) title.append(node('span', '', label));
-        if (state) title.prepend(outcomeIcon(state));
-        if (activity) {
-          const indicator = activityDot(activity);
-          if (activity === 'working') indicator.setAttribute('aria-hidden', 'true');
-          title.prepend(indicator);
-        }
+        group.firstElementChild.replaceChildren(outcomeIcon(state), node('span', '', t(379)));
       }
-      if (children.length) {
-        reconcile(group.lastElementChild, children);
-        if (!cooked && autoExpandWorking && pinnedBottom && !group.open) {
-          group._programmaticToggle = true;
-          group.open = true;
-          group._programmaticToggle = false;
-        }
-      }
+      if (children.length) reconcile(group.lastElementChild, children);
       return group;
     }
 
-    // Keep a single live label, including when the expandable group has scrolled out of view.
-    function positionWorkStatus() {
-      if (!statusBar) return;
-      const title = messages.querySelector('[data-working] > :is(header, summary)');
-      const rect = title?.getBoundingClientRect();
-      const visible = rect && rect.bottom > scroll.getBoundingClientRect().top && rect.top < dock.getBoundingClientRect().top;
-      const target = visible ? title : statusBar.firstElementChild;
-      if (statusLabel.parentElement !== target) target.append(statusLabel, phaseTime);
-      const hidden = Boolean(visible || !statusLabel.textContent);
-      if (statusBar.hidden !== hidden) {
-        statusBar.hidden = hidden;
-        requestAnimationFrame(() => sizeDock(pinnedBottom || atBottom()));
+    // The live row never leaves the dock. Only its expandable history belongs in the transcript.
+    const liveItems = node('div', 'web-work-items');
+    liveItems.id = 'web-chat-live-items';
+    statusBar.append(statusLabel, phaseTime);
+    statusBar.onclick = () => {
+      if (!liveItems.isConnected) return;
+      autoExpandWorking = !autoExpandWorking;
+      liveItems.hidden = !autoExpandWorking;
+      statusBar.setAttribute('aria-expanded', String(autoExpandWorking));
+      if (autoExpandWorking) jumpToLatest();
+    };
+
+    function syncLiveStatus(status, expandable) {
+      statusBar.hidden = !statusLabel.textContent;
+      if (statusBar.dataset.activity !== (status || '')) {
+        statusBar.dataset.activity = status || '';
+        statusBar.querySelector('.activity-dot')?.remove();
+        if (isBusy(status)) {
+          const dot = activityDot(status);
+          dot.classList.add('activity-dot');
+          dot.setAttribute('aria-hidden', 'true');
+          statusBar.prepend(dot);
+        }
+      }
+      statusBar.disabled = !expandable;
+      if (expandable) {
+        statusBar.setAttribute('aria-controls', liveItems.id);
+        statusBar.setAttribute('aria-expanded', String(autoExpandWorking));
+      } else {
+        statusBar.removeAttribute('aria-controls');
+        statusBar.removeAttribute('aria-expanded');
+        liveItems.replaceChildren();
       }
     }
 
@@ -1321,9 +1293,15 @@
       const flush = (cooked, force = false) => {
         if (!pending.length && !force) return;
         const key = `${density}/${anchor ?? pending[0]?.id ?? turn ?? 'current'}`;
-        usedGroups.add(key);
-        visible.push(workGroup(key, pending.map(item => elements.get(item.id)), cooked,
-          problem || isFailure(outcome), cooked ? undefined : status));
+        const children = pending.map(item => elements.get(item.id));
+        if (cooked) {
+          usedGroups.add(key);
+          visible.push(workGroup(key, children, problem || isFailure(outcome)));
+        } else if (children.length) {
+          reconcile(liveItems, children);
+          liveItems.hidden = !autoExpandWorking;
+          visible.push(liveItems);
+        }
         pending = [];
         grouped = true;
         problem = false;
@@ -1361,14 +1339,9 @@
       }
       const cooking = running && !finished && (!outcome || outcome === 'inProgress');
       flush(!cooking, cooking);
-      if (running && !cooking) {
-        const key = `${density}/active`;
-        usedGroups.add(key);
-        visible.push(workGroup(key, [], false, false, status));
-      }
+      syncLiveStatus(status, visible.at(-1) === liveItems);
       reconcile(messages, visible);
       for (const key of groups.keys()) if (!usedGroups.has(key)) groups.delete(key);
-      positionWorkStatus();
     }
 
     const nearBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 75;
@@ -1380,8 +1353,8 @@
     }
 
     function updateJump() {
-      jump.hidden = !active || !messages.lastElementChild ||
-        messages.lastElementChild.getBoundingClientRect().top < dock.getBoundingClientRect().top;
+      const hidden = !active || !messages.lastElementChild || nearBottom();
+      if (jump.hidden !== hidden) jump.hidden = hidden;
     }
 
     function sizeDock(follow = pinnedBottom || atBottom()) {
@@ -1389,7 +1362,6 @@
       const height = dock.offsetHeight + 'px';
       const phaseOffset = (statusBar && !statusBar.hidden ? Math.ceil(statusBar.getBoundingClientRect().height + 10) : 0) + 'px';
       const scrollbarWidth = (scroll.offsetWidth - scroll.clientWidth) + 'px';
-      const interruptWidth = cancel.offsetWidth + 'px';
       const wrapperRect = wrapper.getBoundingClientRect();
       const formRect = form.getBoundingClientRect();
       const formRadius = parseFloat(getComputedStyle(form).borderBottomLeftRadius) || 0;
@@ -1406,9 +1378,6 @@
       if (wrapper.style.getPropertyValue('--chat-scroll-bottom-clip') !== bottomClip) {
         wrapper.style.setProperty('--chat-scroll-bottom-clip', bottomClip);
       }
-      if (wrapper.style.getPropertyValue('--chat-interrupt-width') !== interruptWidth) {
-        wrapper.style.setProperty('--chat-interrupt-width', interruptWidth);
-      }
       if (follow) followLatest();
       updateJump();
     }
@@ -1416,7 +1385,6 @@
     function jumpToLatest() {
       pinnedBottom = true;
       followLatest();
-      positionWorkStatus();
     }
 
     function inputHeightBounds() {
@@ -2194,7 +2162,6 @@
         motion.cancel();
         if (scroll.scrollTop !== top) scroll.scrollTop = top;
       }
-      positionWorkStatus();
       updateJump();
       if (before !== current?.info?.status && !localAction) serverChanged();
     }
@@ -2535,6 +2502,7 @@
       renderSteps([]);
       setStopArmed(false);
       showElapsed(session?.status);
+      syncLiveStatus(session?.status, false);
       updateScheduleBadge(null);
       if (!session) return;
       provider = owner?.provider;
@@ -3043,18 +3011,13 @@
       }
       lastScrollTop = currentTop;
       updateJump();
-      positionWorkStatus();
     }, { passive: true });
     scroll.addEventListener('wheel', event => {
-      if (event.deltaY < 0) {
-        pinnedBottom = false;
-        positionWorkStatus();
-      }
+      if (event.deltaY < 0) pinnedBottom = false;
     }, { passive: true });
     const transcriptResize = new ResizeObserver(() => {
       if (pinnedBottom) followLatest();
       updateJump();
-      positionWorkStatus();
     });
     transcriptResize.observe(messages);
     const dockResize = new ResizeObserver(() => sizeDock());

@@ -12,6 +12,7 @@ export function explicitlySignedOut(error) {
 }
 
 function quotaIssue(error) {
+  if (error.emptyAgyUsage) return 'cli-empty'
   const details = [error.code, error.message, error.stderr, error.stdout, error.rpcData].filter(Boolean).join('\n')
   if (/\b(?:(?:(?:unexpected|unrecogni[sz]ed|unknown|unsupported) (?:option|flag|argument)|no such option|flag provided but not defined)[^\n]*-[\w-]+|invalid value[^\n]*for[^\n]*--[\w-]+|(?:required arguments were not provided|required arguments are missing):\s*\n\s*<?--[\w-]+)/i.test(details)) return 'flags'
   if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) return 'network'
@@ -61,20 +62,17 @@ export function usageErrorDetail(error) {
 
 function parseUsageJson(stdout) {
   const raw = typeof stdout === 'string' ? stdout.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').trim() : ''
-  try {
-    return JSON.parse(raw)
-  } catch (error) {
-    const start = raw.indexOf('{'), end = raw.lastIndexOf('}')
-    if (start >= 0 && end > start) {
-      try { return JSON.parse(raw.slice(start, end + 1)) } catch { /* Try individual lines below. */ }
-    }
-    const lines = raw.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-    for (let i = lines.length - 1; i >= 0; i--) {
-      if (lines[i].startsWith('{') && lines[i].endsWith('}')) {
-        try { return JSON.parse(lines[i]) } catch { /* keep trying */ }
-      }
-    }
-    throw error
+  if (!raw) return
+  const start = raw.indexOf('{'), end = raw.lastIndexOf('}')
+  if (start < 0 || end <= start) return
+  // Ignore startup notices and unrelated stream events, including the final "done".
+  const payload = raw.slice(start, end + 1)
+  for (const candidate of [payload, ...payload.split(/\r?\n/).reverse()]) {
+    if (!candidate.trimStart().startsWith('{')) continue
+    try {
+      const value = JSON.parse(candidate)
+      if (value?.command || value?.error || value?.status?.toUpperCase?.() === 'ERROR') return value
+    } catch { /* Skip non-JSON diagnostics. */ }
   }
 }
 
@@ -210,8 +208,14 @@ export class Usage {
     if (cached && !cached.unavailable && (force ? now - cached.at < 10_000 : !resets && now - cached.at < cacheTime)) return cached
     const generation = this.#generation(profile.id)
     let previous = cached
-    const pending = this.#query(profile)
+    const pending = this.#query(profile, cached?.issue === 'cli-empty' && cached.attempts % 2 === 1)
       .catch(async error => {
+        if (error.emptyAgyUsage && !cached && Date.now() - now < 5000) {
+          previous = usageFailure(cached, 'cli-empty')
+          await delay(750)
+          if (this.#generation(profile.id) !== generation) throw error
+          return this.#query(profile, true)
+        }
         // Give a fresh Codex login one short retry within the five-attempt budget.
         if ((cached && !signedInSinceSetup) || error.rpcMethod !== 'account/rateLimits/read' ||
             error.code !== -32603 || quotaIssue(error) !== 'network' || Date.now() - now > 5000) throw error
@@ -222,7 +226,8 @@ export class Usage {
       })
       .catch(error => {
         const issue = quotaIssue(error)
-        const detail = error instanceof SyntaxError ? 'Invalid CLI JSON' : usageErrorDetail(error)
+        const detail = error.emptyAgyUsage ? (error.code ? 'exit ' + error.code : '') :
+          error instanceof SyntaxError ? 'Invalid CLI JSON' : usageErrorDetail(error)
         if (issue === 'unknown') {
           const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
           console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
@@ -245,7 +250,7 @@ export class Usage {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
           this.#entries.set(profile.id, result)
           if (windows.length) this.onSnapshot?.(profile, result)
-          else if (profile.provider === 'antigravity' && ['service', 'network', 'invalid-response', 'no-quota'].includes(result.issue)) {
+          else if (profile.provider === 'antigravity' && ['service', 'network', 'invalid-response', 'no-quota', 'cli-empty'].includes(result.issue)) {
             console.warn('UTR-184', profile.id, result.issue, { attempt: result.attempts, manualOnly: result.manualOnly })
           }
         }
@@ -274,12 +279,27 @@ export class Usage {
     return { outcome, usage: await this.read(profile) }
   }
 
-  async #query(profile) {
+  async #query(profile, stream = false) {
     if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false }
     if (profile.provider === 'antigravity') {
       await this.sandbox.bus(profile).catch(() => {})
-      const result = await this.sandbox.runCli(profile, ['usage', '--json'])
-      const data = parseUsageJson(result.stdout)
+      const args = stream ? ['usage', '--output-format', 'stream-json'] : ['usage', '--json']
+      let result, failure
+      try {
+        result = await this.sandbox.runCli(profile, args)
+      } catch (error) {
+        // Keep structured output even when the CLI exits with a nonzero code.
+        if (error.code !== 1) throw error
+        failure = result = error
+      }
+      const data = parseUsageJson(result.stdout) ?? parseUsageJson(result.stderr)
+      if (!data) {
+        if (failure && (usageErrorDetail(failure) !== 'exit 1' || quotaIssue(failure) !== 'unknown')) throw failure
+        if (!failure && (result.stdout?.trim() || result.stderr?.trim())) throw new SyntaxError('Invalid usage response')
+        throw Object.assign(new Error('Antigravity CLI returned no quota output'), {
+          code: failure?.code, emptyAgyUsage: true,
+        })
+      }
       if ((typeof data?.status === 'string' && data.status.toUpperCase() !== 'SUCCESS') || data?.error) {
         const message = typeof data.error === 'string' ? data.error
           : data.error?.message || data.response || data.message || `status=${data.status}`

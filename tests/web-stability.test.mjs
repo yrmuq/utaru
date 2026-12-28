@@ -83,6 +83,42 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('storage, provider preference and short titles keep full names available', async t => {
+    const { page, handlers } = await setup(browser, t)
+    let scans = 0
+    handlers['/storage'] = () => ({ json: {
+      sizes: { core: 1200000000, projects: 3450000, builds: 4000 }, persistent: true,
+      apps: 1000, cache: 3000, projects: [{ name: 'sample', builds: 1000, folder: 3450000 }],
+      accounts: [{ id: 'one', home: 1200000, builds: 1000, cache: 3000 }],
+      summary: { completed: ++scans, failed: 0, skipped: 2, movedBytes: 123000000 },
+    } })
+    const title = '👩‍💻1234567890123456789'
+    await page.evaluate(title => {
+      snapshot.projects[0].chats = [{ id: 'A', title, profile: 'one' }]
+      render()
+    }, title)
+    const header = page.locator('.contour-title').first()
+    assert.equal(await header.textContent(), '👩‍💻12345678901234…')
+    assert.equal(await header.getAttribute('title'), title)
+    const provider = page.locator('.account-header .provider-label').first()
+    assert.equal(await provider.isVisible(), false)
+    await page.evaluate(() => openSettingsDialog('appearance'))
+    await page.locator('.pref-entry').filter({ hasText: 'Показ среды аккаунта' }).click()
+    assert.equal(await provider.isVisible(), true)
+    assert.equal(await page.evaluate(() => localStorage.getItem('utaru.prefProvider')), 'on')
+    await page.locator('#settings-tab-data').click()
+    const result = page.locator('#storage-result')
+    await result.locator('table').first().waitFor()
+    assert.match(await result.innerText(), /\/core/)
+    await result.getByText('По аккаунтам').click()
+    assert.match(await result.innerText(), /Test/)
+    await result.getByText('По проектам').click()
+    assert.match(await result.innerText(), /sample/)
+    await page.locator('#storage-refresh').click()
+    await result.getByText(/Перенесено 2/).waitFor()
+    assert.equal(scans, 2)
+  })
+
   await t.test('chat scroll honors reduced motion and the original timer confirms before stopping', async t => {
     const { page, posts } = await setup(browser, t)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -105,17 +141,21 @@ test('browser operations remain attached to their original chats and dialogs', {
       const el = document.getElementById('web-chat-scroll')
       return el.scrollTop > 300 && el.scrollTop + el.clientHeight >= el.scrollHeight - 2
     })
-    const wheel = () => pane.evaluate(el => {
-      const event = new WheelEvent('wheel', { deltaY: -220, cancelable: true })
-      const before = el.scrollTop
-      el.dispatchEvent(event)
-      return { smoothed: event.defaultPrevented, stayed: el.scrollTop === before }
-    })
     const bottom = await pane.evaluate(el => el.scrollTop)
-    assert.deepEqual(await wheel(), { smoothed: true, stayed: true })
+    await page.evaluate(() => { window.liveStatus = document.getElementById('web-chat-status') })
+    await pane.hover()
+    await page.mouse.wheel(0, -220)
     await page.waitForFunction(top => document.getElementById('web-chat-scroll').scrollTop <= top - 218, bottom)
+    await page.locator('#web-chat-jump').waitFor()
+    const layout = await page.evaluate(() => {
+      const rect = id => document.getElementById('web-chat-' + id).getBoundingClientRect()
+      const status = rect('status'), jump = rect('jump'), timer = rect('interrupt')
+      return [document.querySelectorAll('.web-work-label').length, liveStatus === document.getElementById('web-chat-status'),
+        status.bottom === timer.bottom, jump.bottom === timer.bottom, jump.height === status.height,
+        rect('input-panel').top - timer.bottom]
+    })
+    assert.deepEqual(layout, [1, true, true, true, true, 8])
     await page.emulateMedia({ reducedMotion: 'reduce' })
-    assert.deepEqual(await wheel(), { smoothed: false, stayed: true })
     await page.locator('#web-chat-jump').click()
     assert.ok(Math.abs((await pane.evaluate(el => el.scrollTop)) - bottom) <= 2)
     await stop.click()

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { initializeBuildStorage } from './builds.mjs'
+import { measureStorage } from './storage.mjs'
 import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -43,6 +44,7 @@ import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatTh
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
+let measuringStorage
 const data = '/core'
 const runtime = '/run/utaru'
 const initialPassword = process.env.UTARU_WEB_PASSWORD || ''
@@ -678,7 +680,7 @@ const server = createServer(async (request, response) => {
     webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
     if (method === 'GET' && path === '/livez') return json(response, 200, { ok: true, ready: healthy })
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
-    if (!healthy) return startingResponse(request, response, path)
+    if (!healthy) return startingResponse(request, response, path, shared.buildProgress)
     if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
     if (webhookRequest) {
       const botToken = (request.headers.authorization || '').match(/^Bearer\s+bot_/i) || request.headers['x-webhook-token']?.startsWith('bot_')
@@ -876,6 +878,11 @@ const server = createServer(async (request, response) => {
     if (method === 'GET' && path === '/api/policy') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
       return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
+    }
+    if (!request.native && method === 'GET' && path === '/api/storage') {
+      measuringStorage ??= measureStorage(state.profiles(), state.projectNames()).finally(() => { measuringStorage = null })
+      return json(response, 200, { ...await measuringStorage, summary: shared.buildSummary,
+        persistent: Boolean(shared.persistentBuilds) })
     }
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()

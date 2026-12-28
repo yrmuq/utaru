@@ -79,3 +79,34 @@ with tempfile.TemporaryDirectory() as test:
     put(projects / 'demo/valid/target/keep')
     storage.migrate(*args)
     assert (projects / 'demo/valid/target/keep').is_file()
+
+    # A previous installation already has a v1 marker and a newly populated target.
+    (builds / '.imported-v2').unlink()
+    module = projects / 'demo/mobile'
+    put(module / 'build.gradle.kts')
+    put(module / '.gitignore', '/build/')
+    put(module / 'build/outputs/app.apk')
+    put(module / 'build/intermediates/manifest')
+    put(module / 'build/kotlinToolingMetadata/project.json')
+    subprocess.run(['git', 'init', '-q', module], check=True)
+    put(builds / 'apps/demo/20001/gradle/mobile/build/current', 'preserve')
+    put(projects / 'demo/.tools/gradle-home/caches/CACHEDIR.TAG')
+    cache = projects / 'demo/.tools/gradle-home/caches'
+    put(cache / 'modules-2/cache')
+    put(projects / 'demo/.tools/gradle-home/gradle.properties', 'private')
+    put(core / 'agy-1/.cache/go-build/data')
+    (builds / 'cache/go/20002').mkdir(parents=True)
+    events = []
+    storage.migrate(*args, report=events.append)
+    assert (builds / 'apps/demo/20001/gradle/mobile/build/current').read_text() == 'preserve'
+    assert (builds / 'apps/demo/20001/imported/mobile/build/outputs/app.apk').is_file()
+    assert not (module / 'build').exists()
+    assert cache.is_symlink() and (cache / 'modules-2/cache').is_file()
+    assert (cache.parent / 'gradle.properties').read_text() == 'private'
+    assert (builds / 'cache/go/20002/data').is_file()
+    assert {e['phase'] for e in events} >= {'scan', 'copy', 'verify', 'done'}
+    assert events[-1]['completed'] == 3 and events[-1]['processedBytes'] == events[-1]['totalBytes']
+    assert events[-1]['movedBytes'] > 0
+    assert (builds / '.imported-v2').is_file()
+    storage.migrate(*args, report=lambda e: events.clear())
+    assert events

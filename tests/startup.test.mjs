@@ -71,6 +71,7 @@ from pathlib import Path
 base = Path(__file__).parent
 data = json.load(sys.stdin)
 assert data == {'profiles':[{'uid':20001,'folder':'codex-1'}], 'assignments': {'demo':20001}}
+print(json.dumps(dict(phase='copy', kind='cache', total=2, totalBytes=4194304, currentBytes=1048576, private='secret')), flush=True)
 (base / 'copying').touch()
 for _ in range(500):
     if (base / 'finish').exists():
@@ -79,19 +80,23 @@ for _ in range(500):
     time.sleep(.01)
 sys.exit(1)
 `)
-  const server = createServer((request, response) => startingResponse(request, response, request.url))
+  const server = createServer((request, response) => startingResponse(request, response, request.url, shared.buildProgress))
   server.listen(0, '127.0.0.1')
   t.after(() => server.close())
   await once(server, 'listening')
   const url = 'http://127.0.0.1:' + server.address().port
-  const ready = initializeBuildStorage(shared, dir, state, { root, readMounts, migrate: s => importBuilds(s, script) })
+  const ready = initializeBuildStorage(shared, dir, state, { root, readMounts, migrate: (s, _, report) => importBuilds(s, script, report) })
   try {
-    for (let i = 0; i < 300 && !existsSync(join(dir,'copying')); ++i) await sleep(10)
+    for (let i = 0; i < 300 && shared.buildProgress?.phase !== 'copy'; ++i) await sleep(10)
     assert.ok(existsSync(join(dir, 'copying')))
     for (const [language, phrase] of [['ru-RU', 'запускается'], ['en', 'starting']]) {
       const page = await fetch(url, { headers: { 'Accept-Language': language } })
       assert.equal(page.status, 503)
-      assert.match(await page.text(), new RegExp(phrase))
+      const html = await page.text()
+      assert.match(html, new RegExp(phrase))
+      assert.match(html, /25%/)
+      assert.match(html, /progress max="100" value="25"/)
+      assert.doesNotMatch(html, /secret|codex-1/)
     }
     const response = await fetch(url + '/api/v1/chat/prompt', { method: 'POST' })
     assert.equal(response.status, 503)
@@ -108,12 +113,23 @@ sys.exit(1)
 test('temporary and already imported volumes do not move existing data', async t => {
   for (const type of ['tmpfs','ramfs','ext4']) {
     const { dir, shared, root, readMounts } = fixture(t, type)
-    if (type === 'ext4') writeFileSync(join(root, '.imported-v1'), '')
+    if (type === 'ext4') {
+      writeFileSync(join(root, '.imported-v1'), '')
+      writeFileSync(join(root, '.imported-v2'), '{}')
+    }
     let runs = 0
     await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { runs++ } })
     assert.equal(runs, 0)
     assert.ok(shared.builds && shared.toolPublisher)
   }
+})
+
+test('v1 storage is scanned again on persistent mounts', async t => {
+  const { dir, shared, root, readMounts } = fixture(t)
+  writeFileSync(join(root, '.imported-v1'), '')
+  let ran = false
+  await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { ran = true } })
+  assert.equal(ran, true)
 })
 
 test('unavailable builds, conflicting tools and an interrupted copy do not abort startup', async t => {

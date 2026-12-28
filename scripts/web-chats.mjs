@@ -75,6 +75,7 @@ class WebChat {
   #finalAgent
   #userCount = 0
   #previousPrompt
+  #needsTitle
   #turnEdited = false
   #cancelled = false
   #soundSeq = 0
@@ -106,6 +107,7 @@ class WebChat {
   constructor(sandbox, state, profile, options) {
     this.info = { id: options.id || randomUUID(), view: 'utaru', profile: profile.id, project: options.project, writable: options.writable,
       mode: options.mode, chat: options.chat, status: 'idle' }
+    this.#needsTitle = options.mode === 'new' && !options.chat
     this.authToken = randomUUID()
     this.chatSocket = options.chatSocket || null
     this.state = state
@@ -1156,6 +1158,11 @@ class WebChat {
     if (!item || this.#closed) return
     this.#sending = null
     if (accepted) {
+      if (this.#needsTitle && this.info.chat && item.action === 'prompt') {
+        this.#needsTitle = false
+        try { this.state.saveAutomaticTitle?.(this.info, item.text) }
+        catch { console.warn('UTR-694: Could not save a short chat title.') }
+      }
       try {
         this.state.saveQueue?.(this.info, this.#queue)
         return

@@ -759,7 +759,7 @@ function recoverVisibleQuotas() {
   if (document.visibilityState === 'visible') snapshot.profiles.forEach(recoverQuota)
 }
 
-const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272, network: 1682 }
+const usageIssueLabels = { flags: 265, auth: 268, 'rate-limit': 269, service: 270, 'no-quota': 271, 'invalid-response': 272, network: 1682, 'cli-empty': 1742 }
 
 function positionUsageIssue() {
   const anchor = [...usageStrip.querySelectorAll('[data-usage-issue]')].find(
@@ -2371,7 +2371,7 @@ function renderChat(project, chat) {
     indicators.append(badge)
   }
   if (foreign && (showAllChats || !project.profile) && owner?.avatar) indicators.append(avatar(owner))
-  button.append(indicators, element('span', 'chat-row-title', title))
+  button.append(indicators, element('span', 'chat-row-title', clampHeaderPart(title)))
   if (foreign) {
     const ro = element('span', 'ro-badge', 'ro')
     ro.title = t(31)
@@ -2905,11 +2905,15 @@ function renderAccount(account, projects) {
   return group
 }
 
+const headerSegments = Intl.Segmenter && new Intl.Segmenter(undefined, { granularity: 'grapheme' })
 function clampHeaderPart(value, limit = 15) {
   if (!value) return ''
-  const chars = Array.from(String(value))
-  if (chars.length <= limit) return String(value)
-  return chars.slice(0, limit).join('').trimEnd() + '…'
+  let prefix = '', length = 0
+  for (const part of headerSegments?.segment(String(value)) ?? String(value)) {
+    if (length++ === limit) return prefix.trimEnd() + '…'
+    prefix += part.segment ?? part
+  }
+  return prefix
 }
 
 async function restartChat(project, chat) {
@@ -3108,7 +3112,11 @@ function render() {
     if(chatSession&&!appearanceDemo){
       labelNode.classList.add('contour-project')
       labelNode.removeAttribute('title')
-      const chatName=element('strong','contour-title',sessionLabel(session,false))
+      labelNode.textContent = clampHeaderPart(projectLabel)
+      labelNode.title = projectLabel
+      const title = sessionLabel(session, false)
+      const chatName = element('strong', 'contour-title', clampHeaderPart(title))
+      chatName.title = title
       if(projectLabel)identity.append(element('span','crumb-divider','·'))
       identity.append(chatName)
     }else if(session.project&&!appearanceDemo){
@@ -4693,6 +4701,75 @@ function clampSettingsDialog(x, y) {
   settingsDialog.style.top = `${top / scale}px`
 }
 
+let storageReading
+const storageResult = byId('storage-result')
+const storageRefresh = byId('storage-refresh')
+function storageSize(bytes) {
+  if (!Number.isFinite(bytes)) return '—'
+  const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte']
+  const unit = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log10(bytes || 1) / 3)))
+  return (bytes / (1000 ** unit)).toLocaleString(catalog?.code || 'en', {
+    style: 'unit', unit: units[unit], maximumFractionDigits: 1,
+  })
+}
+
+function renderStorage(data) {
+  const { sizes, summary, accounts, projects } = data
+  storageResult.replaceChildren()
+  function note(text) { storageResult.append(element('p', 'storage-note', text)) }
+  if (!data.persistent) note(t(1763))
+  if (summary) {
+    note(t(1762, { size: storageSize(summary.movedBytes) }) + ' · ' + t(1752, summary))
+    if (summary.failed) note(t(1747))
+  }
+  if (data.partial) note(t(1760))
+  function table(parent, rows) {
+    const grid = element('table', 'storage-sizes')
+    for (const [label, ...values] of rows) {
+      const row = grid.insertRow()
+      const name = element('th', '', label)
+      name.scope = 'row'
+      row.append(name)
+      for (const value of values) {
+        row.append(typeof value === 'string' ? element('th', '', value) : element('td', '', storageSize(value)))
+      }
+    }
+    parent.append(grid)
+  }
+  const roots = Object.entries(sizes).map(([name, bytes]) => ['/' + name, bytes])
+  roots.splice(roots.findIndex(([path]) => path === '/builds') + 1, 0,
+    ['↳ apps', data.apps], ['↳ cache', data.cache])
+  table(storageResult, roots)
+  function group(title, columns, rows) {
+    if (!rows.length) return
+    const details = element('details')
+    details.append(element('summary', '', t(title)))
+    table(details, [['', ...columns], ...rows])
+    storageResult.append(details)
+  }
+  group(1764, [t(1767), t(1757)], projects.map(p => [p.name, p.folder, p.builds]))
+  group(1765, ['/core', t(1757), t(1766)], accounts.map(a =>
+    [profile(a.id)?.label || a.id, a.home, a.builds, a.cache]))
+}
+
+async function loadStorage(refresh = false) {
+  if (storageRefresh.disabled) return
+  if (!refresh && storageReading?.expires > Date.now()) return renderStorage(storageReading.data)
+  storageRefresh.disabled = true
+  storageResult.textContent = t(1759)
+  try {
+    const data = await api('/storage')
+    renderStorage(data)
+    storageReading = { data, expires: Date.now() + 30_000 }
+  } catch {
+    storageReading = null
+    storageResult.textContent = t(1761)
+  } finally {
+    storageRefresh.disabled = false
+  }
+}
+storageRefresh.onclick = () => loadStorage(true)
+
 function selectSettingsTab(tab) {
   if (tab !== 'main' && tab !== 'notifications') hideAppearanceMenus()
   const tabs = [
@@ -4715,6 +4792,7 @@ function selectSettingsTab(tab) {
     panel.hidden = !selected
   }
   UtaruLayout.showSettingsPage(tab)
+  if (tab === 'data') void loadStorage()
   if (tab === 'proxy') void proxyUi.open()
   if (tab === 'skills') void globalSkills.load()
   if (tab === 'plugins') void globalPlugins.load()
