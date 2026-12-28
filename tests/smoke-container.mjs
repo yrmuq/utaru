@@ -141,6 +141,16 @@ async function terminal(profile, project, mode, chat, input, marker, interact, l
 }
 
 try {
+  docker('run', '--rm', '--network', 'none', '--entrypoint', 'sh', image, '-ec', `
+    test -x /usr/local/bin/gh
+    test -x /usr/local/bin/utaru-chrome-mcp
+    test -x /usr/local/bin/chromium
+    test ! -e /usr/bin/pebble
+    test -e /var/lib/dpkg/status
+    test "$(id -u coder)" = 1000
+    test -z "$(find /opt/utaru/node_modules "$PLAYWRIGHT_BROWSERS_PATH" /usr/local/bin/mise -newermt @0 -print -quit)"
+    node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath(), 1)"
+  `)
   execFileSync('bash', ['tests/proxy-smoke.sh', image], { stdio: 'inherit' })
   docker('run', '--rm', '--network', 'none', '-v', process.cwd() + '/scripts/agent-skills:/skills:ro',
     '--entrypoint', 'node', image, '--input-type=module', '-e', `
