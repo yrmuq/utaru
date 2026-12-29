@@ -2157,14 +2157,45 @@ function parseProjectDestination(value) {
   return { profile: value, list: null }
 }
 
-function projectAccounts() {
-  const lists = snapshot.projectLists || []
-  if (!lists.length) return [['', t(17)], ...snapshot.profiles.map(account => [account.id, account.label])]
-  return [
-    ['', t(17)],
-    { group: t(1219), items: snapshot.profiles.map(account => [account.id, account.label]) },
-    { group: t(1218), items: lists.map(list => ['list:' + list.id, list.name]) },
-  ]
+function projectDestinations(project) {
+  const root = element('div', 'project-destinations')
+  root.setAttribute('role', 'radiogroup')
+  root.setAttribute('aria-label', t(362))
+  const current = projectDestinationValue(project.profile, project.list)
+
+  function choice(value, title, icon, accent) {
+    const row = element('label', 'project-destination')
+    row.title = title
+    const input = element('input')
+    input.type = 'radio'
+    input.name = 'profile'
+    input.value = value
+    input.checked = value === current
+    const check = element('span', 'destination-check')
+    check.innerHTML = UtaruLayout.icon('check', 15)
+    if (accent) row.style.setProperty('--destination-color', accent)
+    row.append(input, icon, element('span', 'destination-title', title), check)
+    return row
+  }
+
+  function column(title, choices) {
+    const section = element('section', 'destination-group')
+    section.setAttribute('aria-label', title)
+    const options = element('div', 'destination-options')
+    options.append(...choices)
+    if (!choices.length) options.append(element('p', 'destination-empty', t(1205)))
+    section.append(element('h3', '', title), options)
+    root.append(section)
+  }
+
+  column(t(1219), snapshot.profiles.filter(account => !account.deleting || account.id === current)
+    .map(account => choice(account.id, account.label, avatar(account), account.accent ?? providerColors[account.provider])))
+  column(t(1218), (snapshot.projectLists || []).map(list =>
+    choice(projectDestinationValue(null, list.id), list.name, listBadge(list.emoji))))
+  const unassigned = element('span', 'destination-icon')
+  unassigned.innerHTML = UtaruLayout.icon('archive', 16)
+  root.append(choice('', t(17), unassigned))
+  return root
 }
 
 function terminalProjects() {
@@ -2223,16 +2254,17 @@ async function bind(name, assignedProfile, assignedList = null) {
 }
 
 async function projectOptions({ name, profile, note, list }) {
-  const current = { name, profile, note: note || '', list: profile ? null : (list || null) }
+  const current = { name, profile: profile ?? null, note: note || '', list: profile ? null : (list || null) }
+  const destinations = projectDestinations(current)
   const editor = await policyUi.editor(current, [
     field('name', t(1168), { required: true, value: name }),
     field('note', t(1210), { value: current.note, limit: 160 }),
-    field('profile', t(19), { values: projectAccounts(), value: projectDestinationValue(current.profile, current.list) }),
+    destinations,
   ])
   ask(t(961), [editor.root], async form => {
     const name = form.get('name')
     const nextNote = String(form.get('note') || '').replace(/[\r\n]+/g, ' ').trim()
-    const { profile: owner, list: nextList } = parseProjectDestination(form.get('profile'))
+    const { profile: owner, list: nextList } = form.has('profile') ? parseProjectDestination(form.get('profile')) : current
     const policy = editor.changed() ? editor.value() : null
     try {
       if (name !== current.name) {
@@ -2255,6 +2287,11 @@ async function projectOptions({ name, profile, note, list }) {
       await refresh()
     }
   })
+  const row = destinations.querySelector('.destination-options .project-destination:has(:checked)')
+  if (row) {
+    const options = row.parentElement
+    options.scrollTop = row.offsetTop - (options.clientHeight - row.offsetHeight) / 2
+  }
 }
 
 function deleteProject(project) {
@@ -2636,6 +2673,12 @@ function wireProjectDrag(row, project) {
     function paint() {
       cancelAnimationFrame(frame)
       preview.style.transform = 'translate(' + (x + 10) + 'px, ' + (y + 10) + 'px)'
+      const bounds = layout.getBoundingClientRect()
+      if (x >= bounds.left && x <= bounds.right) {
+        const before = layout.scrollTop
+        layout.scrollTop += y < bounds.top + 32 ? -8 : y > bounds.bottom - 32 ? 8 : 0
+        if (before !== layout.scrollTop) frame = requestAnimationFrame(paint)
+      }
       const hit = document.elementFromPoint(x, y)
       const group = hit?.closest('.account')
       if (target !== group) {
@@ -2644,13 +2687,6 @@ function wireProjectDrag(row, project) {
         markProjectDrop(null)
       }
       projectTargets.get(group)?.(hit, y, false)
-      const sidebar = byId('sidebar-scroll')
-      const bounds = sidebar.getBoundingClientRect()
-      if (x >= bounds.left && x <= bounds.right) {
-        const before = sidebar.scrollTop
-        sidebar.scrollTop += y < bounds.top + 32 ? -8 : y > bounds.bottom - 32 ? 8 : 0
-        if (before !== sidebar.scrollTop) frame = requestAnimationFrame(paint)
-      }
     }
     function finish(event) {
       if (event?.pointerId != null && event.pointerId !== pointerId) return
@@ -2680,6 +2716,9 @@ function wireProjectDrag(row, project) {
     }, { signal, passive: false })
     window.addEventListener('pointerup', finish, { signal })
     window.addEventListener('pointercancel', finish, { signal })
+    row.addEventListener('lostpointercapture', event => {
+      if (event.target === row) finish(event)
+    }, { signal })
     window.addEventListener('blur', finish, { signal })
     window.addEventListener('keydown', event => { if (event.key === 'Escape') finish() }, { signal })
     row.addEventListener('contextmenu', event => { if (preview) event.preventDefault() }, { signal })
@@ -2687,20 +2726,21 @@ function wireProjectDrag(row, project) {
 }
 
 function wireProjectDrop(group, projects, assignedProfile, assignedList = null) {
-  const sameContainer = item => item.profile === assignedProfile && (item.profile ? null : (item.list ?? null)) === assignedList
+  const sameContainer = item => (item.profile ?? null) === assignedProfile && (item.profile ? null : (item.list ?? null)) === assignedList
   projectTargets.set(group, async (target, clientY, drop) => {
     const item = drag
-    const position = sameContainer(item) ? projectDrop({ target, clientY }, projects) : null
+    const moving = !sameContainer(item)
+    const position = moving ? null : projectDrop({ target, clientY }, projects)
     if (!drop) {
       markProjectDrop(position?.block, position?.after)
-      if (!sameContainer(item)) group.dataset.dragOver = 'true'
+      if (moving) group.dataset.dragOver = 'true'
       return
     }
     try {
       if (position) {
         await api('/projects/reorder', { name: item.name, profile: assignedProfile, list: assignedList, before: position.before })
         await refresh()
-      } else if (!sameContainer(item)) await bind(item.name, assignedProfile, assignedList)
+      } else if (moving) await bind(item.name, assignedProfile, assignedList)
     } catch (error) { report(error) }
   })
 }
@@ -2901,7 +2941,7 @@ function renderAccount(account, projects) {
   }
   if (query && !renderedCount) return null
   group.append(children)
-  wireProjectDrop(group, projects, account?.id ?? null, null)
+  if (!account?.deleting) wireProjectDrop(group, projects, account?.id ?? null, null)
   return group
 }
 

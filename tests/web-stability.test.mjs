@@ -83,6 +83,102 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('dragging a project tints just the destination and clears it on cancel and drop', async t => {
+    const { page, state, posts } = await setup(browser, t)
+    state.profiles[1].accent = '#e14a72'
+    state.projectLists = [{ id: 'later', name: 'Later' }]
+    state.projects.push({ name: 'inside', profile: null, list: 'later', chats: [] })
+    await page.evaluate(() => refresh())
+    const source = page.locator('.project-name[data-project="sample"]')
+    const account = page.locator('.account:has([data-account="two"])')
+    const list = page.locator('.account-list')
+    const target = page.locator('#sidebar-scroll .account[data-drag-over]')
+    const moves = () => posts.filter(post => post.endpoint === '/projects/bind')
+    const tint = node => node.evaluate(el => getComputedStyle(el).backgroundImage)
+    const start = async () => {
+      await source.hover()
+      await page.mouse.down()
+    }
+    const over = async node => {
+      const box = await node.boundingBox()
+      await page.mouse.move(box.x + 20, box.y + box.height / 2, { steps: 4 })
+      assert.equal(await target.count(), 1)
+    }
+    await list.locator('.account-identity').click()
+    await start()
+    await over(account)
+    const accountTint = await tint(account)
+    assert.notEqual(accountTint, 'none')
+    assert.equal(await tint(list), 'none')
+    await over(list)
+    assert.equal(await tint(account), 'none')
+    assert.notEqual(await tint(list), 'none')
+    assert.notEqual(await tint(list), accountTint)
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    assert.equal(await target.count(), 0)
+    assert.equal(moves().length, 0)
+    await start()
+    await over(list)
+    const request = page.waitForRequest(req => req.url().endsWith('/api/projects/bind'))
+    await page.mouse.up()
+    await request
+    await page.waitForFunction(() => !document.querySelector('.project-drag-preview'))
+    assert.equal(await target.count(), 0)
+    assert.deepEqual(moves().map(p => p.body), [{ name: 'sample', profile: null, list: 'later' }])
+  })
+
+  await t.test('project settings separate accounts and lists but submit a single destination', async t => {
+    const { page, handlers, state, posts } = await setup(browser, t)
+    const empty = { tools: [], skills: [], plugins: [] }
+    handlers['/policy'] = () => ({ json: { catalog: empty, policy: empty } })
+    handlers['/projects/bind'] = body => {
+      Object.assign(state.projects[0], body)
+      return { json: {} }
+    }
+    state.profiles[0].avatar = '🐏'
+    state.projectLists = [{ id: 'later', name: 'Test', emoji: '📦' }]
+    await page.evaluate(() => refresh())
+    const open = async () => {
+      await page.locator('.project-name[data-project="sample"]').hover()
+      await page.locator('.project-more[data-project="sample"]').click()
+      await page.locator('#project-settings').click()
+      await page.locator('#dialog .project-destinations').waitFor()
+    }
+    const save = async () => {
+      await page.locator('#dialog-save').click()
+      await page.locator('#dialog').waitFor({ state: 'hidden' })
+    }
+    const groups = page.locator('.project-destinations .destination-group')
+    const selected = page.locator('.project-destinations input:checked')
+    const moves = () => posts.filter(post => post.endpoint === '/projects/bind').map(p => p.body)
+    await open()
+    assert.equal(await groups.count(), 2)
+    assert.equal(await selected.inputValue(), 'one')
+    assert.equal(await groups.first().locator('.project-destination').count(), 2)
+    assert.equal(await groups.last().locator('.project-destination').count(), 1)
+    await groups.last().locator('input').check()
+    assert.equal(await selected.inputValue(), 'list:later')
+    await page.locator('#dialog-cancel').click()
+    assert.equal(moves().length, 0)
+    await open()
+    await groups.last().locator('input').check()
+    await save()
+    assert.deepEqual(moves(), [{ name: 'sample', profile: null, list: 'later' }])
+    await open()
+    assert.equal(await selected.inputValue(), 'list:later')
+    await groups.first().locator('input[value="two"]').check()
+    await save()
+    assert.deepEqual(moves().at(-1), { name: 'sample', profile: 'two', list: null })
+    await open()
+    await page.locator('.project-destinations input[value=""]').check()
+    await save()
+    assert.deepEqual(moves().at(-1), { name: 'sample', profile: null, list: null })
+    await open()
+    await save()
+    assert.equal(moves().length, 3)
+  })
+
   await t.test('an empty workspace has no header gap and reopening a chat restores its title', async t => {
     const { page } = await setup(browser, t)
     const header = page.locator('#active-session-bar')

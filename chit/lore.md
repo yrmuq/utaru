@@ -106,6 +106,6 @@
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
 - Send LF for Shift+Enter in Codex and Antigravity chat terminals. The CLIs use it for draft newlines, while the browser terminal can otherwise send the same bytes as the submit key.
-- Use pointer events for internal project moves so dragging a project never writes to the system drag data or clipboard.
+- Use pointer events for internal project moves so dragging a project never writes to the system drag data or clipboard. Tint the destination with the account colour or neutral grey for lists. Keep account and list choices separate in project settings and save only one destination.
 - Register clipboard shortcuts and Shift+Enter in the same xterm keyboard handler. Registering another handler replaces the previous one and can send raw Ctrl+V to Codex.
 - Identify Utaru in the Codex app-server `initialize` request. Codex 0.174 rejects `--startup-client-info` at ordinary app-server startup.

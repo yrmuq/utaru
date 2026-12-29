@@ -30,7 +30,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Answer native questions and edit supported Codex turns while leaving project files intact.
 - Use the Android client for multiple servers, biometric access and chat notifications.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
-- Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
+- Move projects between accounts and lists. Moving or renaming a project closes idle chats and project shells. Existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
 - Check limits and reset times for all accounts in the header. If a refresh fails, open the error to copy its details, see the last known limits and check when you can retry.
 - Enable weekly and five-hour reset alerts separately in **Settings → Notifications**. Both default to on. The server checks in the background, combines simultaneous resets, and suppresses unused five-hour windows and five-hour alerts below the weekly balance threshold (default 5%).
@@ -58,7 +58,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | **⋯** beside an account | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
 | Account, list, project or **Bots** | Click the name to expand or collapse the group. |
 | Drag an account header | Move the account above, below, or between other accounts. The account menu also has move controls. |
-| Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
+| Drag a project | Drop it above or below a project in the same group to reorder it. To change groups, release it over the highlighted destination. Accounts use their own colour and lists use grey. Press **Esc** to cancel. |
 | Filter beside the search icon | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
@@ -91,7 +91,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | Account usage in the header | Click the card to refresh. When refresh fails, the last known percentages are marked **Outdated**. Open the error to copy its details or check the next retry. |
 | Press and hold a supported Codex usage card or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
-| **⋯** beside a project | Open project settings, manage access to tools, skills and plugins, or delete the project. |
+| **⋯** beside a project | In project settings, choose a destination under **Accounts** or **Lists**, or select **Purgatory** to unassign the project. Select **Save** to apply the move. You can also manage access to tools, skills and plugins, or delete the project. |
 | **⋯** beside a chat | Open the menu without switching chats. Rename, restart, open in Split View, archive, restore or delete the chat. Click **⋯** again to close the menu. |
 | Chat and terminal width | The field shows the automatic width until you choose a fixed maximum in pixels. Clear it to use all available width. |
 | **Settings → Dev** | Click the logo in **About** five times to show this tab. **Old values** applies the earlier sizes and 830 px limit. **New values** restores current sizes and automatic width. Both keep your other options. |

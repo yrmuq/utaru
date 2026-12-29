@@ -323,7 +323,6 @@
   margin-bottom: 12px; border: 1px solid var(--border); border-radius: 8px; min-height: 48px;
 }
 .account-profile { border-inline: 2px solid var(--account-outline); }
-.account[data-drag-over="true"] { border-color: var(--utaru-accent, var(--accent)); background: var(--tab-active-bg); }
 .account-sortable { margin-bottom: 0; }
 .account-dragging { opacity: .55; }
 .account:has(.account-children[hidden]) { min-height: 0; }

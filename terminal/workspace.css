@@ -2880,6 +2880,15 @@ dialog,
   border-inline-color: color-mix(in srgb, var(--account-outline) 84%, var(--layout-ink));
 }
 
+/* Tint the existing surface so account borders and theme colours stay intact. */
+#sidebar #sidebar-scroll .account[data-drag-over='true'] {
+  --drop-tint: rgb(132 132 132 / 14%);
+  background-image: linear-gradient(var(--drop-tint), var(--drop-tint));
+}
+#sidebar #sidebar-scroll .account-profile[data-drag-over='true'] {
+  --drop-tint: color-mix(in srgb, var(--account-outline) 10%, transparent);
+}
+
 /* Keep the settings button above the end of the sidebar toolbar. */
 #topbar #top-left {
   gap: 0;
