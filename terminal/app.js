@@ -363,6 +363,10 @@ const authUi = window.UtaruAuthUi({
     void applyLanguage().catch(report)
   },
   onSignedOut: () => {
+    stopStorage()
+    storageReading = null
+    storageResult.replaceChildren()
+    storageSpace.hidden = true
     setSidebarMode('chats')
     botUi.close(true)
     splitChat?.close()
@@ -4691,9 +4695,13 @@ function clampSettingsDialog(x, y) {
   settingsDialog.style.top = `${top / scale}px`
 }
 
-let storageReading
+let storageReading, storageRequest, storageTimer
 const storageResult = byId('storage-result')
 const storageRefresh = byId('storage-refresh')
+const storageSpace = byId('storage-space')
+const storageProgress = byId('storage-progress')
+const storageStage = byId('storage-stage')
+const storageError = byId('storage-error')
 function storageSize(bytes) {
   if (!Number.isFinite(bytes)) return '—'
   const units = ['byte', 'kilobyte', 'megabyte', 'gigabyte', 'terabyte']
@@ -4705,6 +4713,7 @@ function storageSize(bytes) {
 
 function renderStorage(data) {
   const { sizes, summary, accounts, projects } = data
+  const expanded = new Set([...storageResult.querySelectorAll('details[open]')].map(e => e.dataset.group))
   storageResult.replaceChildren()
   function note(text) { storageResult.append(element('p', 'storage-note', text)) }
   if (!data.persistent) note(t(1763))
@@ -4712,7 +4721,7 @@ function renderStorage(data) {
     note(t(1762, { size: storageSize(summary.movedBytes) }) + ' · ' + t(1752, summary))
     if (summary.failed) note(t(1747))
   }
-  if (data.partial) note(t(1760))
+  if (data.partial) note([t(1760), ...(data.unavailable || []).map(name => '/' + name)].join(' '))
   function table(parent, rows) {
     const grid = element('table', 'storage-sizes')
     for (const [label, ...values] of rows) {
@@ -4733,6 +4742,8 @@ function renderStorage(data) {
   function group(title, columns, rows) {
     if (!rows.length) return
     const details = element('details')
+    details.dataset.group = String(title)
+    details.open = expanded.has(String(title))
     details.append(element('summary', '', t(title)))
     table(details, [['', ...columns], ...rows])
     storageResult.append(details)
@@ -4742,21 +4753,66 @@ function renderStorage(data) {
     [profile(a.id)?.label || a.id, a.home, a.builds, a.cache]))
 }
 
-async function loadStorage(refresh = false) {
-  if (storageRefresh.disabled) return
-  if (!refresh && storageReading?.expires > Date.now()) return renderStorage(storageReading.data)
-  storageRefresh.disabled = true
-  storageResult.textContent = t(1759)
-  try {
-    const data = await api('/storage')
-    renderStorage(data)
-    storageReading = { data, expires: Date.now() + 30_000 }
-  } catch {
-    storageReading = null
-    storageResult.textContent = t(1761)
-  } finally {
-    storageRefresh.disabled = false
+function stopStorage() {
+  clearTimeout(storageTimer)
+  storageRequest?.abort()
+  storageRequest = null
+  storageProgress.hidden = true
+}
+
+function showStorageSpace(disk) {
+  storageSpace.hidden = !disk
+  if (disk) storageSpace.textContent = t(1774, { free: storageSize(disk.available), total: storageSize(disk.total) })
+}
+
+function loadStorage(refresh = false) {
+  stopStorage()
+  storageError.hidden = true
+  if (!refresh && storageReading?.expires > Date.now()) {
+    showStorageSpace(storageReading.data.disk)
+    return renderStorage(storageReading.data)
   }
+  storageReading = null
+  const meter = storageProgress.querySelector('progress')
+  meter.value = 0
+  storageStage.textContent = t(1759)
+  storageProgress.hidden = false
+  const deadline = Date.now() + 260_000
+  let completed = -1
+  async function read(mode) {
+    const request = new AbortController()
+    storageRequest = request
+    const timeout = setTimeout(() => request.abort(), 10_000)
+    try {
+      const data = await api('/storage?progress=' + mode, undefined, request.signal)
+      if (request !== storageRequest) return
+      const progress = data.progress
+      if (data.disk || !progress) showStorageSpace(data.disk)
+      if (!progress) {
+        renderStorage(data)
+        storageReading = { data, expires: Date.now() + 30_000 }
+        stopStorage()
+        return
+      }
+      if (Date.now() > deadline) throw new DOMException('Storage scan timed out', 'TimeoutError')
+      if (completed !== progress.completed) {
+        completed = progress.completed
+        if (completed || !storageResult.childElementCount) renderStorage(data)
+      }
+      meter.value = Math.floor(100 * completed / progress.total)
+      storageStage.textContent = t(1775, { percent: meter.value, done: completed, total: progress.total,
+        folder: progress.name, seconds: progress.seconds })
+      storageTimer = setTimeout(() => read('poll'), completed ? 1000 : 500)
+    } catch (error) {
+      if (request !== storageRequest) return
+      storageError.textContent = t(request.signal.aborted || error.name === 'TimeoutError' ? 1776 : 1761)
+      storageError.hidden = false
+      stopStorage()
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  return read('start')
 }
 storageRefresh.onclick = () => loadStorage(true)
 
@@ -4783,6 +4839,7 @@ function selectSettingsTab(tab) {
   }
   UtaruLayout.showSettingsPage(tab)
   if (tab === 'data') void loadStorage()
+  else stopStorage()
   if (tab === 'proxy') void proxyUi.open()
   if (tab === 'skills') void globalSkills.load()
   if (tab === 'plugins') void globalPlugins.load()
@@ -4841,6 +4898,7 @@ settingsTabAbout.onclick = () => selectSettingsTab('about')
 settingsTabDev.onclick = () => selectSettingsTab('dev')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
+  stopStorage()
   proxyUi.clear()
   hideAppearanceMenus()
   integrationsUi.setActive(false)

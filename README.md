@@ -169,7 +169,7 @@ This upgrade scans existing installations once more, including projects without 
 
 Utaru checks the copy before replacing the original. Recovered files from unassigned projects keep their old paths through links and follow project assignments and renames. Project tools stay separate from shared installations. Two toolchains with the same version and different components get separate copies. Allow space for one verified copy at a time plus 128 MiB for other writes. An incomplete import retries on restart.
 
-Open **Settings → Data → Disk usage** to check the last transfer, compare directory sizes, and expand the project and account breakdowns. Select **Refresh** to recalculate. Totals include data outside the listed projects and accounts. Links do not count their targets twice.
+Open **Settings → Data → Disk usage** to check the last transfer, compare directory sizes, and expand the project and account breakdowns. Free space refers to the disk containing `/core`. Sizes appear as each folder finishes. The percentage counts top-level folders, so a large folder can take longer than the others combined. A dash means the size is still unknown. Select **Refresh** to retry or rejoin an ongoing scan. Totals include data outside the listed projects and accounts. Links do not count their targets twice.
 
 Under **Settings → Main**, choose when to delete unused builds. Cleanup is disabled by default. The hourly check skips live sessions and recently used output. It never expires tools or caches. Each account gets separate build space under the project and separate caches for bot and interactive use.
 

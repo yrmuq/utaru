@@ -158,3 +158,84 @@ test('storage report only exposes totals for known accounts and projects without
   assert.equal(partial.sizes.plugins, null)
   assert.equal(partial.sizes.core, data.sizes.core)
 })
+
+test('storage progress is shared, has a fixed denominator and retains the final result for polls', async t => {
+  const { StorageMeter, measureStorage } = await import('../scripts/storage.mjs')
+  const root = fixture(t)
+  mkdirSync(join(root, 'core'))
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const seen = []
+  const meter = new StorageMeter(options => measureStorage([{ uid: 3, folder: 'hidden', id: 'one' }], ['demo'], root, {
+    ...options,
+    async read(parent, name) {
+      seen.push(name)
+      if (name === 'projects') {
+        started.resolve()
+        await gate.promise
+      }
+      if (name === 'skills') throw new Error('do not reveal /skills/hidden')
+      return { stdout: '100\t' + join(parent, name) + '\0' }
+    },
+  }))
+  t.after(() => gate.resolve())
+  assert.equal(meter.read('poll'), null)
+  const first = meter.read('start')
+  assert.equal(first.progress.completed, 0)
+  assert.equal(first.progress.total, 9)
+  assert.equal(first.accounts[0].cache, null)
+  assert.equal(first.projects[0].builds, null)
+  await started.promise
+  const halfway = meter.read('poll')
+  assert.ok(halfway.disk.total > 0 && halfway.disk.available >= 0)
+  assert.equal(halfway.progress.name, 'projects')
+  assert.equal(halfway.progress.completed, seen.length - 1)
+  assert.ok(halfway.progress.seconds >= 0)
+  assert.equal(halfway.sizes.core, 100)
+  assert.equal(halfway.sizes.projects, null)
+  assert.deepEqual(halfway.unavailable, ['skills'])
+  assert.doesNotMatch(JSON.stringify(halfway), /hidden/)
+  assert.equal(meter.read('start').progress.name, 'projects')
+  const legacy = meter.read()
+  gate.resolve()
+  const final = await legacy
+  assert.equal(final.progress, undefined)
+  assert.equal(final.sizes.projects, 100)
+  assert.equal(final.sizes.skills, null)
+  assert.equal(final.partial, true)
+  assert.equal(meter.read('poll'), final)
+  assert.equal(seen.length, first.progress.total)
+  assert.equal(new Set(seen).size, seen.length)
+})
+
+test('storage deadlines keep measured folders, ignore incomplete output and allow another scan', async t => {
+  const { StorageMeter, measureStorage } = await import('../scripts/storage.mjs')
+  const root = fixture(t)
+  mkdirSync(join(root, 'core'))
+  let stall = true
+  const meter = new StorageMeter(options => measureStorage([], [], root, {
+    ...options,
+    budgetMs: 300,
+    async read(parent, name, signal) {
+      const stdout = '1024\t' + join(parent, name) + '\0'
+      if (name !== 'core' || !stall) return { stdout }
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(resolve, 2000)
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer)
+          reject(Object.assign(new Error('timeout'), { stdout: stdout.slice(0, -1) }))
+        }, { once: true })
+      })
+      return { stdout }
+    },
+  }))
+  const partial = await meter.read()
+  assert.equal(partial.sizes.terminal, 1024)
+  assert.equal(partial.sizes.core, null)
+  assert.equal(partial.sizes.builds, null)
+  assert.ok(partial.partial)
+  stall = false
+  const retry = await meter.read()
+  assert.equal(retry.partial, false)
+  assert.equal(retry.sizes.builds, 1024)
+})

@@ -135,6 +135,80 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(scans, 2)
   })
 
+  await t.test('disk usage shows progress, keeps expanded rows and recovers after a stalled refresh', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const snapshot = {
+      sizes: { core: 1200000000, projects: null, builds: null }, persistent: true,
+      disk: { available: 6800000000, total: 250000000000 }, apps: null, cache: null,
+      projects: [{ name: 'sample', builds: null, folder: null }],
+      accounts: [{ id: 'one', home: 1200000, builds: null, cache: null }],
+    }
+    const scanning = { ...snapshot, progress: { completed: 7, total: 9, name: 'projects', seconds: 14 } }
+    const finish = delayed()
+    const requests = []
+    handlers['/storage'] = (_, params) => {
+      const mode = params.get('progress')
+      requests.push(mode)
+      return mode === 'poll' ? finish.handle() : { json: scanning }
+    }
+    await page.evaluate(() => openSettingsDialog('data'))
+    const result = page.locator('#storage-result')
+    await result.locator('table').first().waitFor()
+    assert.match(await page.locator('#storage-space').innerText(), /Свободно.*6,8.*250/)
+    assert.match(await page.locator('#storage-stage').innerText(), /77%.*7 из 9.*\/projects.*14 с/)
+    assert.equal(await page.locator('#storage-progress progress').evaluate(bar => bar.value), 77)
+    assert.match(await result.innerText(), /1,2/)
+    await result.getByText('По проектам').click()
+    await finish.started
+    finish.reply({ ...snapshot, partial: true, unavailable: ['builds'] })
+    await page.locator('#storage-progress').waitFor({ state: 'hidden' })
+    assert.deepEqual(requests, ['start', 'poll'])
+    assert.match(await result.innerText(), /Часть папок.*\/builds/)
+    assert.match(await result.innerText(), /sample/)
+    const stalled = delayed()
+    handlers['/storage'] = stalled.handle
+    await page.clock.install()
+    await page.locator('#storage-refresh').click()
+    await stalled.started
+    await page.clock.fastForward(11000)
+    await page.locator('#storage-error').waitFor()
+    assert.match(await page.locator('#storage-error').innerText(), /Сервер не отвечает/)
+    assert.match(await result.innerText(), /1,2/)
+    assert.ok(await page.locator('#storage-refresh').isEnabled())
+    stalled.reply(scanning)
+    handlers['/storage'] = () => ({ json: { ...snapshot, sizes: { core: 3200000000 } } })
+    await page.locator('#storage-refresh').click()
+    await result.getByText(/3,2/).waitFor()
+    assert.ok(await page.locator('#storage-progress').isHidden())
+    assert.ok(await page.locator('#storage-error').isHidden())
+  })
+
+  await t.test('leaving Data stops polling and a late scan cannot replace fresh sizes', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const snapshot = { sizes: { core: 7000000000 }, projects: [], accounts: [], persistent: true }
+    const pending = delayed()
+    let polls = 0
+    handlers['/storage'] = (_, params) => {
+      if (params.get('progress') === 'poll') {
+        polls++
+        return pending.handle()
+      }
+      return { json: { ...snapshot, progress: { completed: 1, total: 9, name: 'core', seconds: 1 } } }
+    }
+    await page.evaluate(() => openSettingsDialog('data'))
+    await pending.started
+    await page.locator('#settings-tab-main').click()
+    handlers['/storage'] = () => ({ json: { ...snapshot, sizes: { core: 3400000000 } } })
+    await page.locator('#settings-tab-data').click()
+    const result = page.locator('#storage-result')
+    await result.getByText(/3,4/).waitFor()
+    pending.reply(snapshot)
+    await page.waitForTimeout(100)
+    assert.equal(polls, 1)
+    assert.match(await result.innerText(), /3,4/)
+    assert.ok(await page.locator('#storage-progress').isHidden())
+  })
+
   await t.test('rendering usage and toggling a project cannot inflate the header', async t => {
     const { page } = await setup(browser, t)
     await page.evaluate(() => {

@@ -2642,6 +2642,14 @@ dialog.bot-dialog[open].task-log .bot-fields > .bot-line span {
   gap: 8px;
   padding-block: 8px;
 }
+#storage-space, #storage-error, #storage-progress {
+  margin: 0 0 10px; font-size: .94em; font-variant-numeric: tabular-nums;
+}
+#storage-stage { color: var(--layout-sub); overflow-wrap: anywhere; }
+#storage-error { color: var(--danger); }
+#storage-progress progress {
+  display: block; width: 100%; height: 7px; margin-bottom: 6px; accent-color: var(--link);
+}
 #storage-result { padding-bottom: 10px; font-size: .94em; }
 #storage-result .storage-note { margin: 4px 0 8px; color: var(--layout-sub); }
 #storage-result details { border-top: 1px solid var(--border); margin-top: 6px; }

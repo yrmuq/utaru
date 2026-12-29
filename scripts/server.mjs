@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { initializeBuildStorage } from './builds.mjs'
-import { measureStorage } from './storage.mjs'
+import { measureStorage, StorageMeter } from './storage.mjs'
 import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -44,7 +44,6 @@ import { createChatTheme, fontName, listBuiltInThemes, listChatFonts, listChatTh
 import themeCatalog from '../terminal/themes.json' with { type: 'json' }
 
 const root = new URL('../', import.meta.url).pathname
-let measuringStorage
 const data = '/core'
 const runtime = '/run/utaru'
 const initialPassword = process.env.UTARU_WEB_PASSWORD || ''
@@ -96,6 +95,7 @@ const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess(), li
 shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const storageMeter = new StorageMeter(options => measureStorage(state.profiles(), state.projectNames(), '/', options))
 const plugins = new Plugins(state, shared.plugins, runtime)
 shared.pluginIndex = plugins
 const packages = new Packages(state, shared, integrations.github)
@@ -880,8 +880,9 @@ const server = createServer(async (request, response) => {
       return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
     }
     if (!request.native && method === 'GET' && path === '/api/storage') {
-      measuringStorage ??= measureStorage(state.profiles(), state.projectNames()).finally(() => { measuringStorage = null })
-      return json(response, 200, { ...await measuringStorage, summary: shared.buildSummary,
+      const reading = await storageMeter.read(url.searchParams.get('progress'))
+      if (!reading) return json(response, 503, { unavailable: true })
+      return json(response, 200, { ...reading, summary: shared.buildSummary,
         persistent: Boolean(shared.persistentBuilds) })
     }
     if (method === 'GET' && path === '/api/state') {
@@ -1456,6 +1457,7 @@ setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     healthy = false
+    storageMeter.close()
     clearInterval(usageTimer)
     clearInterval(proxyTimer)
     clearInterval(wsHeartbeat)
