@@ -1103,6 +1103,22 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.ok(Math.abs(gap) <= 1, 'the dialog should end just below the last scheduled message')
   })
 
+  await t.test('a skill pill leaves 11px above the draft and removal restores the input spacing', async t => {
+    const { page, handlers } = await setup(browser, t)
+    handlers['/skills'] = () => ({ json: [{ name: 'github-core', path: 'github-core/SKILL.md' }] })
+    const input = page.locator('#web-chat-input')
+    await input.evaluate(el => el.style.setProperty('--chat-input-top-gap', '7px'))
+    await page.locator('#web-chat-attach').click()
+    await page.locator('#web-chat-skills-trigger').click()
+    await page.locator('#web-chat-skills-list button').first().click()
+    await input.fill('Test')
+    const pill = page.locator('#web-chat-files .skill-pill')
+    const box = await pill.boundingBox()
+    assert.equal((await input.boundingBox()).y - box.y - box.height, 11)
+    await pill.locator('button').click()
+    assert.equal(await input.evaluate(el => getComputedStyle(el).marginTop), '7px')
+  })
+
   await t.test('file reads block send, only submitted files clear, draft versions survive a late reply', async t => {
     const { page, handlers } = await setup(browser, t)
     const prompt = delayed()

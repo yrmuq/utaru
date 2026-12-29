@@ -2377,6 +2377,9 @@ dialog,
   font: 440 var(--chat-font-size, 15px) / 1.5 var(--chat-font-family, var(--layout-font));
   letter-spacing: normal;
 }
+#web-chat-files:not([hidden]):has(> .skill-pill) + #web-chat-input {
+  margin-top: 11px;
+}
 #web-chat #web-chat-input::placeholder {
   color: var(--layout-sub);
   opacity: 0.9;
