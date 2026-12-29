@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter, once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -138,7 +138,11 @@ test('a manual request can wait for an automatic pass and safely handle legacy c
 
 test('a task ends independently of the session, other tasks and cached tools survive', async t => {
   const { care, prepare } = fixture(t)
-  const v = prepare('demo', true)
+  const mask = process.umask(0o077)
+  let v
+  try { v = prepare('demo', true) } finally { process.umask(mask) }
+  assert.equal(statSync(v.UTARU_SCRATCH).mode & 0o777, 0o711)
+  for (const dir of [v.TMPDIR, v.UTARU_TASK_DIR]) assert.equal(statSync(dir).mode & 0o777, 0o700)
   const child = new EventEmitter()
   care.watch(Object.entries(v).map(pair => pair.join('=')), child, 's')
   const task = file(join(v.UTARU_TASK_DIR, 'result'))

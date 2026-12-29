@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { statfs } from 'node:fs/promises'
-import { mkdirSync, chownSync, renameSync, readdirSync } from 'node:fs'
+import { mkdirSync, chmodSync, chownSync, renameSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { Fault } from './fault.mjs'
 
@@ -64,7 +64,9 @@ export class StorageCare {
 
   begin(uid) {
     const base = join(this.tmp, randomUUID())
-    mkdirSync(base, { mode: 0o711 })
+    mkdirSync(base, { mode: 0o700 })
+    // The server runs with umask 077. Allow traversal to the account-owned children only.
+    chmodSync(base, 0o711)
     for (const leaf of ['process', 'task']) {
       const path = join(base, leaf)
       mkdirSync(path, { mode: 0o700 })
