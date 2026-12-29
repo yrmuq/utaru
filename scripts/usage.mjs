@@ -15,7 +15,8 @@ function quotaIssue(error) {
   if (error.emptyAgyUsage) return 'cli-empty'
   const details = [error.code, error.message, error.stderr, error.stdout, error.rpcData].filter(Boolean).join('\n')
   if (/\b(?:(?:(?:unexpected|unrecogni[sz]ed|unknown|unsupported) (?:option|flag|argument)|no such option|flag provided but not defined)[^\n]*-[\w-]+|invalid value[^\n]*for[^\n]*--[\w-]+|(?:required arguments were not provided|required arguments are missing):\s*\n\s*<?--[\w-]+)/i.test(details)) return 'flags'
-  if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) return 'network'
+  if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null) ||
+      /authentication failed or timed out/i.test(details)) return 'network'
   if (explicitlySignedOut(error) || /\b(?:HTTP(?: status)?\s+40[13]|401 Unauthorized|403 Forbidden|token (?:has )?expired|invalid_grant|invalid_token|unauthenticated|permission_denied|permission denied|failed to refresh(?: \w+)? token|no credentials|credentials not found|re-?authenticate|account not authorized)\b/i.test(details)) return 'auth'
   if (/\b(?:HTTP(?: status)?\s+429|429 Too Many Requests|rate limit exceeded|rate.limited|resource_exhausted|quota exceeded|too many requests)\b/i.test(details)) return 'rate-limit'
   if (/\b(?:HTTP(?: status)?\s+5\d{2}|50[0234] (?:Internal Server Error|Bad Gateway|Service Unavailable|Gateway Timeout)|code\s*=\s*(?:Unavailable|Internal)\b|\b(?:UNAVAILABLE|INTERNAL)\b)/i.test(details)) return 'service'
@@ -70,8 +71,9 @@ function parseUsageJson(stdout) {
   for (const candidate of [payload, ...payload.split(/\r?\n/).reverse()]) {
     if (!candidate.trimStart().startsWith('{')) continue
     try {
-      const value = JSON.parse(candidate)
-      if (value?.command || value?.error || value?.status?.toUpperCase?.() === 'ERROR') return value
+      const event = JSON.parse(candidate)
+      const value = event?.event === 'result' ? event.result : event
+      if (value?.command || value?.error || /^(ERROR|CANCELED|INTERRUPTED)$/i.test(value?.status)) return value
     } catch { /* Skip non-JSON diagnostics. */ }
   }
 }
@@ -188,6 +190,20 @@ export class Usage {
     this.#inFlight.delete(id)
   }
 
+  antigravityUpdated(profiles) {
+    this.#flags.delete('antigravity')
+    for (const { id, provider } of profiles) {
+      if (provider !== 'antigravity') continue
+      // Discard pending reads from the old CLI, but keep server-imposed rate limits.
+      this.#bump(id)
+      this.#inFlight.delete(id)
+      const cached = this.#entries.get(id)
+      if (cached?.unavailable && ['flags', 'setup', 'auth', 'cli-empty', 'invalid-response', 'no-quota', 'unknown'].includes(cached.issue)) {
+        this.#entries.set(id, { ...cached, retryAt: 0, manualOnly: false, attempts: 0 })
+      }
+    }
+  }
+
   refresh(id, { afterLogin = false } = {}) {
     const cached = this.#entries.get(id)
     if (afterLogin || !cached?.unavailable || cached.issue === 'setup') {
@@ -232,8 +248,10 @@ export class Usage {
           const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
           console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
         }
-        const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
-        return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined, detail: detail || undefined }
+        const signedOut = issue === 'auth' && (profile.provider !== 'antigravity' || explicitlySignedOut(error) ||
+          /\b(?:invalid_grant|invalid_token|unauthenticated|401 Unauthorized|token (?:has )?expired)\b/i.test(detail))
+        const setup = signedOut && checkingSignIn && cached?.signedIn !== true
+        return { windows: [], issue: setup ? 'setup' : issue, signedIn: signedOut ? false : undefined, detail: detail || undefined }
       })
       .then(({ windows, issue, signedIn, availableResets, spend, detail, missingCli }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
@@ -306,7 +324,9 @@ export class Usage {
       if ((typeof data?.status === 'string' && data.status.toUpperCase() !== 'SUCCESS') || data?.error) {
         const message = typeof data.error === 'string' ? data.error
           : data.error?.message || data.response || data.message || `status=${data.status}`
-        throw new Error(String(message))
+        const code = data.error?.code
+        const label = /^[45]\d\d$/.test(code) ? 'HTTP ' + code : code
+        throw new Error([label, message].filter(Boolean).join(': '))
       }
       if (!Array.isArray(data?.command?.data?.groups)) return { windows: [], issue: 'invalid-response' }
       return { windows: quotaWindows(profile.provider, data), signedIn: true }

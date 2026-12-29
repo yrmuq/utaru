@@ -824,6 +824,8 @@ test('WebChat supports ping/sync resync and recovers Codex from non-retrying err
 test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls silently', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-agy-hang-'))
   let spawnCount = 0
+  const capabilities = [], loads = []
+  let plugins = [{ id: 'example', mcp: { docs: { url: 'https://example.invalid/tools', eager: true } } }]
   let hangPrompt = true
   const spawnFakeAgy = () => {
     spawnCount++
@@ -838,8 +840,10 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
         const { id, method, params } = JSON.parse(line)
         const reply = result => send({ id, result })
         if (method === 'initialize') {
-          reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
+          capabilities.push(params.clientCapabilities)
+          reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true } } })
         } else if (method === 'session/load') {
+          loads.push(params)
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'History Q' } } })
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'History A' } } })
           reply({
@@ -858,7 +862,7 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
     return child
   }
 
-  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: spawnFakeAgy }
+  const sandbox = { shared: { projects: root, pluginIndex: { activePlugins: () => plugins } }, async metadata() { return [] }, spawnCli: spawnFakeAgy }
   const sessions = new Sessions(sandbox)
   const state = new State(root, root, sandbox, sessions)
   const profile = state.addProfile('antigravity', 'Agy')
@@ -897,6 +901,10 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   await until(() => info.status === 'idle')
   assert.equal(spawnCount, 2)
   assert.equal(chat.agent.turbo, true)
+  assert.deepEqual(capabilities[1], capabilities[0])
+  assert.deepEqual(capabilities[1].elicitation, { form: {} })
+  assert.deepEqual(loads[1], loads[0])
+  assert.deepEqual(loads[1]._meta.antigravity.eagerMcpServers, ['utaru-plugin-example-docs'])
 
   // Verify replay during restart did not duplicate initial history messages.
   socket.emit('message', Buffer.from(JSON.stringify({ sync: true })), false)
@@ -904,6 +912,7 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   assert.equal(fullItems.filter(item => item.role === 'user' && item.text === 'History Q').length, 1)
 
   // 2. Silent stall timeout without user cancel also finishes with error and recovers ACP.
+  plugins = []
   hangPrompt = true
   await chat.act('prompt', { text: 'Silent stall prompt' })
   await until(() => info.status === 'working')
@@ -914,6 +923,8 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   await chat.act('prompt', { text: 'After stall recovery' })
   await until(() => info.status === 'idle', 2000)
   assert.equal(spawnCount, 3)
+  assert.deepEqual(loads[2].mcpServers, [])
+  assert.equal(loads[2]._meta, undefined)
 })
 
 test('new Codex and Antigravity chats default to automatic approval mode and still allow switching', async t => {

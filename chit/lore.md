@@ -40,6 +40,9 @@
 - Use Codex device authorization for the Utaru sign-in card so users can complete sign-in when their browsers cannot reach the container's loopback callback.
 - Use the Codex request error for quota diagnostics. Startup warnings about bubblewrap also appear on successful reads. Count the short retry of a failed initial connection against the five-attempt limit.
 - Read structured Antigravity quota replies even on exit 1. Count retries for silent exits within the same five-attempt budget. A poll before CLI installation must not delay the first quota read. Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
+- Keep Antigravity sign-in independent of an email lookup or permission to view quota. Recheck stalled quota reads after a CLI upgrade while respecting provider rate limits.
+- Require a final Antigravity result for bot and webhook success. Cancellation must discard late replies and prevent a retry on another account.
+- Restore the current project's enabled MCP servers and interactive questions when reopening a stalled Antigravity chat. Suppress duplicate history during recovery.
 - Measure the natural height of the usage cards independently of the current header height. Refreshes and sidebar actions must not inflate the header at fractional scales.
 - Keep header usage aligned with the sidebar's configured right edge on desktop (`> 680px`), including while the sidebar is collapsed; on narrow mobile viewports (`<= 680px`), place header usage directly beside the title instead.
 - Retry connection failures, temporary service errors, malformed replies and empty usage results up to five times, retaining the last known percentages as stale. Exhausted retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.

@@ -97,6 +97,19 @@ test('release checks survive locked storage before and after the network request
   for (const call of warnings.mock.calls) assert.match(call.arguments.join(' '), /^UTR-689: [^/]+$/)
 })
 
+test('only an actual CLI version change invalidates usage from the old version', async () => {
+  let current = '1.6.4'
+  const changed = []
+  const releases = new Releases({}, { versions: async () => ({ current, latest: '1.6.5' }) })
+  releases.onVersionChanged = provider => changed.push(provider)
+  await releases.check('antigravity')
+  await releases.check('antigravity')
+  current = '1.6.5'
+  await releases.check('antigravity')
+  await releases.check('antigravity')
+  assert.deepEqual(changed, ['antigravity'])
+})
+
 test('reports installer progress through version verification and clears it when the update ends', async () => {
   const installation = Promise.withResolvers()
   const verification = Promise.withResolvers()

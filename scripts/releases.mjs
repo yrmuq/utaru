@@ -142,7 +142,9 @@ export class Releases {
   async check(provider) {
     try {
       const info = await this.sandbox.versions(provider)
+      const previous = this.#status.get(provider)?.current
       this.#status.set(provider, info)
+      if (previous && info.current && previous !== info.current) this.onVersionChanged?.(provider)
       this.onChange?.()
     } catch (error) {
       this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-067' })

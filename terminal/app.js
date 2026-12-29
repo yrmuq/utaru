@@ -730,7 +730,15 @@ async function loadQuota(account, force = false) {
 
 function refreshUsage(previous) {
   const now = Date.now()
+  const priorVersion = previous !== snapshot && previous.releases?.find(row => row.provider === 'antigravity')?.current
+  const updated = priorVersion && snapshot.releases?.some(row =>
+    row.provider === 'antigravity' && row.current && row.current !== priorVersion)
   for (const profile of snapshot.profiles) {
+    if (updated && profile.provider === 'antigravity') {
+      quotaRequests.delete(profile.id)
+      void loadQuota(profile)
+      continue
+    }
     if (profile.provider === 'codex' && profile.signedIn === false) {
       quotas.delete(profile.id)
       quotaRequests.delete(profile.id)

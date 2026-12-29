@@ -855,8 +855,7 @@ export class AntigravityChat {
     return { mcpServers, eagerMcpServers }
   }
 
-  async open(chat, saved) {
-    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+  async #initializeSession(chat) {
     const result = await this.rpc.request('initialize', {
       protocolVersion: 1,
       clientCapabilities: { mcpCapabilities: { http: true }, elicitation: { form: {} } },
@@ -882,11 +881,16 @@ export class AntigravityChat {
     })
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
     const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
-    const base = {
+    return {
       cwd: this.context.cwd,
       mcpServers,
       ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
     }
+  }
+
+  async open(chat, saved) {
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+    const base = await this.#initializeSession(chat)
     this.session = chat
     const times = chat && this.promptTimes(chat)
     this.replaying = Boolean(chat)
@@ -1413,7 +1417,7 @@ export class AntigravityChat {
       turnUsage?.contextWindow ?? turnUsage?.contextLimit,
     )
     if (ctxUsage) this.context.options({ contextUsage: ctxUsage })
-    this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
+    this.context.finish(!['cancelled', 'canceled', 'interrupted', 'refusal'].includes(result?.stopReason))
   }
 
   async command(name, text) {
@@ -1441,13 +1445,10 @@ export class AntigravityChat {
     try {
       await oldRpc.close().catch(() => {})
       this.rpc = this.#spawnRpc()
-      const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-        clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
-      if (result?.protocolVersion !== 1 || !result.agentCapabilities?.loadSession) return false
+      const base = await this.#initializeSession(this.session)
       this.suppressReplay = true
       this.replaying = true
-      const opened = await this.rpc.request('session/load',
-        { cwd: this.context.cwd, mcpServers: [], sessionId: this.session }, 45_000)
+      const opened = await this.rpc.request('session/load', { ...base, sessionId: this.session }, 45_000)
       this.replaying = false
       this.suppressReplay = false
       this.lastMessage = null

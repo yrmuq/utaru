@@ -212,7 +212,7 @@ test('unassigned or busy projects wait, expire old jobs and prune history and lo
 test('approval belongs to one active bot, one-shot decisions do not become grants', async (t) => {
   const { bots, id } = fixture(t)
   const other = bots.save({ ...config, alias: 'another' })
-  bots.active.set('one', { id: 'job', bot: id, task: bots.addTask(id,taskConfig({...github,trigger:'webhook'})) })
+  bots.active.set('one', { id: 'job', bot: id, controller: new AbortController(), task: bots.addTask(id,taskConfig({...github,trigger:'webhook'})) })
   const request = { chat: 'bot-job', kind: 'vault:ssh', title: 'SSH · test-server', text: 'pwd' }
   const pending = bots.authorize(request)
   const requestId = [...bots.approvals.keys()][0]
@@ -301,6 +301,50 @@ test('a clock task queues once, pauses without losing work and persists across r
   restarted.sessions.list = () => []
   restarted.tick()
   await until(() => !restarted.summaries()[0].status)
+})
+
+test('cancelling a job during startup denies pending approvals and suppresses late replies and retries', async t => {
+  const release = Promise.withResolvers()
+  let runs = 0
+  const { bots, state, id, b } = fixture(t, async () => {
+    runs++
+    await release.promise
+    return { error: 'quota exceeded', response: 'late' }
+  })
+  await state.bind('one', b.id)
+  const other = bots.save({ ...config, alias: 'another' })
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  const { jobId } = await bots.api({ action: 'send', taskId, id, message: 'work' })
+  await until(() => bots.running('one'))
+  const running = bots.running('one')
+  const request = { chat: 'bot-' + jobId, kind: 'vault:ssh', title: 'SSH · example', text: 'pwd' }
+  const approval = bots.authorize(request)
+  assert.equal(bots.approvals.size, 1)
+  await bots.api({ action: 'cancel', id: other, jobId })
+  assert.equal(running.controller.signal.aborted, false)
+  await bots.api({ action: 'cancel', id, jobId })
+  assert.equal(running.controller.signal.aborted, true)
+  assert.equal(bots.approvals.size, 0)
+  assert.equal(await approval, false)
+  assert.equal(bots.authorize(request), false)
+  release.resolve()
+  await until(() => !bots.running('one'))
+  const { jobs } = await bots.api({ action: 'read', id, taskId })
+  assert.equal(jobs[0].status, 'cancelled')
+  assert.equal(jobs[0].response, null)
+  assert.equal(jobs[0].error, null)
+  assert.equal(runs, 1)
+})
+
+test('an interrupted Antigravity result cannot trigger quota failover', async t => {
+  const { bots, state, id, b } = fixture(t, async () => ({ cancelled: true, error: 'quota exceeded' }))
+  await state.bind('one', b.id)
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  await bots.api({ action: 'send', taskId, id, message: 'interrupt' })
+  await until(() => !bots.summaries()[0].status)
+  const { jobs } = await bots.api({ action: 'read', id, taskId })
+  assert.equal(jobs[0].status, 'cancelled')
+  assert.equal(jobs[0].profile, b.id)
 })
 
 test('bot tasks in separate projects run independently and security stops only one task', async t => {

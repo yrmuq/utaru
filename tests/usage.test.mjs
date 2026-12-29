@@ -27,6 +27,105 @@ test('a background check before installation cannot hide the first Antigravity q
   assert.equal(calls, 1)
 })
 
+test('Antigravity 1.6.5 reads the final result and keeps the two account windows without an email', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  const groups = [{ buckets: [{ window: 'weekly', remaining_fraction: 0.83 }] },
+    { buckets: [{ window: '5h', remaining_fraction: 0.71 }, { window: 'weekly', remaining_fraction: 0.63 }] }]
+  let result = { status: 'SUCCESS', command: { data: { groups } } }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async () => ({
+    stdout: ['{"event":"init"}', JSON.stringify({ event: 'result', result }), '{"event":"done"}'].join('\n'),
+  }) }
+  const usage = new Usage(sandbox)
+  const data = await usage.read(account, { checkingSignIn: true })
+  assert.equal(data.signedIn, true)
+  assert.deepEqual(data.windows.map(w => [w.label, w.remaining]), [['5h', 71], ['1w', 63]])
+  result = { status: 'ERROR', error: { code: 503, message: 'Backend failed' } }
+  usage.forget(account.id)
+  assert.equal((await usage.read(account)).issue, 'service')
+  result = { status: 'ERROR', error: 'authentication failed or timed out' }
+  usage.forget(account.id)
+  const network = await usage.read(account, { checkingSignIn: true })
+  assert.equal(network.issue, 'network')
+  assert.equal(network.signedIn, undefined)
+})
+
+test('a silent quota failure falls back to native login status without requiring an email', async () => {
+  const account = { id: 'keyless', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    assert.deepEqual(args, ['login', '--status'])
+    return { stdout: '' }
+  } }
+  const auth = new AccountAuth(sandbox, { read: async () => ({ unavailable: true, issue: 'cli-empty' }) })
+  assert.equal(auth.status(account), false)
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+})
+
+test('quota denial and a sign-in timeout do not sign out a verified Antigravity account', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  let status = async () => ({ stdout: 'Signed in' })
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    if (args[0] === 'usage') throw new Error('HTTP 403 Forbidden')
+    assert.deepEqual(args, ['login', '--status'])
+    return status()
+  } }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  assert.equal(await auth.verify(account), true)
+  assert.equal((await usage.read(account)).issue, 'auth')
+  status = async () => { throw new Error('connection timed out') }
+  assert.equal(await auth.verify(account), undefined)
+  assert.equal(auth.status(account), true)
+  status = async () => { throw Object.assign(new Error('Error: not signed in; run agy login to sign in'), { code: 1 }) }
+  assert.equal(await auth.verify(account), false)
+  assert.equal(auth.status(account), false)
+})
+
+test('a late sign-in check from an old CLI cannot discard the current session', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  const late = Promise.withResolvers()
+  let check = async () => ({ signedIn: true })
+  const auth = new AccountAuth({ binary: () => process.execPath, bus: async () => {},
+    runCli: async () => { throw new Error('not signed in') } }, { read: () => check() })
+  assert.equal(await auth.verify(account), true)
+  check = () => late.promise
+  const old = auth.verify(account)
+  await setImmediate()
+  auth.invalidateCheck(account.id)
+  check = async () => ({ signedIn: true })
+  assert.equal(auth.status(account), true)
+  assert.equal(auth.checking(account.id), true)
+  late.resolve({ issue: 'setup', unavailable: true, signedIn: false })
+  await old
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+})
+
+test('upgrading Antigravity releases stale CLI failures without retrying a server rate limit', async () => {
+  const profiles = ['old', 'limited', 'delayed'].map(id => ({ id, provider: 'antigravity' }))
+  const [old, limited, delayed] = profiles
+  const pending = Promise.withResolvers()
+  let installed = false
+  const usage = new Usage({ binary: () => process.execPath, bus: async () => {}, runCli: async profile => {
+    if (profile === limited) throw new Error('HTTP 429 Too Many Requests')
+    if (!installed && profile === delayed) return pending.promise
+    if (!installed) throw new Error('unknown flag: --json')
+    return { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.45}]}]}}}' }
+  } })
+  const limit = await usage.read(limited)
+  const stale = usage.read(delayed)
+  await setImmediate()
+  assert.equal((await usage.read(old)).issue, 'flags')
+  installed = true
+  usage.antigravityUpdated(profiles)
+  const fresh = await usage.read(delayed)
+  pending.reject(new Error('unknown flag: --json'))
+  await stale
+  assert.equal((await usage.read(delayed)), fresh)
+  assert.equal((await usage.read(old)).windows[0].remaining, 45)
+  assert.equal(await usage.read(limited), limit)
+})
+
 test('normalizes each provider’s remaining usage and reset times', () => {
   const agy = quotaWindows('antigravity', { command: { data: { groups: [
     { buckets: [{ window: '5h', remaining_fraction: 0.5 }, { window: 'weekly', remaining_fraction: 0.25 }] },

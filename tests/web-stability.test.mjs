@@ -866,6 +866,29 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(body.text, 'Next please')
   })
 
+  await t.test('a CLI upgrade retries a stuck Antigravity widget without disturbing Codex', async t => {
+    const { page } = await setup(browser, t)
+    await page.waitForFunction(() => quotaRequests.size === 0)
+    const requests = []
+    await page.route('**/api/usage/*', route => {
+      requests.push(new URL(route.request().url()).pathname)
+      return route.fulfill({ json: { at: Date.now(), windows: [
+        { label: '5h', remaining: 52 }, { label: '1w', remaining: 73 },
+      ] } })
+    })
+    await page.evaluate(() => {
+      const previous = { ...snapshot, releases: [{ provider: 'antigravity', current: '1.6.4' }] }
+      snapshot.profiles[1].provider = 'antigravity'
+      for (const { id } of snapshot.profiles) quotas.set(id, { unavailable: true, issue: 'flags', retryAt: null, windows: [] })
+      snapshot.releases = [{ provider: 'antigravity', current: '1.6.5' }]
+      refreshUsage(previous)
+    })
+    const meters = page.locator('[data-usage-account="two"] .usage-meter strong')
+    await meters.last().waitFor()
+    assert.deepEqual(await meters.allInnerTexts(), ['52%', '73%'])
+    assert.deepEqual(requests, ['/api/usage/two'])
+  })
+
   await t.test('usage keeps the last percentages next to the error and retry time', async t => {
     const { page } = await setup(browser, t)
     await page.evaluate(() => {

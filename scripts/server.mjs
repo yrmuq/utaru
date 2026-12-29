@@ -112,7 +112,7 @@ function scopeOf(request) {
   const { chat, token } = request
   if (chat.startsWith('bot-')) {
     const job = [...bots.active.values()].find(j => j.id === chat.slice(4))
-    if (!job || token !== undefined) return null
+    if (!job || job.controller.signal.aborted || token !== undefined) return null
     return { info:job, ask:r => bots.authorize(r), stop:() => {
       bots.suspend(job.task)
       job.controller.abort()
@@ -219,6 +219,13 @@ const usageGeneration = randomUUID()
 const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: integrations.github })
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
+releases.onVersionChanged = provider => {
+  if (provider !== 'antigravity') return
+  const profiles = state.profiles().filter(profile => profile.provider === provider)
+  usage.antigravityUpdated(profiles)
+  for (const profile of profiles) accountAuth.invalidateCheck(profile.id)
+  native.changes.change('usage')
+}
 releases.onChange = () => native.changes.change('state')
 let proxyPhase = 'off'
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())

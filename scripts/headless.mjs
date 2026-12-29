@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
+import { fileURLToPath } from 'node:url'
 import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
 
 const script = '/opt/utaru/scripts'
+const supervisor = fileURLToPath(new URL('./headless.py', import.meta.url))
+export const botCancelled = Symbol('bot cancelled')
 const defaultAntigravityAllow = [
   'read_file(/skills)',
   'read_file(/opt/utaru/scripts/agent-skills)',
@@ -92,12 +95,15 @@ export function parseCodexExecEvent(event) {
 }
 
 export async function runHeadless(sandbox, profile, options, { onConversation, onEvent, signal, timeout }) {
+  signal.throwIfAborted()
   const { args, input } = commandFor(profile.provider, options)
   const command = ['/usr/bin/bash', script + '/session.sh', profile.provider, 'headless', '', '', ...args]
   const start = Date.now()
+  const timeoutSignal = AbortSignal.timeout(timeout)
+  const cancellation = AbortSignal.any([signal, timeoutSignal])
   const child = withPluginRules(sandbox, options, settings => {
     const launch = sandbox.terminalArguments(profile, settings, command)
-    const child = spawn('/usr/bin/python3', [script + '/headless.py', '/usr/bin/setpriv', ...launch],
+    const child = spawn('/usr/bin/python3', ['-B', supervisor, '/usr/bin/setpriv', ...launch],
       { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
     sandbox.shared?.builds?.care?.watch(launch, child)
     return child
@@ -110,18 +116,23 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
   let durationSeconds = null
   let numTurns = null
   let usage = null
+  let agyStatus = null
   const warnings = []
   const toolCalls = []
   const subagents = []
   let startedConversation = options.conversation
 
-  const timeoutSignal = AbortSignal.timeout(timeout)
-  const cancellation = AbortSignal.any([signal, timeoutSignal])
-  function stop() { child.kill() }
+  let forceStop
+  function stop() {
+    if (profile.provider === 'antigravity' && cancellation.reason === botCancelled && !forceStop) {
+      child.kill('SIGINT')
+      forceStop = setTimeout(() => child.kill(), 1000)
+    } else child.kill()
+  }
   cancellation.addEventListener('abort', stop, { once: true })
   if (cancellation.aborted) stop()
   child.stdin.on('error', () => {})
-  child.stdin.end((options.schema ?? '') + '\n' + input)
+  child.stdin.end(cancellation.aborted ? '' : (options.schema ?? '') + '\n' + input)
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-16_384) })
 
@@ -138,19 +149,23 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
 
       const conversation = event.thread_id || event.conversation_id ||
         event.init?.conversation_id || event.result?.conversation_id
-      if (typeof conversation === 'string' && UUID.test(conversation) && conversation !== startedConversation) {
+      if (!cancellation.aborted && typeof conversation === 'string' && UUID.test(conversation) && conversation !== startedConversation) {
         startedConversation = conversation
         onConversation(conversation)
       }
       if (profile.provider === 'antigravity') {
-        if (event.event !== 'result' || !event.result) continue
+        if (event.event !== 'result' || typeof event.result?.status !== 'string') continue
         const result = event.result
-        response = typeof result.response === 'string' ? result.response : null
-        structuredOutput = result.structured_output ?? null
+        agyStatus = result.status.trim().toUpperCase()
+        response = agyStatus === 'SUCCESS' && typeof result.response === 'string' ? result.response : null
+        structuredOutput = agyStatus === 'SUCCESS' ? result.structured_output ?? null : null
         durationSeconds = result.duration_seconds ?? null
         numTurns = result.num_turns ?? null
         usage = result.usage ?? null
-        if (result.status && result.status !== 'SUCCESS') error = result.error || result.status
+        if (agyStatus !== 'SUCCESS' || result.error) {
+          const message = typeof result.error === 'string' ? result.error : result.error?.message
+          if (agyStatus) error = typeof message === 'string' && message ? message : agyStatus
+        }
       } else {
         const parsed = parseCodexExecEvent(event)
         if (parsed) {
@@ -180,10 +195,19 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
   }
 
   const code = await outcome
+  clearTimeout(forceStop)
   cancellation.removeEventListener('abort', stop)
-  if (timeoutSignal.aborted) error = 'CLI timed out after ' + timeout + 'ms.'
+  if (timeoutSignal.aborted && cancellation.reason === timeoutSignal.reason) error = 'CLI timed out after ' + timeout + 'ms.'
   else if (signal.aborted) error = 'Utaru stopped before the job completed.'
   else if (code !== 0) error = error || stderr.trim() || 'CLI exited with code ' + code + '.'
+  if (profile.provider === 'antigravity') {
+    if (!agyStatus && !error) error = 'UTR-700: Antigravity exited without a final result.'
+    if (error) {
+      response = null
+      structuredOutput = null
+      if (!(durationSeconds > 0)) durationSeconds = (Date.now() - start) / 1000
+    }
+  }
   if (profile.provider === 'codex') {
     if (finalAnswer !== null) response = finalAnswer
     durationSeconds = (Date.now() - start) / 1000
@@ -193,6 +217,7 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
   }
   return {
     response, structuredOutput, durationSeconds, numTurns, usage, error,
+    ...(['CANCELED', 'CANCELLED', 'INTERRUPTED'].includes(agyStatus) ? { cancelled: true } : {}),
     ...(warnings.length ? { warnings } : {}),
     ...(toolCalls.length ? { toolCalls } : {}),
     ...(subagents.length ? { subagents } : {}),

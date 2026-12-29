@@ -7,6 +7,7 @@ import { initializeBots, taskToken } from './bot-schema.mjs'
 import { modelOptions, resolveWebhookModel } from './webhook-models.mjs'
 import { GitHubMonitor, botModels, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
 import { runBot, cleanBotSession } from './bot-runner.mjs'
+import { botCancelled } from './headless.mjs'
 import { serverTimezone } from './schedule-time.mjs'
 
 const min = 60000
@@ -317,11 +318,15 @@ export class Bots {
         )
         .all(id)
     if (action === 'cancel') {
-      this.db
-        .prepare(
-          "UPDATE bot_jobs SET status='cancelled',finished=? WHERE bot=? AND id=? AND status IN ('queued','waiting')",
-        )
-        .run(Date.now(), id, jobId)
+      const active = [...this.active.values()].find(job => job.bot === id && job.id === jobId)
+      if (active) {
+        active.controller.abort(botCancelled)
+      } else {
+        this.db.prepare("UPDATE bot_jobs SET status='cancelled',finished=? WHERE bot=? AND id=? AND status IN ('queued','waiting')")
+          .run(Date.now(), id, jobId)
+      }
+      this.state.onStatusChanged?.()
+      this.state.onNativeChange?.('bots')
       return {}
     }
     if (action === 'permission') {
@@ -695,6 +700,9 @@ export class Bots {
           .prepare("UPDATE bot_jobs SET status='running',started=?,profile=? WHERE id=?")
           .run(job.started, profile.id, job.id)
         const controller = new AbortController()
+        controller.signal.addEventListener('abort', () => {
+          for (const approval of this.approvals.values()) if (approval.job === job.id) approval.respond('deny')
+        }, { once: true })
         this.active.set(bot.project, {
           ...job, policy: bot.policy, owner, controller, project: bot.project, restrictions:bot.restrictions,
           title:bot.name + ' · ' + bot.taskName,
@@ -741,7 +749,13 @@ export class Bots {
             : 'UTR-614: Could not start isolated bot session.',
       }
     }
+    if (controller.signal.reason === botCancelled || (!controller.signal.aborted && result.cancelled)) {
+      this.db.prepare("UPDATE bot_jobs SET status='cancelled',finished=? WHERE id=? AND status='running'")
+        .run(Date.now(), job.id)
+      return
+    }
     if (controller.signal.aborted) result = { error: 'UTR-645: Stopped by project security policy.' }
+    if (this.controller.signal.aborted) return
     if (
       result.error &&
       /usage[_ -]?limit[_ -]?exceeded|(?:weekly|usage|model|account|5[- ]?hour) limit (?:reached|exceeded|exhausted)|quota[_ -](?:exhausted|exceeded)|hit your usage limit|insufficient_quota|resource_exhausted/i.test(
@@ -752,7 +766,7 @@ export class Bots {
       this.db.prepare("UPDATE bot_jobs SET attempt=?,status='queued' WHERE id=?").run(JSON.stringify(attempts), job.id)
       return
     }
-    if (!this.controller.signal.aborted) this.finish(bot, job, result.response, result.error)
+    this.finish(bot, job, result.response, result.error)
   }
 
   finish(bot, job, response, error) {
@@ -787,7 +801,7 @@ export class Bots {
 
   authorize(request) {
     const job = [...this.active.values()].find((j) => j.id === request.chat.slice(4))
-    if (!job) return false
+    if (!job || job.controller.signal.aborted || this.controller.signal.aborted) return false
     const bot = this.effective(job.bot, job.task)
     const type = request.kind.split(':')[1]
     const key = type === 'github' ? 'github' : type + ':' + request.title.split(' · ').slice(1).join(' · ')
