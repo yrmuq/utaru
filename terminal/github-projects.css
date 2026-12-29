@@ -59,6 +59,9 @@
   padding: 8px;
   scrollbar-gutter: stable;
 }
+.gh-sidebar-row + .gh-sidebar-row {
+  margin-block-start: var(--ui-menu-gap);
+}
 .gh-all-label {
   font-weight: 650;
 }

@@ -1231,11 +1231,21 @@
       let group = groups.get(key);
       if (group?.localName !== tag) {
         group = node(tag, 'web-work-group');
-        group.append(node(children.length ? 'summary' : 'header'));
+        const heading = node(children.length ? 'summary' : 'header');
+        group.append(heading);
         if (children.length) {
           group.append(node('div', 'web-work-items'));
+          // Stop following before <details> grows and the transcript resize observer runs.
+          heading.addEventListener('click', () => {
+            if (group.open) return;
+            motion.cancel();
+            pinnedBottom = false;
+          });
           group.addEventListener('toggle', () => {
-            if (pinnedBottom) requestAnimationFrame(() => { if (pinnedBottom) followLatest(); });
+            if (!messages.contains(group)) return;
+            if (!group.open) heading.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+            pinnedBottom = atBottom();
+            updateJump();
           });
         }
         groups.set(key, group);

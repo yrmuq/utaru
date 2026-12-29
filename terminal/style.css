@@ -271,7 +271,7 @@
 .project-diff-controls { display: flex; align-items: center; gap: 6px; flex: 1; justify-content: flex-end; min-width: 200px; }
 #project-diff-filter { width: min(300px, 100%); font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--utaru-input, var(--bar-bg)); color: var(--input-fg, var(--bar-fg)); }
 .project-diff-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(180px, 260px) minmax(0, 1fr); }
-.project-diff-files { border-inline-end: 1px solid var(--border); overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.project-diff-files { border-inline-end: 1px solid var(--border); overflow: auto; padding: 6px; display: flex; flex-direction: column; gap: var(--ui-menu-gap); }
 .project-diff-file { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font-size: 12px; text-align: left; }
 .project-diff-file:hover, .project-diff-file[aria-current="true"] { background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); }
 .project-diff-status { font-family: monospace; font-weight: 700; font-size: 11px; width: 16px; text-align: center; flex-shrink: 0; }
@@ -606,7 +606,7 @@ input[type="range"]::-moz-range-thumb {
 .appearance-menu { width: max-content; min-width: min(180px, calc((100vw - 16px) / var(--interface-scale))); overflow: auto; scrollbar-width: thin; }
 /* The menus already scale with their Settings container. */
 #settings-dialog .appearance-menu { zoom: 1; }
-.theme-group + .theme-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
+.theme-group + .theme-group { padding-top: 4px; border-top: 1px solid var(--border); }
 .theme-group-title { padding: 4px 9px; color: var(--submenu-muted, var(--subtle)); font-size: 11px; font-weight: 650; }
 .appearance-menu [aria-checked="true"] { font-weight: 650; background: var(--tab-active-bg); color: var(--selected-fg, var(--bar-fg)); border-radius: 4px; }
 .appearance-trigger { text-align: start; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

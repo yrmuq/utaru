@@ -77,11 +77,49 @@ async function setup(browser, t) {
   return { page, handlers, state, posts, sockets }
 }
 
+async function assertRowGaps(rows) {
+  const gaps = await rows.evaluateAll(items => {
+    const rects = items.map(el => el.getBoundingClientRect()).filter(rect => rect.height)
+    return rects.slice(1).map((rect, i) => rect.top - rects[i].bottom)
+  })
+  assert.ok(gaps.length && gaps.every(px => px >= 3), `${rows} gaps in pixels: ${gaps}`)
+}
+
 test('browser operations remain attached to their original chats and dialogs', { timeout: 180_000 }, async t => {
   const executablePath = [chromium.executablePath(), '/usr/local/bin/chromium', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(existsSync)
   if (!executablePath) return t.skip('Chromium unavailable')
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
+
+  await t.test('hovering a neighbor leaves space around the selected menu item', async t => {
+    const { page, handlers } = await setup(browser, t)
+    handlers['/github/projects'] = () => ({ json: { repos: [{ owner: 'demo', name: 'sample', fullName: 'demo/sample' }] } })
+    const menu = page.locator('#sidebar-mode-menu')
+    for (const [theme, target] of [['dark', 'projects'], ['light', 'chats'], ['silver', 'projects']]) {
+      await page.evaluate(theme => paintUtaruTheme(theme), theme)
+      await page.locator('#sidebar-title').click()
+      const next = menu.locator('#sidebar-mode-' + target)
+      await next.hover()
+      assert.equal(await next.getAttribute('aria-checked'), 'false')
+      assert.equal(await menu.locator('[aria-checked="true"]').count(), 1)
+      await assertRowGaps(menu.locator('button'))
+      assert.ok(await menu.evaluate(el => [el, ...el.children].every(node =>
+        getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)')))
+      await next.click()
+      assert.equal(await next.getAttribute('aria-checked'), 'true')
+      assert.ok(await menu.isHidden())
+    }
+    const repos = page.locator('#projects-sidebar .gh-sidebar-row')
+    await repos.nth(1).hover()
+    await assertRowGaps(repos)
+    await page.evaluate(() => openSettingsDialog('appearance'))
+    await page.locator('#theme').click()
+    await assertRowGaps(page.locator('#theme-menu button'))
+    await page.keyboard.press('Escape')
+    await page.locator('#settings-tab-main').click()
+    await page.locator('#language').click()
+    await assertRowGaps(page.locator('#language-menu button'))
+  })
 
   await t.test('dragging a project tints just the destination and clears it on cancel and drop', async t => {
     const { page, state, posts } = await setup(browser, t)
@@ -157,6 +195,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await selected.inputValue(), 'one')
     assert.equal(await groups.first().locator('.project-destination').count(), 2)
     assert.equal(await groups.last().locator('.project-destination').count(), 1)
+    await assertRowGaps(groups.first().locator('.project-destination'))
     await groups.last().locator('input').check()
     assert.equal(await selected.inputValue(), 'list:later')
     await page.locator('#dialog-cancel').click()
@@ -557,6 +596,40 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.deepEqual((await cancelled).postDataJSON(), { id: 'A' })
   })
 
+  await t.test('a long completed work group keeps its fold control within reach', async t => {
+    const { page } = await setup(browser, t)
+    const pane = page.locator('#web-chat-scroll')
+    const summary = page.locator('#web-chat-items .web-work-group > summary')
+    const steps = Array.from({ length: 36 }, (_, i) =>
+      ({ id: 'tool' + i, role: 'tool', title: 'Step ' + i, text: 'Result', status: 'completed' }))
+    const items = [{ id: 'q', role: 'user', text: 'Question' }, ...steps,
+      { id: 'answer', role: 'agent', text: 'Done', final: true }]
+    await page.evaluate(items => webChat.receive({ type: 'web-chat', full: true, items }), items)
+    const settle = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    const foldPoint = () => summary.evaluate(heading => {
+      const rect = heading.getBoundingClientRect()
+      const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2
+      return heading.contains(document.elementFromPoint(x, y)) ? { x, y } : null
+    })
+    await summary.click()
+    await settle()
+    assert.equal(await pane.evaluate(el => el.scrollTop), 0)
+    assert.ok(await foldPoint())
+    await pane.evaluate(el => { el.scrollTop = el.scrollHeight / 2 })
+    await settle()
+    const point = await foldPoint()
+    assert.ok(point)
+    await page.mouse.click(point.x, point.y)
+    await settle()
+    assert.equal(await summary.evaluate(el => el.parentElement.open), false)
+    assert.ok(await foldPoint())
+    await page.evaluate(() => webChat.receive({ type: 'web-chat', items: [
+      { id: 'answer', role: 'agent', text: 'Long reply. '.repeat(400), final: true },
+    ] }))
+    await settle()
+    assert.ok(await pane.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight < 3))
+  })
+
   await t.test('streaming follows the end, preserves reading position and never moves on usage refresh', async t => {
     const { page, state } = await setup(browser, t)
     const pane = page.locator('#web-chat-scroll')
@@ -707,6 +780,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     const tray = actions.locator('.chat-row-actions-tray:popover-open')
     await actions.locator('..').hover()
     await toggle.click()
+    await assertRowGaps(tray.locator('.chat-row-actions-inner > button'))
     await tray.locator('.chat-restart-btn').focus()
     await page.evaluate(() => render())
     assert.ok(await tray.isVisible())

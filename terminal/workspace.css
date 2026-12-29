@@ -490,7 +490,7 @@ dialog,
 }
 #sidebar .chat-row.active {
   color: var(--selected-fg, var(--header-fg));
-  background: color-mix(in srgb, var(--tab-active-bg) 85%, var(--header-bg));
+  background: color-mix(in srgb, var(--tab-active-bg) 85%, var(--header-bg, var(--layout-paper)));
 }
 :root[data-contour='light'] #sidebar .chat-row.active {
   color: #254dcc;
@@ -890,7 +890,7 @@ dialog,
 #sidebar .chat-row-actions-inner {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 2px;
+  gap: var(--ui-menu-gap);
   overflow: visible;
 }
 #sidebar .chat-row-actions-inner > .icon-btn {
@@ -2042,7 +2042,7 @@ dialog,
   min-width: 220px;
   border-radius: 14px;
   color: var(--layout-ink);
-  background: var(--layout-window);
+  background: var(--layout-window, var(--menu-bg));
   border: 1px solid var(--layout-line);
   box-shadow: var(--layout-shadow);
 }
@@ -2283,9 +2283,6 @@ dialog,
   box-shadow:
     0 12px 38px #0f1f3824,
     0 2px 6px #10172a0d;
-}
-#sidebar #sidebar-scroll .chat-row-actions-inner {
-  gap: 1px;
 }
 #sidebar .chat-row-actions-inner .tree-session {
   border-radius: 0 0 9px 9px;

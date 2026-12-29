@@ -223,7 +223,6 @@
 }
 .pref-choices > .usage-card {
   width: 100%;
-  margin-bottom: 4px;
 }
 #settings-dialog .settings-fieldset {
   padding-block: 8px;
@@ -695,7 +694,11 @@ dialog.local-preview[open] {
 :root body dialog#dialog[open]:has(.project-destinations) {
   --ideal: 550px;
 }
+#dialog[open] #dialog-form:has(.project-destinations) {
+  gap: 11px;
+}
 .project-destinations {
+  --destination-row-height: 36px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px 10px;
@@ -713,7 +716,7 @@ dialog.local-preview[open] {
 }
 .destination-options {
   position: relative;
-  max-height: 144px;
+  max-height: calc(4 * var(--destination-row-height) + 3 * var(--ui-menu-gap));
   overflow: auto;
   scrollbar-width: thin;
   overscroll-behavior: contain;
@@ -728,7 +731,7 @@ dialog.local-preview[open] {
   display: flex;
   align-items: center;
   min-width: 0;
-  min-height: 36px;
+  min-height: var(--destination-row-height);
   gap: 8px;
   padding: 4px 8px;
   color: var(--layout-ink);

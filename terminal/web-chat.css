@@ -281,6 +281,14 @@
 .web-work-group > summary { cursor: pointer; list-style: none; }
 .web-work-group > summary::-webkit-details-marker { display: none; }
 .web-work-group > summary::after { content: "▸"; margin-inline-start: auto; }
+.web-work-group[open] > summary {
+  position: sticky;
+  inset-block-start: calc(var(--session-bar-height) + 4px);
+  z-index: 1;
+  background: var(--layout-window, var(--terminal-bg));
+  box-shadow: 0 0 0 1px var(--border);
+  border-radius: 10px;
+}
 .web-work-group[open] > summary::after { transform: rotate(90deg); }
 .web-work-items { display: grid; min-width: 0; gap: 6px; padding: 7px; font-size: var(--chat-work-font-size); }
 details.web-message[open] { padding-block-end: 10px; }
