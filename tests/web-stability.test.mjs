@@ -674,6 +674,71 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await pane.evaluate(gap), 0)
   })
 
+  await t.test('folding a row with the mouse does not keep its add button visible', async t => {
+    const { page, state } = await setup(browser, t)
+    state.profiles[0].signedIn = true
+    await page.evaluate(() => refresh())
+    const rows = ['.account-identity[data-account="one"]', '.project-name[data-project="sample"]']
+    const plus = row => page.locator(row).locator('..').locator('.account-add-project,.project-add-chat')
+    for (const row of rows) {
+      const toggle = page.locator(row)
+      const initial = await toggle.getAttribute('aria-expanded')
+      for (let i = 0; i < 2; i++) {
+        await toggle.hover()
+        assert.equal(await plus(row).evaluate(el => getComputedStyle(el).pointerEvents), 'auto')
+        await toggle.click()
+        await page.mouse.move(900, 200)
+        assert.equal(await toggle.getAttribute('aria-expanded'), i ? initial : String(initial !== 'true'))
+        assert.equal(await plus(row).evaluate(el => getComputedStyle(el).pointerEvents), 'none')
+      }
+    }
+    await page.keyboard.press('Tab')
+    await plus(rows[0]).focus()
+    assert.equal(await plus(rows[0]).evaluate(el => getComputedStyle(el).pointerEvents), 'auto')
+    await page.locator('#sidebar-show-add-buttons').evaluate(el => el.click())
+    for (const row of rows) {
+      assert.equal(await plus(row).evaluate(el => getComputedStyle(el).pointerEvents), 'auto')
+    }
+  })
+
+  await t.test('Dev message padding is live, independent and measured from the avatar when present', async t => {
+    const { page, handlers } = await setup(browser, t)
+    const saved = {}
+    handlers['/preferences'] = patch => { Object.assign(saved, patch); return { json: {} } }
+    await page.evaluate(() => {
+      webChat.receive({ type: 'web-chat', full: true, items: [
+        { id: 'q', role: 'user', text: 'Question' }, { id: 'a', role: 'agent', text: 'Reply', final: true },
+      ] })
+      settingsTabDev.hidden = false
+      openSettingsDialog('dev')
+    })
+    const groups = page.locator('#settings-panel-dev [role="group"]')
+    assert.equal(await groups.count(), 6)
+    const read = () => page.locator('#web-chat-items .web-message').evaluateAll(messages => messages.map(el => {
+      const rect = el.getBoundingClientRect()
+      const body = el.querySelector('.web-message-body').getBoundingClientRect()
+      const icon = el.querySelector('.reply-square')?.getBoundingClientRect()
+      const border = parseFloat(getComputedStyle(el).borderTopWidth)
+      return [body.top - rect.top, rect.bottom - body.bottom, (icon || body).left - rect.left, rect.right - body.right]
+        .map(n => Math.round(n - border))
+    }))
+    const defaults = [[15, 15, 20, 20], [15, 15, 20, 20]]
+    assert.deepEqual(await read(), defaults)
+    const fields = page.locator('#settings-panel-dev input[id*="-padding-"]')
+    assert.equal(await fields.count(), 8)
+    for (let i = 0; i < 8; i++) await fields.nth(i).fill(String(i + 1))
+    assert.deepEqual(await read(), [[1, 2, 3, 4], [5, 6, 7, 8]])
+    await fields.last().press('Tab')
+    await page.evaluate(() => document.documentElement.setAttribute('data-agent-bordered', ''))
+    await page.setViewportSize({ width: 900, height: 760 })
+    assert.deepEqual(await read(), [[1, 2, 3, 4], [5, 6, 7, 8]])
+    await page.waitForFunction(() => !savingPreferences && !preferenceTimer)
+    const names = await fields.evaluateAll(nodes => nodes.map(el => el.name))
+    assert.deepEqual(names.map(name => saved[name]), [1, 2, 3, 4, 5, 6, 7, 8])
+    await page.locator('#reset-dev-settings').click()
+    assert.deepEqual(await read(), defaults)
+  })
+
   await t.test('Dev dimensions round-trip and the width label cannot click minus', async t => {
     const { page } = await setup(browser, t)
     await page.setViewportSize({ width: 1400, height: 840 })
@@ -694,11 +759,23 @@ test('browser operations remain attached to their original chats and dialogs', {
     const toggle = page.locator('#sidebar-show-add-buttons')
     await toggle.evaluate(el => el.click())
     const selected = await toggle.isChecked()
-    const read = () => page.evaluate(() => [Number(widthInput.value), ...devInputs.filter(el => el.type === 'number').map(el => Number(el.value))])
+    const read = () => page.evaluate(() => ({
+      width: Number(widthInput.value),
+      ...Object.fromEntries(devInputs.filter(el => el.type === 'number').map(el => [el.name, Number(el.value)])),
+    }))
     const current = await read()
-    assert.deepEqual(current, [initial, 22, 10, 3, 12, 5, 54, 40, -1, -2, 34, 80, 100])
+    assert.deepEqual(current, {
+      width: initial, chatInputRadius: 22, chatInputBottomMargin: 10, chatInputTopGap: 3, chatInputToolbarGap: 12,
+      chatInputSideGap: 5, headerHeightPx: 54, brandLogoSize: 40, chatWorkTitleOffset: -1, chatWorkCodeOffset: -2,
+      chatWorkRowHeight: 34, chatUserWidth: 80, chatAgentWidth: 100,
+      chatUserPaddingTop: 15, chatUserPaddingBottom: 15, chatUserPaddingLeft: 20, chatUserPaddingRight: 20,
+      chatAgentPaddingTop: 15, chatAgentPaddingBottom: 15, chatAgentPaddingLeft: 20, chatAgentPaddingRight: 20,
+    })
     await page.locator('#dev-previous').click()
-    assert.deepEqual(await read(), [830, 30, 17, 22, 15, 23, 54, 39, -1, -2, 32, 75, 75])
+    assert.deepEqual(await read(), {
+      ...current, width: 830, chatInputRadius: 30, chatInputBottomMargin: 17, chatInputTopGap: 22, chatInputToolbarGap: 15,
+      chatInputSideGap: 23, brandLogoSize: 39, chatWorkRowHeight: 32, chatUserWidth: 75, chatAgentWidth: 75,
+    })
     assert.equal(await actual(), 830)
     await page.locator('#dev-current').click()
     assert.deepEqual(await read(), current)

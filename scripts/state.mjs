@@ -380,6 +380,10 @@ export class State {
     for (const [key, min, max] of [
       ['headerHeightPx', 34, 160], ['brandLogoSize', 16, 64], ['chatWorkRowHeight', 22, 100],
       ['chatUserWidth', 1, 100], ['chatAgentWidth', 1, 100],
+      ['chatUserPaddingTop', 0, 80], ['chatUserPaddingBottom', 0, 80],
+      ['chatUserPaddingLeft', 0, 80], ['chatUserPaddingRight', 0, 80],
+      ['chatAgentPaddingTop', 0, 80], ['chatAgentPaddingBottom', 0, 80],
+      ['chatAgentPaddingLeft', 0, 80], ['chatAgentPaddingRight', 0, 80],
       ['chatInputRadius', 0, 48], ['chatInputBottomMargin', 0, 120],
       ['chatInputTopGap', 0, 80], ['chatInputToolbarGap', 0, 80], ['chatInputSideGap', 0, 120],
       ['soundWorkDoneVolume', 0, 100], ['soundNeedsInputVolume', 0, 100], ['soundTaskErrorVolume', 0, 100],

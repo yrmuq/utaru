@@ -435,14 +435,20 @@ dialog.local-preview[open] {
   }
 }
 /* Anchor the center of the avatar to the first line without changing text flow. */
+#web-chat-items .web-message:has(> .reply-square) {
+  --reply-gutter: 43px;
+  --reply-size: 32px;
+}
 #web-chat-items .reply-square {
+  --room: min(var(--chat-agent-padding-top, 15px), var(--chat-agent-padding-bottom, 15px));
+  --size: min(var(--reply-size), calc(1lh + 2 * var(--room)));
   float: left;
   position: relative;
-  width: 32px;
-  height: 32px;
+  width: var(--size);
+  height: var(--size);
   display: grid;
   place-items: center;
-  margin: 0 0 -32px -43px;
+  margin: 0 0 calc(-1 * var(--size)) calc(-1 * var(--reply-gutter));
   top: .5lh;
   transform: translateY(-50%);
   border-radius: 10px;
@@ -452,11 +458,9 @@ dialog.local-preview[open] {
   user-select: none;
 }
 @media (max-width: 940px) {
-  #web-chat-items .reply-square {
-    width: 30px;
-    height: 30px;
-    margin-inline-start: -38px;
-    margin-block-end: -30px;
+  #web-chat-items .web-message:has(> .reply-square) {
+    --reply-gutter: 38px;
+    --reply-size: 30px;
   }
 }
 /* Quota feedback is anchored to the actual card, even when the strip scrolls. */
@@ -1725,14 +1729,18 @@ dialog.local-preview[open] {
 #sidebar #sidebar-scroll :is(.account-add-project, .project-add-chat) {
   order: 3;
   cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
 }
 #sidebar #sidebar-scroll :is(.account-more, .project-more) {
   order: 4;
 }
 #sidebar
   #sidebar-scroll
-  :is(.account-header, .project-row):is(:hover, :focus-within)
+  :is(.account-header, .project-row):hover
   :is(.account-add-project, .project-add-chat),
+#sidebar #sidebar-scroll :is(.account-add-project, .project-add-chat):focus-visible,
 :root:has(#sidebar-show-add-buttons:checked)
   #sidebar
   #sidebar-scroll
@@ -2774,6 +2782,11 @@ dialog.bot-dialog[open].task-log .bot-fields > .bot-line span {
   .storage-sizes :is(th,td) { white-space: normal; font-size: 12px; }
 }
 
+#dev-settings-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+}
 #settings-panel-dev .dev-presets {
   display: flex;
   gap: 8px;

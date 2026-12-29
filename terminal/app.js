@@ -25,6 +25,7 @@ let languageValue = localStorage.getItem('utaru.language') || 'auto'
 let interfaceScaleValue = scaleChoices.includes(localStorage.getItem('utaru.interfaceScale')) ? localStorage.getItem('utaru.interfaceScale') : '100'
 const topbar = byId('topbar')
 const brandLogo = byId('brand-logo')
+const chatSplitLayout = byId('chat-split-layout')
 const webChatPane = byId('web-chat')
 const webChatEdit = byId('web-chat-edit')
 const headerHeightInput = byId('header-height')
@@ -253,6 +254,11 @@ function devValue(input, value) {
   return Math.max(min, Math.min(Number(input.max || Number.MAX_SAFE_INTEGER), number))
 }
 
+function setChatDimension(input, value) {
+  const target = input.id.includes('-padding-') ? chatSplitLayout : webChatPane
+  target.style.setProperty('--' + input.id, value + (input.id.endsWith('-width') ? '%' : 'px'))
+}
+
 function applyDevPreferences(values) {
   let resizeHeader = false
   for (const input of devInputs) {
@@ -272,7 +278,7 @@ function applyDevPreferences(values) {
         topbar.style.setProperty('--brand-logo-size', value + 'px')
         resizeHeader = true
       } else {
-        webChatPane.style.setProperty('--' + input.id, value + (input.id.endsWith('-width') ? '%' : 'px'))
+        setChatDimension(input, value)
       }
     }
   }
@@ -2752,7 +2758,6 @@ function renderList(list, projects) {
   const collapsedKey = 'utaru.listCollapsed.' + list.id
   children.id = 'list-projects-' + list.id
   children.hidden = localStorage.getItem(collapsedKey) === 'true'
-  if (projects.length) group.dataset.hasProjects = ''
   const query = chatSearchQuery.trim()
   const lists = snapshot.projectLists || []
   if (!query && lists.length > 1) {
@@ -2857,7 +2862,6 @@ function renderAccount(account, projects) {
   )
   identity.setAttribute('aria-controls', children.id)
   identity.setAttribute('aria-expanded', String(!children.hidden))
-  if (projects.length) group.dataset.hasProjects = ''
   if (account) {
     group.classList.add('account-profile')
     group.style.setProperty('--account-outline', account.accent ?? providerColors[account.provider])
@@ -5295,6 +5299,9 @@ const legacyDevPreferences = {}
 for (const input of devInputs) {
   const saved = localStorage.getItem('utaru.' + input.name)
   if (saved !== null) legacyDevPreferences[input.name] = devValue(input, saved)
+  if (input.id.includes('-padding-')) {
+    input.oninput = () => setChatDimension(input, devValue(input, input.value))
+  }
   input.onchange = () => {
     const patch = { [input.name]: devValue(input, input.type === 'checkbox' ? input.checked : input.value) }
     applyDevPreferences(patch)

@@ -85,6 +85,8 @@
 - Validate the original account, project and chat against provider storage before serving a preview. Sidebar caches can be stale and cannot authorize a session.
 - Keep one status row above the composer throughout scrolling. Narrow it to leave a gap before the centered jump button while reading history. Keep the timer anchored on the right. Manual wheel input takes control immediately. Keep the end in view during streaming and header updates. Animate explicit jumps when motion is enabled. Preserve the reading position during background refreshes. Opening completed work must keep the reader in place and the collapse control reachable while scrolling through the steps.
 - Use the numeric fields in Settings as the defaults for chat dimensions. Show the effective automatic width before a manual override. Keep the two Dev presets limited to numeric dimensions and width.
+- Set each side of user and agent messages independently in both web chat panes. Measure the left inset to the avatar when present so its width does not change the setting.
+- Hide sidebar add buttons after the pointer leaves a folded or expanded row. Keep them available for keyboard focus, touch input and the always-visible preference.
 - Hide the session bar without reserving space when the workspace is empty. Keep the compact left header in open chats.
 - Derive a new Utaru title from the first accepted prompt, up to 15 grapheme clusters. Preserve existing and manually assigned names. Keep the 15-character display limit in the open chat header and for read-only chat rows. Let writable chat rows use all available space.
 - Clip sidebar chat titles without an ellipsis so only the menu button shows three dots.

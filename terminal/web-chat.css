@@ -219,6 +219,8 @@
 .web-message-footer > .web-message-copy + .web-message-time[data-time="duration"] { padding-inline-start: 0; }
 .web-message { min-width: 0; padding: 15px 20px; border-radius: 11px; overflow-wrap: anywhere; }
 .web-message[data-role="user"] {
+  padding: var(--chat-user-padding-top, 15px) var(--chat-user-padding-right, 20px)
+    var(--chat-user-padding-bottom, 15px) var(--chat-user-padding-left, 20px);
   inline-size: fit-content; max-inline-size: var(--chat-user-width, 75%); margin-inline-start: auto; margin-block-end: 10px;
   background: var(--chat-user); color: var(--utaru-accent-fg, var(--bar-fg));
 }
@@ -243,7 +245,12 @@
 @media (prefers-reduced-motion: reduce) {
   .web-message-entering { animation: none; }
 }
-.web-message[data-role="agent"] { background: var(--chat-agent); color: var(--agent-fg, var(--bar-fg)); }
+.web-message[data-role="agent"] {
+  background: var(--chat-agent);
+  color: var(--agent-fg, var(--bar-fg));
+  padding: var(--chat-agent-padding-top, 15px) var(--chat-agent-padding-right, 20px)
+    var(--chat-agent-padding-bottom, 15px) calc(var(--chat-agent-padding-left, 20px) + var(--reply-gutter, 0px));
+}
 :root[data-agent-bordered] .web-message[data-role="agent"] { border: 1px solid var(--border); }
 .web-message[data-role="agent"], .web-work-group { inline-size: var(--chat-agent-width, 75%); }
 .web-message:is([data-role="tool"], [data-role="thought"], [data-role="plan"], [data-role="native"]) {

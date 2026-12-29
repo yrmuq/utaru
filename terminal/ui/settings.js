@@ -325,8 +325,18 @@
     'chat-input-top-gap': 'up',
     'chat-input-toolbar-gap': 'layers',
     'chat-input-side-gap': 'expand',
+    'chat-user-width': 'expand',
+    'chat-agent-width': 'expand',
+    'chat-work-title-offset': 'book',
+    'chat-work-code-offset': 'code',
+    'chat-work-row-height': 'layers',
     'header-height': 'panel',
-    'logo-size': 'grid',
+    'brand-logo-size': 'grid',
+  }
+  for (const role of ['user', 'agent']) {
+    for (const [side, icon] of Object.entries({ top: 'up', bottom: 'down', left: 'left', right: 'right' })) {
+      iconMap[`chat-${role}-padding-${side}`] = icon
+    }
   }
   function symbol(key) {
     const n = document.createElement('span')

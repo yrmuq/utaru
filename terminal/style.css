@@ -122,13 +122,6 @@
     .project-row.has-active { font-weight: 600; }
     .project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
     .project-note { font-weight: 400; color: var(--sidebar-muted, var(--subtle)); }
-    .project-add-chat {
-      opacity: 0; pointer-events: none; transition: opacity 0.12s;
-    }
-    .project-row:is(:hover, :focus-within) .project-add-chat,
-    :root:has(#sidebar-show-add-buttons:checked) #sidebar :is(.account-add-project, .project-add-chat) {
-      opacity: 1; pointer-events: auto;
-    }
 
     .project-children { display: flex; flex-direction: column; gap: 2px; margin-top: 2px; }
     .project-children.collapsed { display: none; }
@@ -344,11 +337,6 @@
 .account-header h2 { font-size: 12px; font-weight: 650; flex: 1; overflow-wrap: anywhere; }
 .account-header .icon-btn { opacity: .8; }
 .account-header .account-add-project { margin-inline-start: auto; flex-shrink: 0; }
-@media (hover: hover) {
-  .account[data-has-projects] .account-header:not(:hover, :focus-within) .account-add-project {
-    opacity: 0; pointer-events: none;
-  }
-}
 .account-identity { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; }
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
 .account-deleting { font-size: 11px; color: var(--warn); }
@@ -1026,7 +1014,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   #active-session-bar[data-chat] .action { padding-inline: 5px; }
 }
 @media (hover: none) {
-  .project-add-chat, .chat-row-actions { opacity: 1; pointer-events: auto; }
+  .chat-row-actions { opacity: 1; pointer-events: auto; }
 }
 #web-auth-gate {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px;

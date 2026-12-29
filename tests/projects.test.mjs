@@ -18,6 +18,10 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
+  const padding = {
+    chatUserPaddingTop: 1, chatUserPaddingBottom: 2, chatUserPaddingLeft: 3, chatUserPaddingRight: 4,
+    chatAgentPaddingTop: 5, chatAgentPaddingBottom: 6, chatAgentPaddingLeft: 7, chatAgentPaddingRight: 8,
+  }
   const preferences = {
     chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true, buildDays: 7, cacheDays: 14,
     headerHeightPx: 54, brandLogoSize: 41, chatWorkTitleOffset: 2, chatWorkCodeOffset: 1,
@@ -25,12 +29,16 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
     chatInputRadius: 16, chatInputBottomMargin: 20, chatInputTopGap: 18,
     chatInputToolbarGap: 12, chatInputSideGap: 24,
   }
-  state.savePreferences(preferences)
+  state.savePreferences({ ...preferences, ...padding })
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
   state.saveChatMode(chat, 'never')
   state.db.close()
   state = new State(root, root, {}, {})
+  assert.deepEqual(state.preferences(), { ...preferences, ...padding })
+  state.savePreferences({ chatUserPaddingTop: -4, chatAgentPaddingRight: 200, chatAgentPaddingLeft: '18' })
+  assert.deepEqual(state.preferences(), { ...preferences, ...padding, chatUserPaddingTop: 0, chatAgentPaddingRight: 80 })
+  state.savePreferences(Object.fromEntries(Object.keys(padding).map(key => [key, null])))
   assert.deepEqual(state.preferences(), preferences)
   assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },

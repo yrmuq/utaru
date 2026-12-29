@@ -849,64 +849,114 @@
           </div>
         </section>
         <section id="settings-panel-dev" class="settings-panel" role="tabpanel" aria-labelledby="settings-tab-dev" hidden>
-          <div class="settings-fieldset" id="dev-settings-fields">
+          <div id="dev-settings-fields">
             <div class="dev-presets">
               <strong data-text="1770"></strong>
               <button type="button" class="action" id="dev-previous" data-text="1768" data-title="1771"></button>
               <button type="button" class="action" id="dev-current" data-text="1769" data-title="1772"></button>
             </div>
-            <label class="settings-row">
-              <span data-text="389"></span>
-              <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
-            </label>
-            <label class="settings-row">
-              <span data-text="541"></span>
-              <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="22" data-previous="30">
-            </label>
-            <label class="settings-row">
-              <span data-text="542"></span>
-              <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="10" data-previous="17">
-            </label>
-            <label class="settings-row">
-              <span data-text="543"></span>
-              <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="3" data-previous="22">
-            </label>
-            <label class="settings-row">
-              <span data-text="544"></span>
-              <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="12" data-previous="15">
-            </label>
-            <label class="settings-row">
-              <span data-text="545"></span>
-              <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="5" data-previous="23">
-            </label>
-            <label class="settings-row">
-              <span data-text="297"></span>
-              <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="54">
-            </label>
-            <label class="settings-row">
-              <span data-text="298"></span>
-              <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="40" data-previous="39">
-            </label>
-            <label class="settings-row">
-              <span data-text="386"></span>
-              <input id="chat-work-title-offset" name="chatWorkTitleOffset" type="number" step="1" value="-1">
-            </label>
-            <label class="settings-row">
-              <span data-text="387"></span>
-              <input id="chat-work-code-offset" name="chatWorkCodeOffset" type="number" step="1" value="-2">
-            </label>
-            <label class="settings-row">
-              <span data-text="409"></span>
-              <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="34" data-previous="32">
-            </label>
-            <label class="settings-row">
-              <span data-text="390"></span>
-              <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="80" data-previous="75">
-            </label>
-            <label class="settings-row">
-              <span data-text="391"></span>
-              <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="100" data-previous="75">
-            </label>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-user-title">
+              <h3 class="settings-fieldset-title" id="dev-user-title" data-text="1805"></h3>
+              <label class="settings-row">
+                <span data-text="390"></span>
+                <input id="chat-user-width" name="chatUserWidth" type="number" min="1" max="100" step="1" value="80" data-previous="75">
+              </label>
+              <label class="settings-row">
+                <span data-text="1808"></span>
+                <input id="chat-user-padding-top" name="chatUserPaddingTop" type="number" min="0" max="80" step="1" value="15">
+              </label>
+              <label class="settings-row">
+                <span data-text="1809"></span>
+                <input id="chat-user-padding-bottom" name="chatUserPaddingBottom" type="number" min="0" max="80" step="1" value="15">
+              </label>
+              <label class="settings-row">
+                <span data-text="1810"></span>
+                <input id="chat-user-padding-left" name="chatUserPaddingLeft" type="number" min="0" max="80" step="1" value="20">
+              </label>
+              <label class="settings-row">
+                <span data-text="1811"></span>
+                <input id="chat-user-padding-right" name="chatUserPaddingRight" type="number" min="0" max="80" step="1" value="20">
+              </label>
+            </div>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-agent-title">
+              <h3 class="settings-fieldset-title" id="dev-agent-title" data-text="1806"></h3>
+              <label class="settings-row">
+                <span data-text="391"></span>
+                <input id="chat-agent-width" name="chatAgentWidth" type="number" min="1" max="100" step="1" value="100" data-previous="75">
+              </label>
+              <label class="settings-row">
+                <span data-text="1808"></span>
+                <input id="chat-agent-padding-top" name="chatAgentPaddingTop" type="number" min="0" max="80" step="1" value="15">
+              </label>
+              <label class="settings-row">
+                <span data-text="1809"></span>
+                <input id="chat-agent-padding-bottom" name="chatAgentPaddingBottom" type="number" min="0" max="80" step="1" value="15">
+              </label>
+              <label class="settings-row">
+                <span data-text="1810"></span>
+                <input id="chat-agent-padding-left" name="chatAgentPaddingLeft" type="number" min="0" max="80" step="1" value="20">
+              </label>
+              <label class="settings-row">
+                <span data-text="1811"></span>
+                <input id="chat-agent-padding-right" name="chatAgentPaddingRight" type="number" min="0" max="80" step="1" value="20">
+              </label>
+            </div>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-input-title">
+              <h3 class="settings-fieldset-title" id="dev-input-title" data-text="430"></h3>
+              <label class="settings-row">
+                <span data-text="541"></span>
+                <input id="chat-input-radius" name="chatInputRadius" type="number" min="0" max="48" step="1" value="22" data-previous="30">
+              </label>
+              <label class="settings-row">
+                <span data-text="542"></span>
+                <input id="chat-input-bottom-margin" name="chatInputBottomMargin" type="number" min="0" max="120" step="1" value="10" data-previous="17">
+              </label>
+              <label class="settings-row">
+                <span data-text="543"></span>
+                <input id="chat-input-top-gap" name="chatInputTopGap" type="number" min="0" max="80" step="1" value="3" data-previous="22">
+              </label>
+              <label class="settings-row">
+                <span data-text="544"></span>
+                <input id="chat-input-toolbar-gap" name="chatInputToolbarGap" type="number" min="0" max="80" step="1" value="12" data-previous="15">
+              </label>
+              <label class="settings-row">
+                <span data-text="545"></span>
+                <input id="chat-input-side-gap" name="chatInputSideGap" type="number" min="0" max="120" step="1" value="5" data-previous="23">
+              </label>
+            </div>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-work-title">
+              <h3 class="settings-fieldset-title" id="dev-work-title" data-text="1807"></h3>
+              <label class="settings-row">
+                <span data-text="386"></span>
+                <input id="chat-work-title-offset" name="chatWorkTitleOffset" type="number" step="1" value="-1">
+              </label>
+              <label class="settings-row">
+                <span data-text="387"></span>
+                <input id="chat-work-code-offset" name="chatWorkCodeOffset" type="number" step="1" value="-2">
+              </label>
+              <label class="settings-row">
+                <span data-text="409"></span>
+                <input id="chat-work-row-height" name="chatWorkRowHeight" type="number" min="22" max="100" step="1" value="34" data-previous="32">
+              </label>
+            </div>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-header-title">
+              <h3 class="settings-fieldset-title" id="dev-header-title" data-text="549"></h3>
+              <label class="settings-row">
+                <span data-text="297"></span>
+                <input id="header-height" name="headerHeightPx" type="number" min="34" max="160" step="1" value="54">
+              </label>
+              <label class="settings-row">
+                <span data-text="298"></span>
+                <input id="brand-logo-size" name="brandLogoSize" type="number" min="16" max="64" step="1" value="40" data-previous="39">
+              </label>
+            </div>
+            <div class="settings-fieldset" role="group" aria-labelledby="dev-sidebar-title">
+              <h3 class="settings-fieldset-title" id="dev-sidebar-title" data-text="550"></h3>
+              <label class="settings-row">
+                <span data-text="389"></span>
+                <input id="sidebar-show-add-buttons" name="sidebarShowAddButtons" type="checkbox">
+              </label>
+            </div>
             <button id="reset-dev-settings" type="button" class="action danger" data-text="410"></button>
           </div>
         </section>
