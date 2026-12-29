@@ -170,6 +170,12 @@
   for (const id of ['language', 'interface-scale', 'terminal-width']) moveRow(system, id)
   const storage = group(general, 1713)
   moveRow(storage, 'build-days')
+  moveRow(storage, 'cache-days')
+  const lifecycle = document.createElement('p')
+  lifecycle.className = 'storage-hint'
+  lifecycle.dataset.text = '1802'
+  lifecycle.textContent = t(1802)
+  storage.append(lifecycle)
   const voice = group(general, 1714)
   toggle(
     voice,
@@ -297,6 +303,7 @@
   const iconMap = {
     'subagent-days': 'clock',
     'build-days': 'box',
+    'cache-days': 'database',
     'terminal-width': 'expand',
     language: 'globe',
     'interface-scale': 'monitor',

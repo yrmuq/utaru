@@ -359,6 +359,7 @@ export class State {
     const cleared = []
     if (typeof patch.sidebarOpen === 'boolean') values.sidebarOpen = patch.sidebarOpen
     if ([0, 1, 2, 3, 7, 14, 30].includes(patch.buildDays)) values.buildDays = patch.buildDays
+    if ([0, 1, 2, 3, 7, 14, 30].includes(patch.cacheDays)) values.cacheDays = patch.cacheDays
     if ([0, 1, 2, 3, 7, 14, 30].includes(patch.subagentDays)) values.subagentDays = patch.subagentDays
     if (typeof patch.showAllChats === 'boolean') values.showAllChats = patch.showAllChats
     if (['horizontal','vertical'].includes(patch.botLayout)) values.botLayout = patch.botLayout

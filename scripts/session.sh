@@ -14,8 +14,13 @@ if [[ $mode == login ]]; then
 fi
 cli="/core/cli/$provider/.local/bin"
 mkdir -p "$HOME/.local/bin"
-if [[ ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
-    (umask 077; set -o noclobber; cat /opt/utaru/scripts/zshrc > "$HOME/.zshrc") || [[ -f $HOME/.zshrc ]]
+if [[ -n ${UTARU_BUILD_DIR:-} && ! -e $HOME/.zshrc && ! -L $HOME/.zshrc ]]; then
+    export ZDOTDIR="$XDG_CONFIG_HOME/zsh"
+    mkdir -p "$ZDOTDIR"
+fi
+rc="${ZDOTDIR:-$HOME}/.zshrc"
+if [[ ! -e $rc && ! -L $rc ]]; then
+    (umask 077; set -o noclobber; cat /opt/utaru/scripts/zshrc > "$rc") || [[ -f $rc ]]
 fi
 if [[ $provider == antigravity ]]; then
     bin="$cli/agy"

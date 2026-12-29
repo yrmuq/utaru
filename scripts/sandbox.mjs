@@ -42,7 +42,7 @@ export function filesystemArgs({ shared, home, runtime, project, uploads, builds
     '--exec', shared.utilities,
     '--read', shared.fonts,
     '--exec', shared.cli,
-    '--write', home,
+    builds && !bot ? '--account' : '--write', home,
     '--write', runtime,
   )
   if (shared.plugins && !shared.policy) args.push('--read', shared.plugins)
@@ -173,7 +173,7 @@ export class Sandbox {
   #arguments(options, command) {
     const { home, runtime, uid, user } = options
     const uploads = !options.installer && options.project ? this.shared.uploads?.ensure(options.project) : undefined
-    const builds = options.project && !options.installer && this.shared.builds?.prepare(options.project, uid, options.bot, options.writable && !options.worktree)
+    const builds = options.project && !options.installer && this.shared.builds?.prepare(options.project, uid, options.bot, options.writable && !options.worktree, command.includes(rootPath + '/scripts/session.sh'))
     const sharedAuth = !options.installer && options.shared.auth
     const sharedBin = sharedAuth ? rootPath + '/scripts/shared-bin:' : ''
     const environment = [
@@ -378,8 +378,10 @@ export class Sandbox {
       : [this.sessionBinary(profile.provider), ...args]
     const start = settings => {
       const launch = this.terminalArguments(profile, settings, command)
-      return spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
+      const child = spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
         { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+      this.shared.builds?.care?.watch(launch, child, settings.storageSession)
+      return child
     }
     return prepareChat ? withPluginRules(this, launchOptions, start) : start(launchOptions)
   }

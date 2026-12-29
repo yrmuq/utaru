@@ -2642,6 +2642,31 @@ dialog.bot-dialog[open].task-log .bot-fields > .bot-line span {
   gap: 8px;
   padding-block: 8px;
 }
+#disk-warning {
+  flex: none; margin: 4px 8px; padding: 8px; border-radius: 10px;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--warn); border: 1px solid currentColor; cursor: pointer;
+  font: inherit; font-size: .9em; font-variant-numeric: tabular-nums;
+}
+#disk-warning[data-level="critical"] { color: var(--danger); }
+#open-settings[data-disk-warning] { color: var(--warn); }
+#open-settings[data-disk-warning="critical"] { color: var(--danger); }
+.storage-actions, .storage-choice, .storage-tool-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px;
+}
+#storage-actions { margin-bottom: 12px; }
+#storage-care {
+  padding: 10px 12px; margin: 0 0 14px; border: 1px solid var(--border);
+  border-radius: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+#storage-care-status:empty { display: none; }
+#storage-care-status[data-error] { color: var(--danger); }
+#storage-care .storage-choice { cursor: pointer; min-height: 32px; }
+.storage-choice > :last-child, .storage-tool-head > :last-child { margin-inline-start: auto; }
+.storage-tool { border-top: 1px solid var(--border); padding-block: 6px; }
+.storage-hint, #storage-care-status { color: var(--layout-sub); font-size: .92em; line-height: 1.45; margin: 4px 0 8px; }
+#storage-usage .storage-actions button { max-width: 100%; height: auto; white-space: normal; overflow-wrap: anywhere; }
+#storage-care button.danger { background: #cc1919; color: white; border-color: #cc1919; }
 #storage-space, #storage-error, #storage-progress {
   margin: 0 0 10px; font-size: .94em; font-variant-numeric: tabular-nums;
 }

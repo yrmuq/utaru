@@ -19,7 +19,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
   const preferences = {
-    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true, buildDays: 7,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true, buildDays: 7, cacheDays: 14,
     headerHeightPx: 54, brandLogoSize: 41, chatWorkTitleOffset: 2, chatWorkCodeOffset: 1,
     chatWorkRowHeight: 34, chatUserWidth: 62, chatAgentWidth: 85,
     chatInputRadius: 16, chatInputBottomMargin: 20, chatInputTopGap: 18,
@@ -35,10 +35,10 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
-  state.savePreferences({ buildDays: -1, chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47', chatThemeLight: 'auto', chatThemeDark: 'auto' })
+  state.savePreferences({ buildDays: -1, cacheDays: -5, chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47', chatThemeLight: 'auto', chatThemeDark: 'auto' })
   assert.deepEqual(state.preferences(), { ...preferences, chatWorkRowHeight: 100, chatAgentWidth: 30, chatInputRadius: 48 })
   state.savePreferences({
-    sidebarShowAddButtons: false, buildDays: 0, headerHeightPx: 46, brandLogoSize: 39,
+    sidebarShowAddButtons: false, buildDays: 0, cacheDays: 0, headerHeightPx: 46, brandLogoSize: 39,
     chatWorkTitleOffset: -1, chatWorkCodeOffset: -2, chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
     chatInputToolbarGap: 10, chatInputSideGap: 18,
@@ -46,7 +46,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), {
-    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: false, buildDays: 0,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: false, buildDays: 0, cacheDays: 0,
     headerHeightPx: 46, brandLogoSize: 39, chatWorkTitleOffset: -1, chatWorkCodeOffset: -2,
     chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
@@ -60,7 +60,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   state.db.close()
   state = new State(root, root, {}, {})
-  assert.deepEqual(state.preferences(), { buildDays: 0, chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest' })
+  assert.deepEqual(state.preferences(), { buildDays: 0, cacheDays: 0, chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest' })
 })
 
 test('preserves the existing account order during migration and persists reordered accounts', t => {
@@ -341,6 +341,13 @@ test('only the assigned current project has a writable Landlock rule', () => {
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
+  for (const writable of [true, false]) {
+    const managed = filesystemArgs({ ...args, writable, builds: { writable: ['/builds/output'] } })
+    assert.equal(managed[managed.indexOf(args.home) - 1], '--account')
+    assert.equal(managed[managed.indexOf('/builds/output') - 1], '--write')
+    assert.equal(managed[managed.indexOf(shared.utilities) - 1], '--exec')
+  }
+  assert.equal(owned[owned.indexOf(args.home) - 1], '--write')
   for (const session of [readOnly, owned]) {
     const rules = session.flatMap((path, i) => /^\/var(\/|$)/.test(path) ? [[session[i - 1], path]] : [])
     assert.deepEqual(rules, [['--read', '/var/lib/dpkg']])

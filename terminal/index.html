@@ -168,6 +168,7 @@
         </div>
         <div id="sidebar-scroll"></div>
         <div id="projects-sidebar" hidden></div>
+        <button id="disk-warning" type="button" aria-live="polite" hidden></button>
         <footer id="sidebar-footer">
           <div id="cli-versions" data-label="57" hidden></div>
           <div id="app-version"></div>
@@ -402,6 +403,18 @@
             <label class="settings-row">
               <span data-text="1681"></span>
               <select id="build-days">
+                <option value="0" data-text="630"></option>
+                <option value="1" data-text="1092"></option>
+                <option value="2" data-text="1093"></option>
+                <option value="3" data-text="1094"></option>
+                <option value="7" data-text="1095"></option>
+                <option value="14" data-text="1096"></option>
+                <option value="30" data-text="1097"></option>
+              </select>
+            </label>
+            <label class="settings-row">
+              <span data-text="1777"></span>
+              <select id="cache-days">
                 <option value="0" data-text="630"></option>
                 <option value="1" data-text="1092"></option>
                 <option value="2" data-text="1093"></option>
@@ -791,6 +804,14 @@
               <button type="button" class="action" id="storage-refresh" data-text="1061"></button>
             </div>
             <p id="storage-space" hidden></p>
+            <div class="storage-actions" id="storage-actions">
+              <button type="button" class="action" id="storage-preview" data-text="1780"></button>
+              <button type="button" class="action" id="storage-tools" data-text="1781"></button>
+            </div>
+            <div id="storage-care" hidden>
+              <div id="storage-care-status" role="status"></div>
+              <div id="storage-care-list"></div>
+            </div>
             <div id="storage-progress" hidden>
               <progress max="100" value="0" aria-labelledby="storage-stage"></progress>
               <span id="storage-stage"></span>

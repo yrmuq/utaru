@@ -97,8 +97,10 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
   const start = Date.now()
   const child = withPluginRules(sandbox, options, settings => {
     const launch = sandbox.terminalArguments(profile, settings, command)
-    return spawn('/usr/bin/python3', [script + '/headless.py', '/usr/bin/setpriv', ...launch],
+    const child = spawn('/usr/bin/python3', [script + '/headless.py', '/usr/bin/setpriv', ...launch],
       { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
+    sandbox.shared?.builds?.care?.watch(launch, child)
+    return child
   })
   let stderr = ''
   let error = null

@@ -649,6 +649,7 @@ class WebChat {
     this.lastActivity = Date.now()
     let finalText = ''
     if (active) {
+      this.sandbox.shared?.builds?.care?.finish(this.info.id, this.profile.uid)
       this.#taskFinishedAt = this.lastActivity
       const durationMs = Math.max(0, this.#taskFinishedAt - this.#taskStartedAt)
       const last = this.#items.get(this.#lastAgent)

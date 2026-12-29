@@ -6,9 +6,10 @@
 - Keep the server running if optional build or tool storage fails. Block project moves and deletion if a mounted build store is unavailable. Revalidate each exchange path before granting access.
 - Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.
 
-- Keep build cleanup disabled by default. Expire only managed inactive output. Preserve live sessions, recent reads and writes, caches and tools. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
+- Default to seven days for idle managed builds and regenerable caches. Honor explicit retention choices. Preserve active work, recent reads and writes, recovered paths and installed tools. Warn at 20 GB free and check for expired data at 10 GB without blocking work. Require a fresh preview for manual removal. Distinguish tool requests from project configuration hints. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
 - Recover ignored output and private caches from unassigned projects without choosing an account. Follow later assignment and rename operations. Skip external mounts. Keep project-local tools separate from the shared installation catalog and preserve distinct component sets of the same version.
 - Import recognized ignored builds and supported caches only on persistent build storage. Verify each copy before removing the source. Never execute installers or project code as the server during import. Leave project caches private, keep links for old paths and keep existing output separate from recovered builds. Expose only aggregate transfer progress before authentication.
+- In project sessions with build storage, keep the account root readable and grant writes only to CLI state and settings. This prevents a second set of unmanaged build directories from accumulating alongside the managed output.
 
 - Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
 

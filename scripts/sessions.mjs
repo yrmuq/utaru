@@ -107,6 +107,7 @@ export class Sessions {
     if (!completed || completed.state !== 'idle' || !Number.isSafeInteger(completed.at) ||
         completed.at <= session.completedAt || completed.at > now) return
     session.completedAt = completed.at
+    this.sandbox.shared?.builds?.care?.finish(session.info.id, session.uid)
     const chat = typeof completed.chat === 'string' && UUID.test(completed.chat) ? completed.chat : session.info.chat
     const exhausted = ['5h', '1w', 'unknown'].includes(completed.quota)
       ? { label: completed.quota === 'unknown' ? null : completed.quota } : undefined
@@ -168,8 +169,10 @@ export class Sessions {
       const current = info.chat && mode === 'new' ? 'resume' : mode
       const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat ?? '', id, loginMethod]
       const sandbox = this.sandbox.terminalArguments(profile, { ...options, ...scope }, command)
-      return spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
+      const child = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
         { stdio: ['pipe', 'pipe', 'inherit'], env })
+      this.sandbox.shared?.builds?.care?.watch(sandbox, child, id)
+      return child
     }
     const session = { info, clients: new Set(), viewers: new Set(), buffer: Buffer.alloc(0),
       startedAt: Date.now(), exitCode: null, googleSelectedAt: 0, googleSelectAttempts: 0, authChallenge: null,

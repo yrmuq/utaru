@@ -364,6 +364,8 @@ const authUi = window.UtaruAuthUi({
   },
   onSignedOut: () => {
     stopStorage()
+    stopCare()
+    showDiskWarning(null)
     storageReading = null
     storageResult.replaceChildren()
     storageSpace.hidden = true
@@ -473,6 +475,11 @@ byId('build-days').onchange = event => {
   snapshot.preferences.buildDays = buildDays
   updatePreferences({ buildDays })
 }
+byId('cache-days').onchange = event => {
+  const cacheDays = Number(event.target.value)
+  snapshot.preferences.cacheDays = cacheDays
+  updatePreferences({ cacheDays })
+}
 byId('subagent-days').onchange = event => {
   const subagentDays = Number(event.target.value)
   snapshot.preferences.subagentDays = subagentDays
@@ -540,6 +547,8 @@ async function refresh() {
       snapshotKey = key
       const previous = snapshot
       snapshot = next
+      showDiskWarning(next.diskWarning)
+      if (previous.storageGeneration !== next.storageGeneration) storageReading = null
       document.querySelector('.contour-proxy').dataset.phase = next.proxyPhase || 'off'
       if (previous.usageGeneration !== next.usageGeneration) {
         quotas.clear()
@@ -639,7 +648,8 @@ function updatePreferences(patch) {
 }
 
 function applyPreferences(prefs = {}) {
-  byId('build-days').value = preferenceDraft.buildDays ?? prefs.buildDays ?? 0
+  byId('build-days').value = preferenceDraft.buildDays ?? prefs.buildDays ?? 7
+  byId('cache-days').value = preferenceDraft.cacheDays ?? prefs.cacheDays ?? 7
   byId('subagent-days').value = prefs.subagentDays ?? 2
   byId('bot-layout').value = prefs.botLayout || 'vertical'
   if (preferenceTimer || savingPreferences || byId('sidebar-resizer').classList.contains('dragging')) return
@@ -4816,6 +4826,153 @@ function loadStorage(refresh = false) {
 }
 storageRefresh.onclick = () => loadStorage(true)
 
+const carePanel = byId('storage-care')
+const careList = byId('storage-care-list')
+const careStatus = byId('storage-care-status')
+const diskWarning = byId('disk-warning')
+let careRequest
+
+function showDiskWarning(warning) {
+  diskWarning.hidden = !warning
+  if (warning) {
+    diskWarning.dataset.level = warning.level
+    settingsButton.dataset.diskWarning = warning.level
+    diskWarning.textContent = t(warning.level === 'critical' ? 1779 : 1778, { free: storageSize(warning.free) })
+  } else delete settingsButton.dataset.diskWarning
+}
+diskWarning.onclick = () => {
+  openSettingsDialog('data')
+  byId('storage-usage').scrollIntoView({ block: 'nearest' })
+}
+
+function careButton(label, fn, danger = false) {
+  return control(label, label, fn, danger ? 'action danger' : 'action')
+}
+
+function stopCare() {
+  careRequest?.abort()
+  careRequest = null
+  carePanel.hidden = true
+  careList.replaceChildren()
+  careStatus.textContent = ''
+  byId('storage-preview').disabled = byId('storage-tools').disabled = false
+}
+
+function showPreview(data) {
+  const hint = text => careList.append(element('p', 'storage-hint', text))
+  const sizes = data.sizes || {}
+  if (data.skipped) hint(t(1803))
+  const groups = [['builds', 1713], ['cache', 1766]].filter(([key]) => sizes[key] > 0)
+  if (!groups.length) return hint(t(1785))
+  hint(t(1784))
+  const selected = new Set()
+  const actions = element('div', 'storage-actions')
+  const remove = careButton(t(29), () => void runCare('apply', { token: data.token, groups: [...selected] }), true)
+  const update = () => {
+    const total = [...selected].reduce((sum, key) => sum + sizes[key], 0)
+    remove.disabled = total === 0
+    remove.textContent = t(1786, { size: storageSize(total) })
+    remove.setAttribute('aria-label', remove.textContent)
+  }
+  for (const [key, title] of groups) {
+    const row = element('label', 'storage-choice')
+    const input = element('input')
+    input.type = 'checkbox'
+    input.value = key
+    input.onchange = () => {
+      if (input.checked) selected.add(key)
+      else selected.delete(key)
+      update()
+    }
+    row.append(input, element('span', '', t(title)), element('strong', '', storageSize(sizes[key])))
+    careList.append(row)
+  }
+  update()
+  actions.append(remove, careButton(t(12), stopCare))
+  careList.append(actions)
+}
+
+function showTools(data) {
+  const tools = data.tools || []
+  careList.append(element('p', 'storage-hint', t(tools.length ? 1801 : 1798)))
+  for (const tool of tools) {
+    const row = element('div', 'storage-tool')
+    const head = element('div', 'storage-tool-head')
+    const size = storageSize(tool.size)
+    head.append(element('strong', '', tool.name + ' ' + tool.version), element('span', '', size))
+    row.append(head)
+    const note = text => row.append(element('p', 'storage-hint', text))
+    if (tool.used.length) note(t(1792, { projects: tool.used.join(', ') }))
+    if (tool.hints.length) note(t(1793, { projects: tool.hints.join(', ') }))
+    note(tool.lastUsed ? t(1790, { date: new Date(tool.lastUsed).toLocaleString(catalog?.code || 'en') }) : t(1791))
+    if (!tool.removable) note(t(tool.busy ? 1795 : tool.linked ? 1796 : 1797))
+    else {
+      const actions = element('div', 'storage-actions')
+      const ask = careButton(t(29), () => {
+        const message = t(1794, { name: tool.name, version: tool.version, size })
+        const confirm = careButton(t(29), () => void runCare('drop', { token: data.token, id: tool.id }), true)
+        const cancel = careButton(t(12), () => { actions.replaceChildren(ask); ask.focus() })
+        actions.replaceChildren(element('span', '', message), confirm, cancel)
+        cancel.focus()
+      }, true)
+      actions.append(ask)
+      row.append(actions)
+    }
+    careList.append(row)
+  }
+  const actions = element('div', 'storage-actions')
+  actions.append(careButton(t(741), stopCare))
+  careList.append(actions)
+}
+
+async function runCare(action, args = {}) {
+  stopCare()
+  carePanel.hidden = false
+  careStatus.removeAttribute('data-error')
+  byId('storage-preview').disabled = byId('storage-tools').disabled = true
+  const controller = new AbortController()
+  careRequest = controller
+  const start = Date.now()
+  const label = action === 'preview' ? 1782 : action === 'tools' ? 1783 : 1787
+  const tick = () => { careStatus.textContent = t(label, { seconds: Math.floor((Date.now() - start) / 1000) }) }
+  tick()
+  const timer = setInterval(tick, 1000)
+  controller.signal.addEventListener('abort', () => clearInterval(timer), { once: true })
+  const sync = (url, body) => api(url, body, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]))
+  try {
+    const { id } = await sync('/storage/maintenance', { action, ...args })
+    let data
+    do {
+      controller.signal.throwIfAborted()
+      if (Date.now() - start >= 630_000) throw new Error()
+      data = await sync('/storage/maintenance?id=' + encodeURIComponent(id))
+      if (data.pending) await new Promise(resolve => setTimeout(resolve, 900))
+    } while (data.pending)
+    if (careRequest !== controller) return
+    careStatus.textContent = ''
+    if (action === 'preview') showPreview(data)
+    else if (action === 'tools') showTools(data)
+    else {
+      const bytes = data.bytes ?? Object.values(data.sizes || {}).reduce((a, b) => a + b, 0)
+      careStatus.textContent = t(action === 'apply' ? 1788 : 1799, { size: storageSize(bytes) })
+      if (data.skipped) careList.append(element('p', 'storage-hint', t(1803)))
+      void loadStorage(true)
+    }
+  } catch {
+    if (careRequest !== controller) return
+    careStatus.dataset.error = 'true'
+    careStatus.textContent = t(1789)
+  } finally {
+    clearInterval(timer)
+    if (careRequest === controller) {
+      careRequest = null
+      byId('storage-preview').disabled = byId('storage-tools').disabled = false
+    }
+  }
+}
+byId('storage-preview').onclick = () => void runCare('preview')
+byId('storage-tools').onclick = () => void runCare('tools')
+
 function selectSettingsTab(tab) {
   if (tab !== 'main' && tab !== 'notifications') hideAppearanceMenus()
   const tabs = [
@@ -4839,7 +4996,7 @@ function selectSettingsTab(tab) {
   }
   UtaruLayout.showSettingsPage(tab)
   if (tab === 'data') void loadStorage()
-  else stopStorage()
+  else { stopStorage(); stopCare() }
   if (tab === 'proxy') void proxyUi.open()
   if (tab === 'skills') void globalSkills.load()
   if (tab === 'plugins') void globalPlugins.load()
@@ -4899,6 +5056,7 @@ settingsTabDev.onclick = () => selectSettingsTab('dev')
 settingsDialog.addEventListener('cancel', event => { event.preventDefault(); closeSettingsDialog() })
 settingsDialog.addEventListener('close', () => {
   stopStorage()
+  stopCare()
   proxyUi.clear()
   hideAppearanceMenus()
   integrationsUi.setActive(false)

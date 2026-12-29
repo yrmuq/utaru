@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { initializeBuildStorage } from './builds.mjs'
+import { diskWarning } from './maintenance.mjs'
 import { measureStorage, StorageMeter } from './storage.mjs'
 import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -879,6 +880,14 @@ const server = createServer(async (request, response) => {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
       return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
     }
+    if (!request.native && path === '/api/storage/maintenance' && ['GET', 'POST'].includes(method)) {
+      const care = shared.builds?.care
+      if (!care) throw new Fault('UTR-681', 'Build storage unavailable.', 503)
+      if (method === 'GET') return json(response, 200, care.poll(url.searchParams.get('id')))
+      const payload = await body(request)
+      request.changeDomain = null
+      return json(response, 202, care.start(payload))
+    }
     if (!request.native && method === 'GET' && path === '/api/storage') {
       const reading = await storageMeter.read(url.searchParams.get('progress'))
       if (!reading) return json(response, 503, { unavailable: true })
@@ -891,7 +900,9 @@ const server = createServer(async (request, response) => {
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: [], usageGeneration, releases: releases.list(),
-        appRelease: appRelease.status(), sharedAuth: true, ...(!request.native && { proxyPhase }) })
+        appRelease: appRelease.status(), sharedAuth: true, ...(!request.native && { proxyPhase,
+          diskWarning: shared.builds ? shared.builds.care.warning : shared.diskWarning,
+          storageGeneration: shared.builds?.care.generation }) })
     }
     if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/') || path.startsWith('/shared/'))) {
       return projectFile(request, response, path, state, shared)
@@ -1428,6 +1439,13 @@ try {
   setInterval(() => void packages.prune(), 3600_000).unref()
   await state.initializeAccounts()
   await initializeBuildStorage(shared, runtime, state)
+  if (shared.builds) {
+    const care = shared.builds.care
+    care.busy = name => sessions.forProject(name) || bots.active.has(name)
+    care.preferences = () => state.preferences()
+    care.projects = shared.projects
+    void care.startup().catch(() => { console.warn('UTR-698: Incomplete storage cleanup deferred.') })
+  }
   await state.scanRecovery().catch(() => {})
   scheduler.start()
   setInterval(() => policy.prune(), 3600000).unref()
@@ -1442,11 +1460,23 @@ async function cleanupHistory() {
   try { await state.pruneSubagents() }
   catch { console.warn('UTR-642: Could not finish subagent history cleanup.') }
   try {
-    await shared.builds?.prune(() => state.preferences().buildDays, name => sessions.forProject(name) || bots.active.has(name))
+    await shared.builds?.care.automatic()
   } catch { console.warn('UTR-683: Could not finish unused build cleanup.') }
   if (healthy) setTimeout(cleanupHistory, 3600_000).unref()
 }
 setTimeout(cleanupHistory, 60_000).unref()
+async function checkSpace() {
+  if (!healthy) return
+  try {
+    if (shared.builds) await shared.builds.care.checkDisk()
+    else shared.diskWarning = await diskWarning([data])
+  } catch {
+    console.warn('UTR-699: Could not complete disk space check.')
+  }
+}
+checkSpace()
+const spaceTimer = setInterval(checkSpace, 30_000)
+spaceTimer.unref()
 void pollUsage()
 const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy'), undefined, phase => { proxyPhase = phase }) : null
 const usageTimer = setInterval(pollUsage, 60_000)
@@ -1458,6 +1488,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     healthy = false
     storageMeter.close()
+    clearInterval(spaceTimer)
     clearInterval(usageTimer)
     clearInterval(proxyTimer)
     clearInterval(wsHeartbeat)

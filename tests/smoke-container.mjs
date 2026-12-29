@@ -208,7 +208,7 @@ try {
     printf 'JAVA_VERSION="21"' > .tools/jdk/release
     printf 'sample' > .tools/jdk/bin/java
     chmod -R a+rX /projects/previous
-    unlink /builds/.imported-v3
+    unlink /builds/.imported-v4
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -224,7 +224,7 @@ try {
   docker('exec', openContainer, 'test', '!', '-e', oldSkill)
   assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
-  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v3')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v4')
   assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/target'), /^\/builds\/apps\/\.recovered\//)
   assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/.tools/jdk'), /^\/utilities\/versions\/\.recovered\//)
   assert.equal(docker('exec', openContainer, 'cat', '/projects/previous/target/debug/build/result'), 'recovered')
@@ -464,7 +464,10 @@ try {
       'UTARU_PEER_OK'),
   ])
   await terminal(operator.id, 'one', 'shell', null,
-    `test -w "$UTARU_BUILD_DIR" && test -w "$CARGO_HOME" && test "$TMPDIR" = "$UTARU_BUILD_DIR" && utaru-tool install demo 1 sh -c 'echo ok > "$UTARU_TOOL_DIR/test"' && printf '\\nUTARU_TOOL_%s\\n' READY`,
+    `! mkdir "$HOME/temporary-build" 2>/dev/null && ! mkdir "$HOME/.local/temporary-tools" 2>/dev/null && touch "$XDG_CACHE_HOME/smoke" "$UTARU_BUILD_DIR/output" && printf '\\nUTARU_STORAGE_%s\\n' OK`,
+    'UTARU_STORAGE_OK')
+  await terminal(operator.id, 'one', 'shell', null,
+    `test -w "$UTARU_BUILD_DIR" && test -w "$CARGO_HOME" && test -d "$TMPDIR" && test -w "$UTARU_TASK_DIR" && test "$TMPDIR" != "$UTARU_BUILD_DIR" && utaru-tool install demo 1 sh -c 'echo ok > "$UTARU_TOOL_DIR/test"' && printf '\\nUTARU_TOOL_%s\\n' READY`,
     'UTARU_TOOL_READY')
   await terminal(reviewer.id, 'two', 'shell', null,
     `dir=$(utaru-tool install demo 1 false) && grep -q ok "$dir/test" && ! test -w "$dir/test" && printf '\\nUTARU_TOOL_%s\\n' REUSED`,

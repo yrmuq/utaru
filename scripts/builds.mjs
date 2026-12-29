@@ -1,17 +1,14 @@
 import { createServer } from 'node:net'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
-import { execFile, spawn, spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
-import { rmSync, chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { readdir, rm } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { rmSync, chmodSync, chownSync, lstatSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { StorageCare, maintain } from './maintenance.mjs'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { ensureDirectory, ProjectDirectories } from './uploads.mjs'
 import { realDirectory, validProject } from './paths.mjs'
 import { Fault } from './fault.mjs'
 
-const run = promisify(execFile)
 const caches = {
   npm: 'NPM_CONFIG_CACHE', pip: 'PIP_CACHE_DIR', uv: 'UV_CACHE_DIR', cargo: 'CARGO_HOME',
   gradle: 'GRADLE_USER_HOME', go: 'GOCACHE', modules: 'GOMODCACHE', xdg: 'XDG_CACHE_HOME',
@@ -42,7 +39,8 @@ export class Builds extends ProjectDirectories {
     super(join(ensureDirectory(root), 'apps'))
     this.versions = utilities && join(utilities, 'versions')
     this.cache = ensureDirectory(join(root, 'cache'))
-    this.trash = ensureDirectory(join(root, '.retired'), 0o700)
+    this.care = new StorageCare(root, utilities)
+    ensureDirectory(this.care.tmp, 0o711)
     for (const key of Object.keys(caches)) ensureDirectory(join(this.cache, key), 0o711)
   }
 
@@ -55,26 +53,36 @@ export class Builds extends ProjectDirectories {
       .map(base => join(base, '.recovered', id)).filter(realDirectory)
   }
 
-  prepare(project, uid, bot = false, writableProject = false) {
+  prepare(project, uid, bot = false, writableProject = false, scratch = false) {
     const key = (bot ? 'bot-' : '') + uid
     try {
       if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid build owner')
       const parent = ensureDirectory(this.path(project), 0o711)
-      const dir = privateDir(parent, uid, key)
       // Only the server can create or renew a lease in the parent directory.
       const lease = join(parent, '.active-' + key)
       if (!lstatSync(lease, { throwIfNoEntry: false })) writeFileSync(lease, '', { flag: 'wx' })
       if (!lstatSync(lease).isFile()) throw new Error('Invalid lease')
       const now = new Date()
       utimesSync(lease, now, now)
+      const dir = privateDir(parent, uid, key)
       const writable = [dir]
       if (writableProject && !bot) writable.push(...this.recovered(project, false))
+      const base = scratch && this.care.begin(uid)
+      const temp = base ? join(base, 'process') : dir
+      if (base) writable.push(base)
       const env = ['UTARU_BUILD_DIR=' + dir, 'CARGO_TARGET_DIR=' + join(dir, 'cargo', '_root'),
-        'UTARU_PROJECT=' + project, 'TMPDIR=' + dir, 'TMPPREFIX=' + join(dir, 'zsh')]
+        'UTARU_PROJECT=' + project, 'TMPDIR=' + temp, 'TMP=' + temp, 'TEMP=' + temp,
+        'GOTMPDIR=' + temp, 'TMPPREFIX=' + join(temp, 'zsh'),
+        'PYTHONPYCACHEPREFIX=' + join(dir, 'python-cache'), 'NODE_COMPILE_CACHE=' + join(dir, 'node-compile-cache')]
+      if (base) env.push('UTARU_SCRATCH=' + base, 'UTARU_TASK_DIR=' + join(base, 'task'))
       for (const [tool, name] of Object.entries(caches)) {
         const path = privateDir(join(this.cache, tool), uid, key)
+        if (tool === 'xdg') utimesSync(path, now, now)
         writable.push(path)
         if (name) env.push(name + '=' + path)
+        if (tool === 'xdg') env.push('GOPATH=' + join(path, 'go'), 'NUGET_PACKAGES=' + join(path, 'nuget'),
+          'DOTNET_CLI_HOME=' + join(path, 'dotnet'), 'COREPACK_HOME=' + join(path, 'corepack'),
+          'YARN_CACHE_FOLDER=' + join(path, 'yarn'), 'BUN_INSTALL_CACHE_DIR=' + join(path, 'bun'))
       }
       return { dir, writable, env }
     } catch {
@@ -84,44 +92,9 @@ export class Builds extends ProjectDirectories {
 
   async prune(getDays, busy, now = Date.now()) {
     const days = getDays()
-    if (![1, 2, 3, 7, 14, 30].includes(days)) return
-    for (const id of await readdir(this.trash)) {
-      if (/^[a-f0-9-]{36}$/.test(id)) await rm(join(this.trash, id), { recursive: true, force: true })
-    }
-    const cutoff = now - days * 86_400_000
-    for (const project of await readdir(this.root)) {
-      if (!validProject(project)) continue
-      const parent = this.path(project)
-      if (!realDirectory(parent)) continue
-      for (const name of await readdir(parent)) {
-        const id = /^\.active-((?:bot-)?\d+)$/.exec(name)?.[1]
-        if (!id) continue
-        const lease = join(parent, name)
-        const path = join(parent, id)
-        const stat = lstatSync(lease, { throwIfNoEntry: false })
-        if (!stat?.isFile() || !realDirectory(path)) continue
-        const renew = () => utimesSync(lease, now / 1000, now / 1000)
-        if (busy(project)) { renew(); continue }
-        if (stat.mtimeMs > cutoff) continue
-        // Reads and changes deep in a build count. Directory reads by this scan do not.
-        const since = '@' + (cutoff / 1000)
-        const { stdout } = await run('/usr/bin/find', [path, '-xdev', '(', '-newermt', since, '-o',
-          '(', '-type', 'f', '-newerat', since, ')', ')', '-printf', '1', '-quit'])
-        if (getDays() !== days) return
-        const current = lstatSync(lease, { throwIfNoEntry: false })
-        if (stdout || !current || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs || !realDirectory(path)) continue
-        // No await between the final check and detaching the directory. All managed
-        // processes take a shared lock, including terminals and background workers.
-        if (busy(project) || spawnSync('/usr/bin/flock', ['-nx', path, '/usr/bin/true']).status !== 0) {
-          renew()
-          continue
-        }
-        const target = join(this.trash, randomUUID())
-        renameSync(path, target)
-        unlinkSync(lease)
-        await rm(target, { recursive: true })
-      }
-    }
+    if (!days) return
+    return maintain({ action: 'auto', root: this.care.root, days: { builds: days },
+      busy: readdirSync(this.root).filter(busy), now })
   }
 }
 
@@ -235,8 +208,8 @@ export async function initializeBuildStorage(shared, runtime, state, {
   const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
   shared.persistentBuilds = persistent(root) && persistent(shared.utilities)
   if (!shared.persistentBuilds) return
-  const marker = join(root, '.imported-v3')
-  if (['.imported-v1', '.imported-v2', '.imported-v3'].every(file =>
+  const marker = join(root, '.imported-v4')
+  if (['.imported-v1', '.imported-v2', '.imported-v3', '.imported-v4'].every(file =>
     lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile())) {
     try { shared.buildSummary = counters(JSON.parse(readFileSync(marker, 'utf8'))) } catch { /* Optional report. */ }
     return

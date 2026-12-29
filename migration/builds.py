@@ -37,6 +37,8 @@ def ensure(path, uid=None, mode=0o700):
 
 def same(source, destination):
     # Check file contents, relative names, types and link destinations, not timestamps.
+    if not clean_tree(destination, private_cache=True):
+        return False
     with subprocess.Popen(['rsync', '-rlcni', '--delete', '--', str(source) + '/', destination],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as check:
         if check.stdout.read(1):
@@ -103,6 +105,8 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
         check_space(size, scratch)
         with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             stage = Path(tmp) / 'data'
+            # A crash can leave a partial staging copy. Keep its intended destination for verification.
+            (Path(tmp) / 'destination').write_text(str(target.relative_to(scratch.parent)))
             options = ['-rlHt', '--no-specials', '--no-devices']
             if public:
                 options += ['--safe-links', '--chmod=Du=rwx,Dgo=rx,Fu=rwX,Fgo=rX']
@@ -121,6 +125,9 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             stage.rename(target)
     # Preserve the old path only after verifying the destination.
     if link:
+        if public or (uid == 65534 and target.parent.parent == scratch.parent):
+            # An account may reuse an already published version after the content check above.
+            target.with_name('.linked-' + target.name).touch(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=source.parent) as tmp:
             old = Path(tmp) / 'original'
             source.rename(old)
@@ -149,12 +156,22 @@ def ignored(repo, relative, uid):
             subprocess.run([*git, 'check-ignore', '-q', '--', relative], **opts).returncode == 0)
 
 
+def permitted(name):
+    return '.env' not in name.casefold()
+
+
+def cargo_profiles(cargo):
+    if (directory(cargo) and regular(cargo / 'CACHEDIR.TAG') and regular(cargo / '.rustc_info.json')
+            and prefix(cargo / 'CACHEDIR.TAG', 43) == b'Signature: 8a477f597d28d172789f06886806bc55'):
+        for profile in ('debug', 'release'):
+            path = cargo / profile
+            if directory(path / 'build') and regular(path / '.cargo-lock'):
+                yield path
+
+
 def cargo_output(cargo):
-    return (directory(cargo) and regular(cargo / 'CACHEDIR.TAG') and regular(cargo / '.rustc_info.json')
-            and prefix(cargo / 'CACHEDIR.TAG', 43) == b'Signature: 8a477f597d28d172789f06886806bc55'
-            and set(os.listdir(cargo)) <= {'debug', 'release', 'tmp', 'CACHEDIR.TAG', '.rustc_info.json',
-                                           '.future-incompat-report.json'}
-            and any(regular(cargo / d / '.cargo-lock') and directory(cargo / d / 'build') for d in ('debug', 'release')))
+    return (any(cargo_profiles(cargo)) and set(os.listdir(cargo)) <= {
+        'debug', 'release', 'tmp', 'CACHEDIR.TAG', '.rustc_info.json', '.future-incompat-report.json'})
 
 
 def candidates(repo, uid):
@@ -182,7 +199,7 @@ def candidates(repo, uid):
 def project_caches(project):
     gradle = [project / '.tools/gradle-home', project / '.gradle']
     if directory(project / '.gradle'):
-        gradle.extend(p for p in (project / '.gradle').iterdir() if directory(p))
+        gradle.extend(p for p in (project / '.gradle').iterdir() if permitted(p.name) and directory(p))
     for home in gradle:
         if regular(home / 'caches/CACHEDIR.TAG') and directory(home / 'caches/modules-2'):
             yield home / 'caches'
@@ -191,6 +208,11 @@ def project_caches(project):
     registry = project / '.tools/rust/cargo/registry'
     if regular(registry / 'CACHEDIR.TAG') and all(directory(registry / d) for d in ('index', 'src', 'cache')):
         yield registry
+    assets = project / '.tools/temp/robolectric-nativeruntime-assets'
+    if directory(assets):
+        names = os.listdir(assets)
+        if names and all(re.fullmatch(r'(?:icu|hyphen-data|fonts)-[a-f0-9]+', n) for n in names):
+            yield assets
 
 
 def recovery_area(builds, project, base, owner):
@@ -220,11 +242,27 @@ def eligible_project_path(project, source, reader):
     return not os.path.lexists(project / '.git') or ignored(project, str(source.relative_to(project)), reader)
 
 
+def packaged_app(path):
+    if not directory(path):
+        return False
+    app = path if path.name == 'squashfs-root' else path / 'squashfs-root'
+    if not directory(app / 'usr') or not os.path.lexists(app / 'AppRun'):
+        return False
+    if app != path:
+        names = os.listdir(path)
+        if not any(n.endswith('.AppImage') for n in names):
+            return False
+        if any(n != 'squashfs-root' and not n.endswith(('.AppImage', '.flatpak', '.zip', '.png')) for n in names):
+            return False
+    return any(n.endswith('.desktop') for n in os.listdir(app)) and safe_tool(path)
+
+
 def import_project(project, uid, builds, scratch, plan, tools, publishers):
     if not directory(project):
         return
     repos = [project] if directory(project / '.git') else [
-        sub for sub in project.iterdir() if not sub.name.startswith('.') and directory(sub) and directory(sub / '.git')]
+        sub for sub in project.iterdir() if permitted(sub.name) and not sub.name.startswith('.')
+        and directory(sub) and directory(sub / '.git')]
     # Unassigned projects are readable by the shared project group, never run Git as root.
     reader = uid if uid is not None else 65534
     owner = uid if uid is not None else 1000
@@ -241,7 +279,7 @@ def import_project(project, uid, builds, scratch, plan, tools, publishers):
         plan.add('cache', source, target, owner, scratch, link=True)
 
     # Never publish project binaries as the default install for other projects.
-    for source, _, _ in known_tools(project):
+    for source, _, _ in (*known_tools(project), *gradle_tools(project / '.tools')):
         if project / '.tools' not in source.parents:
             continue
         if not eligible_project_path(project, source, reader) or not safe_tool(source):
@@ -250,6 +288,13 @@ def import_project(project, uid, builds, scratch, plan, tools, publishers):
         area = recovery_area(builds, project, tools, owner)
         target = transfer_path(area, source.relative_to(project / '.tools'), owner)
         plan.add('tools', source, target, owner, publishers, link=True)
+
+    for name in ('candidate', 'squashfs-root'):
+        source = project / '.tools' / name
+        if packaged_app(source) and eligible_project_path(project, source, reader):
+            area = recovery_area(builds, project, builds / 'apps', owner)
+            target = transfer_path(area, source.relative_to(project), owner)
+            plan.add('appimage', source, target, owner, scratch, link=True)
 
     for repo in repos:
         for source, kind in candidates(repo, reader):
@@ -285,13 +330,17 @@ def clean_tree(root, *, private_cache=False):
     def fail(error):
         raise error
     for parent, dirs, files in os.walk(root, onerror=fail):
+        directories = set(dirs)
         for name in dirs + files:
-            if (name in {'.git', '.env', '.ssh', 'PG_VERSION', '.npmrc', 'credentials.toml'}
+            if (not permitted(name) or name in {'.git', '.ssh', 'PG_VERSION', '.npmrc', 'credentials.toml'}
                     or name.endswith(('.jks', '.keystore'))
-                    or (not private_cache and name.endswith(('.db', '.sqlite', '.sqlite3', '.pem', '.key')))):
+                    or (name not in directories and not private_cache and name.endswith(('.db', '.sqlite', '.sqlite3', '.pem', '.key')))):
                 # Private dependency caches also contain package test fixtures and databases.
                 return False
-            info = os.lstat(os.path.join(parent, name))
+            path = os.path.join(parent, name)
+            info = os.lstat(path)
+            if stat.S_ISLNK(info.st_mode) and not permitted(os.readlink(path)):
+                return False
             if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 return False
     return True
@@ -323,19 +372,36 @@ def tool_variant(source, target):
     return target.with_name(target.name + '-import-' + digest.hexdigest()[:16])
 
 
-def known_tools(home):
-    for base in (home / '.rustup/toolchains', home / 's-rust/toolchains', home / '.tools/rust/rustup/toolchains'):
+def gradle_tools(base):
+    if not directory(base):
+        return
+    for path in base.iterdir():
+        if not re.fullmatch(r'gradle(?:-[0-9.]+)?', path.name) or not directory(path):
+            continue
+        if regular(path / 'bin/gradle') and directory(path / 'lib'):
+            for jar in (path / 'lib').iterdir():
+                match = re.fullmatch(r'gradle-launcher-([0-9.]+)\.jar', jar.name)
+                if match and regular(jar):
+                    yield path, 'gradle', match[1]
+                    break
+
+
+def known_tools(home, *, nested=False):
+    bases = [home / '.rustup/toolchains', home / 's-rust/toolchains', home / '.tools/rust/rustup/toolchains']
+    if nested:
+        bases.append(home / 'rustup/toolchains')
+    for base in bases:
         if not directory(base):
             continue
         for path in base.iterdir():
             manifest = path / 'lib/rustlib/multirust-channel-manifest.toml'
-            if not directory(path) or not regular(manifest) or not regular(path / 'bin/rustc'):
+            if not permitted(path.name) or not directory(path) or not regular(manifest) or not regular(path / 'bin/rustc'):
                 continue
             match = re.search(rb'\[pkg\.rust\]\s+version = "([0-9.]+) ', prefix(manifest, 2_000_000))
             if match:
                 yield path, 'rust', match[1].decode()
     for path in (home / 'jdk', home / 'android/jdk', home / '.tools/jdk', *home.glob('jdk-*')):
-        if regular(path / 'release') and regular(path / 'bin/java'):
+        if permitted(path.name) and directory(path) and regular(path / 'release') and regular(path / 'bin/java'):
             match = re.search(r'^JAVA_VERSION="([0-9.+_-]+)"', prefix(path / 'release', 65536).decode(), re.M)
             if match:
                 yield path, 'java', match[1]
@@ -344,10 +410,127 @@ def known_tools(home):
             if not directory(base / family):
                 continue
             for path in (base / family).iterdir():
-                if directory(path) and regular(path / 'source.properties'):
+                if permitted(path.name) and directory(path) and regular(path / 'source.properties'):
                     match = re.search(r'^Pkg\.Revision\s*=\s*([0-9.]+)', prefix(path / 'source.properties', 65536).decode(), re.M)
                     if match and re.fullmatch(r'[A-Za-z0-9_.-]+', path.name):
                         yield path, 'android-' + family, path.name + '-' + match[1]
+
+
+def private_area(parent, uid):
+    return ensure(ensure(parent, mode=0o711) / str(uid), uid)
+
+
+def account_outputs(home):
+    # Only inspect legacy workspaces directly under the account, never chat or backup trees.
+    for cache in (home / '.cache', home / 'tmp'):
+        if directory(cache):
+            for path in cache.iterdir():
+                if permitted(path.name) and directory(path):
+                    yield path
+    for path in home.iterdir():
+        if (not path.name.startswith('.') and path.name != 'tmp' and permitted(path.name) and directory(path)
+                and not os.path.lexists(path / '.git') and directory(path / 'target')):
+            yield path / 'target'
+
+
+def import_account_outputs(home, uid, builds, scratch, plan):
+    for path in account_outputs(home):
+        profiles = list(cargo_profiles(path))
+        if not profiles or os.path.lexists(path / '.git'):
+            continue
+        # A mixed target can contain settings and generated bridge links alongside the build.
+        for source in [path] if cargo_output(path) else profiles:
+            if not clean_tree(source):
+                plan.skip()
+                continue
+            base = private_area(builds / 'cache/cargo', uid)
+            if path.parent == home / '.cache':
+                dest = transfer_path(ensure(base / 'targets', uid), source.relative_to(path.parent), uid)
+            else:
+                dest = transfer_path(ensure(base / 'legacy', uid), source.relative_to(home), uid)
+            plan.add('cargo', source, dest, uid, scratch, link=True)
+    for root in home.iterdir():
+        if not permitted(root.name) or not root.name.endswith(('-test', '-tools')) or not directory(root):
+            continue
+        if os.path.lexists(root / '.git'):
+            continue
+        for source in root.iterdir():
+            if not permitted(source.name) or not (source.name in ('packaged', 'squashfs-root')
+                                                   or source.name.startswith('verify-')):
+                continue
+            if packaged_app(source):
+                base = ensure(private_area(builds / 'cache/projects', uid) / '.legacy', uid)
+                plan.add('appimage', source, transfer_path(base, source.relative_to(home), uid), uid, scratch, link=True)
+
+
+def tool_roots(home):
+    for parent in (home, home / '.local'):
+        if directory(parent):
+            for path in parent.iterdir():
+                if (permitted(path.name) and path.name.endswith('-tools') and directory(path)
+                        and not os.path.lexists(path / '.git')):
+                    yield path
+
+
+def legacy_caches(home, roots):
+    bundles = home / '.android/cli/bundles'
+    if directory(bundles) and regular(bundles / 'lock'):
+        yield 'xdg', bundles
+    for path in [home / 'android/home', *(root / 'gradle-home' for root in roots)]:
+        if regular(path / 'caches/CACHEDIR.TAG') and directory(path / 'caches/modules-2'):
+            yield 'gradle', path / 'caches'
+            if directory(path / 'wrapper/dists'):
+                yield 'gradle', path / 'wrapper/dists'
+    for path in [home / 's-cargo', *(root / 'cargo' for root in roots)]:
+        registry = path / 'registry'
+        if regular(registry / 'CACHEDIR.TAG'):
+            for child in ('index', 'cache', 'src'):
+                if directory(registry / child):
+                    yield 'cargo', registry / child
+
+
+def import_account_tools(home, uid, builds, tools, scratch, publishers, plan):
+    roots = list(tool_roots(home))
+    for apt in home.glob('*-apt'):
+        if not permitted(apt.name) or not directory(apt) or os.path.lexists(apt / '.git'):
+            continue
+        lists = apt / 'lists'
+        if not directory(lists) or not regular(lists / 'lock') or not any(n.endswith('_InRelease') for n in os.listdir(lists)):
+            continue
+        if clean_tree(lists):
+            base = ensure(private_area(builds / 'cache/xdg', uid) / 'legacy', uid)
+            plan.add('cache', lists, transfer_path(base, lists.relative_to(home), uid), uid, scratch, link=True)
+        for libs in (apt / 'libs', apt / 'pwlibs'):
+            if (directory(libs / 'usr/lib') and set(os.listdir(libs)) <= {'usr', 'etc'} and safe_tool(libs)):
+                dest = transfer_path(private_area(tools / '.accounts', uid), libs.relative_to(home), uid)
+                plan.add('tools', libs, dest, uid, publishers, link=True)
+    for kind, source in legacy_caches(home, roots):
+        if not clean_tree(source, private_cache=True):
+            plan.skip()
+            continue
+        base = ensure(private_area(builds / 'cache' / kind, uid) / 'legacy', uid)
+        plan.add('cache', source, transfer_path(base, source.relative_to(home), uid), uid, scratch, link=True)
+
+    candidates = list(gradle_tools(home / 'android'))
+    for root in roots:
+        candidates.extend(known_tools(root, nested=True))
+        candidates.extend(gradle_tools(root))
+    for source, family, version in candidates:
+        if not safe_tool(source):
+            plan.skip()
+            continue
+        # Only reuse an existing shared installation after verifying all file contents.
+        installed = tools / family / version
+        if directory(installed):
+            if not same(source, installed):
+                installed = tool_variant(source, installed)
+            if directory(installed):
+                # transfer verifies the selected candidate before replacing the old path.
+                plan.add('tools', source, installed, 65534, publishers, link=True)
+                continue
+        base = private_area(tools / '.accounts', uid)
+        dest = transfer_path(base, source.relative_to(home), uid)
+        plan.add('tools', source, dest, uid, publishers, link=True)
 
 
 IMPORT_ERRORS = (OSError, ValueError, subprocess.SubprocessError)
@@ -410,8 +593,9 @@ def mounted_projects(projects):
 def migrate(core, builds, tools, projects, profiles, assignments, report=lambda event: None):
     legacy = builds / '.imported-v1'
     previous = builds / '.imported-v2'
-    marker = builds / '.imported-v3'
-    if regular(legacy) and regular(previous) and regular(marker):
+    third = builds / '.imported-v3'
+    marker = builds / '.imported-v4'
+    if all(regular(path) for path in (legacy, previous, third, marker)):
         return
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
@@ -419,7 +603,7 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
     active = {p['uid']: p['folder'] for p in profiles if re.fullmatch(r'(?:agy|codex)-[1-9]\d*', p['folder'])
               and 20001 <= p['uid'] <= 59999}
     assignments = {name: uid for name, uid in assignments.items()
-                   if name and not name.startswith('.') and '/' not in name and (uid is None or uid in active)}
+                   if name and permitted(name) and not name.startswith('.') and '/' not in name and (uid is None or uid in active)}
     plan = ImportPlan(report, len(active) + len(assignments))
     plan.send('scan')
     for uid, folder in active.items():
@@ -429,27 +613,22 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
             plan.send('scan')
             continue
         try:
-            for src, kind, leaf in [('.npm/_cacache', 'npm', '_cacache'), ('.cargo/registry', 'cargo', 'registry'),
+            for src, kind, leaf in [('.npm/_cacache', 'npm', '_cacache'), ('.npm/_npx', 'npm', '_npx'),
+                                    ('.cargo/registry', 'cargo', 'registry'),
                                     ('.cache/uv', 'uv', ''), ('.cache/pip', 'pip', ''),
                                     ('.cache/go-build', 'go', ''), ('go/pkg/mod', 'modules', ''),
                                     ('.gradle/caches', 'gradle', 'caches'), ('.gradle/wrapper', 'gradle', 'wrapper')]:
                 if not directory(home / src):
                     continue
+                if not clean_tree(home / src, private_cache=True):
+                    plan.skip()
+                    continue
                 dest = ensure(builds / 'cache' / kind, mode=0o711) / str(uid)
                 if leaf:
                     dest = ensure(dest, uid) / leaf
                 plan.add('cache', home / src, dest, uid, scratch, link=True)
-            cache = home / '.cache'
-            if directory(cache):
-                for source in cache.iterdir():
-                    if not cargo_output(source):
-                        continue
-                    if not clean_tree(source):
-                        plan.skip()
-                        continue
-                    base = ensure(ensure(builds / 'cache/cargo', mode=0o711) / str(uid), uid)
-                    dest = ensure(base / 'targets', uid) / source.name
-                    plan.add('cargo', source, dest, uid, scratch, link=True)
+            import_account_outputs(home, uid, builds, scratch, plan)
+            import_account_tools(home, uid, builds, tools, scratch, publishers, plan)
             for source, tool, version in known_tools(home):
                 if safe_tool(source):
                     dest = ensure(tools / tool, 65534, 0o755) / version
@@ -476,6 +655,8 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
         legacy.touch(exist_ok=False)
     if not os.path.lexists(previous):
         previous.touch(exist_ok=False)
+    if not os.path.lexists(third):
+        third.touch(exist_ok=False)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         summary = Path(tmp) / 'summary'
         summary.write_text(json.dumps(plan.stats))

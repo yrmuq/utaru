@@ -10,29 +10,54 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 ROOT = Path('/utilities/versions')
 SOCKET = '/run/utaru/tools.sock'
 
 
 def key(name, version):
-    if not all(isinstance(part, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,119}', part)
+    if not all(isinstance(part, str) and '.env' not in part.casefold() and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.+-]{0,119}', part)
                for part in (name, version)):
         raise ValueError('Invalid tool name or version')
     return ROOT / name / version
 
 
+def record_use(target, project):
+    if (not isinstance(project, str) or not project or len(project) > 160 or '/' in project
+            or project.startswith('.') or '.env' in project.lower() or not project.isprintable()):
+        return
+    usage = target.with_name('.use-' + target.name + '.json')
+    try:
+        history = {}
+        if usage.is_file() and not usage.is_symlink() and usage.stat().st_nlink == 1:
+            history = json.loads(usage.read_text())
+        history[project] = time.time_ns() // 1_000_000
+        with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+            data = Path(tmp) / 'usage'
+            data.write_text(json.dumps(history))
+            data.chmod(0o600)
+            data.replace(usage)
+    except (OSError, ValueError, TypeError):
+        pass  # Failure to save usage must never interrupt a build.
+
+
 def receive(conn):
     conn.settimeout(1800)
     with conn.makefile('rb') as stream:
-        name, version = json.loads(stream.readline(512))
+        name, version, *context = json.loads(stream.readline(4096))
+        project = context[0] if context else None
         target = key(name, version)
         target.parent.mkdir(exist_ok=True, mode=0o755)
         # One writer per version. A concurrent caller waits before downloading anything.
         lock = target.with_name('.lock-' + version)
+        if target.is_dir() and not lock.exists():
+            # A pre-existing version without a publisher lock may still serve an old account path.
+            target.with_name('.linked-' + version).touch(exist_ok=True)
         with lock.open('a') as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             if target.is_dir():
+                record_use(target, project)
                 conn.sendall(b'ready\n')
                 return
             conn.sendall(b'install\n')
@@ -56,21 +81,26 @@ def receive(conn):
                 if not any(dest.iterdir()):
                     raise ValueError('Empty installation')
                 dest.rename(target)
+                record_use(target, project)
                 conn.sendall(b'ready\n')
 
 
 def install(name, version, command):
     target = key(name, version)
-    if target.is_dir():
-        return target
-    if not command:
-        raise ValueError('No installer specified')
+    project = os.environ.get('UTARU_PROJECT')
     with socket.socket(socket.AF_UNIX) as conn:
-        conn.connect(SOCKET)
-        conn.sendall(json.dumps([name, version]).encode() + b'\n')
+        try:
+            conn.connect(SOCKET)
+        except OSError:
+            if target.is_dir():
+                return target
+            raise
+        conn.sendall(json.dumps([name, version, project]).encode() + b'\n')
         with conn.makefile('rb') as reply:
             status = reply.readline()
             if status == b'install\n':
+                if not command:
+                    raise ValueError('No installer specified')
                 with tempfile.TemporaryDirectory() as scratch:
                     env = {**os.environ, 'UTARU_TOOL_DIR': scratch, 'NPM_CONFIG_PREFIX': scratch,
                            'CARGO_INSTALL_ROOT': scratch, 'GOBIN': str(Path(scratch) / 'bin')}

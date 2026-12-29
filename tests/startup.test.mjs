@@ -117,6 +117,7 @@ test('temporary and already imported volumes do not move existing data', async t
       writeFileSync(join(root, '.imported-v1'), '')
       writeFileSync(join(root, '.imported-v2'), '{}')
       writeFileSync(join(root, '.imported-v3'), '{}')
+      writeFileSync(join(root, '.imported-v4'), '{}')
     }
     let runs = 0
     await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { runs++ } })

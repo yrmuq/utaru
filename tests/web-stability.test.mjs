@@ -209,6 +209,50 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.ok(await page.locator('#storage-progress').isHidden())
   })
 
+  await t.test('disk warning opens Data, cleanup is selective and tool removal requires confirmation', async t => {
+    const { page, handlers, state, posts } = await setup(browser, t)
+    handlers['/storage'] = () => ({ json: { persistent: true, sizes: { core: 1200000000 }, projects: [], accounts: [] } })
+    const responses = {
+      preview: { token: 'preview', sizes: { builds: 2e9, cache: 3e9 } },
+      apply: { sizes: { cache: 3e9 } },
+      tools: { token: 'tools', tools: [{ id: 'tool', name: 'Demo', version: '2', lastUsed: Date.now(),
+        size: 2e9, used: ['sample'], hints: [], removable: true },
+      { id: 'legacy', name: 'Java', version: '17', size: 1e9, used: [], hints: ['old-project'], removable: false }] },
+      drop: { bytes: 2e9, removed: true },
+    }
+    handlers['/storage/maintenance'] = (body, params) => ({ json: body ? { id: body.action } : responses[params.get('id')] })
+    const requests = () => posts.filter(p => p.endpoint === '/storage/maintenance').map(p => p.body)
+    state.diskWarning = { level: 'critical', free: 3e9 }
+    await page.evaluate(() => refresh())
+    await page.locator('#disk-warning').click()
+    assert.equal(await page.locator('#cache-days').inputValue(), '7')
+    assert.equal(await page.locator('#build-days').inputValue(), '7')
+    await page.locator('#storage-preview').click()
+    const list = page.locator('#storage-care-list')
+    const remove = list.locator('button.danger')
+    await remove.waitFor()
+    assert.ok(await remove.isDisabled())
+    await list.locator('input[value=cache]').check()
+    assert.match(await remove.textContent(), /3/)
+    await remove.click()
+    await page.waitForFunction(() => !document.querySelector('#storage-tools').disabled)
+    assert.deepEqual(requests().at(-1), { action: 'apply', token: 'preview', groups: ['cache'] })
+    await page.locator('#storage-tools').click()
+    await remove.waitFor()
+    assert.match(await list.innerText(), /sample/)
+    assert.match(await list.innerText(), /old-project/)
+    await remove.click()
+    await list.locator('.storage-tool button:not(.danger)').click()
+    assert.equal(requests().at(-1).action, 'tools')
+    await remove.click()
+    await remove.click()
+    await page.waitForFunction(() => !document.querySelector('#storage-preview').disabled)
+    assert.deepEqual(requests().at(-1), { action: 'drop', token: 'tools', id: 'tool' })
+    state.diskWarning = null
+    await page.evaluate(() => refresh())
+    await page.locator('#disk-warning').waitFor({ state: 'hidden' })
+  })
+
   await t.test('rendering usage and toggling a project cannot inflate the header', async t => {
     const { page } = await setup(browser, t)
     await page.evaluate(() => {

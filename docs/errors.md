@@ -242,7 +242,7 @@
 | `UTR-680` | Codex reverted the conversation but did not confirm the replacement prompt. Check the latest messages before sending again. |
 | `UTR-681` | A build or cache directory is inaccessible, unsafe or owned by another account. |
 | `UTR-682` | A build import could not finish. Check disk space and permissions before restarting. |
-| `UTR-683` | The server could not check or remove expired builds. Check storage access. |
+| `UTR-683` | The server could not check or remove expired build output or cache files. Check storage access. |
 | `UTR-684` | The shared tool directory or its local installation service could not start. |
 | `UTR-685` | The selected clock time does not exist on this date. Choose another time or use a timer. |
 | `UTR-686` | The selected clock time occurs twice on this date. Use a timer to choose the exact occurrence. |
@@ -256,3 +256,6 @@
 | `UTR-694` | The automatic chat title could not be saved. The provider title remains available. |
 | `UTR-695` | The MCP server may have completed the operation. Utaru did not repeat it. Check the result before retrying. |
 | `UTR-696` | The MCP server is reconnecting. The request is no longer queued. Retry once the server is available. |
+| `UTR-697` | The storage preview expired or a selected version changed or became busy. Refresh the list before trying again. |
+| `UTR-698` | Temporary workspace or migration cleanup could not finish. Check write access and available space. |
+| `UTR-699` | The server could not check free disk space or complete a low-space check. Verify the storage mounts. |

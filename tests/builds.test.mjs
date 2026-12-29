@@ -23,6 +23,14 @@ test('build storage is isolated, follows renames and prunes only idle managed ou
   const { dir, env, writable } = builds.prepare('demo', uid)
   const job = builds.prepare('demo', uid, true)
   assert.ok(env.includes('TMPDIR=' + dir))
+  for (const key of ['TEMP', 'TMP', 'GOTMPDIR', 'PYTHONPYCACHEPREFIX', 'NODE_COMPILE_CACHE', 'CARGO_TARGET_DIR']) {
+    const value = env.find(entry => entry.startsWith(key + '=')).split('=')[1]
+    assert.ok(value === dir || value.startsWith(dir + '/'), key)
+  }
+  for (const key of ['GOPATH', 'NUGET_PACKAGES', 'DOTNET_CLI_HOME', 'YARN_CACHE_FOLDER', 'COREPACK_HOME', 'BUN_INSTALL_CACHE_DIR']) {
+    assert.ok(env.some(entry => entry.startsWith(key + '=' + join(root, 'cache/xdg', String(uid)) + '/')), key)
+    assert.ok(job.env.some(entry => entry.startsWith(key + '=' + join(root, 'cache/xdg', 'bot-' + uid) + '/')), key)
+  }
   assert.ok(job.writable.every(path => !writable.includes(path)))
   assert.throws(() => builds.prepare('../demo', uid))
   symlinkSync(dir, join(root, 'apps', 'link'))
