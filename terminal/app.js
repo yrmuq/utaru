@@ -669,7 +669,7 @@ function applyPreferences(prefs = {}) {
     localStorage.setItem('utaru.sidebarWidth', String(sidebarWidth))
   }
   if (typeof prefs.sidebarOpen === 'boolean' && !narrow.matches) {
-    setSidebar(prefs.sidebarOpen)
+    if (prefs.sidebarOpen !== sidebarOpen) setSidebar(prefs.sidebarOpen, false)
     localStorage.setItem('utaru.sidebarOpen', String(sidebarOpen))
   }
   if (typeof prefs.showAllChats === 'boolean') {
@@ -800,6 +800,7 @@ function positionUsageIssue() {
   usageIssuePopover.style.maxWidth = `${Math.min(340, (innerWidth - 16) / scale)}px`
   if (narrow.matches) return centerPopover(usageIssuePopover)
   const width = usageIssuePopover.getBoundingClientRect().width
+  usageIssuePopover.dataset.from = 'top'
   const left = Math.max(8, Math.min(bounds.right - width, innerWidth - width - 8))
   usageIssuePopover.style.left = `${left / scale}px`
   usageIssuePopover.style.top = `${(bounds.bottom + 5) / scale}px`
@@ -1357,15 +1358,8 @@ function showAccountMenu(account, button) {
   byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
   byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
     index === snapshot.profiles.length - 1 || snapshot.profiles[index + 1].deleting)
-  const anchor = button.getBoundingClientRect()
   accountMenu.showPopover()
-  const { width, height } = accountMenu.getBoundingClientRect()
-  const scale = interfaceScale()
-  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
-  const below = anchor.bottom + 5
-  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
-  accountMenu.style.left = `${left / scale}px`
-  accountMenu.style.top = `${top / scale}px`
+  positionTreeMenu(accountMenu, button)
   accountMenu.querySelector('button:not(:disabled)')?.focus()
 }
 
@@ -1381,15 +1375,8 @@ function showListMenu(list, button) {
   const index = lists.findIndex(item => item.id === list.id)
   byId('move-list-up').disabled = index < 1
   byId('move-list-down').disabled = index < 0 || index === lists.length - 1
-  const anchor = button.getBoundingClientRect()
   listMenu.showPopover()
-  const { width, height } = listMenu.getBoundingClientRect()
-  const scale = interfaceScale()
-  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
-  const below = anchor.bottom + 5
-  const top = Math.max(8, below + height < innerHeight ? below : anchor.top - height - 5)
-  listMenu.style.left = `${left / scale}px`
-  listMenu.style.top = `${top / scale}px`
+  positionTreeMenu(listMenu, button)
   listMenu.querySelector('button:not(:disabled)')?.focus()
 }
 
@@ -2381,13 +2368,14 @@ function collapseChatRowActions(exceptKey = null) {
   }
 }
 
-function openChatRowActions(actions) {
+function openChatRowActions(actions, restore = false) {
   const toggle = actions.querySelector('.chat-row-actions-toggle')
   const tray = actions.querySelector('.chat-row-actions-tray')
   collapseChatRowActions(actions.dataset.chatKey)
   actions.dataset.expanded = 'true'
   toggle.setAttribute('aria-expanded', 'true')
   tray.inert = false
+  tray.toggleAttribute('data-restored', restore)
   tray.showPopover()
   positionPopover(tray, toggle, { beside: true })
 }
@@ -3118,7 +3106,7 @@ function render() {
     if (openKey) {
       const current = layout.querySelector('.chat-row-actions[data-chat-key="' + CSS.escape(openKey) + '"]')
       if (current?.getClientRects().length) {
-        openChatRowActions(current)
+        openChatRowActions(current, true)
         current.querySelectorAll('button')[focusedAction]?.focus({ preventScroll: true })
       } else collapseChatRowActions()
     } else if (priorFocus) {
@@ -3945,16 +3933,22 @@ async function applyLanguage(startup = false) {
   render()
 }
 
-function setSidebar(open) {
+function setSidebar(open, animate = true) {
+  if (open !== sidebarOpen || !animate) sidebar.toggleAttribute('data-slide', animate)
   sidebarOpen = open
+  sidebar.inert = !open
   sidebar.classList.toggle('collapsed', !open)
   byId('sidebar-backdrop').hidden = !open || !narrow.matches
   byId('sidebar-resizer').classList.toggle('hidden', !open)
   byId('sidebar-toggle-btn').setAttribute('aria-pressed', String(open))
   if (!open) {
+    sidebarModeMenu.hidePopover()
     githubRepoFilterMenu.hidePopover()
     addMenu.hidePopover()
+    accountMenu.hidePopover()
+    listMenu.hidePopover()
     projectMenu.hidePopover()
+    collapseChatRowActions()
   }
   resizeTerminal()
 }
@@ -4638,7 +4632,20 @@ for (const [menu, selector, key, selection] of [
   })
 }
 layout.addEventListener('scroll', syncProjectMenu, { passive: true })
+function positionTreeMenu(menu, button) {
+  const anchor = button.getBoundingClientRect()
+  const { width, height } = menu.getBoundingClientRect()
+  const scale = interfaceScale()
+  const left = Math.max(8, Math.min(anchor.left, innerWidth - width - 8))
+  const below = anchor.bottom + 5
+  const down = below + height < innerHeight
+  menu.dataset.from = down ? 'top' : 'bottom'
+  menu.style.left = `${left / scale}px`
+  menu.style.top = `${Math.max(8, down ? below : anchor.top - height - 5) / scale}px`
+}
+
 function centerPopover(popover, maxHeight = Infinity) {
+  popover.dataset.from = 'center'
   const scale = interfaceScale()
   const margin = 12
   const vw = visualViewport?.width ?? innerWidth
@@ -4668,10 +4675,12 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
   popover.style.maxHeight = `${Math.min(maxHeight, limit / scale)}px`
   const { width, height } = popover.getBoundingClientRect()
   const opensBeside = beside && anchor.right + gap + width <= innerWidth - margin
+  if (opensBeside) popover.dataset.from = 'left'
   const left = opensBeside ? anchor.right + gap : Math.min(anchor.left, innerWidth - width - margin)
   let top = Math.min(anchor.top, innerHeight - height - margin)
   if (!opensBeside) {
     const opensBelow = preferAbove ? above < height && below > above : below >= height || below >= above
+    popover.dataset.from = opensBelow ? 'top' : 'bottom'
     const available = opensBelow ? below : above
     popover.style.maxHeight = `${Math.min(maxHeight, available / scale)}px`
     top = opensBelow ? anchor.bottom + gap : anchor.top - gap - Math.min(height, available)
@@ -4682,6 +4691,10 @@ function positionPopover(popover, button, { beside = false, maxHeight = Infinity
 
 function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBottom = false } = {}) {
   if (narrow.matches) return centerPopover(menu, maxHeight)
+  // Anchor to the final position even when a submenu opens during its parent's entrance.
+  for (const effect of parentPopover.getAnimations()) {
+    if (effect.animationName === 'window-in' || effect.animationName === 'menu-in') effect.finish()
+  }
   const scale = interfaceScale()
   const margin = 8
   const gap = alignBottom ? 1 : 4
@@ -4713,6 +4726,7 @@ function positionSubmenu(menu, button, parentPopover, maxHeight = 380, { alignBo
     return
   }
   const left = opensRight ? rightSide : leftSide
+  menu.dataset.from = opensRight ? 'left' : 'right'
   menu.style.left = `${left / scale}px`
   menu.style.top = `${top / scale}px`
 }
@@ -5412,7 +5426,7 @@ visualViewport?.addEventListener('resize', () => {
 })
 narrow.addEventListener('change', () => {
   applyMobileViewport()
-  setSidebar(sidebarOpen)
+  setSidebar(sidebarOpen, false)
   if (narrow.matches) splitChat.close()
   if (openUsageIssue) positionUsageIssue()
   positionSettingsPopovers()
@@ -5465,7 +5479,7 @@ settingsObserver.observe(webChatModelList)
 if (scheduleModelList) settingsObserver.observe(scheduleModelList)
 applyMobileViewport()
 document.addEventListener('DOMContentLoaded', () => {
-  setSidebar(sidebarOpen)
+  setSidebar(sidebarOpen, false)
   applyTheme()
   authUi.refreshLanguage()
   void applyLanguage(true)

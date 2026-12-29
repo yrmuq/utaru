@@ -151,10 +151,12 @@
     const a = anchor.getBoundingClientRect(),
       r = menu.getBoundingClientRect(),
       scale = interfaceScale()
+    const beside = a.right + 6 + r.width < innerWidth
+    menu.dataset.from = beside ? 'left' : 'top'
     menu.style.left =
       Math.max(
         6,
-        Math.min(innerWidth - r.width - 6, a.right + 6 + r.width < innerWidth ? a.right + 6 : a.right - r.width),
+        Math.min(innerWidth - r.width - 6, beside ? a.right + 6 : a.right - r.width),
       ) /
         scale +
       'px'

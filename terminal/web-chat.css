@@ -366,7 +366,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   position: absolute; inset: auto 0 calc(100% + var(--chat-overlay-gap));
   container-type: inline-size;
   --work-size: var(--chat-work-row-height, 34px);
-  --jump-space: calc(var(--work-size) * var(--interface-scale, 1));
+  --jump-size: 42px;
+  --jump-space: calc(var(--jump-size) * var(--interface-scale, 1));
   --work-gap: 8px;
   /* The overlay matches the composer. Its buttons apply their own interface zoom. */
   --jump-start: calc((50cqi - var(--jump-space) / 2) / var(--interface-scale, 1));
@@ -416,12 +417,12 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 #web-chat-resizer:focus-visible { outline: none; }
 #web-chat #web-chat-jump {
   grid-area: 1 / 1 / 2 / 3; justify-self: start;
-  margin-inline-start: clamp(0px, var(--jump-start), 100% - var(--work-size));
-  display: grid; place-items: center; width: var(--work-size); height: var(--work-size); min-height: 0; padding: 0; border-radius: 50% !important;
-  background: var(--chat-input); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border);
+  margin-inline-start: clamp(0px, var(--jump-start), 100% - var(--jump-size));
+  display: grid; place-items: center; width: var(--jump-size); height: var(--jump-size); min-height: 0; padding: 0; border-radius: 50% !important;
+  background: var(--work-surface, var(--chat-input)); color: var(--input-fg, var(--bar-fg)); border: 1px solid var(--border);
 }
 #web-chat #web-chat-jump:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--chat-input) 88%, var(--input-fg, #fff)); border-color: var(--border);
+  background: color-mix(in srgb, var(--work-surface, var(--chat-input)) 88%, var(--input-fg, #fff)); border-color: var(--border);
 }
 .web-approval { border: 1px solid var(--warn); background: var(--chat-approval); color: var(--approval-fg, var(--bar-fg)); border-radius: 8px; padding: 10px; }
 .web-approval[data-approval-tone="vault"] { border-color: var(--vault-approval-border); background: var(--chat-vault-approval); color: var(--vault-approval-fg, var(--bar-fg)); }
@@ -641,6 +642,8 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 /* The effort selector stays outside the scrolling model choices. */
 :is(#web-chat-model-list, #schedule-model-list)[popover]:popover-open {
   display: flex;
+}
+:is(#web-chat-model-list, #schedule-model-list)[popover] {
   flex-direction: column;
   overflow: hidden;
 }
@@ -657,13 +660,14 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 .web-message-fork:hover { opacity: 1; }
 .split-chat-approvals { max-height: 40dvh; overflow: auto; --chat-approval: var(--bar-bg); }
 .split-chat-status { font-size: 12px; padding: 5px 12px; background: var(--bar-bg); color: var(--bar-fg); overflow-wrap: anywhere; }
+:root[data-contour="dark"] #web-chat-overlay { --work-surface: #101011; }
 #web-chat-status {
   grid-area: 1 / 1; inline-size: 100%; max-inline-size: 100%; min-width: 0; justify-self: start;
   overflow: hidden;
   display: flex; align-items: center; gap: 7px; padding: 4px 10px;
   min-height: var(--work-size); font-size: var(--chat-work-title-size); text-align: start;
   cursor: pointer; opacity: 1;
-  background: var(--window-bg, var(--bar-bg));
+  background: var(--work-surface, var(--window-bg, var(--bar-bg)));
 }
 #web-chat-jump:not([hidden]) + #web-chat-status {
   max-inline-size: calc(var(--jump-start) - var(--work-gap) / var(--interface-scale, 1));

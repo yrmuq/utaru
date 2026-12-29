@@ -91,6 +91,54 @@ test('browser operations remain attached to their original chats and dialogs', {
   const browser = await chromium.launch({ executablePath, args: ['--no-sandbox'] })
   t.after(() => browser.close())
 
+  await t.test('web motion keeps the sidebar usable and respects both reduced motion controls', async t => {
+    const { page } = await setup(browser, t)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    const edge = page.locator('#sidebar-resizer')
+    await edge.hover()
+    assert.deepEqual(await edge.evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).cursor]),
+      ['rgba(0, 0, 0, 0)', 'col-resize'])
+    const toggle = () => page.evaluate(async () => {
+      const drawer = document.getElementById('sidebar')
+      document.getElementById('sidebar-toggle-btn').click()
+      const animations = drawer.getAnimations()
+      const sliding = animations.some(animation => animation.transitionProperty === 'translate')
+      // The final display:none can cancel the last frame of the outgoing slide.
+      await Promise.allSettled(animations.map(animation => animation.finished))
+      return [sliding, drawer.inert, drawer.offsetWidth > 0]
+    })
+    const slide = await page.evaluate(() => CSS.supports('transition-behavior: allow-discrete'))
+    assert.deepEqual(await toggle(), [slide, true, false])
+    assert.deepEqual(await toggle(), [slide, false, true])
+    const entrances = () => page.evaluate(async () => {
+      const names = []
+      for (const id of ['sidebar-mode-menu', 'settings-dialog']) {
+        const el = document.getElementById(id)
+        if (el.popover) document.getElementById('sidebar-title').click()
+        else openSettingsDialog('main')
+        const animations = el.getAnimations()
+        names.push(...animations.map(a => a.animationName).filter(Boolean))
+        await Promise.all(animations.map(a => a.finished))
+        const box = el.getBoundingClientRect()
+        if (el.popover) el.hidePopover()
+        else el.close()
+        if (el.offsetWidth && (el.offsetWidth !== box.width || el.offsetHeight !== box.height)) {
+          throw new Error(id + ' changed size while closing')
+        }
+        await Promise.allSettled(el.getAnimations().map(a => a.finished))
+      }
+      return names
+    })
+    assert.deepEqual(await entrances(), ['menu-in', 'window-in'])
+    for (const system of [true, false]) {
+      await page.emulateMedia({ reducedMotion: system ? 'reduce' : 'no-preference' })
+      if (!system) await page.evaluate(() => { document.documentElement.dataset.prefMotion = 'off' })
+      assert.deepEqual(await toggle(), [false, true, false])
+      assert.deepEqual(await toggle(), [false, false, true])
+      assert.deepEqual(await entrances(), [])
+    }
+  })
+
   await t.test('hovering a neighbor leaves space around the selected menu item', async t => {
     const { page, handlers } = await setup(browser, t)
     handlers['/github/projects'] = () => ({ json: { repos: [{ owner: 'demo', name: 'sample', fullName: 'demo/sample' }] } })
@@ -107,7 +155,8 @@ test('browser operations remain attached to their original chats and dialogs', {
         getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)')))
       await next.click()
       assert.equal(await next.getAttribute('aria-checked'), 'true')
-      assert.ok(await menu.isHidden())
+      assert.equal(await menu.evaluate(el => el.matches(':popover-open')), false)
+      await menu.waitFor({ state: 'hidden' })
     }
     const repos = page.locator('#projects-sidebar .gh-sidebar-row')
     await repos.nth(1).hover()
@@ -478,6 +527,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     const choices = page.locator('#web-chat-model-items')
     const trigger = page.locator('#web-chat-model')
     await trigger.click()
+    await menu.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
     const tall = await menu.boundingBox()
     assert.ok(tall.height > 500 && tall.y >= 7)
     assert.ok(Math.abs(tall.y + tall.height + 6 - (await trigger.boundingBox()).y) <= 1)
@@ -491,6 +541,7 @@ test('browser operations remain attached to their original chats and dialogs', {
         const items = document.getElementById(id)
         return items.clientHeight > 0 && items.scrollHeight > items.clientHeight + 1
       }, prefix + '-model-items')
+      await list.evaluate(el => Promise.all(el.parentElement.getAnimations().map(a => a.finished)))
       const before = await effort.boundingBox()
       const box = await page.locator('#' + prefix + '-model-list').boundingBox()
       assert.ok(box.y >= 7 && before.y + before.height <= box.y + box.height)
@@ -570,10 +621,12 @@ test('browser operations remain attached to their original chats and dialogs', {
       const rect = id => document.getElementById('web-chat-' + id).getBoundingClientRect()
       const status = rect('status'), jump = rect('jump'), timer = rect('interrupt')
       return [document.querySelectorAll('.web-work-label').length, liveStatus === document.getElementById('web-chat-status'),
-        status.bottom === timer.bottom, jump.bottom === timer.bottom, jump.height === status.height,
+        status.bottom === timer.bottom, jump.bottom === timer.bottom, jump.height, jump.width, status.height,
         rect('input-panel').top - timer.bottom, timer.right]
     })
-    assert.deepEqual(layout, [1, true, true, true, true, 8, initial.timer])
+    assert.deepEqual(layout, [1, true, true, true, 42, 42, 34, 8, initial.timer])
+    assert.deepEqual(await page.evaluate(() => ['jump', 'status'].map(id =>
+      getComputedStyle(document.getElementById('web-chat-' + id)).backgroundColor)), ['rgb(16, 16, 17)', 'rgb(16, 16, 17)'])
     await jumpButton.click()
     await jumpButton.waitFor({ state: 'hidden' })
     await page.waitForFunction(width => liveStatus.getBoundingClientRect().width === width, initial.width)
@@ -861,6 +914,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     await tray.locator('.chat-restart-btn').focus()
     await page.evaluate(() => render())
     assert.ok(await tray.isVisible())
+    assert.equal(await tray.evaluate(el => getComputedStyle(el).animationName), 'none')
     assert.ok(await tray.locator('.chat-restart-btn').evaluate(el => el === document.activeElement))
     assert.equal(await page.evaluate(() => active), 'A')
     await toggle.click()

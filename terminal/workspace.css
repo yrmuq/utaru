@@ -872,6 +872,8 @@ dialog,
 }
 #sidebar .chat-row-actions-tray:popover-open {
   display: block;
+}
+#sidebar .chat-row-actions-tray[popover] {
   position: fixed;
   inset: auto;
   margin: 0;
@@ -2026,7 +2028,7 @@ dialog,
   opacity: 1;
 }
 :is(#sidebar-mode-menu, #add-menu, #account-menu, #project-menu, #tree-bots-menu),
-#sidebar .chat-row-actions-tray:popover-open {
+#sidebar .chat-row-actions-tray[popover] {
   padding: 6px;
   min-width: 220px;
   border-radius: 14px;
@@ -2139,7 +2141,7 @@ dialog,
     #account-menu,
     #project-menu,
     #tree-bots-menu,
-    #sidebar .chat-row-actions-tray:popover-open
+    #sidebar .chat-row-actions-tray[popover]
   ) {
   background: var(--layout-paper);
 }
@@ -2155,7 +2157,7 @@ dialog,
     #account-menu,
     #project-menu,
     #tree-bots-menu,
-    #sidebar .chat-row-actions-tray:popover-open
+    #sidebar .chat-row-actions-tray[popover]
   ) {
   background: var(--surface-windows);
 }
@@ -2257,7 +2259,7 @@ dialog,
 #sidebar-mode-menu #chat-filter {
   white-space: normal;
 }
-#sidebar #sidebar-scroll .chat-row-actions-tray:popover-open {
+#sidebar #sidebar-scroll .chat-row-actions-tray[popover] {
   width: min(293px, 90vw);
   border-radius: 16px;
 }
@@ -2268,7 +2270,7 @@ dialog,
   border-radius: 16px;
 }
 :is(#sidebar-mode-menu, #add-menu, #account-menu, #project-menu, #tree-bots-menu),
-#sidebar .chat-row-actions-tray:popover-open {
+#sidebar .chat-row-actions-tray[popover] {
   box-shadow:
     0 12px 38px #0f1f3824,
     0 2px 6px #10172a0d;
@@ -3644,7 +3646,7 @@ dialog,
   color: var(--layout-sub);
 }
 /* Account details */
-:root body dialog[open]#dialog[data-account-form] {
+:root body dialog:not([hidden])#dialog[data-account-form] {
   --ideal: 420px;
   --edit-bg: var(--surface-menu, var(--layout-window));
   padding: 21px 23px;
@@ -3714,7 +3716,7 @@ dialog,
   flex: 1;
   min-width: 0;
 }
-:root body #dialog[data-account-form][open] .edit-line input:not([type='color']) {
+:root body #dialog[data-account-form]:not([hidden]) .edit-line input:not([type='color']) {
   flex: 1;
   width: 0;
   min-width: 0;
@@ -3727,7 +3729,7 @@ dialog,
   background: var(--edit-bg) !important;
   color: var(--layout-ink);
 }
-:root body #dialog[data-account-form][open] .edit-line input:focus-visible {
+:root body #dialog[data-account-form]:not([hidden]) .edit-line input:focus-visible {
   outline: 2px solid var(--layout-accent);
   outline-offset: 1px;
 }
@@ -3791,19 +3793,19 @@ dialog,
   order: 2;
 }
 /* Settings */
-:root body dialog[open]#settings-dialog {
+:root body dialog:not([hidden])#settings-dialog {
   aspect-ratio: 1/1;
   inline-size: var(--side) !important;
   block-size: var(--side) !important;
 }
-#settings-dialog[open] #settings-dialog-body .sound-volume-control {
+#settings-dialog:not([hidden]) #settings-dialog-body .sound-volume-control {
   width: 49%;
   max-width: 49%;
   min-width: 0;
   gap: 12px;
   flex: none;
 }
-#settings-dialog[open] #settings-dialog-body .sound-volume-control .ui-sl {
+#settings-dialog:not([hidden]) #settings-dialog-body .sound-volume-control .ui-sl {
   min-width: 46px;
   flex: 1;
 }
@@ -3837,7 +3839,7 @@ dialog,
   font-variant-numeric: tabular-nums;
   width: max-content;
 }
-:root body dialog[open]:is(#settings-dialog, .bot-dialog) .value-stepper input[type='number'] {
+:root body dialog:not([hidden]):is(#settings-dialog, .bot-dialog) .value-stepper input[type='number'] {
   appearance: textfield !important;
   -moz-appearance: textfield;
   min-width: 0 !important;
@@ -3857,7 +3859,7 @@ dialog,
   font: inherit !important;
   font-variant-numeric: tabular-nums !important;
 }
-:root body dialog[open]:is(#settings-dialog, .bot-dialog) .value-stepper.long-number input[type='number'] {
+:root body dialog:not([hidden]):is(#settings-dialog, .bot-dialog) .value-stepper.long-number input[type='number'] {
   width: 5ch !important;
 }
 .value-stepper input::-webkit-inner-spin-button,
@@ -3868,7 +3870,7 @@ dialog,
 .value-stepper:focus-within {
   box-shadow: 0 0 0 1px var(--layout-accent);
 }
-:root body dialog[open] .value-stepper .value-step {
+:root body dialog:not([hidden]) .value-stepper .value-step {
   display: inline-grid;
   place-items: center;
   padding: 0;
@@ -3881,7 +3883,7 @@ dialog,
   height: 26px;
   cursor: pointer;
 }
-:root body dialog[open] .value-stepper .value-step:hover {
+:root body dialog:not([hidden]) .value-stepper .value-step:hover {
   background: var(--surface-accent, var(--layout-accent));
   color: var(--layout-on);
 }

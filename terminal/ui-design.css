@@ -266,6 +266,8 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
   .package-nodes
 ) {
   display: grid;
+}
+:where(.sidebar-menu, .appearance-menu .theme-group, .pref-choices, .destination-options, .package-nodes) {
   grid-template-columns: minmax(0, 1fr);
   grid-auto-rows: max-content;
   row-gap: var(--ui-menu-gap);

@@ -616,8 +616,8 @@ dialog.local-preview[open] {
   font: 580 13px/1.4 var(--layout-font);
   padding: 8px 12px;
 }
-/* Windows use the shorter viewport side, with scrolling inside. */
-:root body dialog[open]:not(.photo-viewer, .bot-compact) {
+/* Keep the same layout through the closing fade. Only visibility depends on [open]. */
+:root body dialog:not([hidden]):not(.photo-viewer, .bot-compact) {
   --side: min(
     var(--ideal, 550px),
     calc((100vw - 28px) / var(--interface-scale, 1)),
@@ -644,7 +644,7 @@ dialog.local-preview[open] {
 }
 :root
   body
-  dialog[open]:is(
+  dialog:not([hidden]):is(
     #settings-dialog,
     .security-journal,
     #project-diff-dialog,
@@ -656,18 +656,18 @@ dialog.local-preview[open] {
   ) {
   --ideal: 828px;
 }
-:root body dialog[open]:is(#security-edit, #security-totp-dialog, #dialog, #vault-modal, #web-chat-edit) {
+:root body dialog:not([hidden]):is(#security-edit, #security-totp-dialog, #dialog, #vault-modal, #web-chat-edit) {
   --ideal: 480px;
 }
-:root body dialog[open]#schedule-dialog {
+:root body dialog:not([hidden])#schedule-dialog {
   --ideal: 558px;
   height: fit-content !important;
   overflow: hidden;
 }
-:root body dialog[open]#settings-dialog {
+:root body dialog:not([hidden])#settings-dialog {
   overflow: hidden;
 }
-:root body dialog[open]:not(.photo-viewer, .bot-compact)::backdrop {
+:root body dialog:not([hidden]):not(.photo-viewer, .bot-compact)::backdrop {
   background: #07102152;
 }
 #schedule-dialog .schedule-dialog-box {
@@ -677,28 +677,28 @@ dialog.local-preview[open] {
 #schedule-dialog .schedule-dialog-box > * {
   flex-shrink: 0;
 }
-#dialog[open] #dialog-form {
+#dialog:not([hidden]) #dialog-form {
   display: flex;
   flex-direction: column;
   min-height: 100%;
   justify-content: flex-start;
   gap: 15px;
 }
-#dialog[open] #dialog-form > footer {
+#dialog:not([hidden]) #dialog-form > footer {
   margin-top: auto;
   flex-wrap: wrap;
 }
-#dialog[open] #dialog-form h2 {
+#dialog:not([hidden]) #dialog-form h2 {
   font: 650 18px/1.35 var(--layout-title);
 }
-#dialog[open] #dialog-fields {
+#dialog:not([hidden]) #dialog-fields {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-:root body dialog#dialog[open]:has(.project-destinations) {
+:root body dialog#dialog:not([hidden]):has(.project-destinations) {
   --ideal: 550px;
 }
-#dialog[open] #dialog-form:has(.project-destinations) {
+#dialog:not([hidden]) #dialog-form:has(.project-destinations) {
   gap: 11px;
 }
 .project-destinations {
@@ -785,7 +785,7 @@ dialog.local-preview[open] {
 }
 :root
   body
-  dialog[open]:not(.photo-viewer, .bot-compact, #settings-dialog)
+  dialog:not([hidden]):not(.photo-viewer, .bot-compact, #settings-dialog)
   .action:not(.cli-update, .schedule-send-btn) {
   border-radius: 10px;
   font: 560 13px/1.4 var(--layout-font);
@@ -794,7 +794,7 @@ dialog.local-preview[open] {
 }
 
 /* Consistent controls and spacing in all settings panels */
-#settings-dialog[open] {
+#settings-dialog:not([hidden]) {
   container-type: inline-size;
   container-name: preferences;
   --settings-symbol: 31px;
@@ -813,7 +813,7 @@ dialog.local-preview[open] {
   font: 440 13px/1.44 var(--layout-font);
   letter-spacing: normal;
 }
-:root[data-contour^='custom:'] #settings-dialog[open] {
+:root[data-contour^='custom:'] #settings-dialog:not([hidden]) {
   --group: var(--surface-menu);
   --field: var(--layout-card);
 }
@@ -1493,7 +1493,7 @@ dialog.local-preview[open] {
   }
 }
 
-#settings-dialog[open] #settings-dialog-body .settings-row :is(.ui-menu-trigger, .appearance-trigger) {
+#settings-dialog:not([hidden]) #settings-dialog-body .settings-row :is(.ui-menu-trigger, .appearance-trigger) {
   background: transparent !important;
   color: var(--layout-accent) !important;
   border: 0 !important;
@@ -1502,10 +1502,10 @@ dialog.local-preview[open] {
   padding: 5px 3px 5px 6px !important;
   min-height: 32px !important;
 }
-#settings-dialog[open] #settings-dialog-body .settings-row :is(.ui-menu-trigger, .appearance-trigger):hover {
+#settings-dialog:not([hidden]) #settings-dialog-body .settings-row :is(.ui-menu-trigger, .appearance-trigger):hover {
   background: var(--layout-soft) !important;
 }
-#settings-dialog[open] #settings-dialog-body :is(#open-recovery, #connect-terminal) {
+#settings-dialog:not([hidden]) #settings-dialog-body :is(#open-recovery, #connect-terminal) {
   border: none !important;
   background: transparent !important;
   box-shadow: none !important;
@@ -1513,10 +1513,10 @@ dialog.local-preview[open] {
   border-radius: 9px !important;
   padding: 10px 3px !important;
 }
-#settings-dialog[open] #settings-dialog-body :is(#open-recovery, #connect-terminal):hover {
+#settings-dialog:not([hidden]) #settings-dialog-body :is(#open-recovery, #connect-terminal):hover {
   background: var(--layout-hover) !important;
 }
-#settings-dialog[open] #settings-dialog-body .pref-symbol {
+#settings-dialog:not([hidden]) #settings-dialog-body .pref-symbol {
   color: var(--layout-accent) !important;
 }
 #settings-panel-main > .settings-fieldset:not(:has(> *)) {
@@ -1540,7 +1540,7 @@ dialog.local-preview[open] {
 }
 :root
   body
-  dialog[open]:is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
+  dialog:not([hidden]):is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
   :is(
     input:not([type='checkbox'], [type='range'], [type='radio'], [type='hidden'], [type='file'], [type='color']),
     textarea:not(.package-input)
@@ -1551,10 +1551,10 @@ dialog.local-preview[open] {
 }
 :root
   body
-  #settings-dialog[open]
+  #settings-dialog:not([hidden])
   #settings-dialog-body
   .action:not(.appearance-trigger, .ui-menu-trigger, .cli-update, #open-recovery, #connect-terminal),
-:root body dialog[open]:is(#vault-modal, #dialog, .package-editor, .security-journal) .action:not(.cli-update) {
+:root body dialog:not([hidden]):is(#vault-modal, #dialog, .package-editor, .security-journal) .action:not(.cli-update) {
   border-radius: 10px !important;
   border: 0 !important;
   min-height: 34px;
@@ -1563,44 +1563,44 @@ dialog.local-preview[open] {
 }
 :root
   body
-  dialog[open]:is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
+  dialog:not([hidden]):is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
   :is(.action.primary, .package-bar .package-save):not(.cli-update) {
   background: var(--surface-accent, var(--layout-accent)) !important;
   color: var(--layout-on) !important;
 }
 :root[data-contour^='custom:']
   body
-  dialog[open]
+  dialog:not([hidden])
   :is(.action.primary, .package-bar .package-save):not(.cli-update) {
   color: var(--layout-ink) !important;
 }
 :root
   body
-  dialog[open]:is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
+  dialog:not([hidden]):is(#settings-dialog, #vault-modal, #dialog, .package-editor, .security-journal)
   .action.danger {
   background: color-mix(in srgb, var(--layout-red) 10%, transparent) !important;
   color: var(--layout-red) !important;
 }
 
-#vault-modal[open] label {
+#vault-modal:not([hidden]) label {
   color: var(--layout-sub);
   font: 530 13px/1.45 var(--layout-font);
   gap: 6px;
 }
-#vault-modal[open] {
+#vault-modal:not([hidden]) {
   padding: 18px;
 }
-#vault-modal[open] #vault-modal-title {
+#vault-modal:not([hidden]) #vault-modal-title {
   font: 650 17px/1.45 var(--layout-title);
 }
-#vault-modal[open] .vault-form-actions {
+#vault-modal:not([hidden]) .vault-form-actions {
   gap: 10px;
   flex-wrap: wrap;
 }
-#settings-dialog[open] .proxy-editor {
+#settings-dialog:not([hidden]) .proxy-editor {
   gap: 12px;
 }
-#settings-dialog[open] .proxy-editor label {
+#settings-dialog:not([hidden]) .proxy-editor label {
   font: 510 13px/1.4 var(--layout-font);
   color: var(--layout-ink);
 }
@@ -1934,10 +1934,10 @@ dialog.local-preview[open] {
   place-items: center;
   line-height: 0;
 }
-:root body dialog[open]#schedule-dialog:has(#schedule-list:empty) {
+:root body dialog:not([hidden])#schedule-dialog:has(#schedule-list:empty) {
   max-height: calc((100dvh - 28px) / var(--interface-scale, 1)) !important;
 }
-:root body dialog[open]#schedule-dialog:has(#schedule-list:empty) .schedule-dialog-box {
+:root body dialog:not([hidden])#schedule-dialog:has(#schedule-list:empty) .schedule-dialog-box {
   max-height: calc((100dvh - 30px) / var(--interface-scale, 1));
 }
 #schedule-dialog #schedule-list:empty {
@@ -1981,13 +1981,13 @@ dialog.local-preview[open] {
     #account-menu,
     #project-menu,
     #tree-bots-menu,
-    #sidebar .chat-row-actions-tray:popover-open
+    #sidebar .chat-row-actions-tray[popover]
   ) {
   background: var(--surface-menu);
 }
 
 /* Top right close targets extend to the outermost edge of the window. */
-:root body dialog[open] button.corner-close:not([hidden]) {
+:root body dialog:not([hidden]) button.corner-close:not([hidden]) {
   display: grid !important;
   place-items: center !important;
   position: absolute !important;
@@ -2011,21 +2011,21 @@ dialog.local-preview[open] {
   cursor: pointer;
   box-shadow: none !important;
 }
-:root body dialog[open] button.corner-close:hover {
+:root body dialog:not([hidden]) button.corner-close:hover {
   background: var(--layout-soft) !important;
   color: var(--layout-ink) !important;
 }
-:root body dialog[open] button.corner-close:focus-visible {
+:root body dialog:not([hidden]) button.corner-close:focus-visible {
   outline-offset: -4px;
 }
-:root body dialog[open] button.corner-close > svg {
+:root body dialog:not([hidden]) button.corner-close > svg {
   width: 17px !important;
   height: 17px !important;
   pointer-events: none;
 }
 :root
   body
-  dialog[open]
+  dialog:not([hidden])
   :is(
     header,
     .bot-heading,
@@ -2037,7 +2037,7 @@ dialog.local-preview[open] {
   ):has(.corner-close) {
   padding-inline-end: 44px !important;
 }
-:root body dialog[open] :is(.bot-heading, .vault-modal-header, .schedule-dialog-header):has(.corner-close) {
+:root body dialog:not([hidden]) :is(.bot-heading, .vault-modal-header, .schedule-dialog-header):has(.corner-close) {
   padding-inline-end: 28px !important;
 }
 
@@ -2795,3 +2795,56 @@ dialog.bot-dialog[open].task-log .bot-fields > .bot-line span {
   padding: 10px 0;
 }
 .dev-presets strong { margin-inline-end: auto; }
+
+/* The workspace takes its final width once. Only the drawer moves between frames. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-pref-motion='off']) #sidebar[data-slide] {
+    z-index: 10;
+    transition: translate 210ms cubic-bezier(.2, .75, .25, 1), display 210ms allow-discrete;
+  }
+  :root:not([data-pref-motion='off']) #sidebar[data-slide].collapsed {
+    position: absolute;
+    inset: 0 auto 0 0;
+    translate: -100% 0;
+    transition-duration: 155ms;
+  }
+  @starting-style {
+    :root:not([data-pref-motion='off']) #sidebar[data-slide]:not(.collapsed) {
+      translate: -100% 0;
+    }
+  }
+  :root:not([data-pref-motion='off']) dialog[open]:not(.bot-compact) {
+    animation: window-in 225ms cubic-bezier(.2, .8, .25, 1);
+  }
+  :root:not([data-pref-motion='off']) dialog[open]::backdrop {
+    animation: veil-in 140ms ease-out;
+  }
+  :root:not([data-pref-motion='off']) :is([popover]:popover-open:not([data-restored]), .ui-menu-list.open, dialog.bot-compact[open]) {
+    animation: menu-in 145ms cubic-bezier(.2, .75, .25, 1);
+  }
+  /* Let the browser close immediately. Keep only the paint of the outgoing surface. */
+  @supports (transition-behavior: allow-discrete) and (overlay: auto) {
+    :root:not([data-pref-motion='off']) :is(
+      dialog[id]:not([open]), [popover]:not(:popover-open, .ui-menu-list, #quota-note)
+    ),
+    :root:not([data-pref-motion='off']) dialog[id]:not([open])::backdrop {
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 100ms ease-out, display 100ms allow-discrete, overlay 100ms allow-discrete;
+    }
+  }
+  :root:not([data-pref-motion='off']) [data-from='bottom'] { --menu-offset: 0 5px; }
+  :root:not([data-pref-motion='off']) [data-from='left'] { --menu-offset: -5px 0; }
+  :root:not([data-pref-motion='off']) [data-from='right'] { --menu-offset: 5px 0; }
+  :root:not([data-pref-motion='off']) [data-from='center'] { --menu-offset: 0 0; }
+}
+@keyframes window-in {
+  from { opacity: 0; scale: .955; }
+  65% { opacity: 1; scale: 1.007; }
+  to { scale: 1; }
+}
+@keyframes veil-in { from { opacity: 0; } }
+@keyframes menu-in {
+  from { opacity: 0; translate: var(--menu-offset, 0 -5px); }
+  to { opacity: 1; translate: 0 0; }
+}

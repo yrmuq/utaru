@@ -44,6 +44,7 @@
       ? rect.right - listRect.width
       : rect.left;
     const left = Math.max(margin, Math.min(preferredLeft, vw - listRect.width - margin));
+    list.dataset.from = top < rect.top ? 'bottom' : 'top';
     list.style.top = `${Math.max(margin, top) / scale}px`;
     list.style.left = `${left / scale}px`;
   }

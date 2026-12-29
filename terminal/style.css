@@ -68,9 +68,8 @@
     #sidebar.collapsed { display: none; }
     #sidebar-resizer {
       width: 5px; flex-shrink: 0; cursor: col-resize; background: transparent;
-      transition: background 0.15s; margin-left: -2px; z-index: 15;
+      margin-left: -2px; z-index: 15;
     }
-    #sidebar-resizer:hover, #sidebar-resizer.dragging { background: var(--utaru-accent, var(--accent)); }
     #sidebar-resizer.hidden { display: none; }
 
     #sidebar-header {
@@ -379,13 +378,13 @@
   opacity: 0.9;
 }
 #settings-dialog {
-  position: fixed; z-index: 24; inset: auto; margin: 0; overflow: hidden; padding: 0;
+  position: fixed; z-index: 24; inset: auto; margin: 0; overflow: hidden; padding: 0; flex-direction: column;
   width: min(780px, calc((100vw - 24px) / var(--interface-scale)));
   height: min(640px, calc((86dvh - 12px) / var(--interface-scale)));
   max-height: calc((88dvh - 12px) / var(--interface-scale));
   box-shadow: 0 12px 30px #0006;
 }
-#settings-dialog[open] { display: flex; flex-direction: column; }
+#settings-dialog[open] { display: flex; }
 #settings-dialog-handle {
   display: flex; align-items: center; gap: 10px; padding: 10px 14px;
   border-bottom: 1px solid var(--border); cursor: grab; touch-action: none; user-select: none;
@@ -1062,7 +1061,8 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .security-input input { min-width: 0; flex: 1; }
 .security-input input[type=password] + button .slash { display: none; }
 #security-credentials-form button[type=submit] { justify-self: center; }
-#security-totp-dialog[open] { display: grid; gap: 12px; }
+#security-totp-dialog[open] { display: grid; }
+#security-totp-dialog { gap: 12px; }
 #security-totp-dialog [role=alert], #security-edit [role=alert] { margin: 0; color: var(--danger); }
 
 #notif-minimum { width: 76px; flex: none; }
