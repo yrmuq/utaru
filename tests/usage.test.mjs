@@ -5,6 +5,28 @@ import { setImmediate } from 'node:timers/promises'
 import { quotaWindows, Usage, usageErrorDetail } from '../scripts/usage.mjs'
 import { AccountAuth } from '../scripts/account-auth.mjs'
 
+test('a background check before installation cannot hide the first Antigravity quota for ten minutes', async () => {
+  const profile = { id: 'reviewer', provider: 'antigravity' }
+  let installed = false, calls = 0
+  const usage = new Usage({
+    binary: () => installed ? process.execPath : process.execPath + '-not-installed',
+    bus: async () => {},
+    runCli: async () => {
+      calls++
+      return { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.62}]}]}}}' }
+    },
+  })
+  const read = () => usage.read(profile, { checkingSignIn: true })
+  assert.equal((await read()).issue, 'setup')
+  assert.equal(calls, 0)
+  installed = true
+  const [first, second] = await Promise.all([read(), read()])
+  assert.equal(first.windows[0].remaining, 62)
+  assert.equal(second, first)
+  assert.equal(await read(), first)
+  assert.equal(calls, 1)
+})
+
 test('normalizes each provider’s remaining usage and reset times', () => {
   const agy = quotaWindows('antigravity', { command: { data: { groups: [
     { buckets: [{ window: '5h', remaining_fraction: 0.5 }, { window: 'weekly', remaining_fraction: 0.25 }] },

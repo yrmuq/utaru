@@ -598,6 +598,8 @@ try {
   assert.match(detached, /^\d+$/)
   docker('exec', name, 'test', '!', '-e', `/proc/${detached}`)
 
+  // Force the background-poll order even when this test runs in under a minute.
+  assert.equal((await api('/api/usage/' + reviewer.id)).issue, 'setup')
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
     import { DatabaseSync } from 'node:sqlite'
@@ -830,7 +832,7 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
   assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/key'), 'fixture')
   const agyUsage = await api('/api/usage/' + reviewer.id)
-  assert.equal(agyUsage.windows[0].remaining, 62)
+  assert.equal(agyUsage.windows[0]?.remaining, 62, agyUsage.issue)
   assert.equal(agyUsage.availableResets, undefined)
   const codexUsage = '/api/usage/' + codex.id
   const quota = await api(codexUsage)

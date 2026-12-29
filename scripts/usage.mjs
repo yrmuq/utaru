@@ -235,7 +235,7 @@ export class Usage {
         const setup = issue === 'auth' && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: issue === 'auth' ? false : undefined, detail: detail || undefined }
       })
-      .then(({ windows, issue, signedIn, availableResets, spend, detail }) => {
+      .then(({ windows, issue, signedIn, availableResets, spend, detail, missingCli }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
         const result = windows.length
@@ -248,7 +248,10 @@ export class Usage {
             ...(detail && { detail }) }
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
-          this.#entries.set(profile.id, result)
+          // A background poll can run before the first installation. There was no provider
+          // request to throttle, and the next read may already have a working CLI.
+          if (missingCli) this.#entries.delete(profile.id)
+          else this.#entries.set(profile.id, result)
           if (windows.length) this.onSnapshot?.(profile, result)
           else if (profile.provider === 'antigravity' && ['service', 'network', 'invalid-response', 'no-quota', 'cli-empty'].includes(result.issue)) {
             console.warn('UTR-184', profile.id, result.issue, { attempt: result.attempts, manualOnly: result.manualOnly })
@@ -280,7 +283,7 @@ export class Usage {
   }
 
   async #query(profile, stream = false) {
-    if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false }
+    if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false, missingCli: true }
     if (profile.provider === 'antigravity') {
       await this.sandbox.bus(profile).catch(() => {})
       const args = stream ? ['usage', '--output-format', 'stream-json'] : ['usage', '--json']
