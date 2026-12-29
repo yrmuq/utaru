@@ -44,8 +44,26 @@ test('account and recovery menus stay interactive in dialogs and quota errors ca
   await page.goto('http://localhost/')
   await page.waitForFunction(() => snapshot.profiles.length === 1)
   assert.equal(reads, 0)
+  async function editAccount() {
+    await page.locator('.account-header').hover()
+    await page.locator('.account-more[data-account="one"]').click()
+    assert.deepEqual(await page.locator('#account-menu button').evaluateAll(buttons => buttons.map(b => b.id)),
+      ['edit-account', 'account-storage', 'move-account-up', 'move-account-down'])
+    await page.locator('#edit-account').click()
+    assert.ok(await page.locator('#dialog .account-ops .delete').isVisible())
+    assert.equal(await page.locator('#dialog .account-ops .logout').isVisible(), account.signedIn)
+  }
+  await editAccount()
+  await page.locator('#dialog-close').click()
   account.signedIn = true
   await page.evaluate(() => refresh())
+  for (const action of ['logout', 'delete']) {
+    await editAccount()
+    await page.locator('#dialog .account-ops .' + action).click()
+    assert.ok(await page.locator('#dialog-save.danger').isVisible())
+    assert.equal(await page.locator('#dialog input[name="confirm"]').isVisible(), action === 'delete')
+    await page.locator('#dialog-cancel').click()
+  }
   await page.locator('[data-usage-issue]').click()
   assert.ok(await page.locator('#usage-issue-retry').isDisabled())
   assert.match(await page.locator('#usage-next-time').textContent(), /\d+:\d+/)

@@ -1333,7 +1333,6 @@ function showAccountMenu(account, button) {
   selectedAccount = account.id
   byId('edit-account').disabled = Boolean(account.deleting)
   byId('account-storage').hidden = account.provider !== 'antigravity' || Boolean(account.deleting)
-  byId('logout-account').hidden = !account.signedIn || Boolean(account.deleting)
   const index = snapshot.profiles.indexOf(account)
   byId('move-account-up').disabled = Boolean(account.deleting || index < 1 || snapshot.profiles[index - 1].deleting)
   byId('move-account-down').disabled = Boolean(account.deleting || index < 0 ||
@@ -4071,10 +4070,8 @@ byId('add-list-item').onclick = () => {
 byId('connect-terminal').onclick = connectTerminal
 byId('edit-account').onclick = () => accountAction('edit')
 byId('account-storage').onclick = () => accountAction('storage')
-byId('logout-account').onclick = () => accountAction('logout')
 byId('move-account-up').onclick = () => moveSelectedAccount(-1)
 byId('move-account-down').onclick = () => moveSelectedAccount(1)
-byId('delete-account').onclick = () => accountAction('delete')
 byId('edit-list').onclick = () => listAction('edit')
 byId('move-list-up').onclick = () => moveSelectedList(-1)
 byId('move-list-down').onclick = () => moveSelectedList(1)

@@ -47,7 +47,7 @@ COPY scripts/install-agent-tools.sh /tmp/
 RUN mkdir -p /out/usr/local/bin && bash /tmp/install-agent-tools.sh "$TARGETARCH" /out/usr/local/bin \
     && find /out -exec touch -h -d @0 {} +
 
-FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS packages
 ARG TARGETARCH
 RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
     set -eu; \
@@ -73,6 +73,13 @@ RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.
     && install -d -m 0755 /projects /utilities /skills /plugins /uploads /shared /terminal/fonts /terminal/themes \
     && install -d -m 0755 /etc/codex && ln -s /skills /etc/codex/skills \
     && install -d -m 0711 /core /run/utaru
+RUN locale-gen en_US.UTF-8 ru_RU.UTF-8 \
+    && printf '\nsource /opt/utaru/scripts/shell-status.zsh\n' >> /etc/zsh/zshrc
+
+# Copy the updated Ubuntu filesystem once, without the superseded package files.
+FROM scratch
+COPY --from=packages / /
+ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 COPY --link --from=lint /out/actionlint /usr/local/bin/actionlint
 COPY --link --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --link --from=web /opt/npm/node_modules/npm /usr/local/lib/node_modules/npm
@@ -84,7 +91,6 @@ WORKDIR /opt/utaru
 ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright \
     GH_NO_UPDATE_NOTIFIER=1
 RUN set -eu; \
-    locale-gen en_US.UTF-8 ru_RU.UTF-8; \
     ln -s /usr/bin/fdfind /usr/local/bin/fd; \
     ln -s /usr/bin/vim.tiny /usr/local/bin/vim; \
     ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm; \
@@ -100,8 +106,7 @@ RUN set -eu; \
     git config --system --add credential.https://github.com.helper ''; \
     git config --system --add credential.https://github.com.helper '!/usr/bin/gh auth git-credential'; \
     git config --system --add credential.https://gist.github.com.helper ''; \
-    git config --system --add credential.https://gist.github.com.helper '!/usr/bin/gh auth git-credential'; \
-    printf '\nsource /opt/utaru/scripts/shell-status.zsh\n' >> /etc/zsh/zshrc
+    git config --system --add credential.https://gist.github.com.helper '!/usr/bin/gh auth git-credential'
 
 COPY docs/licenses/mit-tools.txt docs/licenses/hadolint.txt /usr/local/share/doc/utaru/
 COPY LICENSE /usr/local/share/doc/utaru/GPL-3.0.txt

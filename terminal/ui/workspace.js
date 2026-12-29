@@ -25,8 +25,6 @@
     'delete-list': 'trash',
     'edit-account': 'edit',
     'account-storage': 'database',
-    'logout-account': 'logout',
-    'delete-account': 'trash',
     'project-settings': 'settings',
     'delete-project': 'trash',
     'sidebar-mode-chats': 'chats',

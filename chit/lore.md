@@ -99,6 +99,7 @@
 
 - Build actionlint from source with a patched Go toolchain because the upstream v1.7.12 binaries embed an outdated standard library. Reconsider using prebuilt binaries once both architectures pass the release scan.
 - Keep Ubuntu's bundled Pebble out of the runtime image. Utaru starts Node directly and does not need a second service manager with its own embedded Go library.
+- Copy the complete updated Ubuntu filesystem into the final image once. Keep browser, tool and dependency files in separate reusable layers so updates can reuse them.
 - Keep the browser, JavaScript dependencies and standalone tools in separate layers with stable timestamps, including parent directories. Copy VERSION last so a new build number does not invalidate large downloads.
 
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
