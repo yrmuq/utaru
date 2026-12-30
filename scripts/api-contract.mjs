@@ -56,7 +56,8 @@ const event = z.discriminatedUnion('type', [
   z.object({ type: z.literal('changed'), cursor: str, domains: strings }),
   z.object({ type: z.literal('status'), activeTasks: records }),
   z.object({ type: z.literal('ping'), at: int }),
-  z.object({ type: z.literal('notification'), event: str, title: str, body: str, timestamp: int, profile: str, chat: str, project: str }),
+  z.object({ type: z.literal('notification'), event: str, title: str, body: str, timestamp: int, profile: str, chat: str, project: str,
+    botId: str.optional(), taskId: str.optional() }),
 ])
 const chatEvent = z.discriminatedUnion('type', [packet, z.object({ type: z.literal('pong'), at: int }),
   z.object({ type: z.literal('web-chat-closed'), coordinated: bool.optional(), error: str.nullish() })])
@@ -99,7 +100,8 @@ const notificationSettings = z.looseObject({
 const voiceConfig = z.looseObject({ engine: z.enum(['custom', 'browser']), url: str, model: str, language: str, hasApiKey: bool })
 const securitySettings = z.looseObject({ retention: int, attempts: int, minutes: int, notify: bool, stop: bool })
 const securityJournal = z.looseObject({ events: records, profiles: records, projects: records, tools: records, unread: int, latest: int })
-const recoveryResult = z.looseObject({ scannedAt: int, issues: records, projects: strings, projectList: records })
+const recoveryResult = z.looseObject({ scannedAt: int, issues: records, projects: strings, projectList: records,
+  unavailable: strings.optional(), failures: records.optional() })
 const sshRecord = z.looseObject({ ...name, host: str, port: int, username: str, authType: z.enum(['password', 'key']), hasPassphrase: bool, description: str })
 const secretRecord = z.looseObject({ ...name, description: str })
 const mcpStatus = z.looseObject({ status: str })
@@ -142,13 +144,14 @@ post('notifications', { enabled: bool.optional(), channel: z.enum(['direct','fir
   proxy: z.record(str, bool).optional(), weeklyReset: bool.optional(), fiveHourReset: bool.optional(), weeklyMinimum: int.optional(),
   ntfy: z.strictObject({ url: str.optional(), topic: str.optional(), authKind: str.optional(), token: str.optional(),
     username: str.optional(), password: str.optional(), clearToken: bool.optional(), clearPassword: bool.optional() }).optional() }, notificationSettings)
-post('notifications/test', { language: str.optional() }, ok)
+post('notifications/test', { language: str.optional() }, z.object({ ok: bool, channel: str, sent: int.optional() }))
 get('appearance', refresh, z.object({ fonts: strings, builtInThemes: records, themes: records, sounds: object }))
 get('fonts', {}, strings)
 post('appearance/themes', { id: str.optional(), name: str.optional(), tone: str, colors: map, backgroundImage: z.unknown().optional() }, themeRecord, { created: true })
 post('preferences', z.looseObject({ chatView: z.literal('utaru').optional(), showAllChats: bool.optional(),
   chatDensity: z.enum(['full','compact','minimal']).optional(), chatTheme: str.optional(),
-  chatThemeLight: str.optional(), chatThemeDark: str.optional(), subagentDays: int.optional() }))
+  chatThemeLight: str.optional(), chatThemeDark: str.optional(), subagentDays: int.optional(),
+  buildDays: z.literal([0, 1, 2, 3, 7, 14, 30]).optional(), cacheDays: z.literal([0, 1, 2, 3, 7, 14, 30]).optional() }))
 get('voice/config', {}, voiceConfig)
 post('voice/config', { engine: z.enum(['custom','browser']), url: str.optional(), model: str.optional(), language: str.optional(), apiKey: str.optional() }, voiceConfig)
 post('voice/transcribe', { audio: str.max(12000000), mime: str.optional(), language: str.optional() }, z.object({ text: str }))
@@ -203,7 +206,7 @@ get('chat/status', session, z.looseObject({ info: summary, settings: object, ste
   agents: records, autoReview: records, account: object, permissions: records, quota: object.nullable() }))
 get('chat/agents', scope, z.object({ subagents: records, swarm: z.unknown() }))
 get('chat/snapshot', session, packet)
-post('chat/prompt', { ...session, ...prompt, queue: bool.optional() }, ok)
+post('chat/prompt', { ...session, ...prompt, queue: bool.optional(), draftUpdatedAt: int.nonnegative().optional(), draftChat: z.literal('new').optional() }, ok)
 post('chat/edit', { ...session, itemId, latest: str, text: str })
 post('chat/fork', { ...session, itemId: itemId.optional() })
 post('chat/cancel', session)
@@ -221,8 +224,8 @@ get('chat/draft', { ...owner, project, chat: draftChatId.optional() }, draft)
 post('chat/draft', { ...owner, project, chat: draftChatId.nullish(), text: str.max(200000), skills: z.array(str.max(512)).max(32).optional(), updatedAt: int.optional() }, draft)
 get('schedule', { ...scope, id: uuid.optional() }, z.union([schedule, z.looseObject({ files: records, skills: strings })]))
 post('schedule', { ...scope, ...clock }, schedule)
-post('schedule/update', { id: uuid, ...clock }, schedule)
-post('schedule/delete', session, schedule)
+post('schedule/update', { ...session, ...scope, ...clock, originalRunAt: int.optional() }, schedule)
+post('schedule/delete', { ...session, ...scope }, schedule)
 get('skills', { project: project.optional() }, z.array(z.object({ name: str, path: str })))
 get('policy', { project: project.optional() }, z.object({ catalog: object, policy }))
 post('policy', { project, policy }, ok)
@@ -250,7 +253,8 @@ post('github/projects', z.looseObject({ action: z.enum(['repos','overview','item
   kind: str.optional(), page: int.optional(), refresh: bool.optional(), id: int.optional(),
   archived: bool.optional(), shared: bool.optional(), state: str.optional() }))
 post('bots', { action: z.enum(['models','create','order','settings','read','send','jobs','cancel','permission','pause',
-  'rotate','resumeTask','duplicate','log','test','check','task','removeTask','save','clear','delete']),
+  'rotate','resumeTask','duplicate','log','test','check','task','removeTask','save','clear','clearTask','delete']),
+  idempotencyKey: uuid.optional(),
   id: str.nullish(), profile: str.optional(), project: project.nullish(), config: botConfig.optional(), message: str.optional(),
   task: taskConfig.optional(), taskId: str.nullish(), requestId: str.optional(), decision: str.optional(),
   before: z.union([str,int]).nullish(), jobId: str.optional() }, z.union([object, records]))

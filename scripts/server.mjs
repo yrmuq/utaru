@@ -1,4 +1,8 @@
 import { randomUUID } from 'node:crypto'
+import { initializeBuildStorage } from './builds.mjs'
+import { diskWarning } from './maintenance.mjs'
+import { measureStorage, StorageMeter } from './storage.mjs'
+import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createSocketServer } from 'node:net'
@@ -92,6 +96,7 @@ const skills = skillIndex(shared.skills, () => sandbox.refreshSkillsAccess(), li
 shared.skillIndex = skills
 const sessions = new Sessions(sandbox)
 const state = new State(data, shared.projects, sandbox, sessions)
+const storageMeter = new StorageMeter(options => measureStorage(state.profiles(), state.projectNames(), '/', options))
 const plugins = new Plugins(state, shared.plugins, runtime)
 shared.pluginIndex = plugins
 const packages = new Packages(state, shared, integrations.github)
@@ -107,7 +112,7 @@ function scopeOf(request) {
   const { chat, token } = request
   if (chat.startsWith('bot-')) {
     const job = [...bots.active.values()].find(j => j.id === chat.slice(4))
-    if (!job || token !== undefined) return null
+    if (!job || job.controller.signal.aborted || token !== undefined) return null
     return { info:job, ask:r => bots.authorize(r), stop:() => {
       bots.suspend(job.task)
       job.controller.abort()
@@ -214,7 +219,15 @@ const usageGeneration = randomUUID()
 const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: integrations.github })
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
+releases.onVersionChanged = provider => {
+  if (provider !== 'antigravity') return
+  const profiles = state.profiles().filter(profile => profile.provider === provider)
+  usage.antigravityUpdated(profiles)
+  for (const profile of profiles) accountAuth.invalidateCheck(profile.id)
+  native.changes.change('usage')
+}
 releases.onChange = () => native.changes.change('state')
+let proxyPhase = 'off'
 const appRelease = new AppRelease(state.db, readFileSync(join(root, 'VERSION'), 'utf8').trim())
 const scheduler = new MessageScheduler({
   state,
@@ -247,7 +260,7 @@ function scheduleResponse(scope) {
     items,
   }
 }
-const accountAuth = new AccountAuth(sandbox, usage)
+const accountAuth = new AccountAuth(sandbox, usage, () => native.changes.change('state'))
 const logins = new Map()
 sessions.onClosed = session => {
   native.changes.change('state')
@@ -473,6 +486,7 @@ function loginProgress(id) {
   const meta = { view: login.view, loginMethod: login.loginMethod, attempt: login.attempt }
   if (login.view === 'utaru' && login.stage === 'ready') {
     if (accountAuth.status(profile, true)) {
+      if (!login.closedAt && profile.provider === 'codex') usage.forget(id)
       login.stage = 'complete'
       void sessions.stopAndWait(login.session.id)
     } else {
@@ -511,6 +525,8 @@ const assets = new Map([
   ['/app.js', 'terminal/app.js'],
   ['/themes.json', 'terminal/themes.json'],
   ['/style.css', 'terminal/style.css'],
+  ['/workspace.css', 'terminal/workspace.css'],
+  ['/dialogs.css', 'terminal/dialogs.css'],
   ['/ui-design.css', 'terminal/ui-design.css'],
   ['/ui/ui-design.js', 'terminal/ui/ui-design.js'],
   ['/manifest.webmanifest', 'terminal/manifest.webmanifest'],
@@ -525,11 +541,14 @@ const assets = new Map([
   ['/vendor/marked.js', 'node_modules/marked/lib/marked.umd.js'],
   ['/vendor/purify.js', 'node_modules/dompurify/dist/purify.min.js'],
 ])
-for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'theme-editor', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'md-preview', 'chat-files', 'chat-sounds', 'model-label', 'emoji-picker', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
+for (const name of ['i18n', 'theme-colors', 'chat-theme', 'appearance-menu', 'icons', 'workspace', 'settings', 'dialogs', 'theme-demo', 'auth-text', 'auth-assist', 'auth-screen', 'account-login', 'copy-selection', 'integrations', 'usage-policy', 'chat-markup', 'preview', 'md-preview', 'chat-files', 'chat-sounds', 'model-label', 'emoji-picker', 'web-chat']) assets.set(`/ui/${name}.js`, `terminal/ui/${name}.js`)
 assets.set('/vendor/emoji-en.json', 'node_modules/emojibase-data/en/data.json')
 assets.set('/vendor/emoji-ru.json', 'node_modules/emojibase-data/ru/data.json')
 assets.set('/web-chat.css', 'terminal/web-chat.css')
 assets.set('/md-preview.css', 'terminal/md-preview.css')
+for (const font of ['inter-latin', 'inter-cyrillic', 'onest-latin', 'onest-cyrillic', 'emoji']) {
+  assets.set('/ui/' + font + '.woff2', 'terminal/ui/' + font + '.woff2')
+}
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/packages.js', 'terminal/ui/packages.js')
@@ -667,7 +686,9 @@ const server = createServer(async (request, response) => {
     } catch { throw new Fault('UTR-005', 'This page or asset could not be found.', 404) }
     const method = request.method
     webhookRequest = path === '/api/webhook' || path.startsWith('/api/webhook/jobs/')
+    if (method === 'GET' && path === '/livez') return json(response, 200, { ok: true, ready: healthy })
     if (method === 'GET' && path === '/healthz') return json(response, healthy ? 200 : 503, { ok: healthy })
+    if (!healthy) return startingResponse(request, response, path, shared.buildProgress)
     if (fromContainer(request)) throw new Fault('UTR-007', 'Account processes cannot access the Utaru web interface.', 403)
     if (webhookRequest) {
       const botToken = (request.headers.authorization || '').match(/^Bearer\s+bot_/i) || request.headers['x-webhook-token']?.startsWith('bot_')
@@ -858,7 +879,7 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/skills') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
-      const all = await skills.list()
+      const all = await skills.list({ icons: Boolean(project) && !request.native })
       const allowed = policy.read(project).skills
       return json(response, 200, project ? all.filter(s => allowed.includes(s.path)) : all)
     }
@@ -866,13 +887,29 @@ const server = createServer(async (request, response) => {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
       return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
     }
+    if (!request.native && path === '/api/storage/maintenance' && ['GET', 'POST'].includes(method)) {
+      const care = shared.builds?.care
+      if (!care) throw new Fault('UTR-681', 'Build storage unavailable.', 503)
+      if (method === 'GET') return json(response, 200, care.poll(url.searchParams.get('id')))
+      const payload = await body(request)
+      request.changeDomain = null
+      return json(response, 202, care.start(payload))
+    }
+    if (!request.native && method === 'GET' && path === '/api/storage') {
+      const reading = await storageMeter.read(url.searchParams.get('progress'))
+      if (!reading) return json(response, 503, { unavailable: true })
+      return json(response, 200, { ...reading, summary: shared.buildSummary,
+        persistent: Boolean(shared.persistentBuilds) })
+    }
     if (method === 'GET' && path === '/api/state') {
       const snapshot = await state.list()
       if (request.native) snapshot.sessions = snapshot.sessions.filter(s => s.view === 'utaru')
       const signingIn = new Set(snapshot.sessions.filter(session => session.mode === 'login').map(session => session.profile))
       const profiles = snapshot.profiles.map(profile => ({ ...profile, signedIn: accountAuth.status(profile, signingIn.has(profile.id)) }))
       return json(response, 200, { ...snapshot, profiles, security:policy.settings(), securityUnread:policy.unread(), bots: bots.summaries(), avatars: [], usageGeneration, releases: releases.list(),
-        appRelease: appRelease.status(), sharedAuth: true })
+        appRelease: appRelease.status(), sharedAuth: true, ...(!request.native && { proxyPhase,
+          diskWarning: shared.builds ? shared.builds.care.warning : shared.diskWarning,
+          storageGeneration: shared.builds?.care.generation }) })
     }
     if (method === 'GET' && (path.startsWith('/projects/') || path.startsWith('/uploads/') || path.startsWith('/shared/'))) {
       return projectFile(request, response, path, state, shared)
@@ -1004,7 +1041,7 @@ const server = createServer(async (request, response) => {
     const payload = await body(
       request,
       false,
-      ['/api/bots', '/api/plugins','/api/policy','/api/projects','/api/chat/draft'].includes(path) ? 512 * 1024
+      ['/api/bots', '/api/plugins','/api/policy','/api/projects','/api/chat/draft','/api/recovery/fix-all'].includes(path) ? 512 * 1024
         : (path === '/api/chat/prompt' || path === '/api/chat/edit' || path === '/api/chat/edit-queued' || path === '/api/voice/transcribe') ? promptLimit
         : path === '/api/appearance/themes' ? 8 * 1024 * 1024
         : (path === '/api/schedule' || path === '/api/schedule/update') ? promptLimit : undefined,
@@ -1053,16 +1090,14 @@ const server = createServer(async (request, response) => {
       const actionName = path.split('/').at(-1)
       const prevChatId = chat.info.chat
       const outcome = await chat.act(actionName, payload)
-      if (actionName === 'prompt') {
-        state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: prevChatId || 'new' })
-        if (chat.info.chat && chat.info.chat !== prevChatId) {
-          state.clearDraft({ profile: chat.info.profile, project: chat.info.project, chat: chat.info.chat })
-        }
+      if (actionName === 'prompt' && Number.isSafeInteger(payload.draftUpdatedAt) && payload.draftUpdatedAt >= 0) {
+        const draftChat = payload.draftChat === 'new' ? 'new' : prevChatId || 'new'
+        state.clearDraft({ ...chat.info, chat: draftChat }, payload.draftUpdatedAt, payload.text)
       }
       if (outcome && typeof outcome === 'object') result = outcome
     }
     else if (path === '/api/chat/draft') {
-      result = state.saveDraft(payload)
+      result = await state.serial(() => state.saveDraft(payload))
     }
     else if (path === '/api/chat/btw') {
       const chat = webChats.get(payload.id)
@@ -1198,20 +1233,24 @@ const server = createServer(async (request, response) => {
       result = scheduleResponse({ profile: created.profile, project: created.project, chat: created.chat })
     }
     else if (path === '/api/schedule/update') {
-      const runAt = resolveScheduledRunAt(payload)
+      state.scheduledForChange(payload)
+      const assets = payload.files || payload.skills ? await scheduleAssets(payload) : undefined
+      state.scheduledForChange(payload)
       const updated = state.updateScheduled({
-        assets: payload.files || payload.skills ? await scheduleAssets({ ...payload,project:state.getScheduled(payload.id)?.project }) : undefined,
+        assets,
+        originalRunAt: payload.originalRunAt,
         id: payload.id,
         text: payload.text,
         mode: payload.mode ?? null,
         model: payload.model ?? null,
         effort: payload.effort ?? null,
-        runAt,
+        runAt: payload.originalRunAt === undefined ? resolveScheduledRunAt(payload) : undefined,
       })
       scheduler.notifyChat(updated.profile, updated.project, updated.chat)
       result = scheduleResponse({ profile: updated.profile, project: updated.project, chat: updated.chat })
     }
     else if (path === '/api/schedule/delete') {
+      state.scheduledForChange(payload)
       const removed = state.deleteScheduled(payload.id)
       scheduler.notifyChat(removed.profile, removed.project, removed.chat)
       result = scheduleResponse({ profile: removed.profile, project: removed.project, chat: removed.chat })
@@ -1270,11 +1309,7 @@ const server = createServer(async (request, response) => {
           result = await state.deleteRecoveryChat(payload)
           break
         case '/api/recovery/fix-all': {
-          const items = Array.isArray(payload.items) ? payload.items : []
-          for (const item of items) {
-            try { await state.recoverChat(item) } catch {}
-          }
-          result = await state.scanRecovery()
+          result = await state.recoverAll(Array.isArray(payload.items) ? payload.items : [])
           break
         }
         case '/api/projects/retry': await state.retry(payload.id); break
@@ -1333,6 +1368,7 @@ function markWsAlive(client) {
 }
 
 server.on('upgrade', (request, socket, head) => {
+  if (!healthy) return socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n')
   if (fromContainer(request)) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
@@ -1340,7 +1376,9 @@ server.on('upgrade', (request, socket, head) => {
   if (request.url.startsWith('/ws/v1/')) {
     return native.upgrade(request, socket, head, { webChats, notifications, track: trackAuthConnection, heartbeat: markWsAlive })
   }
-  const authContext = auth.authenticate(request)
+  let authContext
+  try { authContext = auth.authenticate(request) }
+  catch { return socket.end('HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n') }
   if (!authContext || !sameOrigin(request, authContext.kind === 'cookie')) {
     socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
     return
@@ -1398,6 +1436,8 @@ try {
   const setupCode = auth.initSetupCode()
   if (setupCode) console.log(`UTARU SAFE_MODE setup code: ${setupCode}`)
   await sandbox.probe()
+  // Only startup status is served while offline data preparation is in progress.
+  server.listen(7681, '0.0.0.0')
   Object.assign(shared, prepareExchange('/shared'))
   await sandbox.refreshSkillsAccess()
   await policy.initialize()
@@ -1405,6 +1445,14 @@ try {
   void packages.prune()
   setInterval(() => void packages.prune(), 3600_000).unref()
   await state.initializeAccounts()
+  await initializeBuildStorage(shared, runtime, state)
+  if (shared.builds) {
+    const care = shared.builds.care
+    care.busy = name => sessions.forProject(name) || bots.active.has(name)
+    care.preferences = () => state.preferences()
+    care.projects = shared.projects
+    void care.startup().catch(() => { console.warn('UTR-698: Incomplete storage cleanup deferred.') })
+  }
   await state.scanRecovery().catch(() => {})
   scheduler.start()
   setInterval(() => policy.prune(), 3600000).unref()
@@ -1418,24 +1466,41 @@ async function cleanupHistory() {
   if (!healthy) return
   try { await state.pruneSubagents() }
   catch { console.warn('UTR-642: Could not finish subagent history cleanup.') }
+  try {
+    await shared.builds?.care.automatic()
+  } catch { console.warn('UTR-683: Could not finish unused build cleanup.') }
   if (healthy) setTimeout(cleanupHistory, 3600_000).unref()
 }
 setTimeout(cleanupHistory, 60_000).unref()
+async function checkSpace() {
+  if (!healthy) return
+  try {
+    if (shared.builds) await shared.builds.care.checkDisk()
+    else shared.diskWarning = await diskWarning([data])
+  } catch {
+    console.warn('UTR-699: Could not complete disk space check.')
+  }
+}
+checkSpace()
+const spaceTimer = setInterval(checkSpace, 30_000)
+spaceTimer.unref()
 void pollUsage()
-const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy')) : null
+const proxyTimer = process.env.UTARU_PROXY === 'true' ? watchProxy(state.db, notifications, () => native.changes.change('proxy'), undefined, phase => { proxyPhase = phase }) : null
 const usageTimer = setInterval(pollUsage, 60_000)
 usageTimer.unref()
-server.listen(7681, '0.0.0.0')
 for (const provider of PROVIDERS) void releases.check(provider)
 void appRelease.check()
 setInterval(() => void appRelease.check(), 60_000).unref()
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     healthy = false
+    storageMeter.close()
+    clearInterval(spaceTimer)
     clearInterval(usageTimer)
     clearInterval(proxyTimer)
     clearInterval(wsHeartbeat)
     skills.close()
+    shared.toolPublisher?.close()
     admin.close()
     scheduler.stop()
     bots.close()

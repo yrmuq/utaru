@@ -19,7 +19,7 @@
     return el;
   }
 
-  window.UtaruSplitChat = function ({ pane, resizer, t, api, report, activityDot, avatar, onPromote, onClose, getTitle, getScale }) {
+  window.UtaruSplitChat = function ({ pane, resizer, t, api, report, activityDot, avatar, onPromote, onClose, getTitle, getScale, viewing }) {
     let active = null;
     let owner = null;
     let socket = null;
@@ -30,7 +30,11 @@
     const cards = window.UtaruChatFiles(t);
     let records = new Map();
     let current = null;
-    let sending = false;
+    const drafts = new Map();
+    const sending = new Set();
+    function draftKey(session) {
+      return JSON.stringify([session.profile, session.project, session.chat || session.id]);
+    }
     let drag = null;
 
     const savedWidth = Number(localStorage.getItem('utaru.splitWidth'));
@@ -49,6 +53,7 @@
     header.append(identity, headerActions);
 
     const scroll = node('div', 'split-chat-scroll');
+    const motion = window.UtaruTranscriptScroll(scroll);
     const itemsBox = node('div', 'split-chat-items');
     const history = btn('', '', async () => {
       if (!active || history.disabled) return;
@@ -116,19 +121,15 @@
 
     window.addEventListener('offline', syncSocket);
     window.addEventListener('online', syncSocket);
+    function sendViewing() {
+      if (active && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ viewing: viewing(pane) }));
+    }
     document.addEventListener('visibilitychange', () => {
-      if (!active) return;
-      const viewing = document.visibilityState === 'visible';
-      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ viewing }));
-      if (viewing) syncSocket();
+      if (active && document.visibilityState === 'visible') syncSocket();
     });
 
     function nearBottom() {
       return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 64;
-    }
-
-    function scrollToBottom() {
-      scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight;
     }
 
     function clearSocket() {
@@ -211,7 +212,8 @@
     }
 
     function renderTranscript(prepending = false) {
-      const follow = nearBottom();
+      const first = !itemsBox.childElementCount;
+      const follow = first || motion.following || nearBottom();
       const height = scroll.scrollHeight;
       const top = scroll.scrollTop;
       history.hidden = !current?.settings?.history;
@@ -221,7 +223,7 @@
         if (el) rendered.push(el);
       }
       itemsBox.replaceChildren(...rendered);
-      if (follow) scrollToBottom();
+      if (follow) motion.bottom(!first);
       else if (prepending) scroll.scrollTop = top + scroll.scrollHeight - height;
     }
 
@@ -263,7 +265,7 @@
       const status = current?.info?.status || active?.status || 'idle';
       const busy = status === 'working' || status === 'waiting';
       cancelBtn.hidden = !busy;
-      sendBtn.disabled = sending || !active || !input.value.trim();
+      sendBtn.disabled = !active || sending.has(draftKey(active)) || !input.value.trim();
     }
 
     function receive(packet) {
@@ -294,7 +296,7 @@
       deadline = setTimeout(() => { if (socket === ws) connect(id); }, 12000);
       ws.onopen = () => {
         if (socket !== ws || active?.id !== id) return;
-        ws.send(JSON.stringify({ viewing: document.visibilityState === 'visible' }));
+        sendViewing();
         pingTimer = setInterval(() => {
           if (socket === ws && ws.readyState === WebSocket.OPEN) {
             probe(ws, { ping: true }, 8000);
@@ -331,18 +333,24 @@
 
     async function submit() {
       const text = input.value.trim();
-      if (!active || sending || !text) return;
-      sending = true;
+      if (!active || !text) return;
+      const key = draftKey(active);
+      if (sending.has(key)) return;
+      const sent = drafts.get(key);
+      sending.add(key);
       updateControls();
       try {
         await api('/chat/prompt', { id: active.id, text, files: [], skills: [] });
-        input.value = '';
+        if (drafts.get(key) === sent) {
+          drafts.delete(key);
+          if (active && draftKey(active) === key) input.value = '';
+        }
       } catch (error) {
         report(error);
       } finally {
-        sending = false;
+        sending.delete(key);
         updateControls();
-        input.focus();
+        if (active && draftKey(active) === key && viewing(pane) && form.contains(document.activeElement)) input.focus();
       }
     }
 
@@ -350,7 +358,14 @@
       event.preventDefault();
       void submit();
     };
-    input.addEventListener('input', updateControls);
+    input.addEventListener('input', () => {
+      if (active) {
+        const key = draftKey(active);
+        if (input.value) drafts.set(key, { text: input.value });
+        else drafts.delete(key);
+      }
+      updateControls();
+    });
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
@@ -392,12 +407,13 @@
       active = session;
       owner = sessionOwner;
       current = { info: session };
+      motion.cancel();
       records.clear();
       itemsBox.replaceChildren();
       stepsBox.hidden = true;
       approvalsBox.hidden = true;
       approvalsKey = '';
-      input.value = '';
+      input.value = drafts.get(draftKey(session))?.text || '';
       pane.hidden = false;
       if (resizer) resizer.hidden = false;
       renderHeader();
@@ -410,6 +426,7 @@
       active = null;
       owner = null;
       current = null;
+      motion.cancel();
       records.clear();
       clearSocket();
       pane.hidden = true;
@@ -423,7 +440,7 @@
     function sync(sessions) {
       if (!active) return;
       const live = sessions?.find(item => item.id === active.id);
-      if (!live) return close();
+      if (!live || live.view !== 'utaru') return close();
       active = live;
       if (live.status !== current?.info?.status && !deadline) syncSocket();
       renderHeader();
@@ -433,6 +450,7 @@
       open,
       close,
       sync,
+      sendViewing,
       sessionId: () => active?.id || null,
       language: () => {
         renderHeader();

@@ -26,11 +26,15 @@
     const rect = trigger.getBoundingClientRect();
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    list.style.minWidth = `${Math.ceil(rect.width)}px`;
+    const scale = list.currentCSSZoom || Number.parseFloat(getComputedStyle(list.parentElement).zoom) || 1;
+    const margin = 8;
+    const available = (vw - 2 * margin) / scale;
+    list.style.minWidth = `${Math.min(available, rect.width / scale)}px`;
+    list.style.maxWidth = `${Math.min(320, available)}px`;
+    list.style.maxHeight = `${Math.min(320, vh * 0.6 / scale)}px`;
     list.style.left = '0px';
     list.style.top = '0px';
     const listRect = list.getBoundingClientRect();
-    const margin = 8;
     const spaceBelow = vh - rect.bottom - margin;
     const spaceAbove = rect.top - margin;
     const top = (spaceBelow >= listRect.height || spaceBelow >= spaceAbove)
@@ -40,8 +44,9 @@
       ? rect.right - listRect.width
       : rect.left;
     const left = Math.max(margin, Math.min(preferredLeft, vw - listRect.width - margin));
-    list.style.top = `${Math.max(margin, Math.round(top))}px`;
-    list.style.left = `${Math.round(left)}px`;
+    list.dataset.from = top < rect.top ? 'bottom' : 'top';
+    list.style.top = `${Math.max(margin, top) / scale}px`;
+    list.style.left = `${left / scale}px`;
   }
 
   function closeAllMenus(exceptWrap = null) {
@@ -89,7 +94,20 @@
       if (select.title) trigger.title = select.title;
     };
 
+    function focusOption(direction) {
+      const options = [...list.querySelectorAll('.ui-menu-opt:not(:disabled)')];
+      const index = options.indexOf(document.activeElement);
+      const target = direction === 'Home' ? options[0] : direction === 'End' ? options.at(-1)
+        : direction === 'ArrowUp' ? options[index > 0 ? index - 1 : options.length - 1]
+        : direction === 'ArrowDown' ? options[index + 1] ?? options[0]
+        : options.find(option => option.classList.contains('selected')) ?? options[0];
+      if (!target) return;
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'nearest' });
+    }
+
     const rebuildOptions = () => {
+      const refocus = list.contains(document.activeElement);
       const selectedValue = select.value;
       const frag = document.createDocumentFragment();
       let selectedText = '';
@@ -99,6 +117,7 @@
         btn.type = 'button';
         btn.className = 'ui-menu-opt';
         btn.setAttribute('role', 'option');
+        btn.tabIndex = -1;
         btn.dataset.value = opt.value;
         btn.textContent = opt.textContent;
         btn.disabled = opt.disabled;
@@ -114,7 +133,7 @@
           const changed = select.value !== opt.value;
           selectValueDesc.set.call(select, opt.value);
           syncSelection();
-          close();
+          close(true);
           if (changed) {
             select.dispatchEvent(new Event('input', { bubbles: true }));
             select.dispatchEvent(new Event('change', { bubbles: true }));
@@ -125,6 +144,7 @@
       list.replaceChildren(frag);
       valSpan.textContent = selectedText || select.options[select.selectedIndex]?.textContent || '';
       syncVisibility();
+      if (refocus) focusOption();
     };
 
     const syncSelection = () => {
@@ -143,12 +163,13 @@
     };
 
     const entry = {
+      trigger,
       wrap,
       list,
       close,
     };
 
-    function close() {
+    function close(restoreFocus = false) {
       if (!wrap.classList.contains('open')) return;
       wrap.classList.remove('open');
       trigger.setAttribute('aria-expanded', 'false');
@@ -159,6 +180,7 @@
       if (list.parentNode !== wrap && wrap.isConnected) wrap.append(list);
       else if (!wrap.isConnected) list.remove();
       openMenus.delete(entry);
+      if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
     }
 
     function open() {
@@ -167,14 +189,33 @@
       rebuildOptions();
       wrap.classList.add('open');
       trigger.setAttribute('aria-expanded', 'true');
-      if (document.body && list.parentNode !== document.body) document.body.append(list);
+      // Only descendants of the active modal can receive clicks, even in the top layer.
+      const host = wrap.closest('dialog[open]') || document.body;
+      host.append(list);
       list.classList.add('open');
       if (typeof list.showPopover === 'function') {
         try { list.showPopover(); } catch { /* ignore */ }
       }
       positionMenu(trigger, list);
       openMenus.add(entry);
+      focusOption();
     }
+
+    trigger.addEventListener('keydown', event => {
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      if (!wrap.classList.contains('open')) open();
+      else focusOption(event.key);
+    });
+    list.addEventListener('keydown', event => {
+      if (event.key === 'Tab' || event.key === 'Escape') {
+        event.preventDefault();
+        close(true);
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        event.preventDefault();
+        focusOption(event.key);
+      }
+    });
 
     trigger.addEventListener('click', event => {
       event.preventDefault();
@@ -206,10 +247,27 @@
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && openMenus.size) closeAllMenus();
+    if (event.key === 'Escape' && openMenus.size) {
+      event.preventDefault();
+      for (const entry of openMenus) entry.close(true);
+    }
   });
+  document.addEventListener('close', event => {
+    for (const entry of openMenus) {
+      if (entry.list.parentNode === event.target) entry.close();
+    }
+  }, true);
   window.addEventListener('resize', () => closeAllMenus());
-  window.addEventListener('scroll', () => { if (openMenus.size) closeAllMenus(); }, true);
+  window.addEventListener('scroll', event => {
+    for (const entry of openMenus) {
+      if (entry.list.contains(event.target)) continue;
+      if (!event.target.contains(entry.trigger)) continue;
+      const bounds = entry.trigger.getBoundingClientRect();
+      const host = entry.trigger.closest('dialog[open]')?.getBoundingClientRect();
+      if (bounds.bottom <= (host?.top ?? 0) || bounds.top >= (host?.bottom ?? innerHeight)) entry.close();
+      else positionMenu(entry.trigger, entry.list);
+    }
+  }, true);
 
   /* -----------------------------------------------------------------------
      3. Tabs 7 (Arc Floating Dock + Liquid Stretchy Gliding Pill)
@@ -340,7 +398,7 @@
   function enhanceSlider(input) {
     if (!(input instanceof HTMLInputElement) || input.type !== 'range') return;
     if (input._uiSliderEnhanced) return;
-    if (input.id === 'theme-editor-hue' || input.hasAttribute('data-native-slider')) return;
+    if (input.hasAttribute('data-native-slider')) return;
     input._uiSliderEnhanced = true;
 
     const wrap = document.createElement('div');
@@ -418,7 +476,7 @@
     if (root instanceof HTMLInputElement && root.type === 'range') enhanceSlider(root);
     else root.querySelectorAll('.sound-volume-control input[type="range"]').forEach(enhanceSlider);
 
-    const tabSelector = '.settings-tabs, .bot-tabs, .schedule-kind-tabs';
+    const tabSelector = '.settings-tabs, .schedule-kind-tabs';
     if (root instanceof HTMLElement && root.matches(tabSelector)) enhanceTabDock(root);
     else root.querySelectorAll(tabSelector).forEach(enhanceTabDock);
   }

@@ -1,13 +1,17 @@
 from base64 import b64encode
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path
+import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
-from engine import config, firewall
+from engine import BACKUP_PROBE, PROBE, PROBE_UID, Engine, ProbeFailure, config, firewall, probe_urls
 from profiles import Fault, describe_profile, exceptions, normalize_outbound, parse_profile, subscription
-from service import DEFAULT, Manager
+from service import DEFAULT, Manager, healthy, start_server
 
 
 class Process:
@@ -204,6 +208,157 @@ class ProxyTest(unittest.TestCase):
         self.assertFalse(self.driver.blocked)
         self.api("order", order=[c, b, a])
         self.assertEqual(self.api("status")["profiles"][0]["id"], c)
+
+    def test_trace_fallback_keeps_the_same_path_and_checks_the_address(self):
+        driver = Engine()
+        driver.child = Process()
+        good = b"ip=192.0.2.1\nloc=GB\n"
+        for proxy in (None, (12345, "private")):
+            with patch("engine.run", side_effect=[b"<html>not a trace</html>", good]) as request:
+                self.assertEqual(driver.probe(proxy)["ip"], "192.0.2.1")
+                self.assertEqual(request.call_count, 2)
+                for call, url in zip(request.call_args_list, (PROBE, BACKUP_PROBE)):
+                    args, body = call.args
+                    self.assertIn(url.encode(), body)
+                    self.assertNotIn("--insecure", args)
+                    self.assertIn("--max-time", args)
+                    self.assertNotIn("private", str(args))
+                    if proxy:
+                        self.assertIn(b"127.0.0.1:12345", body)
+                        self.assertIn(b"check:private", body)
+                    else:
+                        self.assertEqual(call.kwargs["user"], PROBE_UID)
+        with patch("engine.curl", return_value=good) as request:
+            driver.probe()
+            request.assert_called_once()
+
+    def test_trace_failures_report_a_safe_reason_and_stay_blocked(self):
+        driver = Engine()
+        driver.child = Process()
+        for code, reason in [(6, "dns"), (7, "network"), (22, "response"), (28, "timeout"), (60, "tls")]:
+            with patch("engine.curl", side_effect=subprocess.CalledProcessError(code, "private")):
+                with self.assertRaises(ProbeFailure) as problem:
+                    driver.probe()
+                self.assertEqual(problem.exception.kind, reason)
+                self.assertNotIn("private", str(problem.exception))
+        with patch.object(self.driver, "connect", side_effect=ProbeFailure("tls")):
+            state = self.api("connect", id=self.ids[0])
+        self.assertEqual(state["phase"], "failed")
+        self.assertEqual(state["problem"], "UTR-636")
+        self.assertEqual(state["problemKind"], "tls")
+        self.assertEqual(state["profiles"][0]["problemKind"], "tls")
+        self.assertTrue(self.driver.blocked)
+        self.driver.status = {"A": 1}
+        self.assertNotIn("problemKind", self.api("connect", id=self.ids[0]))
+        self.assertNotIn("problemKind", self.api("status")["profiles"][0])
+
+    def test_probes_do_not_accept_excluded_destinations_or_a_dead_tunnel(self):
+        rules = firewall("tunnel", {**DEFAULT, "exclude": ["203.0.113.1"]})
+        mark = f"meta skuid {PROBE_UID} tcp dport 443 counter meta mark set 0x7574 return"
+        self.assertLess(rules.index(mark), rules.index("ip daddr 203.0.113.1/32 return"))
+        self.assertIn(f"meta skuid {PROBE_UID} tcp dport 443 drop", firewall("blocked", DEFAULT))
+        self.assertEqual(list(probe_urls({"exclude": ["*.Cloudflare.Com"]})), [BACKUP_PROBE])
+        self.assertEqual(list(probe_urls({"exclude": ["1.1.1.0/24"]})), [PROBE])
+        with self.assertRaisesRegex(Fault, "UTR-632"):
+            self.api("settings", settings={"exclude": ["cloudflare.com", "1.1.1.1"]})
+        with patch("engine.curl") as request:
+            with self.assertRaisesRegex(Fault, "UTR-635"):
+                Engine().probe()
+            request.assert_not_called()
+        with patch("engine.run", side_effect=OSError("nft")), self.assertRaisesRegex(Fault, "UTR-640"):
+            Engine().offline(DEFAULT)
+
+    def test_single_profile_retries_after_a_transient_outage(self):
+        for key in self.ids[1:]:
+            self.api("remove", id=key)
+        self.driver.status = {"A": 10}
+        self.manager.state["versionCheck"] = 2 ** 40
+        self.api("connect", id=self.ids[0])
+        for fallback in (True, False):
+            self.api("settings", settings={"fallback": fallback})
+            self.driver.fails = True
+            self.manager.due = 0
+            state = self.api("tick")
+            self.assertEqual(state["active"], self.ids[0])
+            self.assertEqual(state["phase"], "online")
+            self.assertEqual(state["logs"][0]["kind"], "restored")
+        self.driver.status = {}
+        self.manager.due = 0
+        self.assertEqual(self.api("tick")["phase"], "failed")
+        self.assertTrue(self.driver.blocked)
+
+    def test_saved_id_is_specific_to_the_save_response(self):
+        state = self.api("save", profile={"link": "https://proxy.test"})
+        key = state["savedId"]
+        self.assertEqual(key, state["profiles"][-1]["id"])
+        self.assertEqual(self.api("save", id=key, profile={"link": "https://updated.test"})["savedId"], key)
+        self.assertNotIn("savedId", self.api("status"))
+
+    def test_failed_write_does_not_change_connection_or_stop_monitor(self):
+        self.manager.state["versionCheck"] = 2 ** 40
+        self.driver.status = {"A": 10, "B": 20}
+        self.api("connect", id=self.ids[0])
+        before = self.manager.path.read_bytes()
+        with patch("service.os.fsync", side_effect=OSError("private")):
+            with self.assertRaisesRegex(Fault, "UTR-640"):
+                self.api("connect", id=self.ids[1])
+            self.assertEqual(self.manager.path.read_bytes(), before)
+            self.assertEqual(self.api("status")["desired"], self.ids[0])
+            self.assertEqual(self.manager.active, self.ids[0])
+            self.assertTrue(self.manager.dirty)
+            with self.assertRaisesRegex(Fault, "UTR-640"):
+                self.api("tick")
+        self.api("tick")
+        self.assertFalse(self.manager.dirty)
+        self.assertEqual(json.loads(self.manager.path.read_bytes())["desired"], self.ids[0])
+
+    def test_partial_saved_settings_keep_the_block_on_restart(self):
+        self.manager.state.update(settings={"interval": 180}, desired=self.ids[0])
+        self.manager.persist()
+        restarted = Manager(self.manager.path, self.driver)
+        restarted.boot()
+        self.assertTrue(self.driver.blocked)
+        self.assertEqual(restarted.settings["interval"], 180)
+        self.assertEqual(restarted.phase, "connecting")
+
+    def test_unreadable_or_truncated_state_is_not_a_new_installation(self):
+        with patch.object(Path, "read_text", side_effect=PermissionError()):
+            with self.assertRaises(PermissionError):
+                Manager(self.manager.path, self.driver)
+        for data in ("[]", "{}", '{"profiles":[]}'):
+            self.manager.path.write_text(data)
+            with self.assertRaisesRegex(Fault, "UTR-640"):
+                Manager(self.manager.path, self.driver)
+            self.assertEqual(self.manager.path.read_text(), data)
+
+    def test_boot_waits_for_a_valid_state_and_ready_monitor(self):
+        folder = self.manager.path.parent
+        data = self.manager.path.read_bytes()
+        invalid = b'{"value":"private"'
+        self.manager.path.write_bytes(invalid)
+        log = StringIO()
+
+        def repair(delay):
+            self.assertEqual(delay, 2)
+            self.assertTrue(self.driver.blocked)
+            self.assertFalse(healthy())
+            self.assertEqual(self.manager.path.read_bytes(), invalid)
+            self.manager.path.write_bytes(data)
+
+        with patch("engine.ROOT", folder), patch("service.CONTROL", folder / "test.sock"), \
+                patch("engine.Engine", return_value=self.driver), patch("service.time.sleep", side_effect=repair), \
+                redirect_stderr(log), start_server() as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.assertFalse(healthy())
+                with patch.object(server.worker, "is_alive", return_value=True):
+                    self.assertTrue(healthy())
+            finally:
+                server.shutdown()
+                thread.join(2)
+        self.assertIn("UTR-640", log.getvalue())
+        self.assertNotIn("private", log.getvalue())
 
     def test_latency_and_restart(self):
         a, b, c = self.ids

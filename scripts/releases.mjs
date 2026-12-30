@@ -3,12 +3,14 @@ import { PROVIDERS } from './paths.mjs'
 
 const releaseRepository = 'yrmuq/utaru'
 const stableTag = /^v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/
+const devTag = /^v?(\d+\.\d+\.\d+-dev\.\d+)$/
 const releaseInterval = 24 * 60 * 60 * 1000
+const checkLease = 60_000
 
 function isNewer(latest, current) {
   if (!latest || !current) return false
-  const previous = current.split('.').map(Number)
-  const difference = latest.split('.').map((part, index) => Number(part) - previous[index]).find(value => value)
+  const previous = current.split(/-dev\.|\./).map(Number)
+  const difference = latest.split(/-dev\.|\./).map((part, index) => Number(part) - previous[index]).find(value => value)
   return difference > 0
 }
 
@@ -16,38 +18,93 @@ export class AppRelease {
   constructor(db, current, fetchLatest = fetch) {
     this.current = current
     this.fetchLatest = fetchLatest
-    db.exec(`CREATE TABLE IF NOT EXISTS app_release(
-      slot INTEGER PRIMARY KEY CHECK(slot = 1), checked_at INTEGER NOT NULL, latest_tag TEXT
+    this.dev = devTag.test(current)
+    const table = this.dev ? 'app_release_dev' : 'app_release'
+    db.exec(`CREATE TABLE IF NOT EXISTS ${table}(
+      slot INTEGER PRIMARY KEY CHECK(slot = 1), checked_at INTEGER NOT NULL, latest_tag TEXT,
+      check_failed INTEGER NOT NULL DEFAULT 0, pending INTEGER NOT NULL DEFAULT 0
     )`)
-    this.read = db.prepare('SELECT latest_tag FROM app_release WHERE slot = 1')
-    this.claim = db.prepare(`INSERT INTO app_release(slot, checked_at) VALUES (1, ?)
-      ON CONFLICT(slot) DO UPDATE SET checked_at = excluded.checked_at
-      WHERE app_release.checked_at <= excluded.checked_at - ? RETURNING slot`)
-    this.save = db.prepare('UPDATE app_release SET latest_tag = ? WHERE slot = 1 AND checked_at = ?')
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all().map(col => col.name)
+    if (!columns.includes('check_failed')) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN check_failed INTEGER NOT NULL DEFAULT 0`)
+    }
+    if (!columns.includes('pending')) db.exec(`ALTER TABLE ${table} ADD COLUMN pending INTEGER NOT NULL DEFAULT 0`)
+    this.read = db.prepare(`SELECT latest_tag, check_failed FROM ${table} WHERE slot = 1`)
+    this.failed = db.prepare(`UPDATE ${table} SET check_failed = 1, pending = 0 WHERE slot = 1 AND checked_at = ?`)
+    // Only a completed check counts toward the daily limit. Interrupted writes expire on the next poll.
+    this.claim = db.prepare(`INSERT INTO ${table}(slot, checked_at, pending) VALUES (1, ?, 1)
+      ON CONFLICT(slot) DO UPDATE SET checked_at = excluded.checked_at, pending = 1
+      WHERE ${table}.checked_at <= excluded.checked_at - CASE WHEN ${table}.pending THEN ? ELSE ? END
+      RETURNING slot`)
+    this.save = db.prepare(`UPDATE ${table} SET latest_tag = ?, check_failed = 0, pending = 0 WHERE slot = 1 AND checked_at = ?`)
   }
 
   status() {
-    const tag = this.read.get()?.latest_tag
-    const latest = tag && stableTag.exec(tag)?.[1]
-    const current = stableTag.exec(this.current)?.[1]
-    const update = isNewer(latest, current) ? { version: latest, url: `https://github.com/${releaseRepository}/releases/tag/${tag}` } : null
-    return { current: this.current, update }
+    const status = this.read.get()
+    const tag = status?.latest_tag
+    const pattern = this.dev ? devTag : stableTag
+    const latest = tag && pattern.exec(tag)?.[1]
+    const current = pattern.exec(this.current)?.[1]
+    const url = this.dev ? 'https://github.com/yrmuq/utaru/pkgs/container/utaru'
+      : `https://github.com/${releaseRepository}/releases/tag/${tag}`
+    const update = isNewer(latest, current) ? { version: latest, url } : null
+    return { current: this.current, update, ...(status?.check_failed && { checkFailed: true }) }
   }
 
   async check(now = Date.now()) {
-    if (!this.claim.get(now, releaseInterval)) return
     try {
+      if (!this.claim.get(now, checkLease, releaseInterval)) return
+      const tag = await this.#latestTag()
+      if (tag === undefined) this.failed.run(now)
+      else this.save.run(tag, now)
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') throw error
+      console.warn('UTR-689: Could not store the Utaru update check. Retrying shortly.')
+    }
+  }
+
+  // Draft releases are private. Read the version label on the same public dev image that Compose pulls.
+  async #devVersion() {
+    const signal = AbortSignal.timeout(12_000)
+    const registry = 'https://ghcr.io'
+    const auth = await this.fetchLatest(`${registry}/token?scope=repository:${releaseRepository}:pull&service=ghcr.io`, { signal })
+    if (!auth.ok) return
+    const { token } = await auth.json()
+    if (!token || typeof token !== 'string') return
+    const headers = {
+      Authorization: 'Bearer ' + token,
+      Accept: 'application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, ' +
+        'application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json',
+    }
+    const read = async (group, ref) => {
+      if (ref !== 'dev' && !/^sha256:[a-f0-9]{64}$/.test(ref)) return
+      const response = await this.fetchLatest(`${registry}/v2/${releaseRepository}/${group}/${ref}`, { headers, signal })
+      if (response.ok) return response.json()
+    }
+    let manifest = await read('manifests', 'dev')
+    if (manifest?.manifests) {
+      const arch = process.arch === 'arm64' ? 'arm64' : 'amd64'
+      const image = manifest.manifests.find(m => m.platform?.os === 'linux' && m.platform.architecture === arch)
+      manifest = await read('manifests', image?.digest)
+    }
+    const blob = await read('blobs', manifest?.config?.digest)
+    return devTag.exec(blob?.config?.Labels?.['org.opencontainers.image.version'])?.[1]
+  }
+
+  async #latestTag() {
+    try {
+      if (this.dev) return await this.#devVersion()
       const response = await this.fetchLatest(`https://api.github.com/repos/${releaseRepository}/releases/latest`, {
         headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Utaru' }, signal: AbortSignal.timeout(8000),
       })
-      if (response.status === 404) this.save.run(null, now)
-      else if (response.ok) {
+      if (response.status === 404) return null
+      if (response.ok) {
         const release = await response.json()
         if (typeof release.tag_name === 'string' && stableTag.test(release.tag_name) && !release.draft && !release.prerelease) {
-          this.save.run(release.tag_name, now)
-        } else this.save.run(null, now)
+          return release.tag_name
+        }
       }
-    } catch { /* Keep the last known release if GitHub is unreachable. */ }
+    } catch { return undefined }
   }
 }
 
@@ -85,7 +142,9 @@ export class Releases {
   async check(provider) {
     try {
       const info = await this.sandbox.versions(provider)
+      const previous = this.#status.get(provider)?.current
       this.#status.set(provider, info)
+      if (previous && info.current && previous !== info.current) this.onVersionChanged?.(provider)
       this.onChange?.()
     } catch (error) {
       this.#status.set(provider, { ...this.#status.get(provider), error: 'UTR-067' })

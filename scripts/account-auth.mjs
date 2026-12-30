@@ -6,9 +6,10 @@ export class AccountAuth {
   #checks = new Map()
   #epochs = new Map()
 
-  constructor(sandbox, usage) {
+  constructor(sandbox, usage, onChange) {
     this.sandbox = sandbox
     this.usage = usage
+    this.onChange = onChange
   }
 
   #epoch(id) {
@@ -51,6 +52,13 @@ export class AccountAuth {
     this.#checks.delete(id)
   }
 
+  invalidateCheck(id) {
+    this.#bump(id)
+    this.#checks.delete(id)
+    const saved = this.#entries.get(id)
+    if (saved) this.#entries.set(id, { at: 0, checkedAt: 0, signedIn: saved.signedIn, conclusive: false })
+  }
+
   refresh(id) {
     this.#bump(id)
     this.#checks.delete(id)
@@ -73,6 +81,7 @@ export class AccountAuth {
           signedIn: signedIn ?? saved?.signedIn ?? false,
           conclusive: signedIn !== undefined,
         })
+        if (signedIn !== undefined && signedIn !== (saved?.signedIn ?? false)) this.onChange?.()
       }
       return signedIn
     }).finally(() => {
@@ -93,8 +102,10 @@ export class AccountAuth {
       const keyring = token?.present ? false : await this.sandbox.hasAntigravityKeyring?.(profile).catch(() => false)
       if (keyring && !afterLogin) return true
       const quota = await this.usage.read(profile, { checkingSignIn, force })
-      if (quota.signedIn === true) return true
-      if (!force && !afterLogin && quota.unavailable && !['setup', 'auth', 'no-quota'].includes(quota.issue)) {
+      if (quota.signedIn === true && quota.issue !== 'auth') return true
+      const needsStatus = ['setup', 'auth', 'no-quota'].includes(quota.issue) ||
+        (quota.issue === 'cli-empty' && !token?.present && quota.signedIn == null)
+      if (!force && !afterLogin && quota.unavailable && !needsStatus) {
         return quota.signedIn ?? (token?.present ? true : undefined)
       }
       try {
@@ -102,12 +113,12 @@ export class AccountAuth {
         return true
       } catch (statusError) {
         const msg = [statusError?.stderr, statusError?.stdout, statusError?.message].filter(Boolean).join('\n')
-        const unsupportedFlag = /unknown|unrecognized|invalid flag|flag provided|unexpected argument/i.test(msg)
-        if (!unsupportedFlag && (statusError?.code === 1 || explicitlySignedOut(statusError)) && explicitlySignedOut(statusError)) {
-          return false
-        }
+        const unsupportedFlag = /unknown flag|unrecognized (?:flag|option)|invalid flag|flag provided|unexpected argument/i.test(msg)
+        if (!unsupportedFlag && explicitlySignedOut(statusError)) return false
       }
-      if (['setup', 'auth'].includes(quota.issue)) return false
+      if (quota.issue === 'setup' || quota.signedIn === false) return false
+      // Quota access may be denied even when the session itself is still valid.
+      if (quota.issue === 'auth') return undefined
       if (keyring) return true
       if (token?.present) {
         return !afterLogin || !startedAt || token.mtimeMs >= startedAt - 2000

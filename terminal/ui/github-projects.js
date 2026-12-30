@@ -26,7 +26,9 @@ window.UtaruGitHubProjects = function ({
   let reposLoaded = false
   let reposLoading = false
   let reposError = null
+  let reposGen = 0
   let overviewGen = 0
+  const checkedAt = new Map()
   let repoGen = 0
 
   const overviewCache = new Map() // key `${repo}:${state}` -> { status: 'loading'|'ready'|'error', data, error }
@@ -67,6 +69,31 @@ window.UtaruGitHubProjects = function ({
   }
   const statusDot = status => el('span', `gh-dot gh-status-${status || 'other'}`)
 
+  async function readProject(action, fields, current) {
+    let partial
+    try {
+      const data = await call(action, fields)
+      if (!data.actionsError || !current()) return data
+      partial = data
+    } catch (error) {
+      if (!current() || (error.code && !['UTR-609', 'UTR-610'].includes(error.code))) throw error
+    }
+    await new Promise(resolve => setTimeout(resolve, 600))
+    if (!current()) return partial
+    try {
+      return await call(action, partial ? { ...fields, refresh: false } : fields)
+    } catch (error) {
+      if (partial && (!error.code || ['UTR-609', 'UTR-610'].includes(error.code))) return partial
+      throw error
+    }
+  }
+
+  function checkError(error, key) {
+    const message = t(1420, { error: errorText(error) })
+    const last = checkedAt.get(key)
+    return last ? message + ' ' + t(1419, { time: when(last) }) : message
+  }
+
   function copyButton(text) {
     const btn = control(t(853), t(853), async e => {
       const target = e.currentTarget
@@ -88,7 +115,7 @@ window.UtaruGitHubProjects = function ({
       items: [],
       page: 0,
       hasMore: false,
-      loading: false,
+      loadingGen: null,
       loaded: false,
       error: null,
       statusFilter: 'all',
@@ -112,6 +139,8 @@ window.UtaruGitHubProjects = function ({
   }
 
   async function loadRepos(refresh = false) {
+    const gen = ++reposGen
+    overviewGen++
     reposLoading = true
     reposError = null
     if (refresh) {
@@ -121,7 +150,8 @@ window.UtaruGitHubProjects = function ({
     renderSidebar()
     renderWorkspace()
     try {
-      const res = await call('repos', { archived: showArchived, shared: showShared, refresh })
+      const res = await readProject('repos', { archived: showArchived, shared: showShared, refresh }, () => gen === reposGen)
+      if (gen !== reposGen) return
       login = res.login || ''
       repos = res.repos || []
       reposLoaded = true
@@ -129,12 +159,15 @@ window.UtaruGitHubProjects = function ({
         selectedRepo = null
       }
     } catch (error) {
+      if (gen !== reposGen) return
       reposError = error
     } finally {
-      reposLoading = false
-      renderSidebar()
-      renderWorkspace()
-      renderApp()
+      if (gen === reposGen) {
+        reposLoading = false
+        renderSidebar()
+        renderWorkspace()
+        renderApp()
+      }
     }
     if (!reposError && isActive) {
       if (selectedRepo) void loadSingleRepo(selectedRepo, refresh)
@@ -148,7 +181,7 @@ window.UtaruGitHubProjects = function ({
     const targets = repos.map(r => r.fullName).filter(fullName => {
       const key = `${fullName}:${state}`
       const existing = overviewCache.get(key)
-      return refresh || !existing || existing.status === 'error'
+      return refresh || existing?.status !== 'ready' || existing.data.actionsError
     })
     for (const fullName of targets) {
       overviewCache.set(`${fullName}:${state}`, { status: 'loading' })
@@ -162,8 +195,9 @@ window.UtaruGitHubProjects = function ({
         const repoName = targets[index++]
         const key = `${repoName}:${state}`
         try {
-          const data = await call('overview', { repo: repoName, state, refresh })
+          const data = await readProject('overview', { repo: repoName, state, refresh }, () => gen === overviewGen)
           if (gen !== overviewGen) return
+          if (!data.actionsError) checkedAt.set(key, Date.now())
           overviewCache.set(key, { status: 'ready', data })
           renderOverviewCard(repoName)
           if (data.rateLimit?.remaining !== null && data.rateLimit?.remaining < 60) {
@@ -191,18 +225,20 @@ window.UtaruGitHubProjects = function ({
   async function loadColumnPage(repo, kind, page = 1, refresh = false) {
     const cols = getRepoColumns(repo)
     const col = cols[kind]
-    if (col.loading) return
     const gen = repoGen
-    col.loading = true
+    if (col.loadingGen === gen) return
+    col.loadingGen = gen
     col.error = null
     if (page === 1) {
+      col.loaded = false
       col.items = []
       col.hasMore = false
     }
     renderWorkspace()
     try {
-      const res = await call('items', { repo, kind, page, refresh })
+      const res = await readProject('items', { repo, kind, page, refresh }, () => gen === repoGen)
       if (gen !== repoGen) return
+      checkedAt.set(repo + ':' + kind, Date.now())
       const seen = new Set(col.items.map(item => item.id))
       for (const item of res.items || []) {
         if (!seen.has(item.id)) {
@@ -217,14 +253,12 @@ window.UtaruGitHubProjects = function ({
       if (gen !== repoGen) return
       col.error = error
     } finally {
-      if (gen === repoGen) {
-        col.loading = false
-        renderWorkspace()
-      }
+      if (col.loadingGen === gen) col.loadingGen = null
+      if (gen === repoGen) renderWorkspace()
     }
   }
 
-  async function loadSingleRepo(repo, refresh = false) {
+  function loadSingleRepo(repo, refresh = false) {
     repoGen += 1
     const cols = getRepoColumns(repo)
     const kinds = ['issues', 'pulls', 'actions']
@@ -314,6 +348,7 @@ window.UtaruGitHubProjects = function ({
     ]
 
     for (const [kind, heading, detailKind, items] of sections) {
+      const error = entry?.error || (kind === 'actions' && entry?.data?.actionsError && { code: entry.data.actionsError })
       const details = el('details', 'gh-section')
       const secKey = `${repo.fullName}:${kind}`
       details.open = openSections.has(secKey)
@@ -321,7 +356,7 @@ window.UtaruGitHubProjects = function ({
         if (details.open) openSections.add(secKey)
         else openSections.delete(secKey)
       })
-      const badge = state === 'error' ? el('span', 'gh-count', '!') : countBadge(kind, items, state === 'ready')
+      const badge = error ? el('span', 'gh-count', '!') : countBadge(kind, items, state === 'ready')
       const summary = el('summary', 'gh-section-summary')
       summary.append(el('span', '', heading), badge)
       details.append(summary)
@@ -329,8 +364,8 @@ window.UtaruGitHubProjects = function ({
       const list = box('gh-section-list')
       if (state === 'loading') {
         list.append(el('div', 'gh-empty-inline', t(1206)))
-      } else if (state === 'error') {
-        list.append(el('div', 'gh-error-inline', errorText(entry.error)))
+      } else if (error) {
+        list.append(el('div', 'gh-error-inline', checkError(error, overviewKey(repo.fullName))))
       } else if (!items.length) {
         list.append(el('div', 'gh-empty-inline', t(1205)))
       } else {
@@ -425,8 +460,8 @@ window.UtaruGitHubProjects = function ({
       const list = box('gh-column-list')
 
       if (col.error) {
-        list.append(el('p', 'gh-error-inline', errorText(col.error)))
-      } else if (col.loading && !col.items.length) {
+        list.append(el('p', 'gh-error-inline', checkError(col.error, repoName + ':' + kind)))
+      } else if (col.loadingGen === repoGen && !col.items.length) {
         list.append(el('p', 'gh-empty-inline', t(1206)))
       } else if (!visible.length) {
         list.append(el('p', 'gh-empty-inline', t(1205)))
@@ -459,8 +494,8 @@ window.UtaruGitHubProjects = function ({
       }
 
       if (col.hasMore) {
-        const more = control(col.loading ? t(1206) : t(1201), t(1201), () => void loadColumnPage(repoName, kind, col.page + 1), 'action gh-load-more')
-        more.disabled = col.loading
+        const more = control(col.loadingGen === repoGen ? t(1206) : t(1201), t(1201), () => void loadColumnPage(repoName, kind, col.page + 1), 'action gh-load-more')
+        more.disabled = col.loadingGen === repoGen
         list.append(more)
       }
 
@@ -654,6 +689,10 @@ window.UtaruGitHubProjects = function ({
     isActive = false
     overviewGen += 1
     repoGen += 1
+    if (reposLoading) {
+      reposGen++
+      reposLoading = reposLoaded = false
+    }
     if (sidebarEl) sidebarEl.hidden = true
     if (viewEl) viewEl.hidden = true
   }

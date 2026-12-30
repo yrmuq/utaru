@@ -16,7 +16,7 @@
 
 Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js server and xterm.js let you resume work from another device while keeping account credentials isolated in one Docker deployment.
 
-<p align="center"><img src="assets/screenshot.webp" alt="screenshot" width="59%"></p>
+<table align="center"><tr><td align="center"><img src="assets/screenshot-dark.webp" alt="Dark Theme"><br>Dark Theme</td><td align="center"><img src="assets/screenshot-light.webp" alt="Light Theme"><br>Light Theme</td></tr></table>
 
 ---
 
@@ -30,9 +30,9 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Answer native questions and edit supported Codex turns while leaving project files intact.
 - Connect Android devices to the server through the native API over HTTPS and WSS.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
-- Drag a project between accounts. Drop it into **Unassigned** to clear its assignment. Idle chats and project shells close automatically on move or rename; existing chats keep their original accounts.
+- Move projects between accounts and lists. Moving or renaming a project closes idle chats and project shells. Existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
-- Check account limits and reset times in the usage strip. Click an account to refresh its limits. A stale badge marks the last successful reading during temporary failures.
+- Check limits and reset times for all accounts in the header. If a refresh fails, open the error to copy its details, see the last known limits and check when you can retry.
 - Enable weekly and five-hour reset alerts separately in **Settings → Notifications**. Both default to on. The server checks in the background, combines simultaneous resets, and suppresses unused five-hour windows and five-hour alerts below the weekly balance threshold (default 5%).
 - Rename, archive, restore, or delete saved chats through the sidebar, and recover unlinked or damaged chats automatically at startup or via **Settings → Recover chats**.
 - Authorize GitHub (`gh`), MCP servers, SSH hosts, and API secrets per project through blue Vault confirmation cards, with **Always allow** (and **Allow all** for GitHub and MCP servers) plus **Turbo** mode for Antigravity.
@@ -43,7 +43,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Each project account can write to its selected workspace. Other workspaces are read-only in the terminal.
 - Rename a project and update the saved chat paths. Deleting a project removes its local chats from all accounts, including archives.
 - Manage built-in sign-in, optional TOTP two-factor authentication, active browser sessions, and revocable mobile device tokens under **Settings → Security**, plus mobile/background notifications under **Settings → Notifications**.
-- English and Russian, with built-in dark, light, and silver themes, custom INI themes, and a live theme editor.
+- English and Russian, with graphite dark, light, silver and custom INI themes.
 
 ---
 
@@ -55,43 +55,46 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 | **Add account** | Add an Antigravity or Codex account and choose its name, avatar and accent color. |
 | **Sign in** | Open the account card in the Utaru chat area. For Codex, sign in with ChatGPT and enter the one-time code on OpenAI’s page. For Antigravity, choose a sign-in method and paste the authorization code in the card. |
 | **+** in an account header | Create a project assigned to that account or create an unassigned project from **Unassigned**. The button is always visible in empty groups and appears on hover or keyboard focus in groups with projects. |
-| Account name | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
-| Triangle left of an account or project | Collapse or expand its contents. The same control works in **Unassigned**. |
+| **⋯** beside an account | Open account actions. **Edit account details** changes the name, avatar and accent color. Deletion requires the exact account name, removes its local chats and credentials, and moves its project folders to **Unassigned**. |
+| Account, list, project or **Bots** | Click the name to expand or collapse the group. |
 | Drag an account header | Move the account above, below, or between other accounts. The account menu also has move controls. |
-| Drag a project | Drop it above or below a project in the same account to reorder it. Drop it on another account or **Unassigned** to change its assignment. |
-| Filter icon beside **Projects** | Show chats and archives from every account. Chats from another account display their owner's avatar. |
+| Drag a project | Drop it above or below a project in the same group to reorder it. To change groups, release it over the highlighted destination. Accounts use their own colour and lists use grey. Press **Esc** to cancel. |
+| Filter beside the search icon | Show chats and archives from every account. Chats from another account display their owner's avatar. |
 | **+** next to a project | Open a new chat with its assigned account. |
 | **Terminal** in **Settings** | Pick an assigned project and open its terminal. |
 | **Settings** | Set the terminal font, chat and terminal font size and width, theme, language, and interface scale. |
-| **Chat view** in **Settings** | Choose the CLI terminal or the Utaru conversation view (default). Utaru offers system-synced (with separate light and dark theme choices), dark, light, silver, and installed custom themes. |
+| **Appearance** in **Settings** | Choose a theme or follow the system with separate light and dark themes. New chats use the Utaru conversation view. Turn on **Show account provider** to add Codex or Antigravity beside account names. **Proxy button in the header** shows an Xray shortcut beside **+**. Both options start off. |
 | Font and theme menus | Hover over an option to preview it and select it to keep your choice. |
-| **Theme editor** in **Settings** | Create a custom theme or select an existing one to edit its colors in place. The draggable editor previews changes live and selects the theme on save. With a terminal open or no chat selected, the preview uses a built-in conversation. |
 | **Chat detail** in **Settings** | Show all Utaru chat activity, group it between agent messages (the Compact default), or group it by task and display only the final reply. Your messages are visible in every mode. |
-| Mode, model and reasoning below the Utaru composer | Choose from the options exposed by the active account and model. Changes made while the agent is working apply to the next message. |
+| Chat title | Utaru uses the first 15 characters of the first accepted message for new chat names. Hover over a shortened heading to see the full saved name. You can rename a chat at any time. |
+| Live status | Scroll up to read previous messages while the current action stays above the draft. Select the status to expand available steps. Use the down arrow to follow the latest response. |
+| Controls beneath the draft | Set approvals with the shield. Open the model menu to choose a model and reasoning level. Changes made during a turn apply to the next message. |
 | **+** in the Utaru composer | Attach up to eight images, text files, archives, PDFs, Office or OpenDocument files, audio clips or videos. Select **Range** to request pages, a sheet or cells, or a time interval. The provider receives the original path and the selection. Actual range support depends on the provider and model. The agent can still read the entire file. |
-| Attachment limits | Each image can be up to 5 MB, text up to 200 KB and other files up to 16 MB. The encoded request must fit in 32 MiB. Utaru stores originals in the project's uploads folder at dispatch. Duplicate names receive a suffix. |
+| Attachment limits | Attach up to 8 files. Each image can be up to 16 MB, text up to 200 KB and other supported files up to 32 MB. The complete request, including Base64 encoding, must fit in 64 MiB. Utaru stores originals in the project's uploads folder at dispatch. Duplicate names receive a suffix. |
 | **Approval mode** in an Utaru conversation | For Antigravity, choose `Ask me`, `Auto`, `Accept edits`, `Plan`, or **Turbo** (instant auto-approve without persisting always-allow rules). For Codex, choose `Ask me`, `Codex auto-review`, or `No confirmations`. Project-level **Always allow** rules can be cleared anytime in **Settings → Reset permissions**. Utaru's workspace isolation applies in every mode. |
 | **Vault confirmations** | Blue confirmation cards appear when an agent invokes shared GitHub (`gh`), MCP tools, SSH, or API secrets. Grant once, **Always allow** for the project, **Allow all** (all `gh` commands or all tools of an MCP server on the project), or deny. Skipped in `Turbo` / `No confirmations`. |
-| **Recover chats** in **Settings** | Scans for hidden or damaged on-disk chats (also checked automatically on container startup), lets you rebind them to a project (showing each project's owner account) or permanently delete unwanted orphaned chats. |
-| **Commands** in the Utaru chat header | Show available provider commands and shortcuts to the CLI. |
+| **Recover chats** in **Settings** | Review hidden or damaged chats found at startup, assign them to a project or permanently delete unwanted chats. The scan lists skipped accounts. Bulk recovery shows progress and lets you retry failed items. |
+| Clock beside **+** | Schedule a message by server time or timer. Check the date and time zone before saving. Changing only the text preserves the exact time of a pending message. Use a timer when the clocks skip or repeat an hour. |
 | Top edge of the Utaru composer | Drag the edge, or focus it and use **↑** and **↓**, to set the starting height. The field grows with the draft and returns to that height after sending. |
-| **Send** while busy | **Send** can steer a running Codex turn. **Queue** waits for the next turn. Antigravity queues follow-ups while busy. |
+| **Send** while busy | **Send** can steer a running Codex turn. **+1** above **Send** queues a message for the next Codex turn. Antigravity queues follow-ups while busy. |
 | Reopen a chat | Utaru verifies the account and project before showing a saved preview while the CLI reconnects. You can type and send immediately. New messages wait for the provider. A failed connection or a previous paused queue requires manual resumption. Use the history button to load earlier turns in batches of 25. |
-| Queued messages | Edit text, files, ranges and skills in place. The editor pauses dispatch and restores the previous draft when closed. Send a selected message now to steer Codex or confirm interruption when steering is unavailable. The remaining items keep their order. |
+| Queued messages | Edit text, files, ranges and skills in place. The editor restores the previous draft when closed and resumes the queue if it paused it. Before switching chats, discard the edit or stay to save it. Send a selected message now to steer Codex or confirm interruption when steering is unavailable. The remaining items keep their order. |
 | **Resume queue** | Unsent messages survive a restart, stop or failed turn. Resume them explicitly after reopening the chat. Each chat can hold 20 messages with up to 64 MiB of serialized data. |
 | Chat status | The main status bar combines connection state, current activity and time spent on it. Expand a grouped action to inspect the details. Each pane tracks its own connection and provider state. A long silence reports the time since the last update. A retry appears only when the provider reports it. |
 | Subagents | Expand the activity summary to view names, tasks, elapsed times, approval waits and results when reported. Select an indexed child to open it in Split View on desktop or in the main pane on mobile. |
-| **Stop** above the Utaru composer | Interrupt the current turn. The button displays its elapsed time. |
+| Timer above the composer | Click the elapsed time, then **Stop** to interrupt the current turn. |
 | Message formatting in Utaru | Render Markdown with GitHub-style tables, task lists, and strikethrough, alongside sanitized HTML. |
-| **CLI** beside a native command or **Utaru** in the terminal header | Switch the current conversation between views using its existing account and history. A busy chat switches once its current turn ends. |
+| **CLI** beside a native command | Temporarily open the conversation in the terminal. Reopen the chat to return to Utaru. A busy chat switches once its current turn ends. |
+| Scroll in chat | New replies follow the bottom until you scroll up. Scroll back to the end or click **↓** to follow again. |
 | Chat row | Resume the saved chat through its original account. A filled dot marks completed work until you view the chat. |
 | **Shift+Enter** in a chat | Insert a line break in the draft. |
-| Account usage in the header | **⟳** checks the connection when the cooldown ends. Hover over **!** or **?** for error details, or click to keep them open. An unclassified error can be retried from its popover after ten minutes. |
-| Hold a supported Codex usage card for one second or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
+| Account usage in the header | Click the card to refresh. When refresh fails, the last known percentages are marked **Outdated**. Open the error to copy its details or check the next retry. |
+| Press and hold a supported Codex usage card or press **Shift+Enter** on it | View available saved resets. Choose **Use reset** and confirm to redeem one for that account. |
 | Link in a chat or terminal | Open the HTTP or HTTPS address in a new browser tab. |
-| Project name | Open **Project settings** to rename the project or change its account under **General**. The other tabs control tools, skills and plugins. The menu also includes Remote Control and deletion. |
-| Chat actions | Rename a saved chat, archive or restore it, or confirm permanent deletion. |
-| Terminal width | Set the centered chat's maximum width in pixels. The default is 830 px. Clear the field to use all available width. |
+| **⋯** beside a project | In project settings, choose a destination under **Accounts** or **Lists**, or select **Purgatory** to unassign the project. Select **Save** to apply the move. You can also manage access to tools, skills and plugins, or delete the project. |
+| **⋯** beside a chat | Open the menu without switching chats. Rename, restart, open in Split View, archive, restore or delete the chat. Click **⋯** again to close the menu. |
+| Chat and terminal width | The field shows the automatic width until you choose a fixed maximum in pixels. Clear it to use all available width. |
+| **Settings → Dev** | Click the logo in **About** five times to show this tab. **Old values** applies the earlier sizes and 830 px limit. **New values** restores current sizes and automatic width. Both keep your other options. |
 | Interface scale (%) | Resize panels, menus and dialogs from 80% to 150%. The scale is saved in this browser. Use the separate font-size control for terminal text. |
 | **Theme** in **Settings** | Choose an Utaru theme in the Utaru view or a native theme for the active account in CLI. Browse dark themes first, then light and adaptive themes. |
 | **↑** and the available CLI version | Update that CLI. The button gives way to a progress bar during the update. |
@@ -154,10 +157,29 @@ Utaru uses Docker's default security profiles. It checks Landlock at startup and
 | `/projects` | Shared workspace folders. Set `UTARU_PROJECTS_PATH` to an absolute host directory to copy existing projects in manually. Use a filesystem with POSIX ACL support. Utaru assigns each account a unique UID and manages project access when you drag between accounts. |
 | `/skills` | Shared skills for both CLIs. Use the `skills` volume or set `UTARU_SKILLS_PATH` to an absolute host directory. Put each skill at `/skills/<name>/SKILL.md`. On a writable volume with POSIX ACL support, Utaru grants its account group read access at startup and when opening a session. With `/skills:ro`, Utaru leaves permissions unchanged. Grant group `1000` read access to files and read and traversal access to directories on the host. |
 | `/plugins` | Shared plugins, writable by Utaru and read-only for agent sessions. Use the `plugins` volume or set `UTARU_PLUGINS_PATH` to an existing absolute host directory readable by UID 1000. |
-| `/utilities` | Common tool binaries and runtimes. Populate the volume from the host. |
+| `/builds` | Project builds under `apps/<project>` and private caches under `cache/<tool>`. The default host folder is `./builds` next to the Compose file. Override it with `UTARU_BUILDS_PATH`. |
+| `/utilities` | Common binaries, runtimes and shared software installed once per name and version under `versions/`. |
 | `/terminal` | Shared appearance directory. Defaults to `./terminal` next to `compose.yaml`. Set `UTARU_TERMINAL_PATH` to choose another host directory. Utaru creates `fonts/` and `themes/` at startup. |
 | `/uploads` | Original chat attachments in one folder per project. Set `UTARU_UPLOADS_PATH` to manage them from a host directory. Agents can read their current project's files at `$UTARU_UPLOADS_DIR`. |
 | `/shared` | Persistent file exchange for all projects and bots. Both Compose configurations use a named volume by default. Set `UTARU_SHARED_PATH` to a dedicated absolute host directory with POSIX ACL support to exchange files directly with the host. |
+
+**Build storage on upgrade.** Update the Compose configuration as well as the image. Existing deployments without the dedicated `/builds` mount keep their old builds in place. On the first start with persistent `/builds` and `/utilities`, Utaru checks assigned projects and account folders. This update also checks installations that completed the first import. The startup page and container logs show the current stage, progress, elapsed time and a time estimate once copying starts. Wait for the page to refresh automatically. The Docker health check uses `/livez` to detect a responsive process. Wait for `/healthz` to return 200 before sending work.
+
+This upgrade scans existing installations once more, including projects without an assigned account. Utaru checks ignored Cargo, Android and AppImage builds, account workspaces, temporary Cargo output, package caches and supported Rust, Java, Gradle and Android tools. It skips separately mounted projects. When a Cargo directory also holds settings, only identified build profiles are eligible. Mixed data and databases stay in place.
+
+Utaru checks the copy before replacing the original. Recovered files from unassigned projects keep their old paths through links and follow project assignments and renames. Project tools stay separate from shared installations. Two toolchains with the same version and different components get separate copies. Allow space for one verified copy at a time plus 128 MiB for other writes. An incomplete import retries on restart.
+
+Open **Settings → Data → Disk usage** to check the last transfer, compare directory sizes, and expand the project and account breakdowns. Free space refers to the disk containing `/core`. Sizes appear as each folder finishes. The percentage counts top-level folders, so a large folder can take longer than the others combined. A dash means the size is still unknown. Select **Refresh** to retry or rejoin an ongoing scan. Totals include data outside the listed projects and accounts. Links do not count their targets twice.
+
+Under **Settings → Main**, set separate retention periods for build output and disposable caches. Both default to seven days. The hourly check respects existing choices, including disabled cleanup. It skips active work, recent files, installed tools, Gradle distributions and recovered project directories. At 20 GB free or less the sidebar shows a warning. At 10 GB or less Utaru runs an extra check for expired files, at most once every 15 minutes. Low space never blocks a new task.
+
+In **Settings → Data**, preview eligible sizes, then choose which categories to clear. Utaru checks for changes again before removal. **Installed tools** shows versions, sizes and projects that requested each version through Utaru. References found in project settings appear separately. Older use outside Utaru may have no record. Removing an unused shared version requires confirmation. Linked copies stay in place. Each account gets separate build space under the project and separate caches for bot and interactive use.
+
+Use `$UTARU_TASK_DIR` for disposable work that ends with the task. The session keeps a separate temporary directory until its process exits. Use `$UTARU_BUILD_DIR` for reusable test environments and custom build systems. With build storage mounted, project sessions can write CLI state and settings in the account but cannot create new directories directly under `$HOME` or populate old build folders there. Temporary files, Python bytecode and the Node.js compile cache use project storage. Use `$XDG_CACHE_HOME` for other private caches.
+
+Cargo and Gradle output is redirected automatically. Set `UTARU_IN_TREE_BUILD=1` for Gradle packaging scripts that depend on fixed paths. Custom scripts can still explicitly write to a writable project. Moving files between directories on the same disk does not free space unless duplicate copies are removed.
+
+Run `utaru-tool install NAME VERSION COMMAND [ARG...]` for relocatable software. The command runs in the requesting session with `$UTARU_TOOL_DIR` as its destination. Concurrent requests for the same version wait for the first installer. The command prints the shared directory. Only install software safe for all accounts. Verify its origin and contents before use. Keep credentials and configuration outside the package.
 
 Use the same `/shared` mount for both areas. The host can exchange files directly with each directory. The mount must support POSIX ACLs.
 
@@ -186,11 +208,11 @@ Run `docker compose pull` and `docker compose up -d` from the parent project. Fo
 
 1. Open **Settings → Proxy**, select the connection type and click **Install**. All three types use Xray-core. Utaru downloads the official Linux build from GitHub and verifies its SHA-256 digest. Updates and rollback require manual confirmation with the connection disconnected.
 2. Enter SOCKS5 or HTTP(S) credentials, paste a share link or configure VLESS, VMess, Trojan or Shadowsocks manually. The form supports Vision, REALITY and XHTTP. Advanced profiles accept a single Xray client outbound. Utaru manages listeners, DNS and routing. Use only trusted profiles and subscriptions.
-3. Click **Connect**. The status shows the result of an HTTPS request to Cloudflare’s `/cdn-cgi/trace`, including the exit IP, country and elapsed time. The default check interval is 60 seconds. A blocked check endpoint can trigger failover.
+3. Click **Connect**. Utaru checks the tunnel over HTTPS at `www.cloudflare.com/cdn-cgi/trace`. If that check fails or the domain is excluded, it tries `1.1.1.1/cdn-cgi/trace` unless that address is excluded too. Keep at least one check destination available. The status shows the exit IP, country and elapsed time, or the cause of the failed check. The default check interval is 60 seconds.
 4. Under **Routing**, choose failover in list order or by measured latency. Automatic return to the preferred server is optional. By default Utaru reconnects on startup, keeps local networks reachable and blocks direct internet traffic during an outage. **Disconnect** deliberately restores direct access. Change connections between tasks when possible, as existing streams may break.
 5. Under **Notifications**, select proxy alerts. Alerts may be delayed while external traffic is blocked. The local log keeps the last 100 events.
 
-By default, public address lookups use DNS over HTTPS via the proxy to `1.1.1.1`. Resolving the upstream server and local names uses the system resolver. IP and CIDR exclusions apply at the network layer. Domain exclusions require a visible hostname. Proxy transport limits still apply, including lack of general UDP forwarding on HTTP proxies.
+By default, public address lookups use DNS over HTTPS via the proxy to Quad9 at `9.9.9.9`. Resolving the upstream server and local names uses the system resolver. IP and CIDR exclusions apply at the network layer. Domain exclusions require a visible hostname. Proxy transport limits still apply, including lack of general UDP forwarding on HTTP proxies.
 
 A subscription accepts a public HTTPS URL without redirects and a list of links (plain text or Base64) or JSON outbounds. Choose a refresh interval or refresh manually. A failed refresh keeps the previous list. The private `utaru-proxy-data` volume contains installed binaries and a root-only state file with unencrypted connection secrets and subscription URLs. Protect backups accordingly. Replacing a profile requires entering its credentials again.
 
@@ -217,9 +239,9 @@ docker compose up -d
 
 Install or update the official CLIs at runtime. Codex uses [device code sign-in](https://learn.chatgpt.com/docs/auth#login-on-headless-devices) in the Utaru card. Enter the one-time code on OpenAI’s page and Utaru will pick up the result automatically. Device code sign-in must be enabled in ChatGPT security settings or allowed by the workspace administrator. Antigravity accepts its browser authorization code in the Utaru card.
 
-The sidebar lists the installed CLI versions. Utaru checks for new versions after startup and installs updates only from the sidebar after the provider's work finishes. A missing CLI is installed on first use. Remote Control opens a separate native connection for the project, including when there is no local terminal open. Provider account policies determine availability in the native client.
+The sidebar lists the installed CLI versions and available updates. Utaru checks for new versions after startup. Start an update once the provider finishes its work. A missing CLI is installed on first use.
 
-The bottom row shows the installed Utaru version. Utaru checks GitHub's latest stable release once per day and links to the release when one is newer.
+The bottom row shows the installed Utaru version and any newer version on the same channel. Stable installations check GitHub Releases. Development installations check the published development image.
 
 ### Mobile access and notifications
 
@@ -245,9 +267,19 @@ Credentials are stored in `/core/shared-auth` with root-only file permissions. E
 
 For remote MCP, enter the Streamable HTTP URL and follow the authorization link when the server requests OAuth. If the service requires a registered OAuth client, use the redirect URL shown under **OAuth client settings**.
 
+If a connected MCP server restarts, Utaru reconnects in the same chat. A request can wait up to 15 seconds for the connection to return. After that, Utaru drops the request and keeps trying to reconnect. If the server may have run a tool before the reply was lost, Utaru reports `UTR-695` and skips the automatic retry. Check the result before repeating the action.
+
+### Account skills and memory
+
+Utaru turns off personal cross-chat memory in Codex and in Antigravity versions that support this setting. The usual account skill and memory directories are read-only. Add reusable skills to `/skills` and grant access per project. Chat history, built-in tools, plugins and the memory window of each bot task are preserved.
+
+**Startup cleanup permanently removes personal skills and memories from the managed account folders.** Move any skills you want to keep into `/skills` before upgrading. No archive is created.
+
+Utaru also clears leftover Antigravity drafts at startup. After a successful turn, it removes only new account-owned `.md` and `.txt` drafts directly inside that conversation's scratch folder. Interrupted or failed turns keep their drafts until the next startup. The cleanup skips common project files, nested directories, Git worktrees, links and mounted data. The `/shared` exchange stays outside this cleanup.
+
 ### Project access and security journal
 
-Choose access when creating a project or edit it later from the project menu. New projects start with all entries unchecked. On upgrade, existing projects keep access to the current catalog. Newly added integrations, shared skills and plugins require explicit selection. Personal and built-in skills are unaffected.
+Choose access when creating a project or edit it later from the project menu. New projects start with all entries unchecked. On upgrade, existing projects keep access to the current catalog. Newly added integrations, shared skills and plugins require explicit selection. Built-in skills remain available.
 
 - Choose GitHub, individual MCP servers, SSH connections and secrets. Agents can see restricted integrations and are instructed to avoid them. A blocked local MCP server advertises a placeholder tool so its command and credentials stay private. Discovery alone creates no alert.
 - The broker denies requests before saved approvals or Turbo mode can take effect. For permitted integrations the usual confirmation rules apply. Removing access also clears related saved project approvals.
@@ -368,7 +400,9 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | DOMPurify | [cure53/DOMPurify](https://github.com/cure53/DOMPurify) | `Apache-2.0 OR MPL-2.0` | Sanitizes rendered chat HTML. |
 | Zod | [colinhacks/zod](https://github.com/colinhacks/zod) | `MIT` | Validates native requests and generates OpenAPI schemas. |
 | MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
-| OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
+| Inter | [rsms/inter](https://github.com/rsms/inter) | [OFL-1.1](terminal/ui/Inter-OFL.txt) | Web interface text. |
+| Onest | [googlefonts/onest](https://github.com/googlefonts/onest) | [OFL-1.1](terminal/ui/Onest-OFL.txt) | Web interface headings. |
+| Noto Color Emoji | [googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji) | [OFL-1.1](terminal/ui/NotoColorEmoji-OFL.txt) | Fallback emoji for account and bot avatars. |
 | xterm.js | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | `MIT` | Browser terminal with the Fit add-on. |
 | Xray-core | [XTLS/Xray-core](https://github.com/XTLS/Xray-core) | `MPL-2.0` | Optional proxy engine downloaded on request. |
 | Playwright | [microsoft/playwright](https://github.com/microsoft/playwright) | `Apache-2.0` | Browser automation on the included Chromium. |

@@ -1,0 +1,12 @@
+// Redirect only builds launched in a managed session. Packaging scripts that
+// require fixed output paths can opt out for a single invocation.
+def storage = System.getenv('UTARU_BUILD_DIR')
+if (storage && !System.getenv('UTARU_IN_TREE_BUILD')) {
+    gradle.beforeProject { p ->
+        def root = p.rootDir.absolutePath == '/projects/' + System.getenv('UTARU_PROJECT') ? '_root' : p.rootDir.name
+        def relative = p.rootDir.toPath().relativize(p.projectDir.toPath())
+        if (!relative.startsWith('..')) {
+            p.layout.buildDirectory.set(new File(new File(storage, 'gradle/' + root), relative.resolve('build').toString()))
+        }
+    }
+}

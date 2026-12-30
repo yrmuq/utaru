@@ -217,8 +217,8 @@ test('destructive buttons stay red with white labels when the theme uses pink fo
         const style = getComputedStyle(document.getElementById(id))
         return style.backgroundColor === 'rgb(204, 25, 25)' && style.color === 'rgb(255, 255, 255)'
       }
-      const destructive = ['security-logout-btn', 'security-logout-all-btn', 'logout-account', 'github-disconnect',
-        'delete-project', 'delete-account', 'delete-list', 'reset-permissions', 'reset-dev-settings', 'security-totp-disable-btn']
+      const destructive = ['security-logout-btn', 'security-logout-all-btn', 'github-disconnect',
+        'delete-project', 'delete-list', 'reset-permissions', 'reset-dev-settings', 'security-totp-disable-btn']
       const regular = ['dialog-cancel', 'security-totp-enable-btn', 'schedule-cancel-edit']
       return [...destructive.filter(id => !isRed(id)), ...regular.filter(isRed)]
     }, theme)

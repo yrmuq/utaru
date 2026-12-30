@@ -138,12 +138,17 @@ export class GitHubProjects {
   }
 
   async #fetchJson(url, token, { refresh = false, ttl = 30_000 } = {}) {
+    const ensureCurrent = () => {
+      if (this.#token !== token) throw new Fault('UTR-607', 'GitHub account changed.', 409)
+    }
+    ensureCurrent()
     const cached = this.#cache.get(url)
     if (cached?.pending) return cached.pending
     if (!refresh && cached && cached.until > Date.now()) return cached
     if (this.#resume > Date.now()) throw new Fault('UTR-608', 'GitHub request limit reached.', 429)
 
     const pending = this.#withLimit(async () => {
+      ensureCurrent()
       if (this.#resume > Date.now()) throw new Fault('UTR-608', 'GitHub request limit reached.', 429)
       const headers = {
         Authorization: 'Bearer ' + token,
@@ -152,6 +157,7 @@ export class GitHubProjects {
       }
       if (cached?.etag) headers['If-None-Match'] = cached.etag
       const response = await this.request(url, { headers, redirect: 'error', signal: AbortSignal.timeout(20_000) })
+      ensureCurrent()
       const rem = response.headers.get('x-ratelimit-remaining')
       if (rem !== null && /^\d+$/.test(rem)) this.#remaining = Number(rem)
       const until = Date.now() + ttl
@@ -179,14 +185,17 @@ export class GitHubProjects {
     this.#cache.set(url, { ...(cached || {}), pending })
     try {
       const result = await pending
-      if (this.#token === token) {
+      ensureCurrent()
+      if (this.#cache.get(url)?.pending === pending) {
         this.#cache.set(url, result)
         if (this.#cache.size > cacheLimit) this.#cache.delete(this.#cache.keys().next().value)
       }
       return result
     } catch (error) {
-      if (cached?.data !== undefined) this.#cache.set(url, { ...cached, pending: undefined })
-      else this.#cache.delete(url)
+      if (this.#cache.get(url)?.pending === pending) {
+        if (cached?.data !== undefined) this.#cache.set(url, { ...cached, until: 0, pending: undefined })
+        else this.#cache.delete(url)
+      }
       if (error instanceof Fault) throw error
       throw new Fault('UTR-610', 'GitHub did not respond. Retrying later.', 503)
     }
@@ -204,19 +213,20 @@ export class GitHubProjects {
     const user = await this.#fetchJson('https://api.github.com/user', token, { refresh, ttl: 60_000 })
     const login = typeof user.data?.login === 'string' ? user.data.login : ''
     const affiliation = shared ? 'owner,collaborator,organization_member' : 'owner'
-    const items = []
-    for (let page = 1; page <= 5; page += 1) {
+    const items = new Map()
+    for (let page = 1; ; page++) {
       const url = `https://api.github.com/user/repos?affiliation=${affiliation}&sort=updated&direction=desc&per_page=100&page=${page}`
       const res = await this.#fetchJson(url, token, { refresh, ttl: 45_000 })
       if (!Array.isArray(res.data)) throw new Fault('UTR-609', 'Cannot read this GitHub repository.', 502)
-      items.push(...res.data)
+      const before = items.size
+      for (const repo of res.data) {
+        if (repo?.full_name && !items.has(repo.full_name)) items.set(repo.full_name, repo)
+      }
       if (!res.more) break
+      if (items.size === before) throw new Fault('UTR-609', 'GitHub returned a repeated page.', 502)
     }
-    const seen = new Set()
     const repos = []
-    for (const repo of items) {
-      if (!repo?.full_name || seen.has(repo.full_name)) continue
-      seen.add(repo.full_name)
+    for (const repo of items.values()) {
       if (!archived && repo.archived) continue
       repos.push({
         fullName: repo.full_name,
@@ -239,23 +249,44 @@ export class GitHubProjects {
     const repo = validRepo(repoName)
     const token = await this.#tokenOrFail()
     const filterState = state === 'all' ? 'all' : 'open'
-    const [issuesRes, pullsRes, actionsRes] = await Promise.all([
-      this.#fetchJson(`https://api.github.com/repos/${repo}/issues?state=${filterState}&sort=updated&direction=desc&per_page=30`, token, { refresh, ttl: 45_000 }),
-      this.#fetchJson(`https://api.github.com/repos/${repo}/pulls?state=${filterState}&sort=updated&direction=desc&per_page=30`, token, { refresh, ttl: 45_000 }),
-      this.#fetchJson(`https://api.github.com/repos/${repo}/actions/runs?per_page=5`, token, { refresh, ttl: 45_000 }).catch(err => {
-        if (err instanceof Fault && err.code === 'UTR-609') return { data: { workflow_runs: [] } }
-        throw err
-      }),
-    ])
-    const rawIssues = Array.isArray(issuesRes.data) ? issuesRes.data.filter(item => !item.pull_request) : []
-    const rawPulls = Array.isArray(pullsRes.data) ? pullsRes.data : []
-    const rawActions = Array.isArray(actionsRes.data?.workflow_runs) ? actionsRes.data.workflow_runs.slice(0, 5) : []
+    const base = `https://api.github.com/repos/${repo}`
+    const query = `state=${filterState}&sort=updated&direction=desc&per_page=30`
+    const read = path => this.#fetchJson(base + path, token, { refresh, ttl: 45_000 })
+    const issues = async () => {
+      const rows = new Map()
+      const seen = new Set()
+      for (let page = 1; rows.size < 30; page++) {
+        const res = await read('/issues?' + query + (page > 1 ? '&page=' + page : ''))
+        if (!Array.isArray(res.data)) throw new Fault('UTR-609', 'Cannot read this GitHub repository.', 502)
+        const before = seen.size
+        for (const item of res.data) {
+          seen.add(item.number)
+          if (!item.pull_request) rows.set(item.number, item)
+        }
+        if (!res.more) break
+        if (seen.size === before) throw new Fault('UTR-609', 'GitHub returned a repeated page.', 502)
+      }
+      return [...rows.values()].slice(0, 30)
+    }
+    const actions = async () => {
+      try {
+        const { data } = await read('/actions/runs?per_page=5')
+        if (!Array.isArray(data?.workflow_runs)) return { actions: [], actionsError: 'UTR-609' }
+        return { actions: data.workflow_runs.slice(0, 5).map(mapAction) }
+      } catch (error) {
+        if (!['UTR-609', 'UTR-610'].includes(error.code)) throw error
+        return { actions: [], actionsError: error.code }
+      }
+    }
+    const [rawIssues, pullsRes, actionResult] = await Promise.all([issues(), read('/pulls?' + query), actions()])
+    const rawPulls = pullsRes.data
+    if (!Array.isArray(rawPulls)) throw new Fault('UTR-609', 'Cannot read this GitHub repository.', 502)
     return {
       repo,
       state: filterState,
       issues: rawIssues.map(mapIssue),
       pulls: rawPulls.map(mapPull),
-      actions: rawActions.map(mapAction),
+      ...actionResult,
       rateLimit: this.#rateMeta(),
     }
   }
@@ -268,11 +299,9 @@ export class GitHubProjects {
     }
     const token = await this.#tokenOrFail()
     if (kind === 'actions') {
-      const res = await this.#fetchJson(`https://api.github.com/repos/${repo}/actions/runs?per_page=50&page=${pageNum}`, token, { refresh, ttl: 30_000 }).catch(err => {
-        if (err instanceof Fault && err.code === 'UTR-609') return { data: { workflow_runs: [] }, more: false }
-        throw err
-      })
-      const runs = Array.isArray(res.data?.workflow_runs) ? res.data.workflow_runs : []
+      const res = await this.#fetchJson(`https://api.github.com/repos/${repo}/actions/runs?per_page=50&page=${pageNum}`, token, { refresh, ttl: 30_000 })
+      const runs = res.data?.workflow_runs
+      if (!Array.isArray(runs)) throw new Fault('UTR-609', 'Cannot read this GitHub repository.', 502)
       return { repo, kind, items: runs.map(mapAction), page: pageNum, hasMore: Boolean(res.more), rateLimit: this.#rateMeta() }
     }
     const url = `https://api.github.com/repos/${repo}/${kind}?state=all&sort=updated&direction=desc&per_page=50&page=${pageNum}`

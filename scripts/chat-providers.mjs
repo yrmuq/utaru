@@ -183,11 +183,12 @@ export class CodexChat {
   constructor(sandbox, profile, context) {
     this.sandbox = sandbox
     this.context = context
-    this.rpc = new CodexRPC(sandbox, profile, {
-      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true,
+    this.createRpc = (notify, respond) => new CodexRPC(sandbox, profile, {
+      project: context.info.project, writable: context.info.writable, captureStderr: true, prepareChat: true, storageSession: context.info.id,
       authSocketDir: context.chatSocket?.dir, authSocketPath: context.chatSocket?.socketPath,
       experimental: true, // Include the decisions offered for each command approval.
-    }, (method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
+    }, notify, respond)
+    this.rpc = this.createRpc((method, params) => this.event(method, params), (method, params, id) => this.request(method, params, id))
   }
 
   async open(chat, saved) {
@@ -323,17 +324,24 @@ export class CodexChat {
 
   async fork(lastTurnId = null) {
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
-    const result = await this.rpc.request('thread/fork', {
-      threadId: this.thread,
-      cwd: this.context.cwd,
-      ...(this.model && { model: this.model }),
-      approvalPolicy,
-      approvalsReviewer,
-      ...(lastTurnId ? { lastTurnId } : {}),
-    }, 45_000)
-    const id = result?.thread?.id
-    if (!id) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
-    return id
+    // Codex holds the fork's writer lock even after unsubscribe. Release it before the new session resumes.
+    const worker = this.createRpc()
+    try {
+      await worker.ready
+      const result = await worker.request('thread/fork', {
+        threadId: this.thread,
+        cwd: this.context.cwd,
+        ...(this.model && { model: this.model }),
+        approvalPolicy,
+        approvalsReviewer,
+        ...(lastTurnId ? { lastTurnId } : {}),
+      }, 45_000)
+      const id = result?.thread?.id
+      if (!id || id === this.thread) throw new Fault('UTR-240', 'The CLI did not return a chat ID.', 502)
+      return id
+    } finally {
+      await worker.close()
+    }
   }
 
   async revert(beforeTurnId) {
@@ -369,6 +377,7 @@ export class CodexChat {
         if (item.type === 'collabAgentToolCall') this.agents(item, true)
         const rendered = this.item(item)
         if (!rendered) return []
+        if (rendered.role === 'agent') rendered.forkTurn = turn.id
         if (rendered.role === 'user') {
           rendered.sentAt = item.startedAtMs ?? item.completedAtMs ?? (firstUser && turn.startedAt != null
             ? turn.startedAt * 1000 : undefined)
@@ -490,6 +499,7 @@ export class CodexChat {
     }
     this.context.touch?.()
     if (method === 'turn/started') {
+      this.context.confirmPrompt?.()
       this.#clearIdleGrace()
       this.reportedError = null
       this.turn = params.turn?.id
@@ -525,9 +535,11 @@ export class CodexChat {
     } else if (method === 'item/started' || method === 'item/completed') {
       if (params.item?.type === 'collabAgentToolCall') this.agents(params.item)
       const item = this.item(params.item)
-      if (this.paginated && item?.role === 'user' && this.turn) {
+      const turnId = params.turnId ?? this.turn
+      if (item?.role === 'agent') item.forkTurn = turnId
+      if (this.paginated && item?.role === 'user' && turnId) {
         this.firstUserId ??= params.item.id
-        if (params.item.id === this.firstUserId) item.editTurn = this.turn
+        if (params.item.id === this.firstUserId) item.editTurn = turnId
       }
       if (method === 'item/started' && item?.role === 'tool') {
         this.context.setPhase?.(item.kind === 'execute' ? 'command' :
@@ -538,7 +550,7 @@ export class CodexChat {
       if (item) this.context.item(params.item.id, item)
     } else if (method === 'item/agentMessage/delta') {
       this.context.setPhase?.('responding')
-      this.context.append(params.itemId, 'agent', params.delta)
+      this.context.append(params.itemId, 'agent', params.delta, { forkTurn: params.turnId ?? this.turn })
     } else if (method === 'item/reasoning/summaryTextDelta') {
       this.context.setPhase?.('thinking')
       this.context.append(params.itemId, 'thought', params.delta)
@@ -643,10 +655,11 @@ export class CodexChat {
     const status = result?.turn?.status
     if (status && status !== 'inProgress') {
       this.#finishTurn(status === 'completed', result?.turn?.error?.message, result?.turn?.error?.codexErrorInfo)
-      return
+      return status === 'completed'
     }
     this.turn ??= this.context.info.status !== 'idle' ? result?.turn?.id : null
     if (this.turn && this.cancelRequested) await this.cancel()
+    return Boolean(result?.turn?.id)
   }
 
   async command(name, text = '') {
@@ -783,7 +796,7 @@ export class AntigravityChat {
 
   #spawnRpc() {
     return new StdioRPC(this.sandbox.spawnCli(this.profile, ['acp'], {
-      project: this.context.info.project, writable: this.context.info.writable, captureStderr: true, prepareChat: true,
+      project: this.context.info.project, writable: this.context.info.writable, captureStderr: true, prepareChat: true, storageSession: this.context.info.id,
       authSocketDir: this.context.chatSocket?.dir, authSocketPath: this.context.chatSocket?.socketPath,
     }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
       respond: (method, params, id) => this.request(method, params, id) })
@@ -842,8 +855,7 @@ export class AntigravityChat {
     return { mcpServers, eagerMcpServers }
   }
 
-  async open(chat, saved) {
-    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+  async #initializeSession(chat) {
     const result = await this.rpc.request('initialize', {
       protocolVersion: 1,
       clientCapabilities: { mcpCapabilities: { http: true }, elicitation: { form: {} } },
@@ -869,11 +881,16 @@ export class AntigravityChat {
     })
     if (chat && !capabilities.loadSession) throw new Fault('UTR-244', 'This CLI cannot load the saved chat in Utaru.', 409)
     const { mcpServers, eagerMcpServers } = this.acpHttpMcpConfig()
-    const base = {
+    return {
       cwd: this.context.cwd,
       mcpServers,
       ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
     }
+  }
+
+  async open(chat, saved) {
+    const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
+    const base = await this.#initializeSession(chat)
     this.session = chat
     const times = chat && this.promptTimes(chat)
     this.replaying = Boolean(chat)
@@ -1086,6 +1103,7 @@ export class AntigravityChat {
     this.context.touch?.()
     const update = params.update
     const type = update.sessionUpdate
+    if (!this.replaying && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call'].includes(type)) this.context.confirmPrompt?.()
     const role = { user_message_chunk: 'user', agent_message_chunk: 'agent', agent_thought_chunk: 'thought' }[type]
     if (role) {
       if (this.suppressReplay) return
@@ -1312,6 +1330,7 @@ export class AntigravityChat {
     if (method !== 'session/request_permission' || params?.sessionId !== this.session) {
       return this.rpc.reply(id, undefined, { code: -32601, message: 'Client method not supported.' })
     }
+    this.context.confirmPrompt?.()
     const rawOptions = params.options ?? []
     const allowOnce = rawOptions.find(option => option.kind === 'allow_once')
     if (this.turbo && allowOnce) {
@@ -1398,7 +1417,7 @@ export class AntigravityChat {
       turnUsage?.contextWindow ?? turnUsage?.contextLimit,
     )
     if (ctxUsage) this.context.options({ contextUsage: ctxUsage })
-    this.context.finish(result?.stopReason !== 'cancelled' && result?.stopReason !== 'refusal')
+    this.context.finish(!['cancelled', 'canceled', 'interrupted', 'refusal'].includes(result?.stopReason))
   }
 
   async command(name, text) {
@@ -1426,13 +1445,10 @@ export class AntigravityChat {
     try {
       await oldRpc.close().catch(() => {})
       this.rpc = this.#spawnRpc()
-      const result = await this.rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-        clientInfo: { name: 'utaru', title: 'Utaru', version: '1' } })
-      if (result?.protocolVersion !== 1 || !result.agentCapabilities?.loadSession) return false
+      const base = await this.#initializeSession(this.session)
       this.suppressReplay = true
       this.replaying = true
-      const opened = await this.rpc.request('session/load',
-        { cwd: this.context.cwd, mcpServers: [], sessionId: this.session }, 45_000)
+      const opened = await this.rpc.request('session/load', { ...base, sessionId: this.session }, 45_000)
       this.replaying = false
       this.suppressReplay = false
       this.lastMessage = null

@@ -212,7 +212,7 @@ test('unassigned or busy projects wait, expire old jobs and prune history and lo
 test('approval belongs to one active bot, one-shot decisions do not become grants', async (t) => {
   const { bots, id } = fixture(t)
   const other = bots.save({ ...config, alias: 'another' })
-  bots.active.set('one', { id: 'job', bot: id, task: bots.addTask(id,taskConfig({...github,trigger:'webhook'})) })
+  bots.active.set('one', { id: 'job', bot: id, controller: new AbortController(), task: bots.addTask(id,taskConfig({...github,trigger:'webhook'})) })
   const request = { chat: 'bot-job', kind: 'vault:ssh', title: 'SSH · test-server', text: 'pwd' }
   const pending = bots.authorize(request)
   const requestId = [...bots.approvals.keys()][0]
@@ -301,6 +301,50 @@ test('a clock task queues once, pauses without losing work and persists across r
   restarted.sessions.list = () => []
   restarted.tick()
   await until(() => !restarted.summaries()[0].status)
+})
+
+test('cancelling a job during startup denies pending approvals and suppresses late replies and retries', async t => {
+  const release = Promise.withResolvers()
+  let runs = 0
+  const { bots, state, id, b } = fixture(t, async () => {
+    runs++
+    await release.promise
+    return { error: 'quota exceeded', response: 'late' }
+  })
+  await state.bind('one', b.id)
+  const other = bots.save({ ...config, alias: 'another' })
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  const { jobId } = await bots.api({ action: 'send', taskId, id, message: 'work' })
+  await until(() => bots.running('one'))
+  const running = bots.running('one')
+  const request = { chat: 'bot-' + jobId, kind: 'vault:ssh', title: 'SSH · example', text: 'pwd' }
+  const approval = bots.authorize(request)
+  assert.equal(bots.approvals.size, 1)
+  await bots.api({ action: 'cancel', id: other, jobId })
+  assert.equal(running.controller.signal.aborted, false)
+  await bots.api({ action: 'cancel', id, jobId })
+  assert.equal(running.controller.signal.aborted, true)
+  assert.equal(bots.approvals.size, 0)
+  assert.equal(await approval, false)
+  assert.equal(bots.authorize(request), false)
+  release.resolve()
+  await until(() => !bots.running('one'))
+  const { jobs } = await bots.api({ action: 'read', id, taskId })
+  assert.equal(jobs[0].status, 'cancelled')
+  assert.equal(jobs[0].response, null)
+  assert.equal(jobs[0].error, null)
+  assert.equal(runs, 1)
+})
+
+test('an interrupted Antigravity result cannot trigger quota failover', async t => {
+  const { bots, state, id, b } = fixture(t, async () => ({ cancelled: true, error: 'quota exceeded' }))
+  await state.bind('one', b.id)
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  await bots.api({ action: 'send', taskId, id, message: 'interrupt' })
+  await until(() => !bots.summaries()[0].status)
+  const { jobs } = await bots.api({ action: 'read', id, taskId })
+  assert.equal(jobs[0].status, 'cancelled')
+  assert.equal(jobs[0].profile, b.id)
 })
 
 test('bot tasks in separate projects run independently and security stops only one task', async t => {
@@ -462,4 +506,33 @@ test('bot avatars use emoji, default to robot and migrate legacy portrait number
   bots.save({ ...bots.get(id), avatar: '🚀' }, id)
   assert.equal(bots.get(id).avatar, '🚀')
   assert.equal(bots.summaries()[0].avatar, '🚀')
+})
+
+test('clearing one bot task never clears another and retried sends are deduplicated', async t => {
+  const { bots, id, state } = fixture(t)
+  const taskId = bots.addTask(id, taskConfig({ ...github, trigger: 'webhook' }))
+  const other = bots.addTask(id, taskConfig({ ...github, name: 'Other', trigger: 'webhook' }))
+  const request = { action: 'send', id, taskId, message: 'one', idempotencyKey: crypto.randomUUID() }
+  const first = await bots.api(request)
+  assert.equal((await bots.api(request)).jobId, first.jobId)
+  await bots.api({ action: 'send', id, taskId: other, message: 'two' })
+  await until(() => state.db.prepare('SELECT count(*) AS n FROM bot_jobs WHERE finished IS NOT NULL').get().n === 2)
+  await assert.rejects(bots.api({action:'clearTask', id}))
+  await bots.api({action:'clearTask', id, taskId})
+  assert.deepEqual(state.db.prepare('SELECT task FROM bot_jobs').all().map(row => row.task), [other])
+  await bots.api({action:'clear', id, taskId})
+  assert.equal((await bots.api({action:'read', id, taskId:other})).jobs.length, 1)
+})
+
+test('widening bot filters does not treat old GitHub issues as new jobs', async t => {
+  const { bots, id, state } = fixture(t)
+  const config = { ...github, kind:'issues', labels:'urgent', events:['opened'] }
+  const taskId = bots.addTask(id, taskConfig(config))
+  bots.monitor = new GitHubMonitor({token:async () => 'fixture'}, async () => Response.json([{id:1,state:'open',labels:[],title:'old'}]))
+  await bots.check(taskId,id,true)
+  const previous = state.db.prepare('SELECT * FROM bot_tasks WHERE id=?').get(taskId)
+  assert.ok(previous.checkpoint)
+  bots.addTask(id, taskConfig({...config,labels:''}), previous)
+  await bots.check(taskId,id,true)
+  assert.equal((await bots.api({action:'read',id,taskId})).jobs.length,0)
 })

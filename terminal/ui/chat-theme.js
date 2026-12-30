@@ -136,6 +136,7 @@
   }
 
   function apply(name, custom) {
+    root.dataset.contour = name || root.dataset.theme || 'dark';
     if (name) {
       const base = builtIn.includes(name) ? name : custom?.mode ?? 'dark';
       root.dataset.webChatTheme = base;

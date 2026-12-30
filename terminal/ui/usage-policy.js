@@ -4,7 +4,7 @@ const maxAttempts = 5
 export function usageFailure(previous, issue, at = Date.now()) {
   if (issue === 'setup') return { at, issue, unavailable: true, retryAt: at + retryInterval }
   if (issue === 'unknown') return { at, issue, unavailable: true, manualOnly: true, retryAt: at + retryInterval }
-  const transient = ['network', 'service', 'invalid-response', 'no-quota']
+  const transient = ['network', 'service', 'invalid-response', 'no-quota', 'cli-empty']
   if (!transient.includes(issue)) return { at, issue, unavailable: true, retryAt: null }
 
   const prior = transient.includes(previous?.issue) ? previous : null

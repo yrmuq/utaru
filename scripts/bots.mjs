@@ -7,6 +7,7 @@ import { initializeBots, taskToken } from './bot-schema.mjs'
 import { modelOptions, resolveWebhookModel } from './webhook-models.mjs'
 import { GitHubMonitor, botModels, nextRun, renderTask, taskConfig } from './bot-tasks.mjs'
 import { runBot, cleanBotSession } from './bot-runner.mjs'
+import { botCancelled } from './headless.mjs'
 import { serverTimezone } from './schedule-time.mjs'
 
 const min = 60000
@@ -275,7 +276,7 @@ export class Bots {
     }
   }
 
-  async api({ action, id, profile, project, config, message, task, taskId, requestId, decision, before, jobId }) {
+  async api({ action, id, profile, project, config, message, task, taskId, requestId, decision, before, jobId, idempotencyKey }) {
     if (action === 'models') {
       const account = this.state.profile(profile)
       if (this.sessions.updating?.has(account.provider)) throw new Fault('UTR-061', 'This CLI is being updated.', 409)
@@ -309,7 +310,7 @@ export class Bots {
       return { bot: { id, name, project: selected?.project, avatar, updated, paused, memory },
         tabs, selected, jobs: rows.reverse(), requests }
     }
-    if (action === 'send') return this.enqueue(this.effective(id,taskId), message, 'user')
+    if (action === 'send') return this.enqueue(this.effective(id,taskId), message, 'user', null, idempotency({}, idempotencyKey))
     if (action === 'jobs')
       return this.db
         .prepare(
@@ -317,11 +318,15 @@ export class Bots {
         )
         .all(id)
     if (action === 'cancel') {
-      this.db
-        .prepare(
-          "UPDATE bot_jobs SET status='cancelled',finished=? WHERE bot=? AND id=? AND status IN ('queued','waiting')",
-        )
-        .run(Date.now(), id, jobId)
+      const active = [...this.active.values()].find(job => job.bot === id && job.id === jobId)
+      if (active) {
+        active.controller.abort(botCancelled)
+      } else {
+        this.db.prepare("UPDATE bot_jobs SET status='cancelled',finished=? WHERE bot=? AND id=? AND status IN ('queued','waiting')")
+          .run(Date.now(), id, jobId)
+      }
+      this.state.onStatusChanged?.()
+      this.state.onNativeChange?.('bots')
       return {}
     }
     if (action === 'permission') {
@@ -403,7 +408,13 @@ export class Bots {
     if (action === 'save') {
       this.save(config, id)
       for (const task of this.tasks(id)) this.retry.delete(task.id)
-    } else if (action === 'clear') this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND finished IS NOT NULL').run(id)
+    } else if (action === 'clear' || action === 'clearTask') {
+      if (action === 'clearTask' && !taskId) missing()
+      if (taskId != null) {
+        if (!this.db.prepare('SELECT 1 FROM bot_tasks WHERE id=? AND bot=?').get(taskId, id)) missing()
+        this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND task=? AND finished IS NOT NULL').run(id, taskId)
+      } else this.db.prepare('DELETE FROM bot_jobs WHERE bot=? AND finished IS NOT NULL').run(id)
+    }
     else if (action === 'delete') this.transaction(() => {
       for (const task of this.tasks(id)) this.archive(task.id,true)
       this.db.prepare('DELETE FROM bots WHERE id=?').run(id)
@@ -423,7 +434,8 @@ export class Bots {
   addTask(bot, config, current) {
     const id = current?.id || randomUUID()
     const old = current && unpack(current)
-    const reuse = old?.service === 'github' && old.kind === config.kind
+    const filters = ['service', 'kind', 'labels', 'omitBots', 'omitDraft', 'branch', 'author', 'prerelease', 'filter', 'ignore', 'repos']
+    const reuse = old?.service === 'github' && filters.every(key => JSON.stringify(old[key]) === JSON.stringify(config[key]))
     const next = config.enabled && config.trigger !== 'webhook' ? nextRun(config, Date.now()) : null
     const clean = { ...config }
     for (const key of ['id','project','token','archived','unread','suspended','next','checked','result']) delete clean[key]
@@ -546,7 +558,7 @@ export class Bots {
               .prepare('UPDATE bot_tasks SET next=?,result=? WHERE id=?')
               .run(Date.now() + 5 * min, 'UTR-612', t.id)
             console.warn('UTR-612', t.id)
-          })
+          }).catch(() => console.warn('UTR-613'))
       }
       if (this.dispatching) {
         this.dispatchAgain = true
@@ -688,6 +700,9 @@ export class Bots {
           .prepare("UPDATE bot_jobs SET status='running',started=?,profile=? WHERE id=?")
           .run(job.started, profile.id, job.id)
         const controller = new AbortController()
+        controller.signal.addEventListener('abort', () => {
+          for (const approval of this.approvals.values()) if (approval.job === job.id) approval.respond('deny')
+        }, { once: true })
         this.active.set(bot.project, {
           ...job, policy: bot.policy, owner, controller, project: bot.project, restrictions:bot.restrictions,
           title:bot.name + ' · ' + bot.taskName,
@@ -734,7 +749,13 @@ export class Bots {
             : 'UTR-614: Could not start isolated bot session.',
       }
     }
+    if (controller.signal.reason === botCancelled || (!controller.signal.aborted && result.cancelled)) {
+      this.db.prepare("UPDATE bot_jobs SET status='cancelled',finished=? WHERE id=? AND status='running'")
+        .run(Date.now(), job.id)
+      return
+    }
     if (controller.signal.aborted) result = { error: 'UTR-645: Stopped by project security policy.' }
+    if (this.controller.signal.aborted) return
     if (
       result.error &&
       /usage[_ -]?limit[_ -]?exceeded|(?:weekly|usage|model|account|5[- ]?hour) limit (?:reached|exceeded|exhausted)|quota[_ -](?:exhausted|exceeded)|hit your usage limit|insufficient_quota|resource_exhausted/i.test(
@@ -745,7 +766,7 @@ export class Bots {
       this.db.prepare("UPDATE bot_jobs SET attempt=?,status='queued' WHERE id=?").run(JSON.stringify(attempts), job.id)
       return
     }
-    if (!this.controller.signal.aborted) this.finish(bot, job, result.response, result.error)
+    this.finish(bot, job, result.response, result.error)
   }
 
   finish(bot, job, response, error) {
@@ -768,6 +789,8 @@ export class Bots {
         event: event === 'quota' ? 'failed' : event,
         botQuota: event === 'quota',
         chat: job.task,
+        botId: job.bot,
+        taskId: job.task,
         project: bot.project,
         accountLabel: bot.name + ' · ' + bot.taskName,
         profile: job.profile,
@@ -778,7 +801,7 @@ export class Bots {
 
   authorize(request) {
     const job = [...this.active.values()].find((j) => j.id === request.chat.slice(4))
-    if (!job) return false
+    if (!job || job.controller.signal.aborted || this.controller.signal.aborted) return false
     const bot = this.effective(job.bot, job.task)
     const type = request.kind.split(':')[1]
     const key = type === 'github' ? 'github' : type + ':' + request.title.split(' · ').slice(1).join(' · ')

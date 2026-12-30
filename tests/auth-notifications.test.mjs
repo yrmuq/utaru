@@ -502,7 +502,7 @@ test('Firebase channel skips Android WebSocket alerts and deduplicates FCM push 
     assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 0)
     assert.equal(linuxWs.sent.filter(m => m.type === 'notification').length, 1)
 
-    await notifications.test('ru')
+    assert.equal((await notifications.test('ru')).sent, 1)
     assert.equal(fcmCalls.length, 2)
     assert.equal(androidWs.sent.filter(m => m.type === 'notification').length, 0)
     assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 0)
@@ -514,6 +514,17 @@ test('Firebase channel skips Android WebSocket alerts and deduplicates FCM push 
     assert.equal(androidWs.sent.filter(m => m.type === 'notification').length, 1)
     assert.equal(legacyAndroidWs.sent.filter(m => m.type === 'notification').length, 1)
     assert.equal(linuxWs.sent.filter(m => m.type === 'notification').length, 3)
+    notifications.update({ enabled: true, channel: 'firebase' })
+    await notifications.notify({ event: 'completed', accountLabel: 'Bot', project: 'demo', viewing: false, botId: 'bot1', taskId: 'task2' })
+    const data = fcmCalls.at(-1).message.data
+    assert.equal(data.botId, 'bot1')
+    assert.equal(data.taskId, 'task2')
+    assert.equal(data.deviceId, login1.device.id)
+    globalThis.fetch = async () => new Response('UNREGISTERED', { status: 404 })
+    await assert.rejects(notifications.test('ru'), { code: 'UTR-687' })
+    assert.equal(auth.fcmTargets().length, 0)
+    globalThis.fetch = async () => assert.fail('No destinations should skip network requests')
+    await assert.rejects(notifications.test('ru'), { code: 'UTR-687' })
   } finally {
     globalThis.fetch = origFetch
   }

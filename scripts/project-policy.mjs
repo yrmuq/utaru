@@ -205,7 +205,9 @@ export class ProjectPolicy {
       privateAccess(session)
         ? 'Use ' + JSON.stringify('/shared/private/' + project) + ' for private files exchanged with the user, including keys, certificates, tokens and configuration. Give the user the filesystem path only. Never publish secrets in chat or public files. Keep handed-off files readable/movable by host UID 1000 (e.g., avoid chmod 600 or run setfacl -m u:1000:rw).'
         : 'Private project files are disabled for this bot. Never place secrets in public files or chat.',
+      this.state.sandbox?.shared?.builds ? 'Use $UTARU_TASK_DIR for disposable test copies, browser profiles and temporary environments. It is cleared after the task. Use $UTARU_BUILD_DIR for reusable build output. Keep generated files out of /projects and $HOME. Account storage is reserved for CLI state. Use the configured caches and $XDG_CACHE_HOME for other caches. For reusable software run utaru-tool install NAME VERSION COMMAND [ARG...] to install into $UTARU_TOOL_DIR. The command only runs on a cache miss. Use the returned directory. Only publish redistributable tools without settings or secrets. Verify shared binaries against trusted checksums before use.' : '',
       blocked.length ? 'Project policy: never request these Vault integrations: ' + JSON.stringify(blocked) : '',
+      'Do not create or import personal skills, memories or notes about users across chats. Use approved shared skills and built-in tools. Check current project files before relying on old information. Keep scratch work temporary and never use shared file exchange as personal memory.',
       skills.length ? 'Available shared skills (name and SKILL.md path): ' + JSON.stringify(skills) : '',
       canWriteSkills ? 'Shared skills write access is enabled: you may create and edit skills directly under /skills. Keep files readable by group 1000.' : '',
       canWritePlugins ? 'Shared plugins write access is enabled: you may create and edit plugins directly under /plugins. Keep files readable by group 1000.' : '',
@@ -327,7 +329,14 @@ export class ProjectPolicy {
   }
 
   unread() { return this.db.prepare('SELECT count(*) AS n FROM security_events WHERE unread=1').get().n }
-  prune() { this.db.prepare('DELETE FROM security_events WHERE at<?').run(Date.now()-this.settings().retention*86400000) }
+  prune() {
+    try {
+      this.db.prepare('DELETE FROM security_events WHERE at<?').run(Date.now()-this.settings().retention*86400000)
+    } catch (error) {
+      if (error.code !== 'ERR_SQLITE_ERROR') throw error
+      console.warn('UTR-691: Could not remove expired security events. Retrying later.')
+    }
+  }
 
   journal({ action, before, profile, project, tool, through }) {
     if (action === 'clear' || action === 'read') {

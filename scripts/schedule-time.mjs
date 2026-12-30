@@ -36,16 +36,20 @@ function zonedParts(ms, timeZone) {
 }
 
 export function zonedWallTimeToUtcMs(year, month, day, hour, minute, timeZone = serverTimezone()) {
-  const desired = Date.UTC(year, month - 1, day, hour, minute, 0, 0)
-  let guess = desired
-  for (let i = 0; i < 3; i++) {
-    const actual = zonedParts(guess, timeZone)
-    const actualAsUtc = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute, actual.second, 0)
-    const diff = desired - actualAsUtc
-    if (diff === 0) break
-    guess += diff
+  const desired = Date.UTC(year, month - 1, day, hour, minute)
+  const wall = ms => {
+    const p = zonedParts(ms, timeZone)
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second)
   }
-  return guess
+  // Check both offsets around a transition, including half-hour clock changes.
+  const offsets = new Set([-1, 0, 1].map(day => {
+    const sample = desired + day * 86_400_000
+    return wall(sample) - sample
+  }))
+  const matches = [...offsets].map(offset => desired - offset).filter(t => wall(t) === desired)
+  if (!matches.length) throw new Fault('UTR-685', 'This time does not exist on the selected date. Use a timer.')
+  if (matches.length > 1) throw new Fault('UTR-686', 'This time occurs twice on the selected date. Use a timer.')
+  return matches[0]
 }
 
 export function computeNextTimeMs(hour, minute, nowMs = Date.now(), timeZone = serverTimezone()) {
@@ -53,19 +57,9 @@ export function computeNextTimeMs(hour, minute, nowMs = Date.now(), timeZone = s
     throw new Fault('UTR-255', 'Enter a valid 24-hour time or timer duration.')
   }
   const today = zonedParts(nowMs, timeZone)
-  let runAt = zonedWallTimeToUtcMs(today.year, today.month, today.day, hour, minute, timeZone)
-  if (runAt <= nowMs) {
-    const tomorrow = new Date(Date.UTC(today.year, today.month - 1, today.day + 1))
-    runAt = zonedWallTimeToUtcMs(
-      tomorrow.getUTCFullYear(),
-      tomorrow.getUTCMonth() + 1,
-      tomorrow.getUTCDate(),
-      hour,
-      minute,
-      timeZone,
-    )
-  }
-  return runAt
+  const passed = hour * 60 + minute <= today.hour * 60 + today.minute
+  const date = new Date(Date.UTC(today.year, today.month - 1, today.day + (passed ? 1 : 0)))
+  return zonedWallTimeToUtcMs(date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), hour, minute, timeZone)
 }
 
 export function computeTimerMs(hours, minutes, nowMs = Date.now()) {

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { filesystemArgs } from '../scripts/sandbox.mjs'
-import { migrateExchange, PrivateFiles } from '../scripts/exchange.mjs'
+import { migrateExchange, PrivateFiles, PublicFiles } from '../scripts/exchange.mjs'
 import { ProjectUploads } from '../scripts/uploads.mjs'
 
 test('preserves Utaru preferences and Antigravity turn timing across a restart', t => {
@@ -18,27 +18,35 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   const profile = state.addProfile('antigravity', 'Test account')
   const chat = { profile: profile.id, project: 'project', chat: 'test-chat' }
+  const padding = {
+    chatUserPaddingTop: 1, chatUserPaddingBottom: 2, chatUserPaddingLeft: 3, chatUserPaddingRight: 4,
+    chatAgentPaddingTop: 5, chatAgentPaddingBottom: 6, chatAgentPaddingLeft: 7, chatAgentPaddingRight: 8,
+  }
   const preferences = {
-    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: true, buildDays: 7, cacheDays: 14,
     headerHeightPx: 54, brandLogoSize: 41, chatWorkTitleOffset: 2, chatWorkCodeOffset: 1,
     chatWorkRowHeight: 34, chatUserWidth: 62, chatAgentWidth: 85,
     chatInputRadius: 16, chatInputBottomMargin: 20, chatInputTopGap: 18,
     chatInputToolbarGap: 12, chatInputSideGap: 24,
   }
-  state.savePreferences(preferences)
+  state.savePreferences({ ...preferences, ...padding })
   state.saveChatTiming(chat, 1, 'digest', 1_000)
   state.saveChatTiming(chat, 1, 'digest', 1_000, 2_000, true)
   state.saveChatMode(chat, 'never')
   state.db.close()
   state = new State(root, root, {}, {})
+  assert.deepEqual(state.preferences(), { ...preferences, ...padding })
+  state.savePreferences({ chatUserPaddingTop: -4, chatAgentPaddingRight: 200, chatAgentPaddingLeft: '18' })
+  assert.deepEqual(state.preferences(), { ...preferences, ...padding, chatUserPaddingTop: 0, chatAgentPaddingRight: 80 })
+  state.savePreferences(Object.fromEntries(Object.keys(padding).map(key => [key, null])))
   assert.deepEqual(state.preferences(), preferences)
   assert.equal(state.chatMode(chat), 'never')
   assert.deepEqual({ ...state.chatTimings(chat).get(1) },
     { ordinal: 1, digest: 'digest', sentAt: 1_000, durationMs: 2_000, completed: 1 })
-  state.savePreferences({ chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47', chatThemeLight: 'auto', chatThemeDark: 'auto' })
+  state.savePreferences({ buildDays: -1, cacheDays: -5, chatWorkRowHeight: 200, chatAgentWidth: 30, chatInputRadius: 90, chatUserWidth: '47', chatThemeLight: 'auto', chatThemeDark: 'auto' })
   assert.deepEqual(state.preferences(), { ...preferences, chatWorkRowHeight: 100, chatAgentWidth: 30, chatInputRadius: 48 })
   state.savePreferences({
-    sidebarShowAddButtons: false, headerHeightPx: 46, brandLogoSize: 39,
+    sidebarShowAddButtons: false, buildDays: 0, cacheDays: 0, headerHeightPx: 46, brandLogoSize: 39,
     chatWorkTitleOffset: -1, chatWorkCodeOffset: -2, chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
     chatInputToolbarGap: 10, chatInputSideGap: 18,
@@ -46,7 +54,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   state.db.close()
   state = new State(root, root, {}, {})
   assert.deepEqual(state.preferences(), {
-    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: false,
+    chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest', sidebarShowAddButtons: false, buildDays: 0, cacheDays: 0,
     headerHeightPx: 46, brandLogoSize: 39, chatWorkTitleOffset: -1, chatWorkCodeOffset: -2,
     chatWorkRowHeight: 28, chatUserWidth: 75, chatAgentWidth: 75,
     chatInputRadius: 10, chatInputBottomMargin: 13, chatInputTopGap: 14,
@@ -60,7 +68,7 @@ test('preserves Utaru preferences and Antigravity turn timing across a restart',
   })
   state.db.close()
   state = new State(root, root, {}, {})
-  assert.deepEqual(state.preferences(), { chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest' })
+  assert.deepEqual(state.preferences(), { buildDays: 0, cacheDays: 0, chatDensity: 'minimal', chatTheme: 'auto', chatThemeLight: 'silver', chatThemeDark: 'custom:Forest' })
 })
 
 test('preserves the existing account order during migration and persists reordered accounts', t => {
@@ -139,6 +147,34 @@ test('persists project order by account through migration, rename and reassignme
   state = new State(root, projects, sandbox, sessions)
   assert.deepEqual(await order(first), ['renamed', 'beta'])
   assert.deepEqual(await order(second), ['alpha', 'other'])
+})
+
+test('an unavailable build mount prevents moving projects and retrying an unfinished move', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-build-mount-'))
+  const projects = join(root, 'projects')
+  mkdirSync(projects)
+  const shared = { buildsUnavailable: true }
+  const state = new State(root, projects, { shared, metadata: async () => [] }, { list: () => [], forProject: () => false })
+  t.after(() => {
+    state.db.close()
+    rmSync(root, { force: true, recursive: true })
+  })
+  await state.initializeAccounts()
+  state.create('one', null)
+  const profile = state.addProfile('codex', 'One')
+  await state.bind('one', profile.id)
+  const blocked = { code: 'UTR-681', status: 503 }
+  await assert.rejects(state.mutate('rename', 'one', 'two'), blocked)
+  await assert.rejects(state.mutate('delete', 'one', 'one'), blocked)
+  assert.deepEqual((await state.list()).pending, [])
+  state.db.prepare("INSERT INTO operations VALUES (?, 'rename', 'one', 'two')").run('retry-id')
+  await assert.rejects(state.retry('retry-id'), blocked)
+  assert.deepEqual(readdirSync(projects), ['one'])
+  assert.equal((await state.list()).pending.length, 1)
+  shared.buildsUnavailable = false
+  await state.retry('retry-id')
+  assert.deepEqual(readdirSync(projects), ['two'])
+  assert.deepEqual((await state.list()).pending, [])
 })
 
 test('assigns a project once and recovers a cross-account rename before deleting it', async t => {
@@ -257,6 +293,36 @@ test('exchange migration retains private folders, avoids collisions and runs onc
   assert.deepEqual(readdirSync(publicDir).sort(), ['nested', 'report', 'report (1)'])
 })
 
+test('conflicting exchange files block only the affected project grants across restarts', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-exchange-start-'))
+  t.after(() => rmSync(root, { force: true, recursive: true }))
+  const projects = join(root, 'projects')
+  for (const project of ['homepage', 'other', 'working']) mkdirSync(join(projects, project), { recursive: true })
+  const { publicDir, privateDir } = migrateExchange(join(root, 'shared'))
+  const shared = { projects, exchange: publicDir, publicFiles: new PublicFiles(publicDir), privateFiles: new PrivateFiles(privateDir) }
+  const args = project => filesystemArgs({ shared, project, writable: true })
+  writeFileSync(join(publicDir, 'homepage'), 'untouched')
+  symlinkSync(publicDir, join(privateDir, 'other'))
+  const warn = t.mock.method(console, 'warn', () => {})
+  for (let i = 0; i < 2; i++) {
+    const state = new State(root, projects, { shared }, {})
+    try { await state.initializeAccounts() }
+    finally { state.db.close() }
+    assert.ok(args('working').includes(join(publicDir, 'working')))
+    assert.ok(args('working').includes(join(privateDir, 'working')))
+    assert.throws(() => args('homepage'), { code: 'UTR-655' })
+    assert.throws(() => args('other'), { code: 'UTR-656' })
+    assert.equal(readFileSync(join(publicDir, 'homepage'), 'utf8'), 'untouched')
+    assert.deepEqual(readdirSync(join(privateDir, 'homepage')), [])
+    assert.deepEqual(readdirSync(join(publicDir, 'other')), [])
+  }
+  assert.deepEqual(warn.mock.calls.map(call => call.arguments[0]).sort(), ['UTR-655', 'UTR-655', 'UTR-656', 'UTR-656'])
+  rmSync(join(publicDir, 'homepage'))
+  rmSync(join(privateDir, 'other'))
+  assert.ok(args('homepage').includes(join(publicDir, 'homepage')))
+  assert.ok(args('other').includes(join(privateDir, 'other')))
+})
+
 test('migration and private grants reject directory symlinks and can retry', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-retry-'))
   t.after(() => rmSync(root, { force: true, recursive: true }))
@@ -283,6 +349,13 @@ test('only the assigned current project has a writable Landlock rule', () => {
   const args = { shared, home: '/source/account', runtime: '/source/runtime', project: 'my project' }
   const readOnly = filesystemArgs(args)
   const owned = filesystemArgs({ ...args, writable: true })
+  for (const writable of [true, false]) {
+    const managed = filesystemArgs({ ...args, writable, builds: { writable: ['/builds/output'] } })
+    assert.equal(managed[managed.indexOf(args.home) - 1], '--account')
+    assert.equal(managed[managed.indexOf('/builds/output') - 1], '--write')
+    assert.equal(managed[managed.indexOf(shared.utilities) - 1], '--exec')
+  }
+  assert.equal(owned[owned.indexOf(args.home) - 1], '--write')
   for (const session of [readOnly, owned]) {
     const rules = session.flatMap((path, i) => /^\/var(\/|$)/.test(path) ? [[session[i - 1], path]] : [])
     assert.deepEqual(rules, [['--read', '/var/lib/dpkg']])
@@ -698,4 +771,75 @@ test('chat drafts persist across restarts, reject stale writes, clear with tombs
   state.saveDraft({ profile: acc.id, project: 'beta', chat: 'new', text: 'Temp', skills: [] })
   await state.mutate('delete', 'beta', 'beta')
   assert.deepEqual(state.readDraft({ profile: acc.id, project: 'beta', chat: 'new' }), { text: '', skills: [], updatedAt: 0 })
+})
+
+test('sent revisions, future clocks and deleted or renamed projects cannot overwrite a newer draft', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-draft-'))
+  const state = new State(root, root, { metadata: async () => [] }, { list: () => [], forProject: () => false })
+  t.after(() => { state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const profile = state.addProfile('codex', 'Drafts').id
+  for (const name of ['alpha', 'beta']) state.create(name, profile)
+  const key = { profile, project: 'alpha', chat: 'new' }
+  const now = Date.now()
+  state.clearDraft(key, now)
+  assert.equal(state.saveDraft({ ...key, text: 'late', updatedAt: now }).text, '')
+  state.saveDraft({ ...key, text: 'next', updatedAt: now + 30_000 })
+  state.clearDraft(key, now + 15_000)
+  assert.equal(state.readDraft(key).text, 'next')
+  state.clearDraft(key, now + 30_000)
+  assert.ok(state.readDraft(key).updatedAt > now + 30_000)
+  assert.equal(state.saveDraft({ ...key, text: 'previous', updatedAt: now + 15_000 }).text, '')
+  await state.mutate('rename', 'alpha', 'moved')
+  assert.throws(() => state.saveDraft({ ...key, text: 'arrived after rename' }), { code: 'UTR-014' })
+  state.db.prepare("INSERT INTO chat_drafts VALUES(?, 'alpha', 'new', 'legacy', '[]', ?)").run(profile, now)
+  state.saveDraft({ ...key, project: 'beta', text: 'keep this' })
+  await state.mutate('rename', 'beta', 'alpha')
+  assert.equal(state.readDraft(key).text, 'keep this')
+  assert.equal(state.db.prepare('SELECT text FROM retired_drafts').get().text, 'legacy')
+  assert.equal((await state.list()).pending.length, 0)
+  state.db.exec('BEGIN')
+  for (let i = 0; i < 513; i++) state.saveDraft({ ...key, chat: crypto.randomUUID(), text: 'other', updatedAt: now + 60_000 })
+  state.db.exec('COMMIT')
+  assert.equal(state.readDraft(key).text, 'keep this')
+})
+
+test('recovery moves related chat data together, reports partial failures and scans only once per batch', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-recovery-'))
+  let scans = 0, moves = 0
+  const sandbox = { metadata: async (account, action, payload) => {
+    if (action === 'diagnose') {
+      scans++
+      if (account.label === 'Unavailable') throw new Error('test failure')
+    }
+    if (action === 'recover') {
+      moves++
+      if (payload.project === 'bad') throw new Error('test failure')
+    }
+    return []
+  } }
+  const state = new State(root, root, sandbox, { list: () => [], forProject: () => false })
+  t.after(() => { state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const profile = state.addProfile('codex', 'Main').id
+  const offline = state.addProfile('codex', 'Unavailable').id
+  for (const name of ['a','b','bad']) state.create(name, profile)
+  const id = crypto.randomUUID()
+  const old = { profile, project: 'a', chat: id }
+  const dest = { ...old, project: 'b' }
+  state.saveDraft({ ...old, text: 'writing' })
+  state.saveQueue(old, [{ text: 'queued' }])
+  state.addScheduled({ ...old, text: 'scheduled', runAt: Date.now() + 60_000 })
+  const failed = crypto.randomUUID()
+  const result = await state.recoverAll([{ profile, project: 'b', id }, { profile, project: 'bad', id: failed }])
+  assert.equal(scans, 2)
+  assert.deepEqual(result.unavailable, [offline])
+  assert.deepEqual(result.failures, [{ profile, id: failed, code: 'UTR-018' }])
+  assert.equal(state.readDraft(dest).text, 'writing')
+  assert.equal(state.readQueue(dest)[0].text, 'queued')
+  assert.equal(state.listScheduled(dest)[0].text, 'scheduled')
+  assert.equal(state.listScheduled(old).length, 0)
+  state.saveDraft({ ...old, text: 'conflict' })
+  await assert.rejects(state.recoverChat({ profile, id, project: 'a' }), { code: 'UTR-017' })
+  assert.equal(moves, 2)
+  assert.equal(state.readDraft(dest).text, 'writing')
+  assert.equal(state.readDraft(old).text, 'conflict')
 })

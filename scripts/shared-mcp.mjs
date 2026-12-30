@@ -27,6 +27,10 @@ export class RemoteMcp {
     return this.entry.name
   }
 
+  get signal() {
+    return this.#stopped.signal
+  }
+
   get status() {
     return this.#active()?.url ? 'authorization' : this.entry.connected ? 'connected' : 'idle'
   }

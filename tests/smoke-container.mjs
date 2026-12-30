@@ -141,6 +141,16 @@ async function terminal(profile, project, mode, chat, input, marker, interact, l
 }
 
 try {
+  docker('run', '--rm', '--network', 'none', '--entrypoint', 'sh', image, '-ec', `
+    test -x /usr/local/bin/gh
+    test -x /usr/local/bin/utaru-chrome-mcp
+    test -x /usr/local/bin/chromium
+    test ! -e /usr/bin/pebble
+    test -e /var/lib/dpkg/status
+    test "$(id -u coder)" = 1000
+    test -z "$(find /opt/utaru/node_modules "$PLAYWRIGHT_BROWSERS_PATH" /usr/local/bin/mise -newermt @0 -print -quit)"
+    node -e "require('node:fs').accessSync(require('playwright-core').chromium.executablePath(), 1)"
+  `)
   execFileSync('bash', ['tests/proxy-smoke.sh', image], { stdio: 'inherit' })
   docker('run', '--rm', '--network', 'none', '-v', process.cwd() + '/scripts/agent-skills:/skills:ro',
     '--entrypoint', 'node', image, '--input-type=module', '-e', `
@@ -153,8 +163,10 @@ try {
         { uid: 20001, gid: 1000 })
     `)
   console.log('Verified shared skill access on a read-only bind mount.')
-  const openOrigin = startContainer(openContainer)
+  const openOrigin = startContainer(openContainer, '-v', '/builds', '-v', '/utilities', '-e', 'UTARU_PROXY=true')
   await until(async () => (await fetch(openOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'open container health')
+  assert.equal((await (await fetch(openOrigin + '/livez')).json()).ready, true)
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
   const runtime = docker('exec', openContainer, 'node', '--version')
   assert.equal(runtime, readFileSync('scripts/install-node.sh', 'utf8').match(/^version=(v[\d.]+)$/m)?.[1])
   console.log('Verified container Node.js', runtime)
@@ -172,7 +184,31 @@ try {
   const openCookie = (setupRes.headers.get('set-cookie') || '').split(';')[0]
   assert.ok(openCookie.startsWith('utaru_session='))
   assert.equal((await fetch(openOrigin + '/api/state', { headers: { Cookie: openCookie } })).status, 200)
+  const createProfile = await fetch(openOrigin + '/api/profiles', {
+    method: 'POST', headers: { Cookie: openCookie, Origin: openOrigin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Upgrade test', provider: 'codex' }),
+  })
+  assert.equal(createProfile.status, 200)
+  const upgrade = await createProfile.json()
+  assert.equal(upgrade.folder, 'codex-1')
+  assert.ok(Number.isInteger(upgrade.uid))
   docker('exec', openContainer, 'sh', '-ec', `
+    mkdir -p /core/codex-1/.codex/skills/extra /core/codex-1/.npm/_cacache
+    printf 'old' > /core/codex-1/.codex/skills/extra/SKILL.md
+    printf 'preserved' > /core/codex-1/.npm/_cacache/data
+    git init -q /projects/previous
+    cd /projects/previous
+    printf '/target/\\n' > .gitignore
+    mkdir -p target/debug/build
+    touch Cargo.toml target/.rustc_info.json target/debug/.cargo-lock
+    printf 'Signature: 8a477f597d28d172789f06886806bc55' > target/CACHEDIR.TAG
+    printf 'recovered' > target/debug/build/result
+    mkdir -p .tools/jdk/bin
+    printf '/.tools/\\n' >> .gitignore
+    printf 'JAVA_VERSION="21"' > .tools/jdk/release
+    printf 'sample' > .tools/jdk/bin/java
+    chmod -R a+rX /projects/previous
+    unlink /builds/.imported-v4
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -182,9 +218,26 @@ try {
   docker('restart', openContainer)
   const restartedOrigin = 'http://' + docker('port', openContainer, '7681/tcp')
   await until(async () => (await fetch(restartedOrigin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'restarted container health')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v1')
+  docker('exec', openContainer, 'test', '!', '-e', '/core/.personal-review')
+  const oldSkill = '/core/codex-1/.codex/skills/extra/SKILL.md'
+  docker('exec', openContainer, 'test', '!', '-e', oldSkill)
+  assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
+  assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v4')
+  assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/target'), /^\/builds\/apps\/\.recovered\//)
+  assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/.tools/jdk'), /^\/utilities\/versions\/\.recovered\//)
+  assert.equal(docker('exec', openContainer, 'cat', '/projects/previous/target/debug/build/result'), 'recovered')
+  console.log('Verified persistent build and tool volumes on first launch and restart with an existing account.')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a:%u:%g', '/skills/imported/SKILL.md'), '640:1000:1000')
   assert.equal(docker('exec', openContainer, 'stat', '-c', '%a', '/tmp/unshared'), '600')
   const cookie = { headers: { Cookie: openCookie } }
+  assert.equal((await fetch(restartedOrigin + '/api/storage')).status, 401)
+  const storage = await (await fetch(restartedOrigin + '/api/storage', cookie)).json()
+  assert.equal(storage.persistent, true)
+  assert.ok(storage.summary.completed >= 3 && storage.summary.failed === 0)
+  assert.ok(storage.sizes.core > 0 && storage.cache > 0)
+  assert.ok(storage.projects.some(project => project.name === 'previous' && project.builds > 0))
   assert.equal((await fetch(restartedOrigin + '/api/skills')).status, 401)
   assert.deepEqual(await (await fetch(restartedOrigin + '/api/skills', cookie)).json(),
     [{ name: 'Shared', path: '/skills/imported/SKILL.md' }])
@@ -192,8 +245,8 @@ try {
   assert.match(docker('exec', openContainer, 'sh', '-ec',
     "printf 'RESET\\n' | script -qec utaru-reset-2fa /dev/null"), /2FA disabled/)
   assert.equal((await fetch(restartedOrigin + '/api/state', cookie)).status, 401)
-  docker('rm', '-f', openContainer)
-  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755',
+  docker('rm', '-fv', openContainer)
+  origin = startContainer(name, '--tmpfs', '/terminal:mode=0755', '--tmpfs', '/builds:mode=0755,exec',
     '-e', `UTARU_WEB_PASSWORD=${password}`, '-e', `UTARU_WEBHOOK_TOKEN=${webhookToken}`)
   await until(async () => (await fetch(origin + '/healthz', { signal: AbortSignal.timeout(1000) })).ok, 'container health')
   assert.equal((await fetch(origin + '/api/state')).status, 401)
@@ -227,6 +280,7 @@ try {
   assert.equal((await fetch(origin + '/api/state', { headers: nativeHeaders(linux.token) })).status, 401)
   assert.equal((await nativeApi(linux.token, 'info')).apiVersion, 1)
   assert.ok((await nativeApi(android.token, 'openapi.json')).paths['/profiles'].post)
+  await nativeApi(android.token, 'mobile/status')
   await nativeApi(android.token, 'sessions/start', { mode: 'shell' }, 400)
   await nativeApi(linux.token, 'auth/device-session', {}, 404)
   const events = await nativeSocket(android.token, 'events')
@@ -244,6 +298,7 @@ try {
   await nativeApi(linux.token, 'auth/devices/revoke', { id: android.id })
   assert.equal((await revoked)[0], 4001)
   await nativeApi(android.token, 'state', undefined, 401)
+  await nativeApi(android.token, 'mobile/status', undefined, 401)
   console.log('Verified native API login, state sync, duplicate submission protection and socket revocation.')
   const page = await fetch(origin + '/', { headers: { Cookie: sessionCookie } })
   const markup = await page.text()
@@ -253,7 +308,7 @@ try {
   assert.match(page.headers.get('content-security-policy'), /frame-ancestors 'none'/)
   const shellScripts = [...markup.matchAll(/<script\b[^>]*\bsrc="(\/[^"]+)"/g)].map(match => match[1])
   for (const script of ['/vendor/marked.js', '/vendor/purify.js', '/ui/chat-markup.js', '/ui/chat-files.js', '/ui/appearance-menu.js',
-    '/ui/theme-editor.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
+    '/ui/icons.js', '/ui/workspace.js', '/ui/dialogs.js', '/ui/settings.js', '/ui/theme-demo.js', '/ui/proxy.js', '/ui/packages.js', '/ui/plugins.js', '/ui/project-policy.js', '/ui/github-projects.js',
     '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
     assert.ok(shellScripts.includes(script), script)
   }
@@ -264,7 +319,7 @@ try {
     await asset.arrayBuffer()
   }
   const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
-  for (const style of ['/style.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+  for (const style of ['/style.css', '/workspace.css', '/dialogs.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
     assert.ok(shellStyles.includes(style), style)
   }
   for (const style of shellStyles) {
@@ -344,7 +399,7 @@ try {
   assert.deepEqual(editedTheme, { ...edit, mode: 'dark', legacy: false, name: 'Forest', backgroundImage: null })
   assert.match(docker('exec', name, 'cat', '/terminal/themes/Forest/Forest.ini'), /^theme = Black\n# Interface\n[\s\S]*input = #225588/)
   assert.deepEqual((await api('/api/appearance?refresh=1')).themes, [editedTheme, createdTheme])
-  const preferences = { sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
+  const preferences = { buildDays: 0, sidebarWidth: 345, sidebarOpen: false, expanded: ['one'] }
   await api('/api/preferences', preferences)
   assert.deepEqual((await api('/api/state')).preferences, preferences)
   const catalog = await api('/themes.json')
@@ -365,15 +420,10 @@ try {
   assert.match(docker('exec', name, 'git', 'config', '--system', '--get-all', 'credential.https://github.com.helper'), /!\/usr\/bin\/gh auth git-credential/)
   for (const profile of [operator, reviewer, codex]) docker('exec', name, 'test', '-d', '/core/' + profile.folder)
   docker('exec', name, 'sh', '-ec', `
-    mkdir -p /core/${operator.folder}/.gemini/config/skills/personal /core/${codex.folder}/.codex
     install -d -o 1000 -g 1000 -m 2700 /skills/shared
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/shared/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' 'shared' > /skills/shared/SKILL.md
-    printf 'personal' > /core/${operator.folder}/.gemini/config/skills/personal/SKILL.md
     printf '%s' '{"entries":[{"path":"/personal-skills"}]}' > /core/${operator.folder}/.gemini/config/skills.json
-    ln -s /skills /core/${codex.folder}/.codex/skills
-    chown -R ${operator.uid}:1000 /core/${operator.folder}/.gemini
-    chown -R ${codex.uid}:1000 /core/${codex.folder}/.codex
   `)
   for (const [folder, account] of [['one', operator], ['two', reviewer]]) {
     await api('/api/projects', { name: folder, profile: account.id })
@@ -389,15 +439,18 @@ try {
   await until(async () => (await api('/api/skills')).some(s => s.path === '/skills/shared/SKILL.md'),'shared skill scan')
   await api('/api/policy',{ project:'one',policy:{skills:['/skills/shared/SKILL.md']} })
   assert.deepEqual(await api('/api/skills?project=two'),[])
-  const schedule = { profile: operator.id, project: 'one', chat: chats.antigravity, kind: 'timer', minutes: 45,
+  const scheduleScope = { profile: operator.id, project: 'one', chat: chats.antigravity }
+  const schedule = { ...scheduleScope, kind: 'timer', minutes: 45,
     files: [{ name: 'sample.txt', kind: 'text', data: 'YWJj' }], text: '' }
   const { items: [pending] } = await api('/api/schedule', schedule)
   assert.deepEqual(pending.labels, ['sample.txt'])
   assert.equal(pending.files, undefined)
-  const assets = await api('/api/schedule?' + new URLSearchParams({ project: 'one', profile: operator.id,
-    chat: chats.antigravity, id: pending.id }))
+  const timer = { ...scheduleScope, id: pending.id }
+  const rejected = await api('/api/schedule/delete', { ...timer, chat: randomUUID() }, 404)
+  assert.equal(rejected.code, 'UTR-257')
+  const assets = await api('/api/schedule?' + new URLSearchParams(timer))
   assert.deepEqual(assets.files, schedule.files)
-  await api('/api/schedule/delete', { id: pending.id })
+  assert.deepEqual((await api('/api/schedule/delete', timer)).items, [])
   await api('/api/projects', { name: 'reorder fixture', profile: operator.id })
   await api('/api/projects/reorder', { name: 'reorder fixture', profile: operator.id, before: 'one' })
   const ordered = (await api('/api/state')).projects.filter(project => project.profile === operator.id).map(project => project.name)
@@ -406,15 +459,24 @@ try {
   await api('/api/projects/delete', { name: 'reorder fixture', confirm: 'reorder fixture' })
   await Promise.all([
     terminal(operator.id, 'one', 'shell', null,
-      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && test -r ~/.gemini/config/skills/personal/SKILL.md && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
+      "umask 022; grep -q shared /skills/shared/SKILL.md && ! test -w /skills/shared/SKILL.md && ! mkdir ~/.gemini/config/skills/personal 2>/dev/null && ! mkdir ~/.agents/skills/personal 2>/dev/null && test -r /projects/two/seed && ! test -r /core/agy-2 && grep -q '^CapEff:[[:space:]]*0000000000000000$' /proc/self/status && printf 'ok' > ./own && ! touch /projects/two/foreign 2>/dev/null && test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7681/api/state) = 403 && printf '\\nUTARU_WRITE_%s\\n' OK",
       'UTARU_WRITE_OK'),
     terminal(reviewer.id, 'two', 'shell', null,
       "test -r /projects/one/seed && printf 'ok' > ./own && ! touch /projects/one/foreign 2>/dev/null && printf '\\nUTARU_PEER_%s\\n' OK",
       'UTARU_PEER_OK'),
   ])
+  await terminal(operator.id, 'one', 'shell', null,
+    `! mkdir "$HOME/temporary-build" 2>/dev/null && ! mkdir "$HOME/.local/temporary-tools" 2>/dev/null && touch "$XDG_CACHE_HOME/smoke" "$UTARU_BUILD_DIR/output" && printf '\\nUTARU_STORAGE_%s\\n' OK`,
+    'UTARU_STORAGE_OK')
+  await terminal(operator.id, 'one', 'shell', null,
+    `test -w "$UTARU_BUILD_DIR" && test -w "$CARGO_HOME" && test -d "$TMPDIR" && test -w "$UTARU_TASK_DIR" && test "$TMPDIR" != "$UTARU_BUILD_DIR" && utaru-tool install demo 1 sh -c 'echo ok > "$UTARU_TOOL_DIR/test"' && printf '\\nUTARU_TOOL_%s\\n' READY`,
+    'UTARU_TOOL_READY')
+  await terminal(reviewer.id, 'two', 'shell', null,
+    `dir=$(utaru-tool install demo 1 false) && grep -q ok "$dir/test" && ! test -w "$dir/test" && printf '\\nUTARU_TOOL_%s\\n' REUSED`,
+    'UTARU_TOOL_REUSED')
   const skillsManifest = '/core/' + operator.folder + '/.gemini/config/skills.json'
   assert.deepEqual(JSON.parse(docker('exec', name, 'cat', skillsManifest)).entries, [
-    { path: '/personal-skills' }, { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
+    { path: '/skills' }, { path: '/opt/utaru/scripts/agent-skills' },
   ])
   assert.equal(docker('exec', name, 'cat', '/projects/one/own'), 'ok')
   assert.equal(docker('exec', name, 'cat', '/projects/two/own'), 'ok')
@@ -530,7 +592,7 @@ try {
     "test -r ./seed && test -r ./own && ! chmod 600 ./own 2>/dev/null && ! touch ./denied 2>/dev/null && printf '\\nUTARU_READ_%s\\n' OK", 'UTARU_READ_OK')
   docker('exec', name, 'test', '!', '-e', '/projects/one/denied')
   await terminal(codex.id, 'one', 'shell', null,
-    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
+    "test -r /etc/codex/skills/shared/SKILL.md && ! test -L ~/.codex/skills && ! mkdir ~/.codex/skills/personal 2>/dev/null && ! touch ~/.codex/memories/MEMORY.md 2>/dev/null && test -r ~/.codex/skills/utaru-vault/SKILL.md && ! test -e /skills/utaru-vault && printf 'changed' > ./after && printf 'ok' > ./own && printf '\\nUTARU_MOVE_%s\\n' OK", 'UTARU_MOVE_OK')
   await terminal(codex.id, 'one', 'shell', null,
     "setsid sh -c 'echo $$ > ./detached-pid; exec sleep 300' < /dev/null > /dev/null 2>&1 & while ! test -s ./detached-pid; do sleep .05; done; printf '\\nUTARU_DETACH_%s\\n' OK",
     'UTARU_DETACH_OK')
@@ -538,6 +600,8 @@ try {
   assert.match(detached, /^\d+$/)
   docker('exec', name, 'test', '!', '-e', `/proc/${detached}`)
 
+  // Force the background-poll order even when this test runs in under a minute.
+  assert.equal((await api('/api/usage/' + reviewer.id)).issue, 'setup')
   const seed = String.raw`
     import { mkdirSync, writeFileSync } from 'node:fs'
     import { DatabaseSync } from 'node:sqlite'
@@ -564,6 +628,7 @@ try {
     }
     const emit = event => "printf '%s\\n' '" + JSON.stringify(event) + "'"
     fixture('antigravity', 'agy', [
+      'if test "$1" = --disable-memory; then shift; if test "$1" = --version; then echo 1.6.4; exit 0; fi; fi',
       'if test "$1" = --help; then echo "  --no-server   Standalone session"; exit 0; fi',
       'if test "$1" = --no-server; then shift; fi',
       'test "$AGY_CLI_DISABLE_AUTO_UPDATE" = true || exit 1',
@@ -607,9 +672,14 @@ try {
       'fi',
     ])
     fixture('codex', 'codex', [
-      'if test "$1" = -c; then',
+      'if test "$1" = -c && test "$2" != features.memories=false; then',
       '  test "$UTARU_SHARED_AUTH_CHAT" = 1 && test -S "$UTARU_SHARED_AUTH_SOCK" || exit 1',
       '  case "$2" in shell_environment_policy.set=*UTARU_SHARED_AUTH_SOCK=*"$UTARU_SHARED_AUTH_SOCK"*) shift 2 ;; *) exit 1 ;; esac',
+      'fi',
+      'if test "$1" = -c; then',
+      '  test "$2" = features.memories=false && test "$4" = features.external_agent_memory_import=false || exit 1',
+      '  test "$6" = memories.generate_memories=false && test "$8" = memories.use_memories=false || exit 1',
+      '  shift 8',
       'fi',
       'case "$HOME" in /run/utaru/bot-*/home)',
       '  set -e',
@@ -739,9 +809,10 @@ try {
     assert.deepEqual(policy.plugins,[])
     await api('/api/policy',{project,policy:{...policy,plugins:['shared']}})
   }
-  for (const profile of [operator, codex]) {
-    docker('exec', name, 'chown', '-R', String(profile.uid) + ':1000', '/core/' + profile.folder)
-  }
+  docker('exec', name, 'chown', String(operator.uid) + ':1000',
+    '/core/' + operator.folder + '/.gemini/antigravity-cli/conversation_summaries.db')
+  docker('exec', name, 'chown', String(codex.uid) + ':1000',
+    '/core/' + codex.folder + '/.codex/auth.json', '/core/' + codex.folder + '/.codex/state_5.sqlite')
   docker('exec', name, 'chown', '-R', '1000:1000', '/core/cli/antigravity')
   const codexTheme = '/api/profiles/' + codex.id + '/theme'
   await api(codexTheme, { theme: 'tokyo night' }, 400)
@@ -763,7 +834,7 @@ try {
   assert.equal(docker('exec', name, 'cat', '/projects/one moved/after'), 'changed')
   assert.equal(docker('exec', name, 'cat', '/shared/private/one moved/key'), 'fixture')
   const agyUsage = await api('/api/usage/' + reviewer.id)
-  assert.equal(agyUsage.windows[0].remaining, 62)
+  assert.equal(agyUsage.windows[0]?.remaining, 62, agyUsage.issue)
   assert.equal(agyUsage.availableResets, undefined)
   const codexUsage = '/api/usage/' + codex.id
   const quota = await api(codexUsage)
@@ -1072,5 +1143,5 @@ EOF`)
   process.exitCode = 1
 } finally {
   try { docker('rm', '-f', name) } catch {}
-  try { docker('rm', '-f', openContainer) } catch {}
+  try { docker('rm', '-fv', openContainer) } catch {}
 }

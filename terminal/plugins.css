@@ -133,7 +133,7 @@
 }
 .package-workspace {
   display: grid; grid-template-columns: minmax(180px, 26%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
-  flex: 1; min-height: 140px; border: 1px solid var(--border); border-radius: 7px; overflow: hidden;
+  flex: 1; min-height: 0; border: 1px solid var(--border); border-radius: 7px; overflow: hidden;
 }
 .package-tree, .package-code { display: flex; flex-direction: column; min-width: 0; overflow: auto; }
 .package-tree { border-inline-end: 1px solid var(--border); }

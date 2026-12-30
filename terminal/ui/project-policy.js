@@ -46,6 +46,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
         for (const other of tabs.children) other.setAttribute('aria-pressed',String(other === button))
         for (const child of root.children) child.hidden = child !== tabs && child !== section
         render?.()
+        section.scrollTop = 0
       }
       const button = action(label,select)
       tabs.append(button)
@@ -217,7 +218,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
             for (const at of event.times) details.append(el('div','bot-muted',time(at)))
             row.append(details)
           }
-          row.append(open)
+          row.append(open);UtaruLayout.securityRow?.(row,event,open)
           body.append(row)
         }
         footer.replaceChildren(action(1117,() => load('read')),action(1118,() => {

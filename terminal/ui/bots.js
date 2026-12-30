@@ -59,7 +59,7 @@ window.UtaruBots = function ({
     return frame
   }
   function dialog(title) {
-    const dlg = el('dialog', 'bot-dialog')
+    const dlg = el('dialog', 'bot-dialog');dlg.dataset.kind=String(title)
     const body = box('bot-fields')
     const footer = el('footer')
     const alert = el('div', 'bot-error')
@@ -159,25 +159,23 @@ window.UtaruBots = function ({
   function sidebar() {
     const bots = state().bots || []
     if (!bots.length) return null
-    const vertical = state().preferences?.botLayout === 'vertical'
-    const root = box(vertical ? 'bot-sidebar is-vertical' : 'bot-sidebar is-horizontal')
+    const vertical = state().preferences?.botLayout !== 'horizontal'
+    const root = box('bot-sidebar')
     const list = box(vertical ? 'bot-column' : 'bot-grid')
-    if (vertical) {
-      list.hidden = localStorage.getItem('utaru.collapseBots') === 'true'
-      const toggle = control('', t(1107), () => {
-        list.hidden = !list.hidden
-        localStorage.setItem('utaru.collapseBots', String(list.hidden))
-        label()
-      }, 'bot-toggle')
-      const label = () => {
-        toggle.textContent = (list.hidden ? '▸ ' : '▾ ') + t(1107)
-        toggle.setAttribute('aria-expanded', String(!list.hidden))
-      }
+    list.hidden = localStorage.getItem('utaru.collapseBots') === 'true'
+    const toggle = control('', t(1107), () => {
+      list.hidden = !list.hidden
+      localStorage.setItem('utaru.collapseBots', String(list.hidden))
       label()
-      const addBotBtn = control('', t(804), () => void create().catch(report), 'icon-btn bot-add-btn')
-      addBotBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M18 13h-5v5c0 .55-.45 1-1 1s-1-.45-1-1v-5H6c-.55 0-1-.45-1-1s.45-1 1-1h5V6c0-.55.45-1 1-1s1 .45 1 1v5h5c.55 0 1 .45 1 1s-.45 1-1 1z"/></svg>'
-      root.append(box('bot-line bot-header-row', toggle, addBotBtn))
+    }, 'bot-toggle')
+    const label = () => {
+      toggle.textContent = t(1107) + '  ·  ' + bots.length
+      toggle.setAttribute('aria-expanded', String(!list.hidden))
     }
+    label()
+    const addBotBtn = control('', t(804), () => void settings().catch(report), 'icon-btn bot-add-btn')
+    addBotBtn.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M18 13h-5v5c0 .55-.45 1-1 1s-1-.45-1-1v-5H6c-.55 0-1-.45-1-1s.45-1 1-1h5V6c0-.55.45-1 1-1s1 .45 1 1v5h5c.55 0 1 .45 1 1s-.45 1-1 1z"/></svg>'
+    root.append(box('bot-line bot-header-row', toggle, addBotBtn))
     for (const [i,bot] of bots.entries()) {
       const entry = row(bot)
       const target = entry.querySelector('.chat-row-btn')
@@ -228,7 +226,6 @@ window.UtaruBots = function ({
   function close(all = false, silent = false) {
     if (all) document.querySelectorAll('.bot-dialog').forEach((d) => d.close())
     if (!active) return
-    if (taskId) drafts.set(taskId,draft.value)
     active = activeBot = last = loading = taskId = null
     clearInterval(timer)
     view.replaceChildren()
@@ -271,15 +268,16 @@ window.UtaruBots = function ({
     if (bot.paused) btn.append(el('span', 'bot-muted', 'Ⅱ'))
     btn.oncontextmenu = (e) => {
       e.preventDefault()
-      menu(bot)
+      menu(bot,line.querySelector('.icon-btn'))
     }
     line.append(
       btn,
-      icon(920, '⋯', () => menu(bot)),
+      icon(920, '⋯', e => menu(bot,e.currentTarget)),
     )
     return line
   }
-  function menu(bot) {
+  function menu(bot,anchor=document.querySelector('#active-session-bot-actions .icon-btn')) {
+    if(anchor?.isConnected && UtaruLayout.toggleBotMenu?.(anchor))return
     const { dlg, body } = dialog(bot.title)
     const id = bot.id
     const item = (label, fn, danger = false) =>
@@ -320,24 +318,34 @@ window.UtaruBots = function ({
       ),
     )
     dlg.classList.add('bot-compact')
+    dlg.setAttribute('aria-label',bot.title)
+    dlg.querySelector('.bot-heading')?.remove()
     const order = state().bots || []
     const at = order.findIndex(entry => entry.id === id)
     if (at > 0) body.append(item(1154,() => move(id,order[at-1].id)))
     if (at >= 0 && at < order.length-1) body.append(item(1155,() => move(id,order[at+2]?.id)))
-    dlg.showModal()
+    if(anchor?.isConnected)UtaruLayout.openBotMenu(dlg,anchor)
+    else dlg.showModal()
   }
 
   function open(id, selected = remembered.get(id)) {
-    activate()
+    if (activate() === false) return
     active = id
     const listed = state().bots?.find((b) => b.id === id)
     activeBot = listed ? { ...listed, name: listed.title } : null
     taskId = selected
     last = null
     older = []
+    history = []
     more = true
     feed = box('bot-feed')
-    draft = input(drafts.get(taskId) || '', 'textarea', t(1146))
+    feed.motion = window.UtaruTranscriptScroll(feed)
+    draft = input(drafts.get(taskId)?.text || '', 'textarea', t(1146))
+    draft.oninput = () => {
+      if (!taskId) return
+      if (draft.value) drafts.set(taskId, { text: draft.value })
+      else drafts.delete(taskId)
+    }
     draft.setAttribute('aria-label', t(912))
     const send = action(
       913,
@@ -346,12 +354,14 @@ window.UtaruBots = function ({
         if (!message.trim()) return
         const target = taskId
         if (!target) return
+        const sent = drafts.get(target)
         await call('send', id, { message,taskId:target })
-        drafts.delete(target)
+        const unchanged = drafts.get(target) === sent
+        if (unchanged) drafts.delete(target)
         if (active !== id || target !== taskId) return
-        if (draft.value === message) draft.value = ''
+        if (unchanged && draft.value === message) {draft.value = '';draft.style.height='46px'}
         await load()
-        feed.scrollTop = feed.scrollHeight
+        feed.motion.bottom()
         void refresh()
       },
       'action primary',
@@ -367,6 +377,7 @@ window.UtaruBots = function ({
     tabsBar.setAttribute('aria-label',t(1157))
     view.replaceChildren(tabsBar, feed, box('bot-composer', draft, send))
     view.lastElementChild.hidden = true
+    UtaruLayout.botComposer?.(draft,send)
     view.hidden = false
     document.getElementById('empty').hidden = true
     render()
@@ -385,7 +396,9 @@ window.UtaruBots = function ({
       body.append(window.UtaruChatMarkup(text, copy, taskProject))
       cards.bindImages(body)
     }
-    return box('bot-bubble' + (user ? ' bot-user' : ''), head, body)
+    const message=box('bot-bubble' + (user ? ' bot-user' : ''), head, body)
+    UtaruLayout.botMessage?.(message,head,body,user,at)
+    return message
   }
   async function load() {
     const id = active
@@ -397,13 +410,31 @@ window.UtaruBots = function ({
       const { bot, jobs, requests, tabs, selected } = data
       taskProject = bot.project
       if (taskId !== selected?.id) {
-        if (taskId) drafts.set(taskId,draft.value)
         older = []
+        history = []
         more = true
         taskId = selected?.id
-        draft.value = drafts.get(taskId) || ''
+        draft.value = drafts.get(taskId)?.text || ''
       }
       if (taskId) remembered.set(id,taskId)
+      if ((older.length || !more) && jobs.length === 100 && history.length) {
+        const first = jobs[0].cursor
+        let page = jobs
+        const gap = []
+        // Cursors are shared across bots. Fetch earlier pages until one overlaps the loaded range.
+        while (page.length === 100 && page[0].cursor > history.at(-1).cursor) {
+          const before = page[0].cursor
+          page = (await call('read', id, { taskId, before })).jobs
+          if (active !== id || loading !== key) return
+          if (!page.length || page[0].cursor >= before) break
+          gap.unshift(...page)
+        }
+        const byCursor = new Map([...older, ...history, ...gap].map(job => [job.cursor, job]))
+        older = [...byCursor.values()].filter(job => job.cursor < first).sort((a, b) => a.cursor - b.cursor)
+      } else if (jobs.length < 100) {
+        older = []
+        more = true
+      }
       const boundary = bot.memory < 0 ? 0 : Date.now() - 60000 * bot.memory
       const signature = JSON.stringify([
         tabs, taskId, bot.updated,
@@ -419,7 +450,7 @@ window.UtaruBots = function ({
       ])
       if (last === signature) return
       const switching = !last
-      const nearEnd = !last || feed.scrollHeight - feed.clientHeight - feed.scrollTop < 80
+      const nearEnd = switching || feed.motion.following || feed.scrollHeight - feed.clientHeight - feed.scrollTop < 80
       const y = feed.scrollTop
       last = signature
       const x = tabsBar.scrollLeft
@@ -433,7 +464,7 @@ window.UtaruBots = function ({
         if (tab.suspended) button.prepend('Ⅱ ')
         return button
       }),icon(860,'+',() => taskEditor(id,{},null,load)))
-      tabsBar.scrollLeft = x
+      UtaruLayout.botTabs?.(tabsBar,tabs,selected);tabsBar.scrollLeft = x
       const current = tabsBar.querySelector('[aria-pressed=true]')
       if (current && switching) current.scrollIntoView({block:'nearest',inline:'nearest'})
       const prevName = activeBot?.name
@@ -454,14 +485,15 @@ window.UtaruBots = function ({
       if (more && jobs.length === 100)
         nodes.push(
           action(914, async () => {
+            const target = feed
             const { jobs: previous } = await call('read', id, { before: history[0].cursor, taskId:currentTask })
-            if (id !== active || currentTask !== taskId) return
+            if (id !== active || currentTask !== taskId || target !== feed) return
             const height = feed.scrollHeight
             older.unshift(...previous)
             more = previous.length === 100
             last = ''
             await load()
-            feed.scrollTop = feed.scrollHeight - height
+            if (target === feed) feed.scrollTop = feed.scrollHeight - height
           }),
         )
       if (bot.paused) nodes.push(el('p', 'bot-muted', t(947)))
@@ -509,9 +541,10 @@ window.UtaruBots = function ({
         )
       }
       feed.replaceChildren(...nodes)
-      feed.scrollTop = nearEnd || requests.length ? feed.scrollHeight : y
+      if (nearEnd || requests.length) feed.motion.bottom(!switching)
+      else feed.scrollTop = y
     } catch (e) {
-      if (id === active) {
+      if (id === active && loading === key) {
         report(e)
         if (e.code === 'UTR-600') close()
       }
@@ -551,6 +584,7 @@ window.UtaruBots = function ({
         el('strong', '', status(job.status) + ' · ' + when(job.created)),
         el('p', '', job.message),
       )
+      card.classList.add('bot-pending-job')
       if (job.status !== 'running')
         card.append(
           action(814, async () => {
@@ -577,7 +611,7 @@ window.UtaruBots = function ({
     body.append(nav)
     const tabs = []
     function tab(label) {
-      const area = box('bot-fields')
+      const area = box('bot-fields');area.dataset.tab=String(label)
       const button = action(label, () => show(area))
       tabs.push({ area, button })
       nav.append(button)
@@ -1222,12 +1256,13 @@ window.UtaruBots = function ({
               .join(' · '),
           ),
         )
+        card.dataset.state=task.archived?'archived':task.suspended?'suspended':task.enabled?'enabled':'paused'
         const toggle = action(task.enabled ? 811 : 812, async () => {
           await call('task', id, { taskId: task.id, task: { ...task, enabled: !task.enabled } })
           await list()
         })
         const log = action(895, async () => {
-          const journal = dialog(task.name + ' · ' + t(895))
+          const journal = dialog(task.name + ' · ' + t(895));journal.dlg.classList.add('task-log')
           async function chunk(before) {
             const rows = await call('log', id, { taskId: task.id, before })
             for (const row of rows)
@@ -1265,7 +1300,7 @@ window.UtaruBots = function ({
               'action danger',
             ),
           )
-        body.append(card)
+        UtaruLayout.taskCard?.(card,task);body.append(card)
       }
     }
     await list()

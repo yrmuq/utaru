@@ -57,6 +57,17 @@ test('v1 publishes the registered methods, input contracts and explicit public o
   const parse = (path, data) => validate(resolveOperation('POST', path, new URLSearchParams()).op.input, data)
   const post = { id: randomUUID(), text: 'hello', queue: true, skills: ['/skills/example/SKILL.md'], files: [{ name: 'note.txt', text: 'abc' }] }
   assert.deepEqual(parse('chat/prompt', post), post)
+  const prompt = { ...post, draftUpdatedAt: 123, draftChat: 'new' }
+  assert.deepEqual(parse('chat/prompt', prompt), prompt)
+  const target = { id: randomUUID(), profile: randomUUID(), project: 'demo', chat: randomUUID() }
+  const edit = { ...target, text: 'keep date', files: [], skills: [], kind: 'time', hour: 12, minute: 0, originalRunAt: Date.now() }
+  assert.deepEqual(parse('schedule/update', edit), edit)
+  assert.deepEqual(parse('schedule/delete', target), target)
+  assert.throws(() => parse('schedule/delete', { id: target.id }), { code: 'UTR-676' })
+  const clear = { action: 'clearTask', id: 'b', taskId: 't' }
+  assert.deepEqual(parse('bots', clear), clear)
+  const send = { ...clear, action: 'send', message: 'one', idempotencyKey: randomUUID() }
+  assert.deepEqual(parse('bots', send), send)
   const tree = { action: 'save', kind: 'skills', id: 'notes', files: [{ path: 'example' }, { path: 'example/test', data: 'YWJj' }] }
   assert.deepEqual(parse('packages', tree), tree)
   for (const mode of ['shell', 'login']) assert.throws(() => parse('sessions/start', { mode }), { code: 'UTR-676' })
@@ -205,7 +216,7 @@ test('sync cursors coalesce changes, reset on restart and ignore polling operati
 })
 
 test('native event sockets authenticate at upgrade and publish changes without secrets', async t => {
-  const { api, token } = await fixture(t)
+  const { api, auth: owner, token } = await fixture(t)
   const server = createServer()
   let revoke
   server.on('upgrade', (req, socket, head) => api.upgrade(req, socket, head, {
@@ -222,6 +233,10 @@ test('native event sockets authenticate at upgrade and publish changes without s
     const [error] = await once(bad, 'error')
     assert.match(error.message, new RegExp(String(expected)))
   }
+  owner.db.exec('UPDATE auth_devices SET last_seen_at=last_seen_at-120000; PRAGMA query_only=ON')
+  const blocked = new WebSocket(base + 'events', { headers })
+  assert.match((await once(blocked, 'error'))[0].message, /503/)
+  owner.db.exec('PRAGMA query_only=OFF')
   const ws = new WebSocket(base + 'events', { headers })
   const [first] = await once(ws, 'message')
   assert.deepEqual(JSON.parse(first), { type: 'ready', cursor: api.changes.cursor })

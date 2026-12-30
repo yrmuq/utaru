@@ -209,7 +209,6 @@ test('CodexChat handles reasoning summary, tokenUsage context meter, /goal, /per
   chat.rpc = {
     request: async (method, params) => {
       sent.push([method, params])
-      if (method === 'thread/fork') return { thread: { id: 't-forked' } }
       if (method === 'thread/goal/get') return { goal: { objective: 'ship', status: 'active' } }
       if (method === 'turn/start') return { turn: { id: 'turn-1', status: 'inProgress' } }
       return {}
@@ -235,7 +234,17 @@ test('CodexChat handles reasoning summary, tokenUsage context meter, /goal, /per
   await chat.command('persistent', '')
   assert.equal(sent.filter(([m]) => m === 'thread/goal/set').at(-1)[1].status, 'paused')
 
+  let released = false
+  chat.createRpc = () => ({
+    ready: Promise.resolve(),
+    async request(method, params) {
+      sent.push([method, params])
+      return { thread: { id: 't-forked' } }
+    },
+    async close() { released = true },
+  })
   const forked = await chat.fork('turn-1')
+  assert.equal(released, true)
   assert.equal(forked, 't-forked')
   assert.equal(sent.find(([m]) => m === 'thread/fork')[1].lastTurnId, 'turn-1')
 })

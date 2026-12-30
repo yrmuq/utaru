@@ -78,7 +78,7 @@ test('discovers fonts, partial new themes, legacy themes, and safe background im
   assert.equal(forest.colors.header, '#202e38')
   assert.equal(forest.colors.windows, '#202e38')
   assert.equal(forest.colors.light_text, '#e0e0e0')
-  assert.equal(forest.colors.dark_text, '#20283a')
+  assert.equal(forest.colors.dark_text, '#222224')
   assert.equal(forest.colors.agent_message, '#18232f')
 
   assert.equal(outdated.id, 'custom:OutdatedAccent')

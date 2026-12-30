@@ -824,6 +824,8 @@ test('WebChat supports ping/sync resync and recovers Codex from non-retrying err
 test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls silently', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-agy-hang-'))
   let spawnCount = 0
+  const capabilities = [], loads = []
+  let plugins = [{ id: 'example', mcp: { docs: { url: 'https://example.invalid/tools', eager: true } } }]
   let hangPrompt = true
   const spawnFakeAgy = () => {
     spawnCount++
@@ -838,8 +840,10 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
         const { id, method, params } = JSON.parse(line)
         const reply = result => send({ id, result })
         if (method === 'initialize') {
-          reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
+          capabilities.push(params.clientCapabilities)
+          reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true }, promptCapabilities: { image: true } } })
         } else if (method === 'session/load') {
+          loads.push(params)
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'History Q' } } })
           notify('session/update', { sessionId: chatId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'History A' } } })
           reply({
@@ -858,7 +862,7 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
     return child
   }
 
-  const sandbox = { shared: { projects: root }, async metadata() { return [] }, spawnCli: spawnFakeAgy }
+  const sandbox = { shared: { projects: root, pluginIndex: { activePlugins: () => plugins } }, async metadata() { return [] }, spawnCli: spawnFakeAgy }
   const sessions = new Sessions(sandbox)
   const state = new State(root, root, sandbox, sessions)
   const profile = state.addProfile('antigravity', 'Agy')
@@ -897,6 +901,10 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   await until(() => info.status === 'idle')
   assert.equal(spawnCount, 2)
   assert.equal(chat.agent.turbo, true)
+  assert.deepEqual(capabilities[1], capabilities[0])
+  assert.deepEqual(capabilities[1].elicitation, { form: {} })
+  assert.deepEqual(loads[1], loads[0])
+  assert.deepEqual(loads[1]._meta.antigravity.eagerMcpServers, ['utaru-plugin-example-docs'])
 
   // Verify replay during restart did not duplicate initial history messages.
   socket.emit('message', Buffer.from(JSON.stringify({ sync: true })), false)
@@ -904,6 +912,7 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   assert.equal(fullItems.filter(item => item.role === 'user' && item.text === 'History Q').length, 1)
 
   // 2. Silent stall timeout without user cancel also finishes with error and recovers ACP.
+  plugins = []
   hangPrompt = true
   await chat.act('prompt', { text: 'Silent stall prompt' })
   await until(() => info.status === 'working')
@@ -914,6 +923,8 @@ test('Antigravity recovers cleanly when session/cancel is ignored or turn stalls
   await chat.act('prompt', { text: 'After stall recovery' })
   await until(() => info.status === 'idle', 2000)
   assert.equal(spawnCount, 3)
+  assert.deepEqual(loads[2].mcpServers, [])
+  assert.equal(loads[2]._meta, undefined)
 })
 
 test('new Codex and Antigravity chats default to automatic approval mode and still allow switching', async t => {
@@ -934,6 +945,7 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
           if (method === 'initialize') reply({ userAgent: 'codex' })
           else if (method === 'thread/start') reply({ thread: { id: chatId }, model: 'gpt-test', reasoningEffort: 'medium' })
           else if (method === 'model/list') reply({ data: codexModels })
+          else if (method === 'turn/start') reply({ turn: { id: 'turn1' } })
         } else {
           if (method === 'initialize') {
             reply({ protocolVersion: 1, agentCapabilities: { loadSession: true, promptCapabilities: { image: true } } })
@@ -946,6 +958,8 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
                 availableModes: [{ id: 'ask', name: 'Ask' }, { id: 'auto', name: 'Auto' }, { id: 'plan', name: 'Plan' }],
               },
             })
+          } else if (method === 'session/prompt') {
+            reply({ stopReason: 'end_turn' })
           } else if (method === 'session/set_mode') {
             agySetModes.push(params.modeId)
             reply({})
@@ -990,6 +1004,23 @@ test('new Codex and Antigravity chats default to automatic approval mode and sti
   assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'auto')
   await agyNew.session.act('settings', { kind: 'mode', value: 'plan' })
   assert.equal(state.chatSettings({ profile: agyProfile.id, chat: chatId })?.mode, 'plan')
+
+  for (const { session, info } of [codexNew, agyNew]) {
+    const title = () => state.db.prepare('SELECT title FROM chat_auto_titles WHERE profile = ? AND conversation = ?')
+      .get(info.profile, chatId)?.title
+    await session.act('prompt', { text: '  Привет\n  👩‍💻1234567890' })
+    await until(() => title(), 2000)
+    assert.equal(title(), 'Привет 👩‍💻1234567')
+    state.saveAutomaticTitle(info, 'Follow-up')
+    assert.equal(title(), 'Привет 👩‍💻1234567')
+  }
+  const manual = 'My manually written title'
+  sandbox.metadata = async (_, action) => action === 'chat-title' ? 1 :
+    [{ project: 'p-codex', id: chatId, title: manual }]
+  const visible = async () => (await state.list()).projects.find(p => p.name === 'p-codex').chats[0].title
+  assert.equal(await visible(), 'Привет 👩‍💻1234567')
+  await state.editChat('chat-title', { project: 'p-codex', profile: codexProfile.id, id: chatId, title: manual })
+  assert.equal(await visible(), manual)
 })
 
 test('preserves upload image previews in Codex items and Antigravity history replay', async t => {
@@ -1100,6 +1131,63 @@ test('editing a paginated Codex request reverts the provider turn before resubmi
   assert.equal(calls[reverted + 1].method, 'turn/start')
   assert.equal(calls[reverted + 1].params.input[0].text, 'Updated')
   await assert.rejects(chat.act('edit', edit), { code: 'UTR-249' })
+})
+
+test('Codex edits check blockers before reverting and hold the web session until the new prompt is accepted', async t => {
+  const { child, calls } = fixture('codex', { paginated: true })
+  const sandbox = { shared: { projects: '/projects' }, spawnCli: () => child }
+  const sessions = new Sessions(sandbox)
+  t.after(() => sessions.close())
+  let bot = { policy: 'wait' }
+  const chats = sessions.web = new WebChats(sandbox, { bots: { running: () => bot } })
+  const profile = { id: 'a', provider: 'codex' }
+  const info = await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const edit = { itemId: 'old-user', latest: 'old-answer', text: 'Replacement' }
+  await assert.rejects(chat.act('edit', edit), { code: 'UTR-602' })
+  assert.ok(!calls.some(call => call.method === 'thread/revert'))
+  bot = null
+  const revert = Promise.withResolvers()
+  const start = Promise.withResolvers()
+  t.mock.method(chat.agent, 'revert', () => revert.promise)
+  t.mock.method(chat.agent.rpc, 'request', (method, params) => {
+    assert.equal(method, 'turn/start')
+    assert.equal(params.input[0].text, edit.text)
+    return start.promise
+  })
+  const result = chat.act('edit', edit)
+  await until(() => chat.agent.revert.mock.callCount())
+  await assert.rejects(sessions.switchChat(info.id, profile, 'cli'), { code: 'UTR-249' })
+  revert.resolve(null)
+  await until(() => chat.agent.rpc.request.mock.callCount())
+  assert.equal(chat.editing, true)
+  start.reject(new Error('Rejected by provider'))
+  await assert.rejects(result, { code: 'UTR-680' })
+  assert.equal(chat.editing, false)
+  assert.equal(info.view, 'utaru')
+  assert.equal(info.status, 'idle')
+})
+
+test('Codex edits and forks use provider turn IDs for live messages and saved history', async t => {
+  const { child } = fixture('codex', { paginated: true })
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'a', provider: 'codex' }, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  const agent = chat.agent
+  t.mock.method(agent, 'fork', async id => id)
+  assert.equal((await chat.act('fork', { itemId: 'old-answer' })).chat, 'old-turn')
+  agent.event('turn/started', { threadId: chatId, turn: { id: 'provider-turn' } })
+  const params = { threadId: chatId, turnId: 'provider-turn' }
+  agent.event('item/completed', { ...params, item: { id: 'q', type: 'userMessage', content: [{ type: 'text', text: 'Hi' }] } })
+  agent.event('item/agentMessage/delta', { ...params, itemId: 'a', delta: 'Hello' })
+  agent.event('turn/completed', { threadId: chatId, turn: { id: params.turnId, status: 'completed' } })
+  assert.equal((await chat.act('fork', { itemId: 'a' })).chat, 'provider-turn')
+  const latest = chat.snapshot().items.at(-1).id
+  t.mock.method(agent, 'revert', async () => { throw new Error('Rejected') })
+  await assert.rejects(chat.act('edit', { itemId: 'q', latest, text: 'New' }), { code: 'UTR-337' })
+  assert.deepEqual(agent.revert.mock.calls[0].arguments, ['provider-turn'])
+  assert.equal(chat.snapshot().items.find(item => item.id === 'q').text, 'Hi')
 })
 
 test('nonblocking Codex questions survive completion until answered without starting a fake turn', async t => {
@@ -1546,4 +1634,56 @@ test('WebChats evicts oldest idle chats beyond cap and after 1h timeout while ke
   assert.equal(chats.get(c3.info.id), undefined)
   assert.equal(chats.get(c5.info.id), undefined)
   assert.ok(chats.get(pinned.info.id))
+})
+
+test('overlapping prompt requests reserve one turn and a failed send stays paused, including after idle eviction', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-turn-'))
+  const sandbox = { shared: { projects: root }, spawnCli: () => fixture('codex').child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('codex', 'Retry')
+  state.create('fixture', profile.id)
+  const chats = sessions.web = new WebChats(sandbox, state)
+  t.after(() => { sessions.close(); state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const open = async () => chats.get((await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })).id)
+  const chat = await open()
+  const gate = Promise.withResolvers()
+  const starts = []
+  chat.agent.prompt = text => { starts.push(text); return gate.promise }
+  await Promise.all(['one', 'two'].map(text => chat.act('prompt', { text, queue: true })))
+  assert.deepEqual(starts, ['one'])
+  assert.deepEqual(chat.snapshot().queued.map(row => row.text), ['two'])
+  assert.deepEqual(state.readQueue(chat.info).map(row => row.text), ['one', 'two'])
+  gate.reject(new Error('Provider refused to start'))
+  await until(() => chat.snapshot().queuePaused)
+  assert.deepEqual(chat.snapshot().queued.map(row => row.text), ['one', 'two'])
+  assert.equal(sessions.isBusy(chat.info), false)
+  chats.reap(Date.now() + 3_700_000)
+  await until(() => !chats.get(chat.info.id))
+  const reopened = await open()
+  assert.equal(reopened.snapshot().queuePaused, true)
+  assert.deepEqual(reopened.snapshot().queued.map(row => row.text), ['one', 'two'])
+})
+
+test('timer hands a durable copy to the queue before the provider can reject it', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'utaru-outbox-'))
+  const sandbox = { shared: { projects: root }, spawnCli: () => fixture('codex').child }
+  const sessions = new Sessions(sandbox)
+  const state = new State(root, root, sandbox, sessions)
+  const profile = state.addProfile('codex', 'Timers')
+  state.create('fixture', profile.id)
+  const chats = sessions.web = new WebChats(sandbox, state)
+  t.after(() => { sessions.close(); state.db.close(); rmSync(root, { recursive: true, force: true }) })
+  const info = await chats.start(profile, { project: 'fixture', mode: 'resume', chat: chatId })
+  const chat = chats.get(info.id)
+  chat.agent.prompt = async () => false
+  const timer = state.addScheduled({ ...info, text: 'keep me', runAt: Date.now() + 10_000 })
+  const claim = state.claimDueScheduled(timer.runAt)
+  await chat.enqueueScheduled(claim, claim.id)
+  await until(() => chat.snapshot().queuePaused)
+  assert.equal(state.getScheduled(timer.id), null)
+  assert.deepEqual(state.readQueue(info).map(x => x.text), ['keep me'])
+  chat.agent.prompt = async () => true
+  await chat.act('resume-queue', {})
+  await until(() => !state.readQueue(info).length)
 })

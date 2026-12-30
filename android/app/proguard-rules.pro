@@ -1,2 +1,0 @@
--keep class io.github.yrmuq.utaru.** { *; }
--dontwarn com.google.errorprone.annotations.**

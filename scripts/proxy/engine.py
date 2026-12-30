@@ -19,7 +19,9 @@ from profiles import Fault, check, exceptions, normalize_outbound
 
 ROOT = Path("/var/lib/utaru-proxy")
 UID = 19000
+PROBE_UID = 19001
 PROBE = "https://www.cloudflare.com/cdn-cgi/trace"
+BACKUP_PROBE = "https://1.1.1.1/cdn-cgi/trace"
 LOCAL = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fc00::/7", "fe80::/10"]
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/nonexistent"}
 
@@ -28,7 +30,7 @@ def run(args, data=None, timeout=15, **kw):
     return sp.run(args, input=data, stdout=sp.PIPE, stderr=sp.PIPE, timeout=timeout, check=True, **kw).stdout
 
 
-def curl(url, *, limit, timeout, proxy=None, resolve=None, redirects=False):
+def curl(url, *, limit, timeout, proxy=None, resolve=None, redirects=False, tunnel=False):
     args = ["curl", "-q", "-g", "-fsS", "--max-time", str(timeout), "--connect-timeout", "6",
             "--max-filesize", str(limit), "--proto", "=https", "--user-agent", "Utaru-Proxy"]
     if redirects:
@@ -38,7 +40,8 @@ def curl(url, *, limit, timeout, proxy=None, resolve=None, redirects=False):
     config = "url = " + json.dumps(url) + "\n"
     if proxy:
         config += 'proxy = "http://127.0.0.1:%d"\nproxy-user = "check:%s"\n' % proxy
-    return run([*args, "--config", "-"], config.encode(), timeout=timeout + 2, env=ENV)
+    identity = dict(user=PROBE_UID, group=PROBE_UID, extra_groups=[], cwd="/") if tunnel else {}
+    return run([*args, "--config", "-"], config.encode(), timeout=timeout + 2, env=ENV, **identity)
 
 
 def release():
@@ -107,6 +110,7 @@ def firewall(mode, settings):
   meta skuid {UID} return
   ct direction reply return
   {guard}
+  meta skuid {PROBE_UID} tcp dport 443 {route}{" return" if mode == "tunnel" else ""}
   oifname "lo" return
 {bypass}  {route}
  }}
@@ -120,7 +124,10 @@ def firewall(mode, settings):
 
 
 def apply(mode, settings):
-    run(["nft", "-f", "-"], firewall(mode, settings).encode())
+    try:
+        run(["nft", "-f", "-"], firewall(mode, settings).encode())
+    except (OSError, sp.SubprocessError):
+        raise Fault(640) from None
 
 
 def tun():
@@ -183,9 +190,26 @@ def stop(child):
             child.wait()
 
 
+class ProbeFailure(Fault):
+    def __init__(self, kind):
+        super().__init__(636)
+        self.kind = kind
+
+
+def probe_urls(settings):
+    # Domain exceptions are also evaluated by Xray after a packet enters the tunnel.
+    ips, domains = exceptions(settings["exclude"])
+    suffixes = tuple("." + d.removeprefix("domain:").lower().rstrip(".") for d in domains)
+    if not ".www.cloudflare.com".endswith(suffixes):
+        yield PROBE
+    address = ipaddress.ip_address("1.1.1.1")
+    if not ".1.1.1.1".endswith(suffixes) and not any(address in ipaddress.ip_network(ip) for ip in ips):
+        yield BACKUP_PROBE
+
+
 class Engine:
     child = None
-    probe_url = PROBE
+    urls = (PROBE, BACKUP_PROBE)
 
     def binary(self, version):
         check(version and re.fullmatch(r"v\d+\.\d+\.\d+", version), 634)
@@ -200,7 +224,7 @@ class Engine:
         if validate:
             try:
                 run(args + ["-test"], data, **kw)
-            except sp.SubprocessError:
+            except (OSError, sp.SubprocessError):
                 raise Fault(635) from None
             return
         fd = None
@@ -225,11 +249,32 @@ class Engine:
             raise
 
     def probe(self, proxy=None):
-        start = time.monotonic()
-        text = curl(self.probe_url, limit=65536, timeout=9, proxy=proxy).decode()
-        info = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
-        return dict(ip=str(ipaddress.ip_address(info["ip"])), country=info.get("loc", "")[:2],
-                    latency=round(1000 * (time.monotonic() - start)), checked=int(time.time()))
+        failures = []
+        urls = (PROBE, BACKUP_PROBE) if proxy else self.urls
+        check(urls, 632)
+        for url in urls:
+            if not proxy:
+                check(self.child is not None and self.child.poll() is None, 635)
+            start = time.monotonic()
+            try:
+                text = curl(url, limit=65536, timeout=6, proxy=proxy, tunnel=not proxy).decode()
+                info = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+                ip = str(ipaddress.ip_address(info["ip"]))
+            except sp.CalledProcessError as error:
+                failures.append({6: "dns", 22: "response", 28: "timeout", 35: "tls",
+                                 60: "tls", 77: "tls"}.get(error.returncode, "network"))
+            except (TimeoutError, sp.TimeoutExpired):
+                failures.append("timeout")
+            except (ValueError, KeyError):
+                failures.append("response")
+            except OSError:
+                failures.append("network")
+            else:
+                if not proxy:
+                    check(self.child.poll() is None, 635)
+                return dict(ip=ip, country=info.get("loc", "")[:2],
+                            latency=round(1000 * (time.monotonic() - start)), checked=int(time.time()))
+        raise ProbeFailure(failures[0])
 
     def test(self, version, profile, settings):
         with socket.socket() as sock:
@@ -256,6 +301,8 @@ class Engine:
     def connect(self, version, profile, settings):
         self.offline(settings)
         try:
+            self.urls = tuple(probe_urls(settings))
+            check(self.urls, 632)
             self.child = self.spawn(version, profile, settings)
             time.sleep(.25)
             check(self.child.poll() is None, 635)

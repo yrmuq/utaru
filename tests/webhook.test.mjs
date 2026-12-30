@@ -6,11 +6,75 @@ import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
-import { commandFor } from '../scripts/headless.mjs'
+import { botCancelled, commandFor, runHeadless } from '../scripts/headless.mjs'
 import { Webhook } from '../scripts/webhook.mjs'
 
 const first = 'ce1256e5-306e-493a-b770-d552be5e31c3'
 const second = '15d2203d-f62b-406a-84d2-08331ffe8840'
+
+function runAgy(source, controller = new AbortController(), onConversation = () => {}) {
+  const sandbox = { terminalArguments: () => ['--', process.execPath, '-e', source] }
+  return runHeadless(sandbox, { provider: 'antigravity' }, { message: 'test' },
+    { onConversation, timeout: 5000, signal: controller.signal })
+}
+
+test('Antigravity uses the final result, ignoring partial replies and interrupted answers', async () => {
+  const initial = { event: 'step_update', step_update: { state: 'ACTIVE', text_delta: 'unfinished' } }
+  const start = 'console.log(' + JSON.stringify(JSON.stringify(initial)) + ');'
+  const run = result => runAgy(start + 'console.log(' + JSON.stringify(JSON.stringify({ event: 'result', result })) + ')')
+  const success = await run({ status: 'SUCCESS', response: 'done', duration_seconds: 1.75, num_turns: 1 })
+  assert.equal(success.error, null)
+  assert.equal(success.durationSeconds, 1.75)
+  assert.equal(success.response, 'done')
+  for (const status of ['INTERRUPTED', 'CANCELED']) {
+    const result = await run({ status, response: 'partial', structured_output: { partial: true }, duration_seconds: 0.53 })
+    assert.equal(result.cancelled, true)
+    assert.equal(result.error, status)
+    assert.equal(result.durationSeconds, 0.53)
+    assert.equal(result.response, null)
+    assert.equal(result.structuredOutput, null)
+  }
+  const failure = await run({ status: 'ERROR', error: { message: 'service unavailable' }, duration_seconds: 0 })
+  assert.equal(failure.error, 'service unavailable')
+  assert.ok(failure.durationSeconds > 0)
+  assert.match((await runAgy(start)).error, /without a final result/)
+})
+
+test('Antigravity receives a user interrupt, but an aborted job never starts or publishes late output', async () => {
+  const controller = new AbortController()
+  const seen = []
+  const result = await runAgy(`
+    process.on('SIGINT', () => {
+      console.log(JSON.stringify({ event: 'result', result: {
+        status: 'INTERRUPTED', conversation_id: '${second}', duration_seconds: 0.75, response: 'too late',
+      } }))
+      process.exitCode = 1
+      clearInterval(timer)
+    })
+    const timer = setInterval(() => {}, 250)
+    console.log(JSON.stringify({event: 'init', conversation_id: '${first}'}))
+  `, controller, id => { seen.push(id); controller.abort(botCancelled) })
+  assert.deepEqual(seen, [first])
+  assert.equal(result.response, null)
+  assert.equal(result.cancelled, true)
+  assert.equal(result.durationSeconds, 0.75)
+  let started = false
+  await assert.rejects(runHeadless({ terminalArguments() { started = true } }, { provider: 'antigravity' },
+    { message: 'test' }, { signal: AbortSignal.abort(), timeout: 1000 }), { name: 'AbortError' })
+  assert.equal(started, false)
+})
+
+test('a CLI ignoring the interrupt cannot keep a cancelled bot alive', { timeout: 8000 }, async () => {
+  const controller = new AbortController()
+  const result = await runAgy(`
+    process.on('SIGINT', () => {})
+    setInterval(() => {}, 250)
+    console.log(JSON.stringify({ event: 'init', conversation_id: '${first}' }))
+  `, controller, () => controller.abort(botCancelled))
+  assert.equal(controller.signal.aborted, true)
+  assert.equal(result.response, null)
+  assert.match(result.error, /stopped/)
+})
 
 test('webhook queues per project, keeps aliases and retry keys, and respects project ownership', async t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-webhook-'))

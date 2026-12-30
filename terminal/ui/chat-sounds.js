@@ -41,7 +41,7 @@
       volume: cfg.defaultVolume,
     }]));
     const pickers = {};
-    let availableSounds = {};
+    let availableSounds = null;
     let soundsEnabled = typeof localStorage === 'undefined' || localStorage.getItem('utaru.soundNotificationsEnabled') !== 'false';
     let primed = false;
     let previewAudio = null;
@@ -102,7 +102,7 @@
       const button = byId(cfg.selectId);
       const slider = byId(cfg.volumeId);
       const readout = byId(cfg.valueId);
-      if (!button || !slider || !readout) return;
+      if (!button || !slider || !readout || !availableSounds) return;
 
       const list = soundsFor(kind);
       const selected = resolveSound(kind, state[kind].sound);

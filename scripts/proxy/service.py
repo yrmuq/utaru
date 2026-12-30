@@ -6,6 +6,7 @@ import os
 import re
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -24,6 +25,16 @@ EVENTS = ("lost", "restored", "switched", "subscription", "update")
 
 def now():
     return int(time.time())
+
+
+def settings_for(base, updates):
+    check(isinstance(updates, dict), 632)
+    cfg = {**base, **{k: v for k, v in updates.items() if k in DEFAULT}}
+    check(all(type(cfg[k]) is bool for k in ("block", "local", "dns", "automatic", "fallback", "restore")), 632)
+    check(cfg["strategy"] in ("order", "latency") and type(cfg["interval"]) is int and
+          15 <= cfg["interval"] <= 3600, 632)
+    exceptions(cfg["exclude"])
+    return cfg
 
 
 def fetch_subscription(url):
@@ -46,12 +57,20 @@ class Manager:
         self.lock = threading.Lock()
         self.state = dict(profiles=[], subscriptions=[], settings=DEFAULT.copy(), version=None, previous=None,
                           latest=None, desired=None, logs=[], events=[], versionCheck=0)
-        if path.exists():
-            self.state.update(json.loads(path.read_text()))
+        try:
+            saved = json.loads(path.read_text())
+        except FileNotFoundError:
+            pass
+        else:
+            check(isinstance(saved, dict) and "desired" in saved, 640)
+            self.state.update(saved)
+            self.state["settings"] = settings_for(DEFAULT, self.state["settings"])
         self.active = None
         self.metrics = {}
         self.phase = "off"
         self.problem = None
+        self.problem_kind = None
+        self.dirty = False
         self.due = 0
         self.last = None
         self.stop_requested = False
@@ -63,17 +82,24 @@ class Manager:
 
     def persist(self):
         temp = self.path.with_suffix(".tmp")
-        with temp.open("w") as out:
-            os.fchmod(out.fileno(), 0o600)
-            json.dump(self.state, out)
-            out.flush()
-            os.fsync(out.fileno())
-        temp.replace(self.path)
+        try:
+            with temp.open("w") as out:
+                os.fchmod(out.fileno(), 0o600)
+                json.dump(self.state, out)
+                out.flush()
+                os.fsync(out.fileno())
+            temp.replace(self.path)
+        except OSError:
+            self.dirty = True
+            raise Fault(640) from None
+        self.dirty = False
 
     def publish(self):
         s = self.state
         # The public snapshot never contains configurations, passwords or subscription URLs.
         snapshot = {k: s[k] for k in ("desired", "settings", "version", "previous", "latest")}
+        if self.problem_kind:
+            snapshot["problemKind"] = self.problem_kind
         snapshot.update(phase=self.phase, active=self.active, problem=self.problem,
             profiles=[dict(id=p["id"], name=p["name"], protocol=p["outbound"]["protocol"], sub=p.get("sub"),
                            **self.metrics.get(p["id"], {})) for p in s["profiles"]],
@@ -97,9 +123,15 @@ class Manager:
         try:
             self.metrics[p["id"]] = self.engine.test(self.state["version"], p, self.settings)
             return True
-        except Exception:
-            self.metrics[p["id"]] = {"failed": True, "checked": now()}
+        except Exception as error:
+            self.failed(p, error)
             return False
+
+    def failed(self, p, error):
+        metric = {"failed": True, "checked": now()}
+        if isinstance(error, engine.ProbeFailure):
+            metric["problemKind"] = error.kind
+        self.metrics[p["id"]] = metric
 
     def candidates(self, omit=None):
         profiles = self.state["profiles"]
@@ -108,6 +140,8 @@ class Manager:
         if not omit:
             yield primary
         if not self.settings["fallback"]:
+            if omit:
+                yield primary
             return
         others = [p for p in profiles[start+1:] + profiles[:start] if p["id"] != omit]
         if self.settings["strategy"] == "latency":
@@ -119,13 +153,16 @@ class Manager:
                     online.append(p)
             others = sorted(online, key=lambda p: self.metrics[p["id"]]["latency"])
         yield from others
+        if omit:
+            # Do not leave a single usable profile offline for a full interval after a transient fault.
+            yield profiles[start]
 
     def activate(self, p):
         self.engine.spawn(self.state["version"], p, self.settings, validate=True)
         result = self.engine.connect(self.state["version"], p, self.settings)
         self.metrics[p["id"]] = result
         self.active = p["id"]
-        self.phase, self.problem = "online", None
+        self.phase, self.problem, self.problem_kind = "online", None, None
         if self.last and self.last != self.active:
             self.record("switched", p["name"])
         elif self.last:
@@ -136,6 +173,7 @@ class Manager:
 
     def recover(self, omit=None):
         self.phase = "connecting"
+        self.problem = self.problem_kind = None
         self.active = None
         self.publish()
         self.engine.offline(self.settings)
@@ -146,9 +184,12 @@ class Manager:
                 self.activate(p)
                 return
             except Exception as e:
-                self.metrics[p["id"]] = {"failed": True, "checked": now()}
+                self.failed(p, e)
                 self.problem = e.code if isinstance(e, Fault) else "UTR-636"
+                self.problem_kind = self.metrics[p["id"]].get("problemKind")
                 self.record("failed", p["name"], self.problem)
+                if self.problem in ("UTR-632", "UTR-634", "UTR-640"):
+                    break
         self.phase = "failed"
         self.problem = self.problem or "UTR-636"
 
@@ -159,8 +200,8 @@ class Manager:
             try:
                 check(self.engine.child is not None and self.engine.child.poll() is None, 636)
                 self.metrics[self.active] = self.engine.probe()
-            except Exception:
-                self.metrics[self.active] = {"failed": True, "checked": now()}
+            except Exception as error:
+                self.failed(current, error)
                 self.record("lost", current["name"])
                 self.recover(self.active)
                 return
@@ -231,12 +272,8 @@ class Manager:
         elif action == "checkVersion":
             self.version()
         elif action == "settings":
-            cfg = {**self.settings, **{k: v for k, v in body["settings"].items() if k in DEFAULT}}
-            check(all(type(cfg[k]) is bool for k in ("block", "local", "dns", "automatic", "fallback", "restore")), 632)
-            check(cfg["strategy"] in ("order", "latency") and type(cfg["interval"]) is int and
-                  15 <= cfg["interval"] <= 3600 and isinstance(cfg["exclude"], list) and
-                  all(isinstance(v, str) for v in cfg["exclude"]), 632)
-            exceptions(cfg["exclude"])
+            cfg = settings_for(self.settings, body["settings"])
+            check(any(engine.probe_urls(cfg)), 632)
             before = self.settings
             s["settings"] = cfg
             if s["desired"] and any(before[k] != cfg[k] for k in ("block", "exclude", "local", "dns")):
@@ -256,7 +293,9 @@ class Manager:
                     self.due = now() + self.settings["interval"]
             else:
                 check(len(s["profiles"]) < 512)
-                s["profiles"].append(dict(p, id=uuid.uuid4().hex))
+                key = uuid.uuid4().hex
+                s["profiles"].append(dict(p, id=key))
+            return {"savedId": key}
         elif action == "order":
             order = body["order"]
             check(len(order) == len(s["profiles"]) and set(order) == {p["id"] for p in s["profiles"]})
@@ -287,13 +326,19 @@ class Manager:
             self.engine.spawn(s["version"], p, self.settings, validate=True)
             if self.active and self.active != key:
                 check(self.check_one(p), 636)
+            previous = s["desired"]
             s["desired"] = key
-            self.persist()
+            try:
+                self.persist()
+            except Fault:
+                s["desired"] = previous
+                raise
             self.recover()
             self.due = now() + self.settings["interval"]
         elif action == "disconnect":
             self.engine.offline(self.settings, direct=True)
             self.phase, self.active, self.problem, self.last = "off", None, None, None
+            self.problem_kind = None
             s["desired"] = None
             self.record("disconnected")
         elif action == "tick":
@@ -326,15 +371,18 @@ class Manager:
                 return dict(busy=True)
             raise Fault(639)
         try:
-            if self.action(body):
+            result = self.action(body)
+            if result or self.dirty:
                 self.persist()
         except Exception as exc:
             code = exc if isinstance(exc, Fault) else Fault(640)
             if self.phase == "connecting":
                 self.phase, self.problem = "failed", code.code
                 self.due = now() + self.settings["interval"]
-            self.record("failed", code=code.code)
-            self.persist()
+            if not self.dirty or action != "tick":
+                self.record("failed", code=code.code)
+            if not self.dirty:
+                self.persist()
             raise code from None
         finally:
             try:
@@ -345,7 +393,7 @@ class Manager:
                 self.publish()
             finally:
                 self.lock.release()
-        return self.public
+        return {**self.public, **result} if isinstance(result, dict) else self.public
 
     def boot(self):
         if not self.settings["automatic"]:
@@ -372,7 +420,10 @@ class Handler(socketserver.StreamRequestHandler):
         try:
             body = json.loads(self.rfile.readline(524289))
             check(isinstance(body, dict) and body.get("action") != "tick")
-            result = self.server.manager.execute(body)
+            if body.get("action") == "health":
+                result = {"ready": self.server.worker.is_alive()}
+            else:
+                result = self.server.manager.execute(body)
         except Exception as e:
             result = {"error": e.code if isinstance(e, Fault) else "UTR-640"}
         try:
@@ -381,22 +432,54 @@ class Handler(socketserver.StreamRequestHandler):
             pass
 
 
-if __name__ == "__main__":
-    if "health" in sys.argv:
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(3)
-            client.connect(str(CONTROL))
-            client.sendall(b'{"action":"status"}\n')
-            sys.exit(0 if client.recv(1) == b"{" else 1)
-    os.umask(0o077)
+def prepare_server():
     engine.ROOT.mkdir(exist_ok=True)
     engine.ROOT.chmod(0o711)
     CONTROL.parent.mkdir(exist_ok=True)
     CONTROL.parent.chmod(0o700)
     CONTROL.unlink(missing_ok=True)
-    manager = Manager(engine.ROOT / "state.json", engine.Engine())
+    driver = engine.Engine()
+    try:
+        manager = Manager(engine.ROOT / "state.json", driver)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, Fault):
+        # A damaged or unreadable file must never be treated as an explicit disconnect.
+        driver.offline(DEFAULT)
+        raise
     manager.boot()
-    with socketserver.ThreadingUnixStreamServer(str(CONTROL), Handler) as server:
-        server.manager = manager
-        threading.Thread(target=manager.work, daemon=True).start()
+    server = socketserver.ThreadingUnixStreamServer(str(CONTROL), Handler)
+    server.manager = manager
+    server.worker = threading.Thread(target=manager.work, daemon=True)
+    return server
+
+
+def start_server():
+    delay = 2
+    while True:
+        try:
+            return prepare_server()
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, Fault, subprocess.SubprocessError) as error:
+            code = error.code if isinstance(error, Fault) else "UTR-640"
+            print(f"{code}: proxy startup failed ({type(error).__name__}). Retrying in {delay}s.", file=sys.stderr)
+            time.sleep(delay)
+            delay = min(60, delay * 2)
+
+
+def healthy():
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(3)
+            client.connect(str(CONTROL))
+            client.sendall(b'{"action":"health"}\n')
+            with client.makefile("rb") as stream:
+                return json.loads(stream.readline(128)) == {"ready": True}
+    except (OSError, ValueError):
+        return False
+
+
+if __name__ == "__main__":
+    if "health" in sys.argv:
+        sys.exit(0 if healthy() else 1)
+    os.umask(0o077)
+    with start_server() as server:
+        server.worker.start()
         server.serve_forever()

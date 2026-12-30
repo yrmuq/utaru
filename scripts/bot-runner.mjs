@@ -70,11 +70,13 @@ async function temporaryHome(sandbox, profile, dir) {
 }
 
 export async function runBot(service, bot, job, profile, signal, { model, effort }) {
+  signal.throwIfAborted()
   const { sandbox, state } = service
   const project = state.project(bot.project)
   const work = join(state.projects, project)
   const scope = 'bot-' + job.id
   const catalog = await sandbox.shared.skillIndex.list()
+  signal.throwIfAborted()
   const allowed = state.policy?.read(project).skills
   const skills = bot.skills.filter(path => !allowed || allowed.includes(path)).map((path) => {
     const skill = catalog.find((s) => s.path === path)
@@ -88,6 +90,7 @@ export async function runBot(service, bot, job, profile, signal, { model, effort
   try {
     mkdirSync(home, { mode: 0o700 })
     await temporaryHome(sandbox, profile, home)
+    signal.throwIfAborted()
     chmodSync(temp, 0o711)
     const socket = await sandbox.shared.openChatSocket(scope)
     const directory = join(temp, 'catalog')
@@ -149,6 +152,7 @@ export async function runBot(service, bot, job, profile, signal, { model, effort
       options.worktree = target
     }
     options.message = botPrompt(bot, job, service.context(bot, job), skills)
+    signal.throwIfAborted()
     if (job.attempt) {
       const status = [
         '/usr/bin/git',

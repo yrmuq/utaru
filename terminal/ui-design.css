@@ -5,6 +5,7 @@
   --ui-accent-soft: color-mix(in srgb, var(--ui-accent) 16%, transparent);
   --ui-surface-2: var(--tab-bg, #242936);
   --ui-menu-surface: var(--submenu-bg, var(--window-bg, #1b1e26));
+  --ui-menu-gap: 4px;
   --ui-text: var(--window-fg, var(--bar-fg, #eef1f7));
   --ui-muted: var(--window-muted, var(--subtle, #939bb0));
   --ui-border: var(--border, rgba(255, 255, 255, 0.14));
@@ -256,6 +257,21 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
   transform: rotate(180deg);
 }
 
+/* Keep the selected and hovered backgrounds separate, including inside theme groups. */
+:where(
+  .sidebar-menu:popover-open,
+  .appearance-menu .theme-group,
+  .pref-choices:popover-open,
+  .destination-options,
+  .package-nodes
+) {
+  display: grid;
+}
+:where(.sidebar-menu, .appearance-menu .theme-group, .pref-choices, .destination-options, .package-nodes) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max-content;
+  row-gap: var(--ui-menu-gap);
+}
 .ui-menu-list,
 .appearance-menu {
   border-radius: 24px !important;
@@ -275,7 +291,7 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
   scrollbar-width: thin;
   display: none;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--ui-menu-gap);
   z-index: 9999;
 }
 .ui-menu-list.open,
@@ -284,6 +300,7 @@ input[type="checkbox"]:not(.web-message-body input[type="checkbox"]):not([data-n
 }
 .ui-menu-opt,
 .appearance-menu button[data-value] {
+  flex-shrink: 0;
   border: 0 !important;
   background: transparent;
   color: var(--submenu-fg, var(--ui-text));

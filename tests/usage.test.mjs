@@ -5,6 +5,127 @@ import { setImmediate } from 'node:timers/promises'
 import { quotaWindows, Usage, usageErrorDetail } from '../scripts/usage.mjs'
 import { AccountAuth } from '../scripts/account-auth.mjs'
 
+test('a background check before installation cannot hide the first Antigravity quota for ten minutes', async () => {
+  const profile = { id: 'reviewer', provider: 'antigravity' }
+  let installed = false, calls = 0
+  const usage = new Usage({
+    binary: () => installed ? process.execPath : process.execPath + '-not-installed',
+    bus: async () => {},
+    runCli: async () => {
+      calls++
+      return { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.62}]}]}}}' }
+    },
+  })
+  const read = () => usage.read(profile, { checkingSignIn: true })
+  assert.equal((await read()).issue, 'setup')
+  assert.equal(calls, 0)
+  installed = true
+  const [first, second] = await Promise.all([read(), read()])
+  assert.equal(first.windows[0].remaining, 62)
+  assert.equal(second, first)
+  assert.equal(await read(), first)
+  assert.equal(calls, 1)
+})
+
+test('Antigravity 1.6.5 reads the final result and keeps the two account windows without an email', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  const groups = [{ buckets: [{ window: 'weekly', remaining_fraction: 0.83 }] },
+    { buckets: [{ window: '5h', remaining_fraction: 0.71 }, { window: 'weekly', remaining_fraction: 0.63 }] }]
+  let result = { status: 'SUCCESS', command: { data: { groups } } }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async () => ({
+    stdout: ['{"event":"init"}', JSON.stringify({ event: 'result', result }), '{"event":"done"}'].join('\n'),
+  }) }
+  const usage = new Usage(sandbox)
+  const data = await usage.read(account, { checkingSignIn: true })
+  assert.equal(data.signedIn, true)
+  assert.deepEqual(data.windows.map(w => [w.label, w.remaining]), [['5h', 71], ['1w', 63]])
+  result = { status: 'ERROR', error: { code: 503, message: 'Backend failed' } }
+  usage.forget(account.id)
+  assert.equal((await usage.read(account)).issue, 'service')
+  result = { status: 'ERROR', error: 'authentication failed or timed out' }
+  usage.forget(account.id)
+  const network = await usage.read(account, { checkingSignIn: true })
+  assert.equal(network.issue, 'network')
+  assert.equal(network.signedIn, undefined)
+})
+
+test('a silent quota failure falls back to native login status without requiring an email', async () => {
+  const account = { id: 'keyless', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    assert.deepEqual(args, ['login', '--status'])
+    return { stdout: '' }
+  } }
+  const auth = new AccountAuth(sandbox, { read: async () => ({ unavailable: true, issue: 'cli-empty' }) })
+  assert.equal(auth.status(account), false)
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+})
+
+test('quota denial and a sign-in timeout do not sign out a verified Antigravity account', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  let status = async () => ({ stdout: 'Signed in' })
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    if (args[0] === 'usage') throw new Error('HTTP 403 Forbidden')
+    assert.deepEqual(args, ['login', '--status'])
+    return status()
+  } }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  assert.equal(await auth.verify(account), true)
+  assert.equal((await usage.read(account)).issue, 'auth')
+  status = async () => { throw new Error('connection timed out') }
+  assert.equal(await auth.verify(account), undefined)
+  assert.equal(auth.status(account), true)
+  status = async () => { throw Object.assign(new Error('Error: not signed in; run agy login to sign in'), { code: 1 }) }
+  assert.equal(await auth.verify(account), false)
+  assert.equal(auth.status(account), false)
+})
+
+test('a late sign-in check from an old CLI cannot discard the current session', async () => {
+  const account = { id: 'agy', provider: 'antigravity' }
+  const late = Promise.withResolvers()
+  let check = async () => ({ signedIn: true })
+  const auth = new AccountAuth({ binary: () => process.execPath, bus: async () => {},
+    runCli: async () => { throw new Error('not signed in') } }, { read: () => check() })
+  assert.equal(await auth.verify(account), true)
+  check = () => late.promise
+  const old = auth.verify(account)
+  await setImmediate()
+  auth.invalidateCheck(account.id)
+  check = async () => ({ signedIn: true })
+  assert.equal(auth.status(account), true)
+  assert.equal(auth.checking(account.id), true)
+  late.resolve({ issue: 'setup', unavailable: true, signedIn: false })
+  await old
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+})
+
+test('upgrading Antigravity releases stale CLI failures without retrying a server rate limit', async () => {
+  const profiles = ['old', 'limited', 'delayed'].map(id => ({ id, provider: 'antigravity' }))
+  const [old, limited, delayed] = profiles
+  const pending = Promise.withResolvers()
+  let installed = false
+  const usage = new Usage({ binary: () => process.execPath, bus: async () => {}, runCli: async profile => {
+    if (profile === limited) throw new Error('HTTP 429 Too Many Requests')
+    if (!installed && profile === delayed) return pending.promise
+    if (!installed) throw new Error('unknown flag: --json')
+    return { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.45}]}]}}}' }
+  } })
+  const limit = await usage.read(limited)
+  const stale = usage.read(delayed)
+  await setImmediate()
+  assert.equal((await usage.read(old)).issue, 'flags')
+  installed = true
+  usage.antigravityUpdated(profiles)
+  const fresh = await usage.read(delayed)
+  pending.reject(new Error('unknown flag: --json'))
+  await stale
+  assert.equal((await usage.read(delayed)), fresh)
+  assert.equal((await usage.read(old)).windows[0].remaining, 45)
+  assert.equal(await usage.read(limited), limit)
+})
+
 test('normalizes each provider’s remaining usage and reset times', () => {
   const agy = quotaWindows('antigravity', { command: { data: { groups: [
     { buckets: [{ window: '5h', remaining_fraction: 0.5 }, { window: 'weekly', remaining_fraction: 0.25 }] },
@@ -340,4 +461,99 @@ test('Antigravity keeps an account signed in during transient or unknown quota e
   await setImmediate()
   await setImmediate()
   assert.equal(signedOutAuth.status(profile, false), false)
+})
+
+test('Codex uses the actual quota response after startup noise and releases the sign-in cache', async () => {
+  const profile = { id: 'login', provider: 'codex' }
+  const success = { result: { rateLimits: { primary: { usedPercent: 27, windowDurationMins: 300 } } } }
+  const network = { error: { code: -32603, message: 'error sending request: connection reset Bearer private-token' } }
+  const replies = [
+    { error: { code: -32600, message: 'codex account authentication required to read rate limits' } },
+    network, success, network, network,
+    { error: { code: -32603, message: 'HTTP 429 Too Many Requests' } },
+  ]
+  let starts = 0
+  const usage = new Usage({
+    binary: () => process.execPath,
+    spawnCli() {
+      starts++
+      const reply = replies.shift()
+      return spawn(process.execPath, ['-e', `
+        console.error("ERROR codex_app_server: Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.")
+        require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+          const { id, method } = JSON.parse(line)
+          if (id === undefined) return
+          const response = method === 'initialize' ? { result: {} } : ${JSON.stringify(reply)}
+          console.log(JSON.stringify({ id, ...response }))
+        })
+      `])
+    },
+  })
+  const setup = await usage.read(profile, { checkingSignIn: true })
+  assert.equal(setup.issue, 'setup')
+  assert.match(setup.detail, /authentication required/)
+  assert.equal(await usage.read(profile, { checkingSignIn: true, force: true }), setup)
+  const [fresh, shared] = await Promise.all([usage.read(profile), usage.read(profile, { force: true })])
+  assert.equal(fresh, shared)
+  assert.equal(fresh.windows[0].remaining, 73)
+  assert.equal(starts, 3)
+
+  usage.forget(profile.id)
+  const failed = await usage.read(profile)
+  assert.equal(failed.issue, 'network')
+  assert.equal(failed.attempts, 2)
+  assert.match(failed.detail, /-32603: error sending request/)
+  assert.doesNotMatch(failed.detail, /bubblewrap|private-token/)
+  assert.equal(await usage.read(profile, { force: true }), failed)
+  assert.equal(starts, 5)
+
+  usage.forget(profile.id)
+  assert.equal((await usage.read(profile)).issue, 'rate-limit')
+  assert.equal(starts, 6)
+})
+
+test('native clients get a state change when a background Codex sign-in check finishes', async () => {
+  const account = { id: 'login', provider: 'codex' }
+  let changes = 0
+  let loggedIn = true
+  const auth = new AccountAuth({
+    binary: () => process.execPath,
+    bus: async () => {},
+    runCli: async () => { if (!loggedIn) throw new Error('Not logged in') },
+  }, null, () => { changes++ })
+  assert.equal(auth.status(account), false)
+  await setImmediate()
+  assert.equal(auth.status(account), true)
+  assert.equal(changes, 1)
+  await auth.verify(account)
+  assert.equal(changes, 1)
+  loggedIn = false
+  await auth.verify(account)
+  assert.equal(changes, 2)
+})
+
+test('Antigravity retries a silent exit and reads structured output even on exit 1', async t => {
+  let now = 1_800_000_000_000
+  t.mock.method(Date, 'now', () => now)
+  const calls = []
+  const account = { id: 'silent', provider: 'antigravity' }
+  const success = '{"command":{"data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.65}]}]}}}'
+  const usage = new Usage({ binary: () => process.execPath, bus: async () => {},
+    runCli: async (_, args) => {
+      calls.push(args)
+      throw Object.assign(new Error('Command failed: /usr/bin/setpriv'), { code: 1, stderr: '',
+        stdout: calls.length === 2 ? '{"event":"started"}\n' + success + '\n{"event":"done"}' : '' })
+    },
+  })
+  const result = await usage.read(account)
+  assert.deepEqual(calls, [['usage', '--json'], ['usage', '--output-format', 'stream-json']])
+  assert.equal(result.windows[0].remaining, 65)
+  now += 300001
+  const stale = await usage.read(account)
+  assert.equal(stale.issue, 'cli-empty')
+  assert.equal(stale.windows[0].remaining, 65)
+  assert.equal(stale.lastSuccessAt, result.at)
+  assert.ok(stale.retryAt > now)
+  assert.equal(await usage.read(account, { force: true }), stale)
+  assert.equal(calls.length, 3)
 })
