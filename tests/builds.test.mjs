@@ -42,10 +42,9 @@ test('build storage is isolated, follows renames and prunes only idle managed ou
   await builds.prune(() => 0, () => false, later)
   assert.ok(existsSync(dir))
   await builds.prune(() => 1, () => true, later)
-  await builds.prune(() => 1, () => false, later + day / 2)
-  assert.ok(existsSync(dir))
+  assert.ok(existsSync(dir) && existsSync(job.dir))
   const used = new Date(later + 2 * day)
-  utimesSync(join(dir, 'recent'), used, used)
+  utimesSync(join(dir, 'recent'), used, new Date())
   await builds.prune(() => 1, () => false, used.getTime() + 10)
   assert.ok(existsSync(dir))
   assert.ok(!existsSync(job.dir))
@@ -57,7 +56,7 @@ test('build storage is isolated, follows renames and prunes only idle managed ou
   assert.ok(existsSync(join(root, 'apps/next/unmanaged')))
 })
 
-test('a live build lock protects even an old directory and extends its lifetime', async t => {
+test('a live build lock protects idle output without starting another retention period', async t => {
   const builds = new Builds(fixture(t))
   const { dir } = builds.prepare('demo', uid)
   const worker = spawn('flock', ['-sF', dir, 'sh', '-c', 'echo locked; read -r line'])
@@ -65,10 +64,11 @@ test('a live build lock protects even an old directory and extends its lifetime'
   await once(worker.stdout, 'data')
   const later = Date.now() + 2 * day
   await builds.prune(() => 1, () => false, later)
+  assert.ok(existsSync(dir))
   worker.stdin.end('done\n')
   await once(worker, 'close')
   await builds.prune(() => 1, () => false, later + 100)
-  assert.ok(existsSync(dir))
+  assert.ok(!existsSync(dir))
 })
 
 test('recovered files follow the project, remain private and stay outside automatic cleanup', async t => {

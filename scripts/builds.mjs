@@ -58,7 +58,7 @@ export class Builds extends ProjectDirectories {
     try {
       if (!Number.isSafeInteger(uid) || uid < 0) throw new Error('Invalid build owner')
       const parent = ensureDirectory(this.path(project), 0o711)
-      // Only the server can create or renew a lease in the parent directory.
+      // Changing the marker invalidates a concurrent scan. It is not the age of the output.
       const lease = join(parent, '.active-' + key)
       if (!lstatSync(lease, { throwIfNoEntry: false })) writeFileSync(lease, '', { flag: 'wx' })
       if (!lstatSync(lease).isFile()) throw new Error('Invalid lease')
@@ -73,7 +73,7 @@ export class Builds extends ProjectDirectories {
       const env = ['UTARU_BUILD_DIR=' + dir, 'CARGO_TARGET_DIR=' + join(dir, 'cargo', '_root'),
         'UTARU_PROJECT=' + project, 'TMPDIR=' + temp, 'TMP=' + temp, 'TEMP=' + temp,
         'GOTMPDIR=' + temp, 'TMPPREFIX=' + join(temp, 'zsh'),
-        'PYTHONPYCACHEPREFIX=' + join(dir, 'python-cache'), 'NODE_COMPILE_CACHE=' + join(dir, 'node-compile-cache')]
+        'PYTHONPYCACHEPREFIX=' + join(temp, 'python-cache'), 'NODE_COMPILE_CACHE=' + join(temp, 'node-compile-cache')]
       if (base) env.push('UTARU_SCRATCH=' + base, 'UTARU_TASK_DIR=' + join(base, 'task'))
       for (const [tool, name] of Object.entries(caches)) {
         const path = privateDir(join(this.cache, tool), uid, key)

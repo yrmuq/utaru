@@ -2350,13 +2350,19 @@ dialog,
 
 /* Composer */
 /* V1 composer. Keep the optional per-user spacing controls and resizer. */
+#web-chat {
+  --composer-background: var(--surface-input, var(--layout-paper));
+}
+:root[data-contour='dark'] #web-chat-overlay {
+  --work-surface: var(--composer-background);
+}
 #web-chat #web-chat-input-panel {
   margin-block-end: var(--chat-input-bottom-margin);
   --send-size: 37px;
   padding: 14px;
   border-radius: var(--chat-input-radius, 22px);
   color: var(--layout-ink);
-  background: var(--surface-input, var(--layout-paper));
+  background: var(--composer-background);
   border: 1px solid color-mix(in srgb, var(--layout-line) 84%, var(--layout-sub));
   box-shadow: 0 4px 20px #142c500a;
   transition:

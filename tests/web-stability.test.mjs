@@ -625,8 +625,10 @@ test('browser operations remain attached to their original chats and dialogs', {
         rect('input-panel').top - timer.bottom, timer.right]
     })
     assert.deepEqual(layout, [1, true, true, true, 42, 42, 34, 8, initial.timer])
-    assert.deepEqual(await page.evaluate(() => ['jump', 'status'].map(id =>
-      getComputedStyle(document.getElementById('web-chat-' + id)).backgroundColor)), ['rgb(16, 16, 17)', 'rgb(16, 16, 17)'])
+    const [composer, jump, status] = await page.evaluate(() => ['input-panel', 'jump', 'status'].map(id =>
+      getComputedStyle(document.getElementById('web-chat-' + id)).backgroundColor))
+    assert.equal(jump, composer)
+    assert.equal(status, composer)
     await jumpButton.click()
     await jumpButton.waitFor({ state: 'hidden' })
     await page.waitForFunction(width => liveStatus.getBoundingClientRect().width === width, initial.width)

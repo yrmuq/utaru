@@ -12,6 +12,7 @@ import time
 import uuid
 
 DAY = 86400
+RETENTION_DAYS = (1, 2, 3, 7, 14, 30)
 KEY = re.compile(r'(?:bot-)?[0-9]+')
 ID = re.compile(r'[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}')
 
@@ -56,7 +57,24 @@ def lock(path, *, shared=False):
         os.close(fd)
 
 
-def measure(path, cutoff=None, *, inventory=False):
+def bound_socket(path):
+    # A filesystem socket can outlive its owner. Never connect to it to check.
+    name = os.fsencode(path)
+    with open('/proc/net/unix', 'rb') as table:
+        for line in table:
+            fields = line.rstrip(b'\n').split(None, 7)
+            if len(fields) != 8:
+                continue
+            address = fields[7]
+            if address == name:
+                return True
+            # Relative binds have no recorded working directory. Err on the side of keeping them.
+            if not address.startswith((b'/', b'@')) and os.path.basename(address) == os.path.basename(name):
+                return True
+    return False
+
+
+def measure(path, cutoff=None, *, inventory=False, sockets=None):
     """Use allocated bytes, count hard links once and ignore atimes on directories."""
     root = path.lstat()
     pending = [path]
@@ -83,6 +101,13 @@ def measure(path, cutoff=None, *, inventory=False):
             if stat.S_ISLNK(info.st_mode):
                 if '.env' in os.readlink(entry.path).lower():
                     return None
+            elif sockets is not None and stat.S_ISSOCK(info.st_mode):
+                if bound_socket(entry.path):
+                    return None
+                sockets.add((info.st_dev, info.st_ino, info.st_ctime_ns))
+                latest = max(latest, info.st_mtime_ns)
+                if cutoff and latest >= cutoff:
+                    return None
             elif not stat.S_ISREG(info.st_mode):
                 return None
             else:
@@ -97,7 +122,7 @@ def measure(path, cutoff=None, *, inventory=False):
     return (total, latest, root.st_dev, root.st_ino, root.st_ctime_ns)
 
 
-def erase(path, expected, detach=None):
+def erase(path, expected, detach=None, *, sockets=()):
     # Re-open every component without following links and delete only through pinned descriptors.
     with contextlib.ExitStack() as stack:
         def opened(base, name, mode=os.O_PATH):
@@ -135,6 +160,8 @@ def erase(path, expected, detach=None):
                     finally:
                         os.close(child)
                     os.rmdir(name, dir_fd=root)
+                elif stat.S_ISSOCK(info.st_mode) and (info.st_dev, info.st_ino, info.st_ctime_ns) in sockets:
+                    os.unlink(name, dir_fd=root)
                 elif stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
                     if stat.S_ISLNK(info.st_mode) and '.env' in os.readlink(name, dir_fd=root).lower():
                         raise ValueError('Reserved target')
@@ -181,15 +208,34 @@ def cache_entries(root):
                         yield path, guard
 
 
-def build_entries(root):
-    for parent in subdirs(root / 'apps'):
-        if parent.name.startswith('.'):
-            continue
-        for path in subdirs(parent):
-            if KEY.fullmatch(path.name):
-                lease = parent / ('.active-' + path.name)
-                if regular(lease):
-                    yield path, lease
+def build_projects(root, days):
+    if days not in RETENTION_DAYS:
+        return
+    apps = root / 'apps'
+    for project in subdirs(apps):
+        if not project.name.startswith('.'):
+            yield project, None
+    # ProjectDirectories.move creates one UUID directory per deletion. Its mtime
+    # records the move even when all of the archived files were already old.
+    for archive in subdirs(apps / '.archive'):
+        if ID.fullmatch(archive.name):
+            for project in subdirs(archive):
+                if not project.name.startswith('.'):
+                    yield project, archive
+
+
+def trim_archive(project, archive):
+    # Only discard orphaned server markers and empty shells. Preserve unknown data.
+    for name in os.listdir(project):
+        key = name.removeprefix('.active-')
+        if name != key and KEY.fullmatch(key) and not os.path.lexists(project / key):
+            marker = project / name
+            if regular(marker) and marker.lstat().st_size == 0:
+                marker.unlink()
+    if not os.listdir(project):
+        project.rmdir()
+        if not os.listdir(archive):
+            archive.rmdir()
 
 
 def sweep(opts):
@@ -201,30 +247,25 @@ def sweep(opts):
     applying = opts['action'] != 'preview'
     result = dict(entries={}, sizes={}, skipped=0)
 
-    def visit(path, group, guard, lease=None):
+    def visit(path, group, guard, lease=None, archive=None):
         rel = str(path.relative_to(root))
         if plans is not None and rel not in plans:
             return
         days = categories.get(group)
-        if days not in (1, 2, 3, 7, 14, 30):
+        if days not in RETENTION_DAYS:
             return
         cutoff = int((now - days * DAY) * 1e9)
-        def renew():
-            if applying and lease and regular(lease):
-                os.utime(lease, (now, now), follow_symlinks=False)
         activity = lease or guard
         touched = activity.lstat().st_mtime_ns
-        if lease:
-            if path.parent.name in busy:
-                renew()
-                return
-            if touched >= cutoff:
-                return
+        # A session blocks removal while running. Only actual output reads and
+        # writes extend retention after it closes.
+        if lease and not archive and (path.parent.name in busy or touched >= int(now * 1e9)):
+            return
         with lock(guard) as available:
             if not available:
-                renew()
                 return
-        data = measure(path, cutoff)
+        sockets = set()
+        data = measure(path, cutoff, sockets=sockets)
         if not data:
             return
         # Nanosecond timestamps and inode numbers can exceed JavaScript's safe integer range.
@@ -240,15 +281,27 @@ def sweep(opts):
                 stamp = erase(path, data, retired)
                 if not stamp:
                     return
-            if not erase(retired, stamp):
+            if not erase(retired, stamp, sockets=sockets):
                 return
         else:
             result['entries'][rel] = dict(group=group, stamp=stamp)
         result['sizes'][group] = result['sizes'].get(group, 0) + data[0]
+        return True
 
-    for path, lease in build_entries(root):
+    build_days = categories.get('builds')
+    for project, archive in build_projects(root, build_days):
         try:
-            visit(path, 'builds', path, lease)
+            if archive and archive.lstat().st_mtime >= now - build_days * DAY:
+                continue
+            removed = False
+            for path in subdirs(project):
+                if not KEY.fullmatch(path.name):
+                    continue
+                lease = project / ('.active-' + path.name)
+                if regular(lease) and visit(path, 'builds', path, lease, archive):
+                    removed = True
+            if archive and applying and (removed or plans is None):
+                trim_archive(project, archive)
         except (OSError, ValueError):
             result['skipped'] += 1
     if categories.get('cache'):
@@ -318,8 +371,9 @@ def scratch(opts):
         path = root / key
         if not directory(path):
             continue
-        data = measure(path)
-        if data and erase(path, data):
+        sockets = set()
+        data = measure(path, sockets=sockets)
+        if data and erase(path, data, sockets=sockets):
             cleaned += 1
     return dict(cleaned=cleaned)
 

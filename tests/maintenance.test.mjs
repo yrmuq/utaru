@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter, once } from 'node:events'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -31,7 +32,7 @@ function fixture(t) {
     const { env } = builds.prepare(project, uid, false, true, scratch)
     return Object.fromEntries(env.map(item => item.split('=')))
   }
-  return { care, prepare, root, utilities }
+  return { builds, care, prepare, root, utilities }
 }
 async function until(fn) {
   for (let i = 0; i < 250; i++) {
@@ -77,6 +78,120 @@ test('preview is read-only, scoped, expires and is rechecked before deleting', a
   await care.automatic()
   assert.ok(!existsSync(output))
   assert.ok([other, ...kept].every(existsSync))
+})
+
+test('opening a chat only protects expired output until the session closes', async t => {
+  const { care, prepare } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const output = file(join(dir, 'cargo/app'))
+  const old = new Date(Date.now() - 8 * day)
+  for (const path of [output, dirname(output), dir]) utimesSync(path, old, old)
+  const session = prepare('demo', true)
+  for (const path of [session.PYTHONPYCACHEPREFIX, session.NODE_COMPILE_CACHE]) {
+    assert.ok(path.startsWith(session.TMPDIR + '/'))
+    file(join(path, 'startup'))
+  }
+  care.busy = () => true
+  assert.deepEqual((await care.automatic()).sizes, {})
+  assert.ok(existsSync(output))
+  care.busy = () => false
+  const preview = await care.request('preview')
+  assert.ok(preview.sizes.builds > 0)
+  await wait(10)
+  prepare('demo', true)
+  assert.deepEqual((await care.request('apply', { token: preview.token, groups: ['builds'] })).sizes, {})
+  const updated = await care.request('preview')
+  assert.ok(updated.sizes.builds > 0)
+  file(join(dir, 'cargo/fresh'))
+  assert.deepEqual((await care.request('apply', { token: updated.token, groups: ['builds'] })).sizes, {})
+  assert.ok(existsSync(output))
+})
+
+test('an archived build gets the retention period from deletion and stays separate from a reused name', async t => {
+  const { builds, care, prepare, root } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const id = randomUUID()
+  const archive = join(root, 'apps/.archive', id)
+  const previous = file(join(dir, 'cargo/output'))
+  const old = new Date(Date.now() - 9 * day)
+  for (const path of [previous, dirname(previous), dir]) utimesSync(path, old, old)
+  builds.move({ action: 'delete', id, oldName: 'demo' })
+  const active = file(join(prepare().UTARU_BUILD_DIR, 'new'))
+  const archived = join(archive, 'demo', String(uid), 'cargo/output')
+  const untouched = file(join(root, 'apps/.archive/unknown/demo', String(uid), 'data'))
+  const now = Date.now()
+  let offset = 6 * day
+  t.mock.method(Date, 'now', () => now + offset)
+  assert.deepEqual((await care.automatic()).sizes, {})
+  offset = 8 * day
+  care.preferences = () => ({ buildDays: 0 })
+  assert.deepEqual((await care.automatic()).sizes, {})
+  care.preferences = () => ({})
+  care.busy = name => name === 'demo'
+  const preview = await care.request('preview')
+  assert.ok(existsSync(archived) && preview.sizes.builds > 0)
+  const result = await care.request('apply', { token: preview.token, groups: ['builds'] })
+  assert.deepEqual(result.sizes, preview.sizes)
+  assert.ok(!existsSync(archive))
+  assert.ok(existsSync(active) && existsSync(untouched))
+})
+
+test('automatic archive cleanup removes managed bot output only and honors a newer read', async t => {
+  const { builds, care, root } = fixture(t)
+  const { dir } = builds.prepare('demo', uid, true)
+  file(join(dir, 'result'))
+  const id = randomUUID()
+  builds.move({ action: 'delete', id, oldName: 'demo' })
+  const archived = join(root, 'apps/.archive', id, 'demo')
+  const result = join(archived, 'bot-' + uid, 'result')
+  const unknown = file(join(archived, '123456', 'unmanaged'))
+  const kept = file(join(root, 'apps/.recovered', 'a'.repeat(32), 'old'))
+  symlinkSync(dirname(kept), join(archived, '654321'))
+  file(join(archived, '.active-654321'), '')
+  const now = Date.now()
+  const lastRead = new Date(now + 4 * day)
+  utimesSync(result, lastRead, new Date(now))
+  let offset = 8 * day
+  t.mock.method(Date, 'now', () => now + offset)
+  assert.deepEqual((await care.automatic()).sizes, {})
+  assert.ok(existsSync(result))
+  offset = 12 * day
+  assert.ok((await care.automatic()).sizes.builds > 0)
+  assert.ok(!existsSync(result))
+  assert.ok(existsSync(kept) && existsSync(unknown) && existsSync(join(archived, '654321')))
+})
+
+test('stale browser and D-Bus sockets no longer pin an entire build, live sockets and FIFOs do', async t => {
+  const { care, prepare } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const output = file(join(dir, 'cargo/output'))
+  const child = spawn('python3', ['-ISB', '-c', `
+import socket
+stale = socket.socket(socket.AF_UNIX)
+stale.bind('dbus-old')
+stale.close()
+live = socket.socket(socket.AF_UNIX)
+live.bind('SingletonSocket')
+live.listen()
+print('ready', flush=True)
+input()
+`], { cwd: dir })
+  t.after(() => child.kill())
+  await once(child.stdout, 'data')
+  const now = Date.now() + 8 * day
+  t.mock.method(Date, 'now', () => now)
+  assert.deepEqual((await care.automatic()).sizes, {})
+  assert.ok(existsSync(output))
+  child.stdin.end('done\n')
+  await once(child, 'close')
+  await promisify(execFile)('mkfifo', [join(dir, 'pipe')])
+  assert.deepEqual((await care.automatic()).sizes, {})
+  assert.ok(existsSync(output))
+  rmSync(join(dir, 'pipe'))
+  const preview = await care.request('preview')
+  assert.ok(preview.sizes.builds > 0 && existsSync(output))
+  assert.deepEqual((await care.automatic()).sizes, preview.sizes)
+  assert.ok(!existsSync(dir))
 })
 
 test('cache guard from the real launcher protects active work and releases on exit', async t => {
@@ -163,6 +278,8 @@ test('a task ends independently of the session, other tasks and cached tools sur
 test('startup checks the transfer receipt and content, never sweeps a newly opened session', async t => {
   const { care, root, prepare } = fixture(t)
   const old = prepare('demo', true)
+  await promisify(execFile)('python3', ['-ISB', '-c', "import socket; socket.socket(socket.AF_UNIX).bind('SingletonSocket')"],
+    { cwd: old.TMPDIR })
   function staged(name, data) {
     const dir = join(root, '.migration', name)
     file(join(dir, 'destination'), 'cache/verified')
