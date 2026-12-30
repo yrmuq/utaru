@@ -422,7 +422,7 @@
 .gh-badge.gh-status-success { border-color: var(--ok); color: var(--ok); }
 .gh-badge.gh-status-failure { border-color: var(--danger); color: var(--danger); }
 .gh-badge.gh-status-in_progress,
-.gh-badge.gh-status-queued { border-color: var(--warn); color: var(--warn); }
+.gh-badge.gh-status-queued { border-color: var(--warn); color: var(--warn-text); }
 .gh-badge.gh-status-merged { border-color: #a855f7; color: #c084fc; }
 
 .gh-preview-dialog {

@@ -826,10 +826,6 @@ dialog,
   font-family: var(--timer-font, 'JetBrains Mono', monospace);
   letter-spacing: normal;
 }
-:root[data-contour='dark'] #web-chat-interrupt {
-  --warn: #f59e0b;
-  --warn-fg: #20283a;
-}
 :root
   :is(dialog, input, select, textarea):not(
     [type='checkbox'],

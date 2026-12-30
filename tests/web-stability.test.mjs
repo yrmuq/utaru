@@ -139,6 +139,27 @@ test('browser operations remain attached to their original chats and dialogs', {
     }
   })
 
+  await t.test('Free and Turbo shields share the warning color across web themes', async t => {
+    const { page } = await setup(browser, t)
+    for (const current of ['never', 'turbo']) {
+      await page.evaluate(current => webChat.receive({
+        type: 'web-chat', full: true, info: activeSession(), items: [],
+        settings: { commands: [], mode: { current, values: [{ id: current }] } },
+      }), current)
+      for (const theme of ['light', 'dark', 'silver', 'custom:Rose']) {
+        const colors = await page.evaluate(theme => {
+          if (theme.startsWith('custom:')) chatTheme.apply(theme, { mode: 'dark', colors: { warning: '#fbbf24' } })
+          else paintUtaruTheme(theme)
+          return [
+            getComputedStyle(document.querySelector('#web-chat-mode .web-mode-shield path')).fill,
+            getComputedStyle(document.querySelector('#web-chat-interrupt')).backgroundColor,
+          ]
+        }, theme)
+        assert.deepEqual(colors, ['rgb(255, 65, 0)', 'rgb(255, 65, 0)'], current + ' in ' + theme)
+      }
+    }
+  })
+
   await t.test('hovering a neighbor leaves space around the selected menu item', async t => {
     const { page, handlers } = await setup(browser, t)
     handlers['/github/projects'] = () => ({ json: { repos: [{ owner: 'demo', name: 'sample', fullName: 'demo/sample' }] } })

@@ -3830,7 +3830,7 @@ function applyTheme() {
     const colors = window.UtaruTheme.interfaceColors(palette)
     for (const [name, color] of Object.entries(colors)) {
       root.style.setProperty('--account-' + name, color)
-      if (['accent', 'danger', 'warn'].includes(name)) {
+      if (['accent', 'danger'].includes(name)) {
         const ink = chatTheme.contrastInk(color)
         if (ink) root.style.setProperty('--account-' + name + '-fg', ink)
       }
