@@ -267,6 +267,87 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(moves().length, 3)
   })
 
+  await t.test('project tabs and actions stay inside the dialog while long lists scroll', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const list = prefix => Array.from({ length: 60 }, (_, i) => ({ key: prefix + i, name: 'Item ' + i }))
+    handlers['/policy'] = () => ({ json: {
+      catalog: { tools: list('ssh:'), skills: list('skill'), plugins: list('plugin') },
+      policy: { tools: [], skills: [], plugins: [] },
+    } })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(() => projectOptions(snapshot.projects[0]))
+    const tabs = page.locator('.policy-editor .bot-tabs button')
+    for (const [width, height, scale] of [[1440, 1080, 1], [390, 740, 1], [360, 720, 1.5]]) {
+      await page.setViewportSize({ width, height })
+      await page.evaluate(k => document.documentElement.style.setProperty('--interface-scale', k), scale)
+      const footer = await page.locator('#dialog-form footer').boundingBox()
+      for (const i of [0, 1, 2, 3]) {
+        await tabs.nth(i).click()
+        const panel = page.locator('.policy-editor > section:not([hidden])')
+        const metrics = await panel.evaluate(el => {
+          const dialog = el.closest('dialog')
+          const tabs = dialog.querySelector('.bot-tabs')
+          const top = tabs.getBoundingClientRect().top
+          const initial = el.scrollTop
+          el.scrollTop = el.scrollHeight
+          const actions = dialog.querySelector('footer').getBoundingClientRect()
+          return {
+            initial, usable: el.clientHeight > 40, scrolled: el.scrollTop > 0, fixed: top === tabs.getBoundingClientRect().top,
+            inside: actions.bottom < dialog.getBoundingClientRect().bottom && actions.top >= el.getBoundingClientRect().bottom,
+            outer: dialog.scrollHeight - dialog.clientHeight,
+          }
+        })
+        assert.deepEqual(metrics, { initial: 0, usable: true, scrolled: i > 0 || width < 400, fixed: true, inside: true, outer: 0 })
+        assert.deepEqual(await page.locator('#dialog-form footer').boundingBox(), footer)
+      }
+    }
+    await page.locator('.policy-list .bot-check').last().click()
+    await page.locator('#dialog-save').click()
+    await page.locator('#dialog').waitFor({ state: 'hidden' })
+    assert.deepEqual(posts.find(p => p.endpoint === '/policy').body.policy.plugins, ['plugin59'])
+  })
+
+  await t.test('vault actions stay visible when connection fields expand or report an error', async t => {
+    const { page, handlers } = await setup(browser, t)
+    handlers['/integrations'] = () => ({ json: { servers: [], ssh: [], secrets: [], github: {} } })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.evaluate(() => openSettingsDialog('vault'))
+    for (const type of ['mcp', 'ssh']) {
+      await page.locator('#vault-' + type + '-add').click()
+      const save = page.locator('#vault-' + type + '-submit')
+      const position = await save.boundingBox()
+      if (type === 'mcp') await page.locator('#integration-form details summary').click()
+      else await page.locator('#vault-ssh-auth').selectOption('key', { force: true })
+      await page.locator('#vault-modal-error').evaluate(el => {
+        el.textContent = 'Long error message '.repeat(60)
+        el.hidden = false
+      })
+      await page.locator('#vault-modal input:visible').last().focus()
+      assert.deepEqual(await save.boundingBox(), position)
+      assert.ok(await save.evaluate(el => el.getBoundingClientRect().bottom < el.closest('dialog').getBoundingClientRect().bottom))
+      await page.locator('#vault-' + type + '-cancel').click()
+    }
+  })
+
+  await t.test('notification actions are visible before scrolling and submit the current form', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    handlers['/notifications'] = () => ({ json: { proxy: {}, weeklyMinimum: 15, channel: 'direct' } })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.setViewportSize({ width: 940, height: 535 })
+    await page.evaluate(() => openSettingsDialog('notifications'))
+    await page.waitForFunction(() => document.getElementById('notif-minimum').value === '15')
+    const save = page.locator('#settings-panel-notifications button[type=submit]')
+    assert.ok(await save.evaluate(el => {
+      const body = document.getElementById('settings-dialog-body')
+      return body.scrollTop === 0 && body.scrollHeight > body.clientHeight &&
+        el.getBoundingClientRect().bottom <= body.getBoundingClientRect().bottom
+    }))
+    await save.click()
+    await page.locator('#notif-status-msg').waitFor()
+    assert.ok(await page.locator('#settings-dialog').evaluate(el => el.scrollHeight <= el.clientHeight + 1))
+    assert.equal(posts.find(post => post.endpoint === '/notifications').body.weeklyMinimum, 15)
+  })
+
   await t.test('an empty workspace has no header gap and reopening a chat restores its title', async t => {
     const { page } = await setup(browser, t)
     const header = page.locator('#active-session-bar')
@@ -470,7 +551,8 @@ test('browser operations remain attached to their original chats and dialogs', {
   })
 
   await t.test('writable chat titles use the available width and the Xray shortcut is opt-in', async t => {
-    const { page } = await setup(browser, t)
+    const { page, handlers } = await setup(browser, t)
+    handlers['/proxy'] = () => ({ json: { phase: 'off', version: 'v1', profiles: [], subscriptions: [], logs: [], settings: {} } })
     const title = 'Проверяю загрузку файлов'
     await page.evaluate(title => {
       snapshot.projects[0].chats = ['one', 'two'].map(profile => ({ id: 'A', title, profile }))
@@ -504,7 +586,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.reload()
     await page.waitForFunction(() => snapshot.sessions.length === 3)
     await proxy.click()
-    assert.ok(await page.locator('#settings-panel-proxy').isVisible())
+    await page.locator('#settings-panel-proxy .proxy-status-slot').waitFor()
     await page.locator('#settings-tab-appearance').click()
     await toggle.click()
     assert.ok(await proxy.isHidden())

@@ -396,10 +396,10 @@ details.bot-card[open] > summary { margin-bottom: 12px; }
 .policy-general { display: grid; gap: 12px; grid-template-columns: minmax(0,1fr); }
 .policy-general :is(input, select) { min-width: 0; width: 100%; }
 @container (max-width: 360px) {
-  .policy-editor .bot-tabs:has(> :nth-child(4)) { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .policy-editor .bot-tabs .action { min-width: 0; padding-inline: 3px; white-space: normal; overflow-wrap: anywhere; }
+  .policy-editor .bot-tabs:has(> :nth-child(4)) { display: grid !important; grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .policy-editor .bot-tabs .action { min-width: 0; padding-inline: 3px !important; white-space: normal; overflow-wrap: anywhere; }
 }
-.policy-list { overflow: auto; max-height: 41dvh; display: grid; gap: 10px; padding: 2px; }
+.policy-list { display: grid; gap: 10px; padding: 2px; }
 .policy-list .bot-actions button { white-space: normal; height: auto; padding: 5px 8px; }
 .policy-group { border: 1px solid var(--border); border-radius: 10px; padding: 9px; display: grid; gap: 6px; }
 .policy-group label.bot-check { display: flex; gap: 8px; flex-direction: row; overflow-wrap: anywhere; }

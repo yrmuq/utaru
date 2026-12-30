@@ -1162,6 +1162,7 @@ function ask(title, fields, action, { main = t(14), danger = false, accountForm 
   dialogAction = form => action(form)
   dialogSave.disabled = dialogClose.disabled = false
   dialog.showModal()
+  byId('dialog-fields').scrollTop = 0
   dialog.querySelector('input, select')?.focus()
 }
 

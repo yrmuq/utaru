@@ -46,6 +46,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
         for (const other of tabs.children) other.setAttribute('aria-pressed',String(other === button))
         for (const child of root.children) child.hidden = child !== tabs && child !== section
         render?.()
+        section.scrollTop = 0
       }
       const button = action(label,select)
       tabs.append(button)

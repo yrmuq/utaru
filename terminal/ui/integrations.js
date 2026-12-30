@@ -191,6 +191,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     modalTitle.textContent = t(titleId)
     showModalError('')
     if (!vaultModal.open) vaultModal.showModal()
+    vaultModal.querySelector('form:not([hidden]) .dialog-scroll').scrollTop = 0
   }
 
   function closeVaultModal() {

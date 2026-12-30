@@ -25,7 +25,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
   const body = el('div', 'proxy-body')
   const editor = el('div', 'proxy-editor')
   const editorError = el('p', 'plugin-error')
-  const editorWrap = box('proxy-box', editor, editorError)
+  const editorWrap = box('proxy-box', editor)
   editorWrap.hidden = true
   const heading = el('div', 'proxy-head')
   root.replaceChildren(heading, alert, editorWrap, status, body)
@@ -67,7 +67,7 @@ window.UtaruProxy = function ({ api, t, errorText, element: el, control, root })
     editorError.textContent = ''
     editorWrap.hidden = false
     const form = el('div', 'proxy-form')
-    const footer = box('proxy-editor-footer', action(814, closeEditor))
+    const footer = box('proxy-editor-footer', editorError, action(814, closeEditor))
     if (!readonly) {
       footer.append(action(815, () => save(false), !connect))
       if (connect) footer.append(action(1004, () => save(true), true))

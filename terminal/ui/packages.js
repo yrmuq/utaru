@@ -566,7 +566,10 @@
       }
       list.addEventListener('input', updateOverwriteWarning)
       updateOverwriteWarning()
-      dialog.append(el('p', '', t(1377)), el('p', 'plugin-hint', t(1389)), list, status, install)
+      const content = el('div', 'dialog-scroll')
+      content.append(el('p', '', t(1377)), el('p', 'plugin-hint', t(1389)), list)
+      dialog.classList.add('dialog-stack')
+      dialog.append(content, status, install)
     }
 
     async function prepare(get) {

@@ -1,5 +1,7 @@
 # Map
 
+- `terminal/dialogs.css` and `terminal/index.html` separate scrolling form fields from dialog actions. `tests/web-stability.test.mjs` exercises long project and vault forms.
+
 - `tests/startup.test.mjs` also exercises deferred device, journal and proxy event maintenance under database contention. `tests/releases.test.mjs` covers interrupted update checks.
 
 - `scripts/maintenance.mjs` coordinates task cleanup, disk warnings and the preview jobs used by Settings → Data. `scripts/maintenance.py` checks retention, locks and live sockets before removing managed output, including archived builds of deleted projects. `scripts/tool_inventory.py` combines recorded tool requests and project references. `tests/maintenance.test.mjs` covers the storage lifecycle.
