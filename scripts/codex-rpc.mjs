@@ -8,6 +8,6 @@ export class CodexRPC extends StdioRPC {
     if (project) args.push('-c', 'sandbox_mode="danger-full-access"', '-c', 'approval_policy="on-request"')
     super(sandbox.spawnCli(profile, args, options), { label: 'Codex app-server', notify, respond })
     this.ready = this.request('initialize', { clientInfo,
-      capabilities: { experimentalApi: experimental } }).then(() => this.notify('initialized'))
+      capabilities: { experimentalApi: experimental } }, options.initializeTimeout).then(() => this.notify('initialized'))
   }
 }

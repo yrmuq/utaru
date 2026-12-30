@@ -746,7 +746,7 @@ function refreshUsage(previous) {
     }
     const quota = quotas.get(profile.id)
     if (quota?.unavailable) {
-      const signedIn = quota.issue === 'setup' && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
+      const signedIn = ['setup', 'auth'].includes(quota.issue) && profile.signedIn && previous.profiles.some(account => account.id === profile.id && !account.signedIn)
       if (signedIn || (!quota.manualOnly && quota.issue !== 'setup' && quota.retryAt != null && now >= quota.retryAt)) void loadQuota(profile)
       continue
     }
@@ -884,7 +884,8 @@ function renderUsage() {
   usageStrip.hidden = !snapshot.profiles.length
   const cards = snapshot.profiles.map((account) => {
     const data = quotas.get(account.id)
-    const needsLogin = account.provider === 'codex' && account.signedIn === false
+    const needsLogin = account.signedIn === false && (account.provider === 'codex' ||
+      (data?.signedIn === false && ['auth', 'setup'].includes(data.issue)))
     const card = needsLogin
       ? control('', t(88, { name: account.label }), () => chooseLogin(account), 'usage-card')
       : data?.unavailable

@@ -5,6 +5,9 @@ import { Fault } from './fault.mjs'
 import { usageFailure } from '../terminal/ui/usage-policy.js'
 
 const cacheTime = 5 * 60 * 1000
+// The web request expires at 35 s. Reserve 5 s for process shutdown and 2 s for transport.
+const codexReadBudget = 28_000
+const codexReadMethod = 'account/rateLimits/read'
 
 export function explicitlySignedOut(error) {
   return /\bnot (?:logged in|signed in|authenticated)\b|\b(?:authentication|sign.in) required\b|\bplease (?:log|sign) in\b/i
@@ -40,6 +43,8 @@ function scrubDetail(text) {
 export function usageErrorDetail(error) {
   if (!error) return ''
   if (error.code === 'ETIMEDOUT' || (error.killed && error.signal === 'SIGTERM' && error.code == null)) {
+    if (error.rpcMethod === 'initialize') return 'Codex startup timed out'
+    if (error.rpcMethod === codexReadMethod) return 'Codex timed out waiting for account limits'
     return 'CLI timed out'
   }
   // A Codex request can fail after unrelated startup warnings on stderr.
@@ -217,31 +222,51 @@ export class Usage {
     if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
     const cached = this.#entries.get(profile.id)
     const now = Date.now()
-    const signedInSinceSetup = profile.provider === 'codex' && !checkingSignIn && cached?.issue === 'setup'
+    const signedInSinceSetup = !checkingSignIn && cached?.issue === 'setup'
     if (!signedInSinceSetup && cached?.unavailable && (cached.retryAt === null || now < cached.retryAt || (cached.manualOnly && !force))) return cached
     if (this.#inFlight.has(profile.id)) return this.#inFlight.get(profile.id)
     const resets = cached?.windows?.some(window => window.resetAt && cached.at < window.resetAt && window.resetAt <= now)
     if (cached && !cached.unavailable && (force ? now - cached.at < 10_000 : !resets && now - cached.at < cacheTime)) return cached
     const generation = this.#generation(profile.id)
     let previous = cached
-    const pending = this.#query(profile, cached?.issue === 'cli-empty' && cached.attempts % 2 === 1)
+    let agyVerified = false
+    const deadline = now + codexReadBudget
+    const pending = this.#query(profile, deadline, cached?.issue === 'cli-empty' && cached.attempts % 2 === 1)
       .catch(async error => {
+        if (this.#generation(profile.id) !== generation) throw error
+        if (profile.provider === 'antigravity' && explicitlySignedOut(error) && quotaIssue(error) === 'auth') {
+          // A usage prompt alone cannot establish that the account session has expired.
+          try {
+            await this.sandbox.runCli(profile, ['login', '--status'])
+            agyVerified = true
+          } catch (statusError) {
+            if (['network', 'service', 'rate-limit'].includes(quotaIssue(statusError))) throw statusError
+            throw error
+          }
+          if (this.#generation(profile.id) !== generation || (cached?.unavailable && !signedInSinceSetup) ||
+              Date.now() - now >= 5000) throw error
+          previous = usageFailure(cached, 'no-quota')
+          return this.#query(profile, deadline, true)
+        }
         if (error.emptyAgyUsage && !cached && Date.now() - now < 5000) {
           previous = usageFailure(cached, 'cli-empty')
           await delay(750)
           if (this.#generation(profile.id) !== generation) throw error
-          return this.#query(profile, true)
+          return this.#query(profile, deadline, true)
         }
         // Give a fresh Codex login one short retry within the five-attempt budget.
-        if ((cached && !signedInSinceSetup) || error.rpcMethod !== 'account/rateLimits/read' ||
+        if ((cached && !signedInSinceSetup) || error.rpcMethod !== codexReadMethod ||
             error.code !== -32603 || quotaIssue(error) !== 'network' || Date.now() - now > 5000) throw error
         await delay(1000)
         if (this.#generation(profile.id) !== generation) throw error
         previous = usageFailure(cached, 'network')
-        return this.#query(profile)
+        return this.#query(profile, deadline)
       })
       .catch(error => {
         const issue = quotaIssue(error)
+        if (agyVerified && issue === 'auth' && explicitlySignedOut(error)) {
+          return { windows: [], issue: 'no-quota', signedIn: true, detail: 'Antigravity login confirmed, but usage requested sign-in' }
+        }
         const detail = error.emptyAgyUsage ? (error.code ? 'exit ' + error.code : '') :
           error instanceof SyntaxError ? 'Invalid CLI JSON' : usageErrorDetail(error)
         if (issue === 'unknown') {
@@ -251,9 +276,12 @@ export class Usage {
         const signedOut = issue === 'auth' && (profile.provider !== 'antigravity' || explicitlySignedOut(error) ||
           /\b(?:invalid_grant|invalid_token|unauthenticated|401 Unauthorized|token (?:has )?expired)\b/i.test(detail))
         const setup = signedOut && checkingSignIn && cached?.signedIn !== true
-        return { windows: [], issue: setup ? 'setup' : issue, signedIn: signedOut ? false : undefined, detail: detail || undefined }
+        return { windows: [], issue: setup ? 'setup' : issue, signedIn: signedOut ? false : agyVerified || undefined,
+          timedOut: profile.provider === 'codex' && error.code === 'ETIMEDOUT',
+          loginPrompt: profile.provider === 'antigravity' && signedOut && explicitlySignedOut(error),
+          detail: detail || undefined }
       })
-      .then(({ windows, issue, signedIn, availableResets, spend, detail, missingCli }) => {
+      .then(({ windows, issue, signedIn, availableResets, spend, detail, missingCli, timedOut, loginPrompt }) => {
         if (this.#flags.has(profile.provider)) return this.#flags.get(profile.provider)
         const at = Date.now()
         const result = windows.length
@@ -264,6 +292,8 @@ export class Usage {
             ...(cached?.windows?.length && { lastSuccessAt: cached.lastSuccessAt ?? cached.at }),
             ...(spend && { spend }),
             ...(detail && { detail }) }
+        if (timedOut && result.attempts === 1) result.retryAt = at + 30_000
+        if (loginPrompt && issue === 'auth') result.retryAt = at + 60_000
         if (this.#generation(profile.id) === generation && this.#inFlight.get(profile.id) === pending) {
           if (issue === 'flags') this.#flags.set(profile.provider, { ...result, windows: [], signedIn: undefined })
           // A background poll can run before the first installation. There was no provider
@@ -300,10 +330,10 @@ export class Usage {
     return { outcome, usage: await this.read(profile) }
   }
 
-  async #query(profile, stream = false) {
+  async #query(profile, deadline, stream = false) {
     if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false, missingCli: true }
     if (profile.provider === 'antigravity') {
-      await this.sandbox.bus(profile).catch(() => {})
+      const keyringUnavailable = await this.sandbox.bus(profile).then(() => false, () => true)
       const args = stream ? ['usage', '--output-format', 'stream-json'] : ['usage', '--json']
       let result, failure
       try {
@@ -315,6 +345,9 @@ export class Usage {
       }
       const data = parseUsageJson(result.stdout) ?? parseUsageJson(result.stderr)
       if (!data) {
+        if (failure && keyringUnavailable && explicitlySignedOut(failure) && !this.sandbox.antigravityToken?.(profile)?.present) {
+          throw Object.assign(new Error('Antigravity account keyring unavailable'), { code: 'UNAVAILABLE' })
+        }
         if (failure && (usageErrorDetail(failure) !== 'exit 1' || quotaIssue(failure) !== 'unknown')) throw failure
         if (!failure && (result.stdout?.trim() || result.stderr?.trim())) throw new SyntaxError('Invalid usage response')
         throw Object.assign(new Error('Antigravity CLI returned no quota output'), {
@@ -331,7 +364,7 @@ export class Usage {
       if (!Array.isArray(data?.command?.data?.groups)) return { windows: [], issue: 'invalid-response' }
       return { windows: quotaWindows(profile.provider, data), signedIn: true }
     }
-    const data = await this.#codexRequest(profile, 'account/rateLimits/read')
+    const data = await this.#codexRequest(profile, codexReadMethod, undefined, deadline)
     const count = data?.rateLimitResetCredits?.availableCount
     const spend = extractCodexSpend(data)
     return { windows: quotaWindows(profile.provider, data),
@@ -339,11 +372,12 @@ export class Usage {
       availableResets: Number.isSafeInteger(count) && count >= 0 ? count : undefined }
   }
 
-  async #codexRequest(profile, method, params) {
-    const server = new CodexRPC(this.sandbox, profile, { captureStderr: true })
+  async #codexRequest(profile, method, params, deadline) {
+    const remaining = () => deadline === undefined ? undefined : Math.max(1, deadline - Date.now())
+    const server = new CodexRPC(this.sandbox, profile, { captureStderr: true, initializeTimeout: remaining() })
     try {
       await server.ready
-      return await server.request(method, params)
+      return await server.request(method, params, remaining())
     } finally {
       await server.close()
     }
