@@ -400,7 +400,6 @@ Utaru is licensed under [`GPL-3.0`](LICENSE).
 | DOMPurify | [cure53/DOMPurify](https://github.com/cure53/DOMPurify) | `Apache-2.0 OR MPL-2.0` | Sanitizes rendered chat HTML. |
 | Zod | [colinhacks/zod](https://github.com/colinhacks/zod) | `MIT` | Validates native requests and generates OpenAPI schemas. |
 | MCP SDK | [modelcontextprotocol/typescript-sdk](https://github.com/modelcontextprotocol/typescript-sdk) | `MIT` | Connects shared MCP services. |
-| OkHttp | [square/okhttp](https://github.com/square/okhttp) | `Apache-2.0` | Handles Android HTTP and WebSocket requests. |
 | Inter | [rsms/inter](https://github.com/rsms/inter) | [OFL-1.1](terminal/ui/Inter-OFL.txt) | Web interface text. |
 | Onest | [googlefonts/onest](https://github.com/googlefonts/onest) | [OFL-1.1](terminal/ui/Onest-OFL.txt) | Web interface headings. |
 | Noto Color Emoji | [googlefonts/noto-emoji](https://github.com/googlefonts/noto-emoji) | [OFL-1.1](terminal/ui/NotoColorEmoji-OFL.txt) | Fallback emoji for account and bot avatars. |

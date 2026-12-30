@@ -551,7 +551,6 @@
   }
   .settings-nav-item { width: auto; flex: 0 0 auto; padding: 7px 12px; }
 }
-.settings-footer-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: center; gap: 10px; font-size: 12px; }
 .settings-row > :is(button, input, select) { width: 100%; min-width: 0; }
 .settings-row > input[type="checkbox"] { width: auto; justify-self: start; accent-color: var(--utaru-accent, var(--accent)); }

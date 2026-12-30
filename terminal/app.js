@@ -4316,7 +4316,6 @@ byId('reset-permissions').onclick = async () => {
     permissionsError.hidden = false
   }
 }
-const androidBridge = globalThis.UtaruAndroid
 const recoveryDialog = byId('recovery-dialog')
 const recoveryIntro = byId('recovery-dialog-intro')
 const recoveryList = byId('recovery-dialog-list')
@@ -4571,12 +4570,6 @@ recoveryDialog.addEventListener('cancel', () => {
 })
 recoveryRescanBtn.onclick = () => void openRecoveryDialog({ rescan: true })
 byId('open-recovery').onclick = () => void openRecoveryDialog({ rescan: true })
-const androidSettingsActions = byId('android-settings-actions')
-if (androidBridge && androidSettingsActions) {
-  androidSettingsActions.hidden = false
-  byId('android-switch-server').onclick = () => androidBridge.switchServer?.()
-  byId('android-app-settings').onclick = () => androidBridge.openSettings?.()
-}
 dialog.addEventListener('cancel', event => {
   if (dialog.hasAttribute('data-account-form') && dialogClose.disabled) event.preventDefault()
 })

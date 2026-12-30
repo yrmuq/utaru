@@ -3,10 +3,6 @@ node_modules/
 firebase.json
 __pycache__/
 *.pyc
-android/.gradle/
-android/build/
-android/app/build/
-android/local.properties
 *.jks
 *.keystore
 *.apk
