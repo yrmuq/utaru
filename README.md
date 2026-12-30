@@ -28,7 +28,7 @@ Utaru is a self-hosted web terminal for Antigravity CLI and Codex CLI. A Node.js
 - Use the sidebar filter to reveal subagent chats. Utaru permanently removes inactive subagent chats after two days by default, including existing chats. Change **Settings → Main → Keep subagent chats for** or select **Forever** to disable cleanup.
 - Apply shared Markdown rules to Codex and Antigravity automatically, with per-project and per-bot overrides.
 - Answer native questions and edit supported Codex turns while leaving project files intact.
-- Use the Android client for multiple servers, biometric access and chat notifications.
+- Connect Android devices to the server through the native API over HTTPS and WSS.
 - Add multiple Antigravity and Codex accounts from the Utaru chat area, with installation progress and download speed on first use.
 - Move projects between accounts and lists. Moving or renaming a project closes idle chats and project shells. Existing chats keep their original accounts.
 - Switch between chats and terminals in the project sidebar while their processes continue in the background. Idle background terminals close after 24 hours. Active tasks keep running, with WebSocket heartbeats and provider hang recovery.
@@ -120,7 +120,7 @@ Utaru applies account palettes immediately and improves the contrast of low-cont
 
 Manual releases follow the most significant program change since the previous stable release. Breaking changes increment the major version, backward-compatible features increment the minor version, and fixes alone increment the patch version. Eligible dependency and security updates can also ship as weekly patches.
 
-Each stable release publishes a multi-platform GHCR image and a signed Android APK. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and [all releases](https://github.com/yrmuq/utaru/releases).
+Each stable server release publishes a multi-platform image on GHCR. See the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) and [all releases](https://github.com/yrmuq/utaru/releases).
 
 ### Docker / Self-Hosting
 
@@ -243,13 +243,15 @@ The sidebar lists the installed CLI versions and available updates. Utaru checks
 
 The bottom row shows the installed Utaru version and any newer version on the same channel. Stable installations check GitHub Releases. Development installations check the published development image.
 
-### Mobile App (Android APK) & Notifications
+### Mobile access and notifications
 
-Download the signed `.apk` from the [latest stable release](https://github.com/yrmuq/utaru/releases/latest) (compatible with Obtainium updates) or the [release history](https://github.com/yrmuq/utaru/releases). The Android client supports switching between multiple Utaru servers (HTTPS public domains such as DuckDNS/NPM and KeenDNS cloud instances, as well as HTTP for local LAN and VPN IP ranges), one-time sign-in with per-device revocable tokens stored in Android Keystore, optional biometric lock, file/camera attachments, and deep-linking from notifications directly into the target chat.
+The Android app is developed separately in [Utaru Mobile](https://github.com/yrmuq/utaru-mobile). New server releases no longer include the Android wrapper.
 
 Configure background alerts in **Settings → Notifications**:
 
-- **Delivery channel:** **Direct (built-in)** maintains a background connection to Utaru while tasks are active or always-on background mode is enabled; **Google Firebase (FCM)** reads a read-only `firebase.json` supplied via `FCM_CONFIG_FILE` in Compose (`project_id`, `client_email`, `private_key`, `api_key`, `sender_id`, `app_id`, and optional `dev_app_id`), keeping the service account key on the server and exposing only the public Android client fields to authenticated devices; **ntfy** publishes to your configured `ntfy` topic, which the Utaru APK listens to directly in the background without requiring a separate `ntfy` app.
+- **Direct** sends alerts over a live connection to the server.
+- **Google Firebase (FCM)** reads a read-only `firebase.json` supplied via `FCM_CONFIG_FILE` in Compose. Include `project_id`, `client_email`, `private_key`, `api_key`, `sender_id`, `app_id` and an optional `dev_app_id`. The service account key stays on the server. Authenticated devices receive only the public client settings.
+- **ntfy** publishes alerts to the configured topic.
 - **Detail level:** **Short** sends only the account, project, and status; **Full** keeps approval prompts short while including a result summary for finished tasks.
 
 ### Shared integrations & Vault

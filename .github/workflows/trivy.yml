@@ -20,11 +20,6 @@ jobs:
       revision: main
       source: ${{ github.sha }}
       mode: ${{ inputs.premerge && 'premerge' || 'report' }}
-  android:
-    if: github.event_name == 'pull_request'
-    uses: yrmuq/.github/.github/workflows/companion.yml@main
-    with:
-      source: ${{ github.sha }}
   sarif:
     if: github.event_name == 'schedule' && always()
     needs: repository
@@ -43,7 +38,7 @@ jobs:
       category: trivy-${{ matrix.variant }}-${{ matrix.arch }}
   check:
     if: always() && github.event_name == 'pull_request'
-    needs: [repository, images, android]
+    needs: [repository, images]
     runs-on: ubuntu-26.04
     steps:
-      - run: test '${{ needs.repository.result }} ${{ needs.images.result }} ${{ needs.android.result }}' = 'success success success'
+      - run: test '${{ needs.repository.result }} ${{ needs.images.result }}' = 'success success'

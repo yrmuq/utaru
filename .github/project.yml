@@ -14,10 +14,6 @@ inputs:
   - package-lock.json
   - scripts/install-agent-tools.sh
   - scripts/install-node.sh
-  - android/build.gradle.kts
-  - android/app/build.gradle.kts
-  - android/settings.gradle.kts
-  - android/gradle.properties
 commands:
   check: |
     npm ci --ignore-scripts --no-audit --no-fund
@@ -30,17 +26,9 @@ commands:
     test "$(APP_TAG='' utaru_image)" = ghcr.io/yrmuq/utaru:latest
     test "$(APP_TAG=v0.5.0 utaru_image)" = ghcr.io/yrmuq/utaru:v0.5.0
   test: node tests/smoke-container.mjs "$IMAGE"
-  companion: |
-    gradle -p android --no-daemon assembleRelease
-    cp android/app/build/outputs/apk/release/app-release-unsigned.apk client.bin
 docker:
   refresh_input: dependencies/os-refresh.txt
   license: GPL-3.0
   node: 26.15.0
   variants:
     default: Dockerfile
-  companion:
-    directory: android
-    name: utaru
-    format: apk
-    certificate: 226c56d32196939eb4c4de08e63a0d1fe833c3285abea4f147494b6bc0b0792b
