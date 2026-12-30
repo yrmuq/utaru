@@ -19,13 +19,8 @@ jobs:
     uses: yrmuq/.github/.github/workflows/docker-release.yml@main
     permissions: {contents: write, actions: write, packages: write, pull-requests: read}
     with:
-      companion: true
       ubuntu_updates: true
       bump: ${{ github.event_name == 'schedule' && 'patch' || inputs.bump }}
       fixes_only: ${{ inputs.fixes_only || false }}
     secrets:
-      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
       RELEASE_PUSH_TOKEN: ${{ secrets.UTARU_RELEASE_TOKEN }}
