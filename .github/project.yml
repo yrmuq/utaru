@@ -24,7 +24,7 @@ commands:
     npm test
     for script in scripts/*.sh; do bash -n "$script"; done
     node --check terminal/app.js
-    utaru_image() { docker compose --env-file .env.example config --images utaru; }
+    utaru_image() { docker compose --env-file /dev/null -f compose.yaml config --images utaru; }
     unset APP_TAG
     test "$(utaru_image)" = ghcr.io/yrmuq/utaru:latest
     test "$(APP_TAG='' utaru_image)" = ghcr.io/yrmuq/utaru:latest
