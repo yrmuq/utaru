@@ -230,7 +230,7 @@ test('browser operations remain attached to their original chats and dialogs', {
       await page.locator('.project-name[data-project="sample"]').hover()
       await page.locator('.project-more[data-project="sample"]').click()
       await page.locator('#project-settings').click()
-      await page.locator('#dialog .project-destinations').waitFor()
+      await page.locator('#dialog[open] .project-destinations').waitFor()
     }
     const save = async () => {
       await page.locator('#dialog-save').click()
@@ -248,9 +248,13 @@ test('browser operations remain attached to their original chats and dialogs', {
     await groups.last().locator('input').check()
     assert.equal(await selected.inputValue(), 'list:later')
     await page.locator('#dialog-cancel').click()
+    // The closing dialog can still display the previously checked radio until the fade ends.
+    await page.locator('#dialog').waitFor({ state: 'hidden' })
     assert.equal(moves().length, 0)
     await open()
+    assert.equal(await selected.inputValue(), 'one')
     await groups.last().locator('input').check()
+    assert.equal(await selected.inputValue(), 'list:later')
     await save()
     assert.deepEqual(moves(), [{ name: 'sample', profile: null, list: 'later' }])
     await open()
