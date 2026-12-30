@@ -288,7 +288,18 @@ test('startup checks the transfer receipt and content, never sweeps a newly open
   const verified = staged('tmp12345678', 'same')
   const partial = staged('tmp00000000', 'different')
   const dest = file(join(root, 'cache/verified/copied'), 'same')
-  const marker = file(join(root, '.imported-v4'), '{"failed":1}')
+  const legacy = join(root, '.migration/tmp99999999/data')
+  file(join(legacy, 'index/entry'), 'index')
+  file(join(legacy, 'src/package'), 'source')
+  const registry = join(root, 'cache/cargo', String(uid), 'registry')
+  file(join(registry, 'index/entry'), 'index')
+  file(join(registry, 'src/package'), 'source')
+  const unknown = join(root, '.migration/tmp88888888/data')
+  file(join(unknown, 'index/entry'), 'index')
+  file(join(unknown, 'src/package'), 'source')
+  file(join(unknown, 'extra/file'), 'extra')
+  file(join(registry, 'extra/file'), 'extra')
+  const marker = file(join(root, '.imported-v5'), '{"failed":1}')
   assert.equal((await care.startup()).migrationBytes, 0)
   assert.ok(existsSync(verified) && !existsSync(old.TMPDIR))
   file(marker, '{"failed":0}')
@@ -296,7 +307,24 @@ test('startup checks the transfer receipt and content, never sweeps a newly open
   const current = prepare('demo', true)
   assert.ok((await checking).migrationBytes > 0)
   assert.ok(!existsSync(verified))
-  assert.ok([partial, dest, current.TMPDIR].every(existsSync))
+  assert.ok(!existsSync(legacy))
+  assert.ok([partial, dest, registry, unknown, current.TMPDIR].every(existsSync))
+})
+
+test('imported project tools are attributed to the project and kept outside removal', async t => {
+  const { care, root, utilities } = fixture(t)
+  const key = '12'.repeat(16)
+  mkdirSync(join(care.projects, 'demo'))
+  file(join(root, 'apps/demo/.recovery-id'), key)
+  for (const name of ['pg/bin/pg_ctl', 'pg/bin/postgres', 'audit/bin/cargo-audit', 'ktfmt/ktfmt.jar']) {
+    file(join(utilities, 'versions/.recovered', key, name), 'program')
+  }
+  const { tools } = await care.request('tools')
+  assert.deepEqual(tools.map(item => item.name).sort(), ['PostgreSQL', 'cargo-audit', 'ktfmt'])
+  for (const item of tools) {
+    assert.deepEqual(item.hints, ['demo'])
+    assert.ok(item.linked && !item.removable && item.size > 0)
+  }
 })
 
 test('tool history counts warm installations, distinguishes pins and rechecks deletion', async t => {

@@ -1,5 +1,7 @@
 ## Required Behavior
 
+- On a completed v4 volume, import only recognized legacy downloads, packaged builds and private tools. Keep their old paths usable. Never treat a test database, repository metadata or an arbitrary temporary folder as disposable output.
+
 - Retry nonessential database housekeeping when storage is busy. Reject connections if their session cannot be verified. Expiration checks remain mandatory even when cleanup is deferred.
 
 - Serve only startup status and a waiting page while preparing data. Use `/livez` for process liveness and `/healthz` for readiness. Refuse requests and socket upgrades until account initialization and offline migration finish.

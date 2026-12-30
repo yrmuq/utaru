@@ -315,7 +315,7 @@ def sweep(opts):
 
 def retired_imports(opts):
     root = Path(opts['root'])
-    marker = root / '.imported-v4'
+    marker = root / '.imported-v5'
     if not regular(marker) or marker.stat().st_size > 8192:
         return 0
     try:
@@ -340,7 +340,7 @@ def retired_imports(opts):
                 # Legacy transfers had no receipt. Only two staging layouts are unambiguous.
                 names = set(os.listdir(data))
                 uid = str(data.stat().st_uid)
-                if {'index', 'cache', 'src'} <= names:
+                if {'index', 'src'} <= names <= {'index', 'cache', 'src'}:
                     dest = root / 'cache/cargo' / uid / 'registry'
                 elif 'modules-2' in names:
                     dest = root / 'cache/gradle' / uid / 'caches'

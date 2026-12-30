@@ -20,8 +20,12 @@ function fixture(t) {
 test('build storage is isolated, follows renames and prunes only idle managed output', async t => {
   const root = fixture(t)
   const builds = new Builds(root)
+  const recovered = join(root, 'apps/.accounts', String(uid))
+  mkdirSync(recovered, { recursive: true })
   const { dir, env, writable } = builds.prepare('demo', uid)
   const job = builds.prepare('demo', uid, true)
+  assert.ok(writable.includes(recovered))
+  assert.ok(!job.writable.includes(recovered))
   assert.ok(env.includes('TMPDIR=' + dir))
   for (const key of ['TEMP', 'TMP', 'GOTMPDIR', 'PYTHONPYCACHEPREFIX', 'NODE_COMPILE_CACHE', 'CARGO_TARGET_DIR']) {
     const value = env.find(entry => entry.startsWith(key + '=')).split('=')[1]

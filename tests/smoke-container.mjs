@@ -208,7 +208,7 @@ try {
     printf 'JAVA_VERSION="21"' > .tools/jdk/release
     printf 'sample' > .tools/jdk/bin/java
     chmod -R a+rX /projects/previous
-    unlink /builds/.imported-v4
+    unlink /builds/.imported-v4 /builds/.imported-v5
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -224,7 +224,7 @@ try {
   docker('exec', openContainer, 'test', '!', '-e', oldSkill)
   assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
-  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v4')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v5')
   assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/target'), /^\/builds\/apps\/\.recovered\//)
   assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/.tools/jdk'), /^\/utilities\/versions\/\.recovered\//)
   assert.equal(docker('exec', openContainer, 'cat', '/projects/previous/target/debug/build/result'), 'recovered')

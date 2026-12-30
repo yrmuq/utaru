@@ -59,6 +59,12 @@ def migrated(path, depth=0):
         yield path, 'Gradle', jar.stem[16:] if jar else path.name
     elif regular(path / 'bin/rustc'):
         yield path, 'Rust', path.name
+    elif regular(path / 'bin/pg_ctl') and regular(path / 'bin/postgres'):
+        yield path, 'PostgreSQL', '—'
+    elif regular(path / 'bin/cargo-audit'):
+        yield path, 'cargo-audit', '—'
+    elif path.name == 'ktfmt' and regular(path / 'ktfmt.jar'):
+        yield path, 'ktfmt', '—'
     elif regular(path / 'source.properties'):
         yield path, 'Android ' + path.parent.name, path.name
     elif path.name in ('libs', 'pwlibs') and directory(path / 'usr/lib'):
