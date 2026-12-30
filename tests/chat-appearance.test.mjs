@@ -27,7 +27,7 @@ test('loads packaged built-in INI themes with all fields and Silver background i
   ])
   for (const theme of builtIns) {
     assert.deepEqual(Object.keys(theme.colors), themeColors)
-    assert.equal(theme.colors.warning, '#ff4100')
+    assert.equal(theme.colors.warning, '#ff922b')
     assert.equal(theme.legacy, false)
   }
   const silver = builtIns.find(item => item.id === 'silver')

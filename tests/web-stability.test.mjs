@@ -155,7 +155,7 @@ test('browser operations remain attached to their original chats and dialogs', {
             getComputedStyle(document.querySelector('#web-chat-interrupt')).backgroundColor,
           ]
         }, theme)
-        assert.deepEqual(colors, ['rgb(255, 65, 0)', 'rgb(255, 65, 0)'], current + ' in ' + theme)
+        assert.deepEqual(colors, ['rgb(255, 146, 43)', 'rgb(255, 146, 43)'], current + ' in ' + theme)
       }
     }
   })

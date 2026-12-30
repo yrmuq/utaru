@@ -13,7 +13,7 @@
 - In project sessions with build storage, keep the account root readable and grant writes only to CLI state and settings. This prevents a second set of unmanaged build directories from accumulating alongside the managed output.
 
 - Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
-- Keep web warning fills and icons orange (#FF4100) across all palettes so the Free and Turbo shields remain recognizable. Adjust small warning text for contrast.
+- Keep web warning fills and icons orange (#FF922B) across all palettes so the Free and Turbo shields remain recognizable. Adjust small warning text for contrast.
 
 - Give Linux and Android the same owner API for conversations and administration. Keep browser cookies, legacy device tokens, agent credentials and webhook tokens separate from native credentials so no protocol can silently grant access to another.
 - Require HTTPS and WSS for native owner traffic. Keep shell, terminal input and browser session exchange outside the native contract. Preserve existing web and Android routes during migration.

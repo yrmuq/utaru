@@ -16,7 +16,7 @@
       --ok: #22c55e;
       --ok-fg: #111319;
       /* Warning fills stay the same even with cached or imported palettes. */
-      --warn: #ff4100;
+      --warn: #ff922b;
       --warn-fg: #111319;
       --warn-text: color-mix(in srgb, var(--warn) 78%, white);
       --border: #383838;
@@ -223,7 +223,7 @@
   --subtle: #545d70;
   --danger: #a81e40;
   --danger-fg: #ffffff;
-  --warn-text: color-mix(in srgb, var(--warn) 72%, black);
+  --warn-text: color-mix(in srgb, var(--warn) 58%, black);
   --ok-fg: #111319;
   --contrast-outline: #283042;
 }

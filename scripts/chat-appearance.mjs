@@ -27,7 +27,7 @@ const fallbackDark = {
   menu: '#1e2129', submenu: '#17191f', buttons: '#1e2129', selected: '#29303c',
   light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#303e69', link: '#a4baff', border: '#343844', light_border: '#d6dce8', dark_border: '#283042',
-  success: '#22c55e', warning: '#ff4100', error: '#f38ba8',
+  success: '#22c55e', warning: '#ff922b', error: '#f38ba8',
   agent_message: '#1b242c', approval: '#1b242c', vault_approval: '#13283d', code: '#141d2a', input: '#17191f',
 }
 
@@ -36,7 +36,7 @@ const fallbackLight = {
   menu: '#e7eaf3', submenu: '#f1f3f8', buttons: '#e7eaf3', selected: '#dce5fc',
   light_text: '#e4e6ed', dark_text: '#20283a', light_muted: '#a2aab9', dark_muted: '#545d70',
   accent: '#cfe0fc', link: '#2e509c', border: '#c9d0df', light_border: '#d6dce8', dark_border: '#283042',
-  success: '#22c55e', warning: '#ff4100', error: '#a81e40',
+  success: '#22c55e', warning: '#ff922b', error: '#a81e40',
   agent_message: '#ffffff', approval: '#ffffff', vault_approval: '#e8f4ff', code: '#edf2fb', input: '#ffffff',
 }
 
