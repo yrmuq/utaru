@@ -427,9 +427,17 @@ for (const [provider, desiredMode] of [['codex', 'never'], ['antigravity', 'plan
     if (provider === 'antigravity') {
       assert.ok(f2.calls.some(call => call.method === 'session/set_mode' && call.params.modeId === desiredMode))
     } else {
+      assert.equal(messages[0].settings.summary, undefined)
+      await resumedChat.act('settings', { kind: 'summary', value: 'none' })
       await resumedChat.act('prompt', { text: 'Test restored policy' })
       const start = f2.calls.find(call => call.method === 'turn/start').params
       assert.equal(start.approvalPolicy, 'never')
+      assert.equal(start.summary, 'auto')
+      await resumedChat.enqueueScheduled({ text: 'Timer', mode: 'never', model: 'gpt-test', effort: 'high', summary: 'detailed' })
+      await until(() => f2.calls.filter(call => call.method === 'turn/start').length === 2)
+      const timer = f2.calls.findLast(call => call.method === 'turn/start').params
+      assert.equal(timer.summary, 'auto')
+      assert.equal(timer.effort, 'high')
     }
   })
 }

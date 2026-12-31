@@ -247,18 +247,68 @@ def trim_archive(project, archive):
             archive.rmdir()
 
 
+def build_parts(path, kind):
+    """Split only recognized output layouts. A selected parent always replaces its children."""
+    device = path.lstat().st_dev
+
+    def children(parent):
+        if directory(parent) and parent.lstat().st_dev == device:
+            for child in subdirs(parent):
+                if child.lstat().st_dev == device:
+                    yield child
+
+    if kind == 'owner':
+        for root in children(path):
+            if root.name in ('cargo', 'gradle'):
+                for repo in children(root):
+                    if not repo.name.startswith('.'):
+                        yield repo, root.name
+            elif (root.name == 'target' or root.name.endswith('-target')) and regular(root / 'CACHEDIR.TAG'):
+                yield root, 'cargo'
+    elif kind == 'cargo':
+        for profile in children(path):
+            if profile.name in ('debug', 'release') or regular(profile / '.cargo-lock'):
+                yield profile, 'profile'
+            elif re.fullmatch(r'[a-z0-9_]+(?:-[a-z0-9_]+){2,}', profile.name):
+                for target in children(profile):
+                    if regular(target / '.cargo-lock'):
+                        yield target, 'profile'
+    elif kind == 'profile':
+        # A Cargo unit includes its fingerprint and outputs. Never remove individual libraries.
+        for package in children(path / 'build'):
+            for unit in children(package):
+                if (re.fullmatch(r'[0-9a-f]{16}', unit.name)
+                        and directory(unit / 'fingerprint') and directory(unit / 'out')):
+                    yield unit, None
+        for unit in children(path / 'incremental'):
+            if re.fullmatch(r'[\w-]+-[a-z0-9]{13}', unit.name):
+                yield unit, None
+    elif kind == 'gradle':
+        # The managed Gradle layout mirrors module paths, each ending in build/.
+        pending = [path]
+        while pending:
+            parent = pending.pop()
+            for module in children(parent):
+                if module.name == 'build':
+                    yield module, None
+                elif not module.name.startswith('.'):
+                    pending.append(module)
+
+
 def sweep(opts):
     root = Path(opts['root'])
     now = opts.get('now', time.time() * 1000) / 1000
     categories = opts['days']
     busy = set(opts.get('busy', []))
     plans = opts.get('plans')
+    ancestors = {str(parent) for rel in plans or () for parent in Path(rel).parents}
     applying = opts['action'] != 'preview'
     result = dict(entries={}, sizes={}, skipped=0)
 
-    def visit(path, group, guard, lease=None, archive=None):
+    def visit(path, group, guard, lease=None, archive=None, kind=None):
         rel = str(path.relative_to(root))
-        if plans is not None and rel not in plans:
+        selected = plans is None or rel in plans
+        if not selected and rel not in ancestors:
             return
         days = categories.get(group)
         if days not in RETENTION_DAYS:
@@ -268,7 +318,8 @@ def sweep(opts):
         touched = activity.lstat().st_mtime_ns
         # A session blocks removal while running. Only actual output reads and
         # writes extend retention after it closes.
-        if lease and not archive and (path.parent.name in busy or touched >= int(now * 1e9)):
+        if lease and not archive and (guard.parent.name in busy or
+                f'{guard.parent.name}/{guard.name}' in busy or touched >= int(now * 1e9)):
             return
         with lock(guard) as available:
             if not available:
@@ -281,8 +332,11 @@ def sweep(opts):
                 if next(entries, None) is None:
                     return
         sockets = set()
-        data = measure(path, cutoff, sockets=sockets)
+        data = measure(path, cutoff, sockets=sockets) if selected else None
         if not data:
+            if kind and not archive and (plans is None or rel in ancestors):
+                for child, child_kind in build_parts(path, kind):
+                    visit(child, group, guard, lease, kind=child_kind)
             return
         # Nanosecond timestamps and inode numbers can exceed JavaScript's safe integer range.
         stamp = [str(n) for n in (*data, touched, guard.lstat().st_ino)]
@@ -314,7 +368,7 @@ def sweep(opts):
                 if not KEY.fullmatch(path.name):
                     continue
                 lease = project / ('.active-' + path.name)
-                if regular(lease) and visit(path, 'builds', path, lease, archive):
+                if regular(lease) and visit(path, 'builds', path, lease, archive, 'owner'):
                     removed = True
             if archive and applying and (removed or plans is None):
                 trim_archive(project, archive)

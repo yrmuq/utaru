@@ -53,9 +53,13 @@ export class Sessions {
     return Boolean(sessionOrId && sessionOrId.status !== 'idle')
   }
 
+  projectSessions() {
+    // Include remote terminals without refreshing their status or exposing them in list().
+    return Array.from(this.#running.values(), session => session.info).concat(this.web?.list() ?? [])
+  }
+
   forProject(name) {
-    return Array.from(this.#running.values()).some(session => session.info.project === name) ||
-      Boolean(this.web?.list().some(session => session.project === name))
+    return this.projectSessions().some(session => session.project === name)
   }
 
   list() {

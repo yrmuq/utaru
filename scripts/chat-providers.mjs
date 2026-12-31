@@ -150,8 +150,6 @@ const codexApprovalModes = {
   never: { label: 'No confirmations', approvalPolicy: 'never', approvalsReviewer: 'user' },
 }
 const codexModeOptions = Object.entries(codexApprovalModes).map(([id, options]) => selector(id, options.label))
-const codexSummaryValues = ['auto', 'concise', 'detailed', 'none']
-const codexSummaryOptions = codexSummaryValues.map(id => selector(id))
 
 function computeContextUsage(used, limit) {
   if (!Number.isFinite(used) || !Number.isFinite(limit) || used < 0 || limit <= 0) return null
@@ -176,7 +174,6 @@ function noSearchMatches(item) {
 
 export class CodexChat {
   approvalMode = 'ask'
-  summary = 'auto'
   reportedError = null
   idleGraceTimer = null
 
@@ -201,9 +198,6 @@ export class CodexChat {
       else staleMode = true
     } else if (defaultNewMode) {
       this.approvalMode = 'auto-review'
-    }
-    if (savedSettings.summary && codexSummaryValues.includes(savedSettings.summary)) {
-      this.summary = savedSettings.summary
     }
     const params = { cwd: this.context.cwd }
     const result = await this.rpc.request(chat ? 'thread/resume' : 'thread/start',
@@ -289,8 +283,7 @@ export class CodexChat {
 
   nextOptions(pending) {
     const mode = withDefault(codexModeOptions, pending.mode ?? this.approvalMode)
-    const summary = withDefault(codexSummaryOptions, pending.summary ?? this.summary)
-    if (!this.modelsById) return { mode, summary }
+    if (!this.modelsById) return { mode }
     const modelId = pending.model ?? this.model
     const model = this.modelsById.get(modelId)
     const efforts = (model?.supportedReasoningEfforts ?? []).map(row => selector(row.reasoningEffort))
@@ -298,7 +291,7 @@ export class CodexChat {
       ? (this.effort || model?.defaultReasoningEffort)
       : model?.defaultReasoningEffort
     return {
-      mode, summary,
+      mode,
       model: withDefault(Array.from(this.modelsById.values(), item => ({
         ...selector(item.model, item.displayName),
         efforts: (item.supportedReasoningEfforts ?? []).map(row => row.reasoningEffort),
@@ -314,8 +307,6 @@ export class CodexChat {
       this.effort = this.modelsById.get(value).defaultReasoningEffort
     } else if (kind === 'effort' && this.modelsById?.get(this.model)?.supportedReasoningEfforts?.some(row => row.reasoningEffort === value)) {
       this.effort = value
-    } else if (kind === 'summary' && codexSummaryValues.includes(value)) {
-      this.summary = value
     } else if (kind === 'mode' && Object.hasOwn(codexApprovalModes, value)) {
       this.approvalMode = value
     } else throw new Fault('UTR-241', 'This chat option is unavailable.')
@@ -649,7 +640,7 @@ export class CodexChat {
     const { approvalPolicy, approvalsReviewer } = codexApprovalModes[this.approvalMode]
     const result = await this.rpc.request('turn/start', {
       threadId: this.thread, input, ...(this.model && { model: this.model }), ...(this.effort && { effort: this.effort }),
-      ...(this.summary && { summary: this.summary }),
+      summary: 'auto',
       approvalPolicy, approvalsReviewer,
     }, 45_000)
     const status = result?.turn?.status

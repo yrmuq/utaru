@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Install a relocatable tool once. The publisher never runs installation commands."""
+import contextlib
 import fcntl
 import json
 import os
@@ -42,6 +43,22 @@ def record_use(target, project):
         pass  # Failure to save usage must never interrupt a build.
 
 
+@contextlib.contextmanager
+def version_lock(target):
+    # A migrated version may have no lock yet. Coordinate its first request with removal.
+    parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(parent, fcntl.LOCK_SH)
+        lock = target.with_name('.lock-' + target.name)
+        if target.is_dir() and not lock.exists():
+            target.with_name('.linked-' + target.name).touch(exist_ok=True)
+        with lock.open('a') as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+    finally:
+        os.close(parent)
+
+
 def receive(conn):
     conn.settimeout(1800)
     with conn.makefile('rb') as stream:
@@ -50,12 +67,7 @@ def receive(conn):
         target = key(name, version)
         target.parent.mkdir(exist_ok=True, mode=0o755)
         # One writer per version. A concurrent caller waits before downloading anything.
-        lock = target.with_name('.lock-' + version)
-        if target.is_dir() and not lock.exists():
-            # A pre-existing version without a publisher lock may still serve an old account path.
-            target.with_name('.linked-' + version).touch(exist_ok=True)
-        with lock.open('a') as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+        with version_lock(target):
             if target.is_dir():
                 record_use(target, project)
                 conn.sendall(b'ready\n')

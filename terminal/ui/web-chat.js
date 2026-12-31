@@ -91,7 +91,6 @@
   };
   const permissionKinds = { allow_once: 396, allow_always: 397, allow_all: 714, reject_once: 398, reject_always: 399 };
   const effortLabels = { none: 400, minimal: 401, low: 402, medium: 403, high: 404, xhigh: 405, max: 406, ultra: 407, persistent: 1675 };
-  const summaryLabels = { auto: 1221, concise: 1222, detailed: 1223, none: 1224 };
   const toolLabels = new Map([
     ['read', 357], ['search', 358], ['webSearch', 358], ['listFiles', 359], ['edit', 360],
     ['delete', 361], ['move', 362], ['fetch', 363], ['contextCompaction', 364], ['imageView', 365], ['imageGeneration', 365],
@@ -263,9 +262,8 @@
       }
     });
   }
-  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList, change, prefix = '' }) {
+  window.UtaruModelMenu = function ({ t, modelButton, modelList, modelItems, effortTrigger, effortList, change, prefix = '' }) {
     bindSubmenu(modelList, effortTrigger, effortList);
-    if (summaryTrigger && summaryList) bindSubmenu(modelList, summaryTrigger, summaryList);
     function modelText(value) {
       const raw = value?.label || value?.id || '';
       return globalThis.UtaruModelLabel?.(raw) ?? raw;
@@ -276,12 +274,7 @@
       return Object.hasOwn(effortLabels, value.id) ? t(effortLabels[value.id]) : value.label;
     }
 
-    function summaryText(value) {
-      if (!value) return '';
-      return Object.hasOwn(summaryLabels, value.id) ? t(summaryLabels[value.id]) : value.label;
-    }
-
-    return function render(modelOption, effortOption, summaryOption) {
+    return function render(modelOption, effortOption) {
       const rawModels = modelOption?.values ?? [];
       const pinnedModels = (modelOption?.pinned ?? []).filter(
         item => !/orchestrator/i.test(String(item?.id ?? '')) && !/orchestrator/i.test(String(item?.label ?? ''))
@@ -337,26 +330,6 @@
         };
         return entry;
       }));
-
-      if (summaryTrigger && summaryList) {
-        const summaries = summaryOption?.values ?? [];
-        const currentSummaryId = summaryOption?.current || '';
-        summaryTrigger.hidden = !summaries.length;
-        summaryTrigger.replaceChildren(node('span', '', t(1220)), node('span', 'web-submenu-arrow', '▸'));
-        summaryList.setAttribute('aria-label', t(1220));
-        summaryList.replaceChildren(...summaries.map(value => {
-          const entry = node('button', 'web-menu-option', summaryText(value));
-          entry.type = 'button';
-          if (value.id === currentSummaryId) entry.setAttribute('aria-current', 'true');
-          entry.onclick = () => {
-            summaryList.hidePopover();
-            modelList.hidePopover();
-            if (value.id !== currentSummaryId) change('summary', value.id);
-          };
-          return entry;
-        }));
-        if (!summaries.length) summaryList.hidePopover();
-      }
 
       if (!efforts.length) effortList.hidePopover();
       if (!models.length) modelList.hidePopover();
@@ -547,8 +520,6 @@
     const modelItems = byId('model-items');
     const effortTrigger = byId('effort-trigger');
     const effortList = byId('effort-list');
-    const summaryTrigger = byId('summary-trigger');
-    const summaryList = byId('summary-list');
     const orchestratorBtn = byId('orchestrator-btn');
     const statusBar = byId('status');
     const statusLabel = node('span', 'web-work-label');
@@ -1484,11 +1455,11 @@
     }
 
     const drawModels = window.UtaruModelMenu({
-      t, modelButton, modelList, modelItems, effortTrigger, effortList, summaryTrigger, summaryList,
+      t, modelButton, modelList, modelItems, effortTrigger, effortList,
       change: (kind, id) => applySetting(kind, id, renderModelMenu),
     });
     function renderModelMenu() {
-      drawModels(current?.settings?.model, current?.settings?.effort, current?.settings?.summary);
+      drawModels(current?.settings?.model, current?.settings?.effort);
       if (orchestratorBtn) orchestratorBtn.hidden = true;
     }
 
@@ -2489,7 +2460,6 @@
       commandList.hidePopover();
       modeList.hidePopover();
       effortList.hidePopover();
-      summaryList?.hidePopover();
       modelList.hidePopover();
       addList.hidePopover();
       edit.close();

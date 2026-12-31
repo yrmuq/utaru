@@ -83,8 +83,6 @@ const webChatModel = byId('web-chat-model')
 const webChatModelList = byId('web-chat-model-list')
 const webChatEffortTrigger = byId('web-chat-effort-trigger')
 const webChatEffortList = byId('web-chat-effort-list')
-const webChatSummaryTrigger = byId('web-chat-summary-trigger')
-const webChatSummaryList = byId('web-chat-summary-list')
 const scheduleModeBtn = byId('schedule-mode-btn')
 const scheduleModeList = byId('schedule-mode-list')
 const scheduleModelBtn = byId('schedule-model-btn')
@@ -1892,7 +1890,6 @@ async function openChatStatus() {
       addKv(t(18), data.info?.project || '')
       addKv(t(308), data.settings?.model?.current || '')
       addKv(t(309), data.settings?.effort?.current || '')
-      addKv(t(1220), data.settings?.summary?.current || '')
       addKv(t(320), data.settings?.mode?.current || '')
       if (data.settings?.contextUsage?.used != null && data.settings?.contextUsage?.limit) {
         const pct = Math.min(100, Math.round(data.settings.contextUsage.percent ?? ((data.settings.contextUsage.used / data.settings.contextUsage.limit) * 100)))
@@ -4782,6 +4779,12 @@ function storageSize(bytes) {
   })
 }
 
+function largestStorageFirst(rows) {
+  const total = ([, ...values]) => values.some(Number.isFinite)
+    ? values.reduce((sum, bytes) => sum + (Number.isFinite(bytes) ? bytes : 0), 0) : -1
+  return rows.sort((a, b) => total(b) - total(a) || a[0].localeCompare(b[0], catalog?.code || 'en', { numeric: true }))
+}
+
 function renderStorage(data) {
   const { sizes, summary, accounts, projects } = data
   const expanded = new Set([...storageResult.querySelectorAll('details[open]')].map(e => e.dataset.group))
@@ -4806,9 +4809,9 @@ function renderStorage(data) {
     }
     parent.append(grid)
   }
-  const roots = Object.entries(sizes).map(([name, bytes]) => ['/' + name, bytes])
-  roots.splice(roots.findIndex(([path]) => path === '/builds') + 1, 0,
-    ['↳ apps', data.apps], ['↳ cache', data.cache])
+  const roots = largestStorageFirst(Object.entries(sizes).map(([name, bytes]) => ['/' + name, bytes]))
+  const builds = roots.findIndex(([path]) => path === '/builds')
+  if (builds !== -1) roots.splice(builds + 1, 0, ...largestStorageFirst([['↳ apps', data.apps], ['↳ cache', data.cache]]))
   table(storageResult, roots)
   function group(title, columns, rows) {
     if (!rows.length) return
@@ -4816,7 +4819,7 @@ function renderStorage(data) {
     details.dataset.group = String(title)
     details.open = expanded.has(String(title))
     details.append(element('summary', '', t(title)))
-    table(details, [['', ...columns], ...rows])
+    table(details, [['', ...columns], ...largestStorageFirst(rows)])
     storageResult.append(details)
   }
   group(1764, [t(1767), t(1757)], projects.map(p => [p.name, p.folder, p.builds]))
@@ -4924,6 +4927,7 @@ function showPreview(data) {
   const sizes = data.sizes || {}
   if (data.skipped) hint(t(1803))
   const groups = [['builds', 1713], ['cache', 1766]].filter(([key]) => sizes[key] > 0)
+    .sort(([a], [b]) => sizes[b] - sizes[a])
   if (!groups.length) return hint(t(1785))
   hint(t(1784))
   const selected = new Set()
@@ -4954,23 +4958,28 @@ function showPreview(data) {
 }
 
 function showTools(data) {
-  const tools = data.tools || []
+  const tools = [...(data.tools || [])].sort((a, b) => b.size - a.size ||
+    (a.name + ' ' + a.version).localeCompare(b.name + ' ' + b.version, catalog?.code || 'en', { numeric: true }))
   careList.append(element('p', 'storage-hint', t(tools.length ? 1801 : 1798)))
   for (const tool of tools) {
     const row = element('div', 'storage-tool')
     const head = element('div', 'storage-tool-head')
     const size = storageSize(tool.size)
-    head.append(element('strong', '', tool.name + ' ' + tool.version), element('span', '', size))
+    const name = tool.account ? tool.name + ' · ' + tool.account : tool.name
+    head.append(element('strong', '', name + ' ' + tool.version), element('span', '', size))
     row.append(head)
     const note = text => row.append(element('p', 'storage-hint', text))
     if (tool.used.length) note(t(1792, { projects: tool.used.join(', ') }))
     if (tool.hints.length) note(t(1793, { projects: tool.hints.join(', ') }))
     note(tool.lastUsed ? t(1790, { date: new Date(tool.lastUsed).toLocaleString(catalog?.code || 'en') }) : t(1791))
-    if (!tool.removable) note(t(tool.busy ? 1795 : tool.linked ? 1796 : 1797))
-    else {
+    if (tool.references?.length) note(t(1796, { sources: tool.references.join(', ') }))
+    if (tool.busy) note(t(1795))
+    if (tool.unverified) note(t(1812))
+    if (tool.hints.length && !tool.unverified) note(t(1797))
+    if (tool.removable) {
       const actions = element('div', 'storage-actions')
       const ask = careButton(t(29), () => {
-        const message = t(1794, { name: tool.name, version: tool.version, size })
+        const message = t(1794, { name, version: tool.version, size })
         const confirm = careButton(t(29), () => void runCare('drop', { token: data.token, id: tool.id }), true)
         const cancel = careButton(t(12), () => { actions.replaceChildren(ask); ask.focus() })
         actions.replaceChildren(element('span', '', message), confirm, cancel)
@@ -4982,7 +4991,7 @@ function showTools(data) {
     careList.append(row)
   }
   const actions = element('div', 'storage-actions')
-  actions.append(careButton(t(741), stopCare))
+  actions.append(careButton(t(1061), () => void runCare('tools')), careButton(t(741), stopCare))
   careList.append(actions)
 }
 
@@ -5282,22 +5291,6 @@ webChatEffortList.addEventListener('submenu-position', () => {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 })
-if (webChatSummaryList) {
-  webChatSummaryList.addEventListener('beforetoggle', event => {
-    if (event.newState === 'open') webChatSummaryList.style.visibility = 'hidden'
-    if (event.newState === 'closed') webChatSummaryList.style.visibility = ''
-  })
-  webChatSummaryList.addEventListener('toggle', event => {
-    if (event.newState !== 'open') return
-    positionSettingsPopovers()
-    webChatSummaryList.style.visibility = ''
-  })
-  webChatSummaryList.addEventListener('submenu-position', () => {
-    if (webChatSummaryList.matches(':popover-open')) {
-      positionSubmenu(webChatSummaryList, webChatSummaryTrigger, webChatModelList, 320, { alignBottom: true })
-    }
-  })
-}
 bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
 bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
 bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)

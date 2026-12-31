@@ -499,6 +499,23 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.ok(await page.locator('#storage-progress').isHidden())
   })
 
+  await t.test('Data orders folders, children, projects and accounts by total bytes, keeping unknown totals last', async t => {
+    const { page, handlers } = await setup(browser, t)
+    handlers['/storage'] = () => ({ json: {
+      persistent: true, sizes: { core: 5e9, projects: null, uploads: 0, builds: 20e9, utilities: 8e9 },
+      apps: 6e9, cache: 14e9,
+      projects: [{ name: 'small', folder: 3e9, builds: 0 }, { name: 'big', folder: 1e9, builds: 4e9 }],
+      accounts: [{ id: 'one', home: 3e9, builds: 1e9, cache: 0 }, { id: 'two', home: 1e9, builds: 1e9, cache: 3e9 }],
+    } })
+    await page.evaluate(() => openSettingsDialog('data'))
+    const tables = page.locator('#storage-result table')
+    await tables.first().waitFor()
+    const labels = index => tables.nth(index).locator('tr th:first-child').allTextContents()
+    assert.deepEqual(await labels(0), ['/builds', '↳ cache', '↳ apps', '/utilities', '/core', '/uploads', '/projects'])
+    assert.deepEqual(await labels(1), ['', 'big', 'small'])
+    assert.deepEqual(await labels(2), ['', 'Second', 'Test'])
+  })
+
   await t.test('disk warning opens Data, cleanup is selective and tool removal requires confirmation', async t => {
     const { page, handlers, state, posts } = await setup(browser, t)
     handlers['/storage'] = () => ({ json: { persistent: true, sizes: { core: 1200000000 }, projects: [], accounts: [] } })
@@ -507,7 +524,8 @@ test('browser operations remain attached to their original chats and dialogs', {
       apply: { sizes: { cache: 3e9 } },
       tools: { token: 'tools', tools: [{ id: 'tool', name: 'Demo', version: '2', lastUsed: Date.now(),
         size: 2e9, used: ['sample'], hints: [], removable: true },
-      { id: 'legacy', name: 'Java', version: '17', size: 1e9, used: [], hints: ['old-project'], removable: false }] },
+      { id: 'legacy', name: 'Java', version: '17', size: 4e9, used: [], hints: ['old-project'],
+        references: ['/core/codex-2'], linked: true, removable: false }] },
       drop: { bytes: 2e9, removed: true },
     }
     handlers['/storage/maintenance'] = (body, params) => ({ json: body ? { id: body.action } : responses[params.get('id')] })
@@ -522,6 +540,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     const remove = list.locator('button.danger')
     await remove.waitFor()
     assert.ok(await remove.isDisabled())
+    assert.equal(await list.locator('input').first().inputValue(), 'cache')
     await list.locator('input[value=cache]').check()
     assert.match(await remove.textContent(), /3/)
     await remove.click()
@@ -531,13 +550,28 @@ test('browser operations remain attached to their original chats and dialogs', {
     await remove.waitFor()
     assert.match(await list.innerText(), /sample/)
     assert.match(await list.innerText(), /old-project/)
+    assert.match(await list.innerText(), /Обнови ссылки.*codex-2/)
+    assert.equal(await list.locator('.storage-tool-head strong').first().innerText(), 'Java 17')
+    for (const theme of ['dark', 'light', 'silver']) {
+      await page.evaluate(theme => {
+        paintUtaruTheme(theme)
+        interfaceScaleValue = '150'
+        applyInterfaceScale()
+      }, theme)
+      assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    }
+    responses.tools.token = 'refreshed'
+    responses.tools.tools = [{ ...responses.tools.tools[1], hints: [], references: [], linked: false, removable: true }]
+    await list.getByRole('button', { name: 'Обновить', exact: true }).click()
+    await list.locator('.storage-tool').nth(1).waitFor({ state: 'detached' })
+    await remove.waitFor()
     await remove.click()
     await list.locator('.storage-tool button:not(.danger)').click()
     assert.equal(requests().at(-1).action, 'tools')
     await remove.click()
     await remove.click()
     await page.waitForFunction(() => !document.querySelector('#storage-preview').disabled)
-    assert.deepEqual(requests().at(-1), { action: 'drop', token: 'tools', id: 'tool' })
+    assert.deepEqual(requests().at(-1), { action: 'drop', token: 'refreshed', id: 'legacy' })
     state.diskWarning = null
     await page.evaluate(() => refresh())
     await page.locator('#disk-warning').waitFor({ state: 'hidden' })
@@ -625,6 +659,7 @@ test('browser operations remain attached to their original chats and dialogs', {
       type: 'web-chat', full: true, info: activeSession(), items: [],
       settings: {
         commands: [],
+        summary: { current: 'detailed', values: [{ id: 'detailed' }] },
         model: { current: 'model-1', values: Array.from({ length: 14 }, (_, i) =>
           ({ id: 'model-' + i, label: 'Model ' + i, efforts: ['medium', 'high'] })) },
         effort: { current: 'high', values: [{ id: 'medium' }, { id: 'high' }] },
@@ -644,6 +679,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     async function checkScroll(prefix) {
       const list = page.locator('#' + prefix + '-model-items')
       const effort = page.locator('#' + prefix + '-effort-trigger')
+      assert.equal(await page.locator('#' + prefix + '-model-list').getByText('Подробность мыслей').count(), 0)
       await page.waitForFunction(id => {
         const items = document.getElementById(id)
         return items.clientHeight > 0 && items.scrollHeight > items.clientHeight + 1

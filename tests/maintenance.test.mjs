@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { setTimeout as wait } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { Builds, startToolPublisher } from '../scripts/builds.mjs'
-import { pressure } from '../scripts/maintenance.mjs'
+import { activeBuilds, pressure } from '../scripts/maintenance.mjs'
 
 const uid = process.getuid()
 const day = 86400_000
@@ -26,6 +26,8 @@ function fixture(t) {
   mkdirSync(utilities)
   const builds = new Builds(root, utilities)
   const { care } = builds
+  care.core = join(parent, 'core')
+  mkdirSync(care.core)
   care.projects = join(parent, 'projects')
   mkdirSync(care.projects)
   const prepare = (project = 'demo', scratch = false) => {
@@ -105,6 +107,114 @@ test('opening a chat only protects expired output until the session closes', asy
   file(join(dir, 'cargo/fresh'))
   assert.deepEqual((await care.request('apply', { token: updated.token, groups: ['builds'] })).sizes, {})
   assert.ok(existsSync(output))
+})
+
+test('a session protects its account only, with independent bot and project guards', async t => {
+  const { care, builds, root, prepare } = fixture(t)
+  const first = file(join(prepare().UTARU_BUILD_DIR, 'output'))
+  const bot = file(join(builds.prepare('demo', uid, true).dir, 'output'))
+  const second = file(join(root, 'apps/demo', String(uid + 1), 'output'))
+  file(join(root, 'apps/demo/.active-' + (uid + 1)))
+  const other = file(join(prepare('other').UTARU_BUILD_DIR, 'output'))
+  const profiles = [{ id: 'a', uid }, { id: 'b', uid: uid + 1 }]
+  const sessions = [{ project: 'demo', profile: 'a' }]
+  const jobs = [{ project: 'demo', profile: 'a' }]
+  care.activeBuilds = () => activeBuilds(profiles, sessions, jobs)
+  const now = Date.now() + 8 * day
+  t.mock.method(Date, 'now', () => now)
+  const preview = await care.request('preview')
+  sessions.push({ project: 'demo', profile: 'b' })
+  await care.request('apply', { token: preview.token, groups: ['builds'] })
+  assert.ok([first, second, bot].every(existsSync) && !existsSync(other))
+  sessions.pop()
+  await care.automatic()
+  assert.ok(!existsSync(second) && existsSync(first) && existsSync(bot))
+  jobs.pop()
+  sessions.push({ project: 'demo', profile: 'missing' })
+  await care.automatic()
+  assert.ok(existsSync(bot))
+  sessions.pop()
+  await care.automatic()
+  assert.ok(!existsSync(bot) && existsSync(first))
+})
+
+test('expired Cargo units and Gradle modules can be cleaned alongside recent outputs', async t => {
+  const { care, prepare, root } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const debug = join(dir, 'cargo/_root/debug')
+  function unit(hash) {
+    const path = join(debug, 'build/desktop', hash.repeat(16))
+    file(join(path, 'fingerprint/metadata'))
+    return file(join(path, 'out/binary'))
+  }
+  const old = unit('a'), recent = unit('b'), changed = unit('c')
+  const stale = [
+    join(debug, 'build/desktop', 'a'.repeat(16)),
+    file(join(debug, 'incremental/desktop-0x123456789ab/cache')),
+    file(join(dir, 'cargo/other/release/library')),
+    file(join(dir, 'gradle/mobile/lib/build/classes/data')),
+  ]
+  const keep = [recent, changed, file(join(dir, 'gradle/mobile/app/build/file')),
+    file(join(debug, 'build/desktop/unrecognized/out/data')), file(join(debug, 'incremental/unknown/data'))]
+  const outside = file(join(root, 'untouched/out/data'))
+  symlinkSync(dirname(dirname(outside)), join(debug, 'build/desktop', 'd'.repeat(16)))
+  const now = Date.now() + 3 * day
+  const touch = path => utimesSync(path, new Date(now - 1000), new Date(now - 3 * day))
+  for (const path of [recent, keep[2]]) touch(path)
+  t.mock.method(Date, 'now', () => now)
+  care.preferences = () => ({ buildDays: 2 })
+  const preview = await care.request('preview')
+  assert.ok(preview.sizes.builds > 0 && existsSync(old))
+  touch(changed)
+  const result = await care.request('apply', { token: preview.token, groups: ['builds'] })
+  assert.ok(result.sizes.builds > 0 && result.sizes.builds < preview.sizes.builds)
+  assert.ok(stale.every(path => !existsSync(path)))
+  assert.ok([...keep, outside].every(existsSync))
+  assert.deepEqual((await care.automatic()).sizes, {})
+})
+
+test('automatic cleanup respects retention and recognizes only tagged custom Cargo targets', async t => {
+  const { care, prepare } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const target = join(dir, 'desktop-target')
+  file(join(target, 'CACHEDIR.TAG'))
+  const old = file(join(target, 'debug/build/app/0123456789abcdef/out/data'))
+  file(join(target, 'debug/build/app/0123456789abcdef/fingerprint/data'))
+  const active = file(join(target, 'debug/app'))
+  const other = file(join(dir, 'unmarked-target/debug/app'))
+  const now = Date.now() + 3 * day
+  utimesSync(active, new Date(now), new Date(now))
+  t.mock.method(Date, 'now', () => now)
+  for (const buildDays of [0, 7, 2]) {
+    care.preferences = () => ({ buildDays })
+    await care.automatic()
+    assert.equal(existsSync(old), buildDays !== 2)
+    assert.ok(existsSync(other) && existsSync(active))
+  }
+})
+
+test('partial cleanup honors the account lock, a new lease and the previous preview boundary', async t => {
+  const { care, prepare } = fixture(t)
+  const dir = prepare().UTARU_BUILD_DIR
+  const old = file(join(dir, 'cargo/client/debug/old'))
+  const current = file(join(dir, 'cargo/client/release/new'))
+  const now = Date.now() + 8 * day
+  utimesSync(current, new Date(now), new Date(now))
+  t.mock.method(Date, 'now', () => now)
+  const preview = await care.request('preview')
+  const worker = spawn('flock', ['-sF', dir, 'sh', '-c', 'echo locked; read -r line'])
+  t.after(() => worker.kill())
+  await once(worker.stdout, 'data')
+  assert.deepEqual((await care.request('apply', { token: preview.token, groups: ['builds'] })).sizes, {})
+  worker.stdin.end('done\n')
+  await once(worker, 'close')
+  const next = await care.request('preview')
+  prepare()
+  assert.deepEqual((await care.request('apply', { token: next.token, groups: ['builds'] })).sizes, {})
+  const last = await care.request('preview')
+  utimesSync(current, new Date(now - 8 * day), new Date(now - 8 * day))
+  await care.request('apply', { token: last.token, groups: ['builds'] })
+  assert.ok(!existsSync(old) && existsSync(current))
 })
 
 test('an archived build gets the retention period from deletion and stays separate from a reused name', async t => {
@@ -366,6 +476,135 @@ test('imported project tools are attributed to the project and kept outside remo
     assert.deepEqual(item.hints, ['demo'])
     assert.ok(item.linked && !item.removable && item.size > 0)
   }
+})
+
+test('tool removal rechecks rewritten project pins and links even for imports without a publisher lock', async t => {
+  const { care, utilities } = fixture(t)
+  const family = join(utilities, 'versions/rust')
+  const first = file(join(family, '1.100.1/bin/rustc'), Buffer.alloc(65536))
+  const marker = file(join(family, '.linked-1.100.1'))
+  const next = file(join(family, '1.101.0/bin/rustc'))
+  const home = join(care.core, 'codex-2')
+  mkdirSync(home)
+  const link = join(home, 'stable')
+  symlinkSync(dirname(dirname(first)), link)
+  const pin = file(join(care.projects, 'demo/repo/rust-toolchain.toml'), '[toolchain]\nchannel = "1.100"')
+  const shortcut = join(dirname(pin), 'rustc')
+  symlinkSync('../../../utilities/versions/rust/1.100.1/bin/rustc', shortcut)
+  const list = () => care.request('tools')
+  const drop = plan => care.request('drop', { id: plan.tools[0].id, token: plan.token })
+  const initial = await list()
+  assert.deepEqual(initial.tools.map(x => x.version), ['1.100.1', '1.101.0'])
+  assert.deepEqual(initial.tools[0].references, ['/core/codex-2', '/projects/demo'])
+  assert.deepEqual(initial.tools[0].hints, ['demo'])
+  assert.equal(initial.tools[0].removable, false)
+  await assert.rejects(drop(initial))
+  rmSync(link)
+  rmSync(shortcut)
+  symlinkSync(dirname(dirname(next)), link)
+  file(pin, 'channel = "1.101"')
+  const changed = await list()
+  assert.ok(changed.tools[0].removable && !changed.tools[1].removable)
+  symlinkSync(first, shortcut)
+  await assert.rejects(drop(changed))
+  rmSync(shortcut)
+  const repinned = await list()
+  file(join(care.projects, 'demo/mise.toml'), '[tools]\nrust = "1.100.1"')
+  await assert.rejects(drop(repinned))
+  rmSync(join(care.projects, 'demo/mise.toml'))
+  assert.ok(existsSync(first) && existsSync(marker))
+  const removed = await drop(await list())
+  assert.ok(removed.removed && removed.bytes >= 65536)
+  assert.ok(!existsSync(first) && !existsSync(marker) && existsSync(next) && existsSync(link))
+})
+
+test('a stale compatibility flag does not prevent removal, but current use and incomplete checks do', async t => {
+  const { care, utilities } = fixture(t)
+  const family = join(utilities, 'versions/demo')
+  const version = join(family, '4')
+  const app = file(join(version, 'program'))
+  const marker = file(join(family, '.linked-4'))
+  file(join(family, '.lock-4'))
+  symlinkSync('program', join(version, 'relative'))
+  const list = () => care.request('tools')
+  const drop = plan => care.request('drop', { id: plan.tools[0].id, token: plan.token })
+  const plan = await list()
+  assert.ok(plan.tools[0].removable)
+  const worker = spawn('sh', ['-c', 'echo running; read -r line'], { cwd: version })
+  t.after(() => worker.kill())
+  await once(worker.stdout, 'data')
+  assert.ok((await list()).tools[0].busy)
+  await assert.rejects(drop(plan))
+  worker.stdin.end('done\n')
+  await once(worker, 'close')
+  const home = care.core
+  care.core = join(home, 'unavailable')
+  const unchecked = await list()
+  assert.ok(unchecked.tools[0].unverified && !unchecked.tools[0].removable)
+  care.core = home
+  const before = await list()
+  const alias = join(utilities, 'bin')
+  symlinkSync(app, alias)
+  await assert.rejects(drop(before))
+  assert.ok(existsSync(app))
+  rmSync(alias)
+  await drop(await list())
+  assert.ok(!existsSync(version) && !existsSync(marker))
+})
+
+test('a private version is attributed to its account and stays protected by a link to its parent', async t => {
+  const { care, utilities } = fixture(t)
+  care.toolAccounts = () => ({ 20012: 'Luna' })
+  const root = join(utilities, 'versions/.accounts/20012/android')
+  const java = file(join(root, 'jdk/bin/java'))
+  const next = file(join(root, 'other/data'))
+  file(join(root, 'jdk/release'), 'JAVA_VERSION="21.0.5"')
+  const shortcut = join(care.core, 'codex-2/android')
+  mkdirSync(dirname(shortcut))
+  symlinkSync(root, shortcut)
+  const current = await care.request('tools')
+  assert.equal(current.tools[0].account, 'Luna')
+  assert.equal(current.tools[0].removable, false)
+  rmSync(shortcut)
+  care.activeBuilds = () => ['other/bot-20012']
+  assert.ok((await care.request('tools')).tools[0].busy)
+  care.activeBuilds = () => ['other/20014']
+  const { token, tools } = await care.request('tools')
+  assert.ok(tools[0].removable)
+  await care.request('drop', { id: tools[0].id, token })
+  assert.ok(!existsSync(java) && existsSync(next))
+})
+
+test('a concurrent installer or damaged usage history prevents deletion', async t => {
+  const { care, utilities } = fixture(t)
+  const root = join(utilities, 'versions/demo')
+  const program = file(join(root, '1/program'))
+  file(join(root, '.linked-1'))
+  const { token, tools } = await care.request('tools')
+  const installer = spawn('flock', ['-sF', root, 'sh', '-c', 'echo locked; read -r line'])
+  t.after(() => installer.kill())
+  await once(installer.stdout, 'data')
+  await assert.rejects(care.request('drop', { token, id: tools[0].id }))
+  installer.stdin.end('done\n')
+  await once(installer, 'close')
+  file(join(root, '.lock-1'))
+  file(join(root, '.use-1.json'), '{')
+  const checked = await care.request('tools')
+  assert.ok(!checked.tools[0].removable && checked.tools[0].unverified && existsSync(program))
+})
+
+test('tool sizes sort before names and Android settings protect the requested versions', async t => {
+  const { care, utilities } = fixture(t)
+  for (const [name, size] of [['android-36-2', 4096], ['android-37-1', 65536]]) {
+    file(join(utilities, 'versions/android-platforms', name, 'source.properties'), Buffer.alloc(size))
+  }
+  file(join(care.projects, 'client/android/app/build.gradle.kts'), 'android {\n  compileSdk = 36\n}')
+  const { tools } = await care.request('tools')
+  assert.deepEqual(tools.map(x => x.version), ['android-37-1', 'android-36-2'])
+  assert.deepEqual(tools.map(x => x.removable), [true, false])
+  assert.deepEqual(tools[1].hints, ['client'])
+  file(join(care.projects, 'demo/Makefile'), 'SDK=/utilities/versions/android-platforms/android-37-1')
+  assert.deepEqual((await care.request('tools')).tools[0].hints, ['demo'])
 })
 
 test('tool history counts warm installations, distinguishes pins and rechecks deletion', async t => {

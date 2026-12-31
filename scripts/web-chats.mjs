@@ -8,7 +8,7 @@ import { AntigravityChat, CodexChat, userPresentation } from './chat-providers.m
 
 const idleTimeout = 60 * 60_000
 const maxIdleSessions = 3
-const chatOptions = ['model', 'effort', 'summary', 'mode']
+const chatOptions = ['model', 'effort', 'mode']
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 const audioTypes = new Set(['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/x-m4a', 'audio/webm', 'audio/flac', 'audio/aac'])
 const videoTypes = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
@@ -1060,6 +1060,8 @@ class WebChat {
     }
     if (action === 'settings') {
       const { kind, value } = payload
+      // Earlier Android clients can send a cached summary preference.
+      if (this.provider === 'codex' && kind === 'summary') return
       if (!chatOptions.includes(kind) || !this.#displaySettings()[kind]?.values.some(option => option.id === value)) {
         throw new Fault('UTR-241', 'This chat option is unavailable.')
       }
