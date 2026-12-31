@@ -194,6 +194,36 @@ input()
   assert.ok(!existsSync(dir))
 })
 
+test('old account links survive automatic and manual cache cleanup and are repaired on launch', async t => {
+  const { care, prepare } = fixture(t)
+  const v = prepare()
+  const links = [join(v.NPM_CONFIG_CACHE, '_cacache'), join(v.NPM_CONFIG_CACHE, '_npx'),
+    join(v.GRADLE_USER_HOME, 'caches')].map(target => {
+    const link = join(care.projects, target.split('/').at(-1))
+    symlinkSync(target, link)
+    return link
+  })
+  await promisify(execFile)('bash', ['scripts/build-env.sh', 'true'], { env: { ...v, PATH: '/usr/bin:/bin' } })
+  const now = Date.now() + 8 * day
+  t.mock.method(Date, 'now', () => now)
+  for (const manual of [false, true]) {
+    for (const path of links) {
+      assert.deepEqual(readdirSync(path), [])
+      file(join(path, 'data'))
+    }
+    if (manual) {
+      const { token } = await care.request('preview')
+      await care.request('apply', { token, groups: ['cache'] })
+    } else await care.automatic()
+    for (const path of links) {
+      assert.deepEqual(readdirSync(path), [])
+      assert.equal(statSync(path).uid, uid)
+      assert.equal(statSync(path).mode & 0o777, 0o700)
+    }
+    assert.equal((await care.request('preview')).sizes.cache, undefined)
+  }
+})
+
 test('cache guard from the real launcher protects active work and releases on exit', async t => {
   const { care, prepare } = fixture(t)
   const v = prepare()

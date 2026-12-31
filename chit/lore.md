@@ -7,6 +7,7 @@
 
 - Serve only startup status and a waiting page while preparing data. Use `/livez` for process liveness and `/healthz` for readiness. Refuse requests and socket upgrades until account initialization and offline migration finish.
 - Keep the server running if optional build or tool storage fails. Block project moves and deletion if a mounted build store is unavailable. Revalidate each exchange path before granting access.
+- Keep legacy npm and Gradle cache links usable after cleanup. Restore missing cache directories as the account user on launch.
 - Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.
 
 - Default to seven days for idle managed builds and regenerable caches. Honor explicit retention choices. Preserve active work, recent reads and writes, recovered paths and installed tools. Warn at 20 GB free and check for expired data at 10 GB without blocking work. Require a fresh preview for manual removal. Distinguish tool requests from project configuration hints. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
