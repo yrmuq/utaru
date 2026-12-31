@@ -2503,7 +2503,6 @@ dialog,
   #web-chat-mode-list,
   #web-chat-model-list,
   #web-chat-effort-list,
-  #web-chat-summary-list,
   #web-chat-skills-list
 )[popover] {
   background: var(--surface-menu, var(--layout-window, var(--layout-panel)));
@@ -2522,7 +2521,6 @@ dialog,
     #web-chat-mode-list,
     #web-chat-model-list,
     #web-chat-effort-list,
-    #web-chat-summary-list,
     #web-chat-skills-list
   )
   .web-menu-option {
@@ -2545,7 +2543,6 @@ dialog,
     #web-chat-mode-list,
     #web-chat-model-list,
     #web-chat-effort-list,
-    #web-chat-summary-list,
     #web-chat-skills-list
   )
   .web-menu-option:is(:hover, [aria-current='true']) {

@@ -659,6 +659,7 @@ test('browser operations remain attached to their original chats and dialogs', {
       type: 'web-chat', full: true, info: activeSession(), items: [],
       settings: {
         commands: [],
+        summary: { current: 'detailed', values: [{ id: 'detailed' }] },
         model: { current: 'model-1', values: Array.from({ length: 14 }, (_, i) =>
           ({ id: 'model-' + i, label: 'Model ' + i, efforts: ['medium', 'high'] })) },
         effort: { current: 'high', values: [{ id: 'medium' }, { id: 'high' }] },
@@ -678,6 +679,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     async function checkScroll(prefix) {
       const list = page.locator('#' + prefix + '-model-items')
       const effort = page.locator('#' + prefix + '-effort-trigger')
+      assert.equal(await page.locator('#' + prefix + '-model-list').getByText('Подробность мыслей').count(), 0)
       await page.waitForFunction(id => {
         const items = document.getElementById(id)
         return items.clientHeight > 0 && items.scrollHeight > items.clientHeight + 1

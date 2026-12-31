@@ -624,7 +624,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 .web-drop-plus { font-size: 28px; font-weight: 700; line-height: 1; color: var(--utaru-accent, var(--accent)); }
 #web-chat-files:not([hidden]) { display: flex; gap: 6px; padding: 10px 16px 0; flex-wrap: wrap; align-items: center; }
-#web-chat-add-list, #web-chat-skills-list, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
+#web-chat-add-list, #web-chat-skills-list, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list,
 #schedule-mode-list, #schedule-model-list, #schedule-effort-list {
   position: fixed; inset: auto; margin: 0; min-width: 175px; zoom: var(--interface-scale);
   gap: 4px; overflow: auto; padding: 6px; background: var(--submenu-bg, var(--utaru-input, var(--bar-bg))); color: var(--submenu-fg, var(--bar-fg));
@@ -633,11 +633,11 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
 }
 #web-chat-attach small { font-size: 10px; }
 #web-chat-skills-list { max-width: min(320px, 85vw); overflow-wrap: anywhere; }
-#web-chat-add-list #web-chat-skills-list, #web-chat-model-list #web-chat-effort-list, #web-chat-model-list #web-chat-summary-list,
+#web-chat-add-list #web-chat-skills-list, #web-chat-model-list #web-chat-effort-list,
 #schedule-dialog #schedule-mode-list, #schedule-dialog #schedule-model-list, #schedule-dialog #schedule-effort-list { zoom: 1; }
 #web-chat-add-list:popover-open, #web-chat-skills-list:popover-open,
 #web-chat-command-list:popover-open, #web-chat-mode-list:popover-open,
-#web-chat-model-list:popover-open, #web-chat-effort-list:popover-open, #web-chat-summary-list:popover-open,
+#web-chat-model-list:popover-open, #web-chat-effort-list:popover-open,
 #schedule-mode-list:popover-open, #schedule-model-list:popover-open, #schedule-effort-list:popover-open { display: grid; }
 /* The effort selector stays outside the scrolling model choices. */
 :is(#web-chat-model-list, #schedule-model-list)[popover]:popover-open {

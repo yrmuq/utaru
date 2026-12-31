@@ -164,7 +164,7 @@ test('AccountAuth falls back to native agy login --status when usage reports no-
   assert.ok(calls.some(args => args[0] === 'login' && args[1] === '--status'))
 })
 
-test('State persists Codex reasoning summary per chat and omits summary when unset', t => {
+test('old summary preferences do not change the restored model, mode or effort', t => {
   const root = mkdtempSync(join(tmpdir(), 'utaru-summary-'))
   const state = new State(root, root, {}, {})
   t.after(() => {
@@ -173,10 +173,13 @@ test('State persists Codex reasoning summary per chat and omits summary when uns
   })
   const acc = state.addProfile('codex', 'Codex').id
   const chat = { profile: acc, project: 'demo', chat: 'c1' }
-  state.saveChatSettings(chat, { mode: 'ask', summary: 'detailed' })
-  assert.deepEqual(state.chatSettings(chat), { mode: 'ask', model: null, effort: null, summary: 'detailed' })
-  state.saveChatSettings(chat, { summary: null })
-  assert.deepEqual(state.chatSettings(chat), { mode: 'ask', model: null, effort: null })
+  const settings = { mode: 'ask', model: 'gpt-test', effort: 'high' }
+  state.db.exec('ALTER TABLE web_chat_modes ADD COLUMN summary TEXT')
+  state.saveChatSettings(chat, settings)
+  state.db.prepare('UPDATE web_chat_modes SET summary = ?').run('detailed')
+  assert.deepEqual(state.chatSettings(chat), settings)
+  state.saveChatSettings(chat, { summary: 'none', effort: 'low' })
+  assert.deepEqual(state.chatSettings(chat), { ...settings, effort: 'low' })
 })
 
 test('CodexChat handles reasoning summary, tokenUsage context meter, /goal, /persistent and thread/fork', async () => {
@@ -216,10 +219,10 @@ test('CodexChat handles reasoning summary, tokenUsage context meter, /goal, /per
     close: async () => {},
   }
 
-  await chat.setting('summary', 'detailed')
-  assert.equal(chat.summary, 'detailed')
+  assert.equal(chat.nextOptions({ summary: 'detailed' }).summary, undefined)
+  await assert.rejects(chat.setting('summary', 'detailed'), { code: 'UTR-241' })
   await chat.prompt('hello', [])
-  assert.equal(sent.find(([m]) => m === 'turn/start')[1].summary, 'detailed')
+  assert.equal(sent.find(([m]) => m === 'turn/start')[1].summary, 'auto')
 
   chat.event('thread/tokenUsage/updated', {
     threadId: 't-1',

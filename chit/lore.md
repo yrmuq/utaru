@@ -66,6 +66,7 @@
 - Exclude staging folders and the 30-day trash from agent catalogs so a pending or deleted package cannot be selected.
 - Index shared skills in `/skills` on the server. Supply the selected paths in session context and grant access only to their files, excluding nested skills. Grant the account group read access to imported skills with a POSIX ACL on writable mounts only. Read-only mounts use host permissions. Disable provider cross-chat memory while preserving chat history and bot task memory.
 - Delete personal skills, provider memory files and leftover Antigravity drafts at startup without archiving. At successful turn completion remove only new account-owned scratch text files from that chat. Preserve history, shared and built-in skills, uploads, nested projects and the shared exchange. Never follow links or cross mounts during cleanup.
+- Request automatic Codex reasoning summaries for ordinary and scheduled turns. Ignore old summary preferences and keep reasoning effort selectable.
 - Let the web chat and scheduled message model menus expand upward to the available space. On smaller screens scroll only the model choices and keep the reasoning control at the bottom.
 - Size the scheduled messages dialog to its contents even after adding the first message. Keep long lists scrollable.
 - Keep form actions inside the bottom edge of web dialogs. Scroll long fields and project access lists independently of the tab row and action buttons.

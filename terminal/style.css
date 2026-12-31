@@ -91,16 +91,16 @@
     /* Explicit scrollbar dimensions prevent overlay scrollbars from fading in and out. */
     :is(#sidebar-scroll, #web-chat-scroll, #settings-dialog-body,
         .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
-        #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
+        #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list,
         .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog)::-webkit-scrollbar { width: 8px; height: 8px; }
     :is(#sidebar-scroll, #web-chat-scroll, #settings-dialog-body,
         .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
-        #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
+        #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list,
         .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog)::-webkit-scrollbar-thumb { background: var(--tab-bg); border-radius: 8px; }
     @supports not selector(::-webkit-scrollbar) {
       :is(#sidebar-scroll, #web-chat-scroll, #settings-dialog-body,
           .appearance-menu, #usage-strip, #web-chat-approvals, .web-message-body pre,
-          #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list,
+          #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list,
           .terminal-projects, #sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #projects-sidebar, .gh-overview-grid, .gh-column-list, .project-diff-files, .project-diff-view, .agy-storage-body, .agy-storage-list, dialog) { scrollbar-width: thin; scrollbar-color: var(--tab-bg) transparent; }
     }
     .sidebar-empty { padding: 14px 10px; font-size: 12px; color: var(--sidebar-muted, var(--subtle)); text-align: center; }
@@ -980,10 +980,10 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
   .chat-split-btn { display: none; }
   .chat-row-actions { opacity: 1; pointer-events: auto; }
   .auth-bar { flex-wrap: wrap; }
-  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu) {
+  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu) {
     max-width: calc((100vw - 24px) / var(--interface-scale));
   }
-  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #web-chat-summary-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu)::backdrop {
+  :is(#sidebar-mode-menu, #github-repo-filter-menu, #add-menu, #account-menu, #list-menu, #project-menu, #usage-issue-popover, #web-chat-command-list, #web-chat-mode-list, #web-chat-model-list, #web-chat-effort-list, #schedule-mode-list, #schedule-model-list, #schedule-effort-list, .appearance-menu)::backdrop {
     background: #090a0d78;
   }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]), textarea, select {

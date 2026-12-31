@@ -83,8 +83,6 @@ const webChatModel = byId('web-chat-model')
 const webChatModelList = byId('web-chat-model-list')
 const webChatEffortTrigger = byId('web-chat-effort-trigger')
 const webChatEffortList = byId('web-chat-effort-list')
-const webChatSummaryTrigger = byId('web-chat-summary-trigger')
-const webChatSummaryList = byId('web-chat-summary-list')
 const scheduleModeBtn = byId('schedule-mode-btn')
 const scheduleModeList = byId('schedule-mode-list')
 const scheduleModelBtn = byId('schedule-model-btn')
@@ -1892,7 +1890,6 @@ async function openChatStatus() {
       addKv(t(18), data.info?.project || '')
       addKv(t(308), data.settings?.model?.current || '')
       addKv(t(309), data.settings?.effort?.current || '')
-      addKv(t(1220), data.settings?.summary?.current || '')
       addKv(t(320), data.settings?.mode?.current || '')
       if (data.settings?.contextUsage?.used != null && data.settings?.contextUsage?.limit) {
         const pct = Math.min(100, Math.round(data.settings.contextUsage.percent ?? ((data.settings.contextUsage.used / data.settings.contextUsage.limit) * 100)))
@@ -5294,22 +5291,6 @@ webChatEffortList.addEventListener('submenu-position', () => {
     positionSubmenu(webChatEffortList, webChatEffortTrigger, webChatModelList, 320, { alignBottom: true })
   }
 })
-if (webChatSummaryList) {
-  webChatSummaryList.addEventListener('beforetoggle', event => {
-    if (event.newState === 'open') webChatSummaryList.style.visibility = 'hidden'
-    if (event.newState === 'closed') webChatSummaryList.style.visibility = ''
-  })
-  webChatSummaryList.addEventListener('toggle', event => {
-    if (event.newState !== 'open') return
-    positionSettingsPopovers()
-    webChatSummaryList.style.visibility = ''
-  })
-  webChatSummaryList.addEventListener('submenu-position', () => {
-    if (webChatSummaryList.matches(':popover-open')) {
-      positionSubmenu(webChatSummaryList, webChatSummaryTrigger, webChatModelList, 320, { alignBottom: true })
-    }
-  })
-}
 bindPopoverTrigger(sidebarModeBtn, sidebarModeMenu, positionSettingsPopovers)
 bindPopoverTrigger(githubRepoFilterBtn, githubRepoFilterMenu, positionSettingsPopovers)
 bindPopoverTrigger(addButton, addMenu, positionSettingsPopovers)
