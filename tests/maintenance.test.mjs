@@ -275,6 +275,17 @@ test('a task ends independently of the session, other tasks and cached tools sur
   assert.ok([retained, tool].every(existsSync))
 })
 
+test('scratch cleanup preserves a database with a server PID even when its socket is elsewhere', async t => {
+  const { care, prepare } = fixture(t)
+  const previous = prepare('demo', true)
+  const pid = file(join(previous.UTARU_TASK_DIR, 'database/postmaster.pid'))
+  await care.startup()
+  assert.ok(existsSync(pid))
+  rmSync(pid)
+  await care.startup()
+  assert.ok(!existsSync(previous.UTARU_TASK_DIR))
+})
+
 test('startup checks the transfer receipt and content, never sweeps a newly opened session', async t => {
   const { care, root, prepare } = fixture(t)
   const old = prepare('demo', true)
@@ -299,7 +310,7 @@ test('startup checks the transfer receipt and content, never sweeps a newly open
   file(join(unknown, 'src/package'), 'source')
   file(join(unknown, 'extra/file'), 'extra')
   file(join(registry, 'extra/file'), 'extra')
-  const marker = file(join(root, '.imported-v5'), '{"failed":1}')
+  const marker = file(join(root, '.imported-v6'), '{"failed":1}')
   assert.equal((await care.startup()).migrationBytes, 0)
   assert.ok(existsSync(verified) && !existsSync(old.TMPDIR))
   file(marker, '{"failed":0}')

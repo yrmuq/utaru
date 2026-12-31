@@ -1,5 +1,7 @@
 # Map
 
+- The v6 import in `migration/builds.py` combines `legacy_account.py` (private utilities and packages), `legacy_rust.py` (isolated Rust and release checks inside repositories) and `legacy_work.py` (test clusters, staging files and individual cached dependencies). The corresponding `tests/legacy-*.py` fixtures run from `tests/builds.test.mjs`.
+
 - `terminal/dialogs.css` and `terminal/index.html` separate scrolling form fields from dialog actions. `tests/web-stability.test.mjs` exercises long project and vault forms.
 
 - `tests/startup.test.mjs` also exercises deferred device, journal and proxy event maintenance under database contention. `tests/releases.test.mjs` covers interrupted update checks.

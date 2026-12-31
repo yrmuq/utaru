@@ -212,6 +212,7 @@ try {
     chmod -R a+rX /projects/previous
     unlink /builds/.imported-v4
     unlink /builds/.imported-v5
+    unlink /builds/.imported-v6
     install -d -o 1000 -g 1000 -m 2700 /skills/imported
     install -o 1000 -g 1000 -m 0600 /dev/null /skills/imported/SKILL.md
     printf '%s\\n' '---' 'name: Shared' '---' > /skills/imported/SKILL.md
@@ -228,6 +229,7 @@ try {
   assert.equal(docker('exec', openContainer, 'cat', '/builds/cache/npm/' + upgrade.uid + '/_cacache/data'), 'preserved')
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/.npm/_cacache/data'), 'preserved')
   docker('exec', openContainer, 'test', '-f', '/builds/.imported-v5')
+  docker('exec', openContainer, 'test', '-f', '/builds/.imported-v6')
   assert.match(docker('exec', openContainer, 'readlink', '/core/codex-1/android/gradle.zip'), /^\/builds\/cache\/projects\//)
   assert.equal(docker('exec', openContainer, 'cat', '/core/codex-1/android/gradle.zip'), 'PK\x03\x04sample')
   assert.match(docker('exec', openContainer, 'readlink', '/projects/previous/target'), /^\/builds\/apps\/\.recovered\//)

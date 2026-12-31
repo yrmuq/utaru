@@ -90,7 +90,7 @@ def measure(path, cutoff=None, *, inventory=False, sockets=None):
         if cutoff and latest >= cutoff:
             return None
         for entry in os.scandir(parent):
-            if not permitted(entry.name):
+            if not permitted(entry.name) or (not inventory and entry.name == 'postmaster.pid'):
                 return None
             info = entry.stat(follow_symlinks=False)
             if info.st_dev != root.st_dev:
@@ -315,7 +315,7 @@ def sweep(opts):
 
 def retired_imports(opts):
     root = Path(opts['root'])
-    marker = root / '.imported-v5'
+    marker = root / '.imported-v6'
     if not regular(marker) or marker.stat().st_size > 8192:
         return 0
     try:

@@ -143,6 +143,9 @@ print(install('demo',sys.argv[2],['sh','-c',sys.argv[3]]))
 
 test('offline build migration, deduplication and recovery', async () => {
   await run('python3', ['-B', 'tests/build-migration.py'], { env: { ...process.env, PYTHONPATH: process.cwd() } })
+  for (const name of ['account', 'rust', 'work']) {
+    await run('python3', ['-B', 'tests/legacy-' + name + '.py'], { env: { ...process.env, PYTHONPATH: process.cwd() } })
+  }
 })
 
 test('storage report only exposes totals for known accounts and projects without following links', async t => {

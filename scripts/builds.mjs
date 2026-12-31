@@ -212,8 +212,9 @@ export async function initializeBuildStorage(shared, runtime, state, {
   const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
   shared.persistentBuilds = persistent(root) && persistent(shared.utilities)
   if (!shared.persistentBuilds) return
-  const marker = join(root, '.imported-v5')
-  if (['.imported-v1', '.imported-v2', '.imported-v3', '.imported-v4', '.imported-v5'].every(file =>
+  const receipts = Array.from({ length: 6 }, (_, index) => '.imported-v' + (index + 1))
+  const marker = join(root, receipts.at(-1))
+  if (receipts.every(file =>
     lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile())) {
     try { shared.buildSummary = counters(JSON.parse(readFileSync(marker, 'utf8'))) } catch { /* Optional report. */ }
     return

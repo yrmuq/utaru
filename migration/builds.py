@@ -1,5 +1,6 @@
 """One-time, offline import. Never execute code from a project or a toolchain."""
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,15 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from . import legacy_account, legacy_rust, legacy_work
+else:
+    # Isolated Python (-I) does not add the installed script directory to sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import legacy_account
+    import legacy_rust
+    import legacy_work
 
 
 def directory(path):
@@ -39,6 +49,10 @@ def same(source, destination):
     # Check file contents, relative names, types and link destinations, not timestamps.
     if not clean_tree(destination, private_cache=True):
         return False
+    return identical_tree(source, destination)
+
+
+def identical_tree(source, destination):
     with subprocess.Popen(['rsync', '-rlcni', '--delete', '--', str(source) + '/', destination],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as check:
         if check.stdout.read(1):
@@ -131,9 +145,14 @@ def transfer_file(source, target, uid, scratch, size, update):
     return True
 
 
-def transfer(source, target, uid, scratch, size, update, *, link=False, public=False):
+def transfer(source, target, uid, scratch, size, update, *, link=False, public=False, cluster=False):
     if not directory(source) or not directory(target.parent):
         return False
+    compare = same
+    if cluster:
+        if public or not link or not legacy_work.closed_test_cluster(source):
+            return False
+        compare = same_cluster
     if public and (not target.name or target.name.startswith('.')):
         return False
     verified = False
@@ -144,7 +163,7 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             target = tool_variant(source, target)
     if os.path.lexists(target) and (not directory(target) or public or any(target.iterdir())):
         update('verify', size)
-        if not link or not directory(target) or not (verified or same(source, target)):
+        if not link or not directory(target) or not (verified or compare(source, target)):
             return False
         if os.getuid() == 0 and target.stat().st_uid != uid:
             return False
@@ -155,6 +174,8 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             # A crash can leave a partial staging copy. Keep its intended destination for verification.
             (Path(tmp) / 'destination').write_text(str(target.relative_to(scratch.parent)))
             options = ['-rlHt', '--no-specials', '--no-devices']
+            if cluster:
+                options.append('--sparse')
             if public:
                 options += ['--safe-links', '--chmod=Du=rwx,Dgo=rx,Fu=rwX,Fgo=rX']
             else:
@@ -163,7 +184,7 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
                 options += ['-og', '--chown=' + str(uid) + ':1000']
             copy_tree(options, source, stage, update)
             update('verify', size)
-            if not same(source, stage):
+            if not compare(source, stage):
                 raise ValueError('Incomplete copy')
             if not public:
                 stage.chmod(0o700)
@@ -186,6 +207,11 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
     else:
         shutil.rmtree(source)
     return True
+
+
+def same_cluster(source, destination):
+    return (legacy_work.closed_test_cluster(destination) and identical_tree(source, destination)
+            and legacy_work.closed_test_cluster(source))
 
 
 def ignored(repo, relative, uid):
@@ -354,18 +380,34 @@ def project_extras(project):
                 yield 'app', path
 
 
-def import_extras(root, uid, builds, tools, scratch, publishers, plan, *, project=False):
+def import_extras(root, uid, builds, tools, scratch, publishers, plan, *, project=False, include_v5=True):
     owner = uid if uid is not None else 1000
     apps = builds / 'apps/.accounts'
-    sources = project_extras(root) if project else account_extras(root, apps / str(owner))
+    if project:
+        sources = itertools.chain(project_extras(root) if include_v5 else (),
+                                  legacy_work.project_candidates(root),
+                                  legacy_rust.candidates(root, packaged_app))
+    else:
+        sources = itertools.chain(account_extras(root, apps / str(owner)) if include_v5 else (),
+                                  legacy_account.candidates(root), legacy_work.account_candidates(root))
     for kind, source in sources:
         if project:
-            if not eligible_project_path(root, source, uid if uid is not None else 65534):
+            path = source.relative_to(root)
+            # Only legacy_rust can return a verified scratch artifact inside Git metadata.
+            repo = root
+            if source.name == 'node_modules' and directory(root / path.parts[0] / '.git'):
+                repo = root / path.parts[0]
+            if '.git' not in path.parts and not eligible_project_path(repo, source, uid if uid is not None else 65534):
                 plan.skip()
                 continue
             base = tools if kind == 'tools' else builds / ('cache/projects' if kind == 'cache' else 'apps')
             area = recovery_area(builds, root, ensure(base, mode=0o711), owner)
-            relative = source.relative_to(root / '.tools')
+            if path.parts[0] == '.tools':
+                relative = path.relative_to('.tools')
+            elif '.git' in path.parts:
+                relative = Path('legacy-checks', *(p for p in path.parts if p != '.git'))
+            else:
+                relative = Path('legacy') / path
         else:
             if kind == 'tools':
                 area = private_area(tools / '.accounts', owner)
@@ -378,7 +420,16 @@ def import_extras(root, uid, builds, tools, scratch, publishers, plan, *, projec
             relative = relative.parent / 'ktfmt' / source.name
         target = transfer_path(area, relative, owner)
         options = dict(single=True) if source.is_file() else dict(link=True)
+        if kind == 'cluster':
+            options['cluster'] = True
+            kind = 'app'
         plan.add(kind, source, target, owner, publishers if kind == 'tools' else scratch, **options)
+    if not project:
+        registry = builds / 'cache/cargo' / str(owner) / 'legacy/s-cargo/registry'
+        for package in legacy_work.registry_packages(root, registry):
+            if clean_tree(package):
+                relative = package.relative_to(root / 's-cargo/registry')
+                plan.add('cache', package, transfer_path(registry, relative, owner), owner, scratch, link=True)
 
 
 def import_project(project, uid, builds, scratch, plan, tools, publishers):
@@ -747,10 +798,11 @@ def mounted_projects(projects):
 
 
 def migrate(core, builds, tools, projects, profiles, assignments, report=lambda event: None):
-    previous = [builds / f'.imported-v{n}' for n in range(1, 5)]
-    marker = builds / '.imported-v5'
-    initial = not all(regular(path) for path in previous)
-    if not initial and regular(marker):
+    previous = [builds / f'.imported-v{n}' for n in range(1, 6)]
+    marker = builds / '.imported-v6'
+    initial = not all(regular(path) for path in previous[:-1])
+    include_v5 = initial or not regular(previous[-1])
+    if not include_v5 and regular(marker):
         return
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
@@ -768,7 +820,7 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
             plan.send('scan')
             continue
         try:
-            import_extras(home, uid, builds, tools, scratch, publishers, plan)
+            import_extras(home, uid, builds, tools, scratch, publishers, plan, include_v5=include_v5)
             if not initial:
                 plan.stats['scanned'] += 1
                 plan.send('scan')
@@ -805,7 +857,8 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
             if name in external:
                 plan.skip()
             elif directory(projects / name):
-                import_extras(projects / name, uid, builds, tools, scratch, publishers, plan, project=True)
+                import_extras(projects / name, uid, builds, tools, scratch, publishers, plan,
+                              project=True, include_v5=include_v5)
                 if initial:
                     import_project(projects / name, uid, builds, scratch, plan, tools, publishers)
         except IMPORT_ERRORS:

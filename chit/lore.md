@@ -1,6 +1,7 @@
 ## Required Behavior
 
-- On a completed v4 volume, import only recognized legacy downloads, packaged builds and private tools. Keep their old paths usable. Never treat a test database, repository metadata or an arbitrary temporary folder as disposable output.
+- Only run missing storage imports. Preserve old paths and keep recovered items outside automatic expiry. Never treat a database, repository metadata or an arbitrary temporary folder as disposable output.
+- Only move closed PostgreSQL test clusters from recognized scratch paths after a week without writes. Recheck both trees before switching paths, and retain directories with server PID files even when their sockets are elsewhere.
 
 - Retry nonessential database housekeeping when storage is busy. Reject connections if their session cannot be verified. Expiration checks remain mandatory even when cleanup is deferred.
 
