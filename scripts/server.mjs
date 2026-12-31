@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { initializeBuildStorage } from './builds.mjs'
-import { diskWarning } from './maintenance.mjs'
+import { activeBuilds, diskWarning } from './maintenance.mjs'
 import { measureStorage, StorageMeter } from './storage.mjs'
 import { startingResponse } from './startup.mjs'
 import { chmodSync, createReadStream, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
@@ -1448,8 +1448,10 @@ try {
   await initializeBuildStorage(shared, runtime, state)
   if (shared.builds) {
     const care = shared.builds.care
-    care.busy = name => sessions.forProject(name) || bots.active.has(name)
+    care.activeBuilds = () => activeBuilds(state.profiles(), sessions.projectSessions(), bots.active.values())
     care.preferences = () => state.preferences()
+    care.core = data
+    care.toolAccounts = () => Object.fromEntries(state.profiles().map(p => [p.uid, p.label || p.folder]))
     care.projects = shared.projects
     void care.startup().catch(() => { console.warn('UTR-698: Incomplete storage cleanup deferred.') })
   }

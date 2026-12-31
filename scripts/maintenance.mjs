@@ -9,6 +9,20 @@ const worker = new URL('./maintenance.py', import.meta.url).pathname
 const days = value => [0, 1, 2, 3, 7, 14, 30].includes(value) ? value : 7
 const stale = () => new Fault('UTR-697', 'Refresh the disk cleanup preview and try again.', 409)
 
+export function activeBuilds(profiles, sessions, jobs) {
+  const owners = new Map(profiles.map(({ id, uid }) => [id, uid]))
+  const busy = new Set()
+  function add({ project, profile }, prefix) {
+    if (!project) return
+    const uid = owners.get(profile)
+    // An unresolved owner protects the entire project.
+    busy.add(Number.isSafeInteger(uid) && uid >= 0 ? project + '/' + prefix + uid : project)
+  }
+  for (const session of sessions) add(session, '')
+  for (const job of jobs) add(job, 'bot-')
+  return [...busy]
+}
+
 export function maintain(input) {
   return new Promise((resolve, reject) => {
     const child = spawn('/usr/bin/python3', ['-IB', worker], {
@@ -113,8 +127,13 @@ export class StorageCare {
 
   options(action, options = {}) {
     const prefs = this.preferences()
-    const busy = readdirSync(join(this.root, 'apps')).filter(project => !project.toLowerCase().includes('.env') && this.busy(project))
-    return { root: this.root, utilities: this.utilities, projects: this.projects, busy, now: Date.now(),
+    const tools = action === 'tools' || action === 'drop'
+    const active = this.activeBuilds?.() ??
+      readdirSync(join(this.root, 'apps')).filter(project => !project.toLowerCase().includes('.env') && this.busy(project))
+    const busy = tools ? [...new Set(active.map(key => key.split('/')[0]))] : active
+    const busyAccounts = tools ? active.map(key => key.split('/')[1]?.replace(/^bot-/, '') ?? '*') : undefined
+    return { root: this.root, utilities: this.utilities, projects: this.projects, core: this.core, busy, now: Date.now(),
+      accounts: tools ? this.toolAccounts?.() : undefined, busyAccounts,
       days: { builds: days(prefs.buildDays), cache: days(prefs.cacheDays) }, action, ...options }
   }
 
