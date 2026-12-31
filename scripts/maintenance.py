@@ -90,7 +90,7 @@ def measure(path, cutoff=None, *, inventory=False, sockets=None):
         if cutoff and latest >= cutoff:
             return None
         for entry in os.scandir(parent):
-            if not permitted(entry.name):
+            if not permitted(entry.name) or (not inventory and entry.name == 'postmaster.pid'):
                 return None
             info = entry.stat(follow_symlinks=False)
             if info.st_dev != root.st_dev:
@@ -122,7 +122,7 @@ def measure(path, cutoff=None, *, inventory=False, sockets=None):
     return (total, latest, root.st_dev, root.st_ino, root.st_ctime_ns)
 
 
-def erase(path, expected, detach=None, *, sockets=()):
+def erase(path, expected, detach=None, *, sockets=(), keep_root=False):
     # Re-open every component without following links and delete only through pinned descriptors.
     with contextlib.ExitStack() as stack:
         def opened(base, name, mode=os.O_PATH):
@@ -140,10 +140,19 @@ def erase(path, expected, detach=None, *, sockets=()):
             target = opened(None, '/')
             for part in detach.parent.parts[1:]:
                 target = opened(target, part)
+            if keep_root:
+                # Prepare the replacement in server-owned storage. Never chown
+                # a path inside the account's writable cache.
+                empty = str(uuid.uuid4())
+                os.mkdir(empty, 0o700, dir_fd=target)
+                if os.getuid() == 0:
+                    os.fchown(opened(target, empty, os.O_RDONLY), st.st_uid, st.st_gid)
             os.rename(path.name, detach.name, src_dir_fd=parent, dst_dir_fd=target)
             moved = os.stat(detach.name, dir_fd=target, follow_symlinks=False)
             if (moved.st_dev, moved.st_ino) != (st.st_dev, st.st_ino):
                 raise ValueError('Directory replaced')
+            if keep_root:
+                os.rename(empty, path.name, src_dir_fd=target, dst_dir_fd=parent)
             return (*expected[:4], moved.st_ctime_ns)
 
         def remove(root):
@@ -264,6 +273,13 @@ def sweep(opts):
         with lock(guard) as available:
             if not available:
                 return
+        # Older imports link directly to these directories from the account.
+        keep_root = group == 'cache' and (path.parent.parent.name, path.name) in {
+            ('npm', '_cacache'), ('npm', '_npx'), ('gradle', 'caches')}
+        if keep_root:
+            with os.scandir(path) as entries:
+                if next(entries, None) is None:
+                    return
         sockets = set()
         data = measure(path, cutoff, sockets=sockets)
         if not data:
@@ -278,7 +294,7 @@ def sweep(opts):
             with lock(guard) as available:
                 if not available or activity.lstat().st_mtime_ns != touched:
                     return
-                stamp = erase(path, data, retired)
+                stamp = erase(path, data, retired, keep_root=keep_root)
                 if not stamp:
                     return
             if not erase(retired, stamp, sockets=sockets):
@@ -315,7 +331,7 @@ def sweep(opts):
 
 def retired_imports(opts):
     root = Path(opts['root'])
-    marker = root / '.imported-v4'
+    marker = root / '.imported-v6'
     if not regular(marker) or marker.stat().st_size > 8192:
         return 0
     try:
@@ -340,7 +356,7 @@ def retired_imports(opts):
                 # Legacy transfers had no receipt. Only two staging layouts are unambiguous.
                 names = set(os.listdir(data))
                 uid = str(data.stat().st_uid)
-                if {'index', 'cache', 'src'} <= names:
+                if {'index', 'src'} <= names <= {'index', 'cache', 'src'}:
                     dest = root / 'cache/cargo' / uid / 'registry'
                 elif 'modules-2' in names:
                     dest = root / 'cache/gradle' / uid / 'caches'

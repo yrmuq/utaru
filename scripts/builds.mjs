@@ -66,6 +66,10 @@ export class Builds extends ProjectDirectories {
       utimesSync(lease, now, now)
       const dir = privateDir(parent, uid, key)
       const writable = [dir]
+      const accounts = join(this.root, '.accounts')
+      if (!bot && realDirectory(accounts) && realDirectory(join(accounts, key))) {
+        writable.push(privateDir(accounts, uid, key))
+      }
       if (writableProject && !bot) writable.push(...this.recovered(project, false))
       const base = scratch && this.care.begin(uid)
       const temp = base ? join(base, 'process') : dir
@@ -208,8 +212,9 @@ export async function initializeBuildStorage(shared, runtime, state, {
   const persistent = path => mounts.has(path) && !/ - (?:tmpfs|ramfs) /.test(mounts.get(path))
   shared.persistentBuilds = persistent(root) && persistent(shared.utilities)
   if (!shared.persistentBuilds) return
-  const marker = join(root, '.imported-v4')
-  if (['.imported-v1', '.imported-v2', '.imported-v3', '.imported-v4'].every(file =>
+  const receipts = Array.from({ length: 6 }, (_, index) => '.imported-v' + (index + 1))
+  const marker = join(root, receipts.at(-1))
+  if (receipts.every(file =>
     lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile())) {
     try { shared.buildSummary = counters(JSON.parse(readFileSync(marker, 'utf8'))) } catch { /* Optional report. */ }
     return
@@ -222,7 +227,7 @@ export async function initializeBuildStorage(shared, runtime, state, {
       if (!['scan', 'copy', 'verify', 'error', 'failed', 'done'].includes(event.phase)) return
       const changed = progress.phase !== event.phase
       if (event.phase === 'copy') progress.transferring ??= Date.now()
-      const kind = ['cargo', 'gradle', 'appimage', 'tools', 'cache'].includes(event.kind) ? event.kind : ''
+      const kind = ['cargo', 'gradle', 'appimage', 'app', 'tools', 'cache'].includes(event.kind) ? event.kind : ''
       Object.assign(progress, counters(event), { phase: event.phase, kind })
       if (changed || event.phase === 'error') logImport(progress)
     })

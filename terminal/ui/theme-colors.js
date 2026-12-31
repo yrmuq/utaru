@@ -49,7 +49,7 @@
       accent: contrastText(accent, surfaces),
       subtle: contrastText(mix(background, foreground, 0.76), surfaces),
       danger: contrastText(isDark(background) ? '#f38ba8' : '#a81e40', surfaces),
-      warn: contrastText(isDark(background) ? '#f59e0b' : '#87540d', surfaces),
+      warn: contrastText('#ff922b', surfaces),
     }
   }
 

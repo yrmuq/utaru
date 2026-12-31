@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { quotaWindows, Usage, usageErrorDetail } from '../scripts/usage.mjs'
 import { AccountAuth } from '../scripts/account-auth.mjs'
+import { StdioRPC } from '../scripts/stdio-rpc.mjs'
 
 test('a background check before installation cannot hide the first Antigravity quota for ten minutes', async () => {
   const profile = { id: 'reviewer', provider: 'antigravity' }
@@ -233,7 +234,10 @@ test('stops quota checks for incompatible CLI flags and rate limits until the se
         process.exitCode = 2
       `], { stdio: ['pipe', 'pipe', 'pipe'] })
     },
-    runCli: async () => { agyStarts++; throw new Error(failure) },
+    runCli: async (_, args) => {
+      if (args[0] === 'usage') agyStarts++
+      throw new Error(failure)
+    },
   }
   const usage = new Usage(sandbox)
   const codex = { id: 'one', provider: 'codex' }
@@ -556,4 +560,140 @@ test('Antigravity retries a silent exit and reads structured output even on exit
   assert.ok(stale.retryAt > now)
   assert.equal(await usage.read(account, { force: true }), stale)
   assert.equal(calls.length, 3)
+})
+
+const usagePrompt = () => Object.assign(new Error('Command failed'), {
+  code: 1, stderr: 'Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.',
+})
+const agySuccess = { stdout: '{"command":{"data":{"groups":[{"buckets":[{"window":"5h","remaining_fraction":0.74}]}]}}}' }
+
+test('a sign-in prompt from usage is rechecked once against the actual Antigravity login', async () => {
+  const calls = []
+  const profile = { id: 'agy', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    calls.push(args)
+    if (args[0] === 'login') return { stdout: 'Signed in' }
+    if (args.includes('stream-json')) return agySuccess
+    throw usagePrompt()
+  } }
+  const usage = new Usage(sandbox)
+  const [a, b] = await Promise.all([usage.read(profile), usage.read(profile, { force: true })])
+  assert.equal(a, b)
+  assert.equal(a.windows[0].remaining, 74)
+  assert.deepEqual(calls, [['usage', '--json'], ['login', '--status'], ['usage', '--output-format', 'stream-json']])
+})
+
+test('verified Antigravity accounts recover from repeated usage prompts without losing the last limits', async t => {
+  let now = 100_000, down = false, reads = 0
+  t.mock.method(Date, 'now', () => now)
+  const profile = { id: 'agy', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, runCli: async (_, args) => {
+    if (args[0] === 'login') return { stdout: 'Signed in' }
+    reads++
+    if (down) throw usagePrompt()
+    return agySuccess
+  } }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  assert.equal(await auth.verify(profile), true)
+  now += 11_000
+  down = true
+  const failed = await usage.read(profile, { force: true })
+  assert.equal(failed.issue, 'no-quota')
+  assert.equal(failed.signedIn, true)
+  assert.equal(failed.lastSuccessAt, 100_000)
+  assert.equal(failed.windows[0].remaining, 74)
+  assert.equal(failed.attempts, 2)
+  assert.equal(await auth.verify(profile), true)
+  assert.equal(reads, 3)
+  now = failed.retryAt
+  down = false
+  assert.equal((await usage.read(profile)).unavailable, false)
+  assert.equal(reads, 4)
+})
+
+test('an expired Antigravity login is not hidden by a stale keyring or cached across a new sign-in', async t => {
+  let now = 100_000, expired = true
+  t.mock.method(Date, 'now', () => now)
+  const profile = { id: 'agy', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => {}, hasAntigravityKeyring: async () => true,
+    runCli: async (_, args) => {
+      if (args[0] === 'login') {
+        if (expired) throw new Error('Error: not signed in; run agy login to sign in')
+        return { stdout: 'Signed in' }
+      }
+      if (expired) throw usagePrompt()
+      return agySuccess
+    },
+  }
+  const usage = new Usage(sandbox)
+  const auth = new AccountAuth(sandbox, usage)
+  assert.equal(await auth.verify(profile), false)
+  assert.equal((await usage.read(profile, { checkingSignIn: true })).issue, 'setup')
+  now += 4000
+  expired = false
+  assert.equal(await auth.verify(profile), true)
+  assert.equal((await usage.read(profile)).windows[0].remaining, 74)
+  usage.forget(profile.id)
+  expired = true
+  const out = await usage.read(profile)
+  assert.equal(out.issue, 'auth')
+  assert.equal(out.signedIn, false)
+  assert.ok(out.retryAt > now)
+})
+
+test('Codex shares one bounded deadline across startup and quota and retries a timeout after 30 seconds', async t => {
+  let now = 100_000, failing = false
+  t.mock.method(Date, 'now', () => now)
+  const profile = { id: 'codex', provider: 'codex' }
+  const seen = []
+  t.mock.method(StdioRPC.prototype, 'request', async (method, _, timeout) => {
+    seen.push([method, timeout])
+    if (method === 'initialize') { now += 2000; return {} }
+    if (failing) throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', rpcMethod: method })
+    now += 18_000
+    return { rateLimits: { primary: { usedPercent: 23, windowDurationMins: 300 } } }
+  })
+  const usage = new Usage({ binary: () => process.execPath, spawnCli: () => spawn(process.execPath, ['-e', 'process.stdin.resume()']) })
+  assert.equal((await usage.read(profile)).windows[0].remaining, 77)
+  assert.deepEqual(seen, [['initialize', 28000], ['account/rateLimits/read', 26000]])
+  failing = true
+  now += 11_000
+  const failed = await usage.read(profile, { force: true })
+  assert.equal(failed.issue, 'network')
+  assert.match(failed.detail, /account limits/)
+  assert.equal(failed.windows[0].remaining, 77)
+  assert.equal(failed.retryAt, now + 30_000)
+  now = failed.retryAt - 1
+  assert.equal(await usage.read(profile, { force: true }), failed)
+  now++
+  const second = await usage.read(profile)
+  assert.equal(second.attempts, 2)
+  assert.ok(second.retryAt >= now + 600_000)
+  now = second.retryAt
+  failing = false
+  assert.equal((await usage.read(profile)).unavailable, false)
+  assert.match(usageErrorDetail({ code: 'ETIMEDOUT', rpcMethod: 'initialize' }), /startup/)
+})
+
+test('an unavailable Antigravity keyring does not expire the session or hide valid file-based usage', async t => {
+  let now = 100_000, down = false
+  t.mock.method(Date, 'now', () => now)
+  const profile = { id: 'keyring', provider: 'antigravity' }
+  const sandbox = { binary: () => process.execPath, bus: async () => { throw new Error('UTR-031') }, runCli: async () => {
+    if (down) throw usagePrompt()
+    return agySuccess
+  } }
+  const usage = new Usage(sandbox)
+  assert.equal((await usage.read(profile)).signedIn, true)
+  down = true
+  now += 11_000
+  const refused = await usage.read(profile, { force: true })
+  assert.equal(refused.issue, 'service')
+  assert.match(refused.detail, /keyring/)
+  assert.equal(refused.signedIn, true)
+  assert.equal(refused.windows[0].remaining, 74)
+  now = refused.retryAt
+  down = false
+  assert.equal((await usage.read(profile)).unavailable, false)
 })

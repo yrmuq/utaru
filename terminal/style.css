@@ -15,8 +15,10 @@
       --danger-fg: #111319;
       --ok: #22c55e;
       --ok-fg: #111319;
-      --warn: #f59e0b;
+      /* Warning fills stay the same even with cached or imported palettes. */
+      --warn: #ff922b;
       --warn-fg: #111319;
+      --warn-text: color-mix(in srgb, var(--warn) 78%, white);
       --border: #383838;
       --contrast-outline: #d6dce8;
       --sidebar-w: 300px;
@@ -187,7 +189,6 @@
   --accent: #303e69;
   --accent-fg: #e4e6ed;
   --ok-fg: #111319;
-  --warn-fg: #111319;
   --danger-fg: #111319;
   --subtle: #a2aab9;
   --contrast-outline: #d6dce8;
@@ -222,8 +223,7 @@
   --subtle: #545d70;
   --danger: #a81e40;
   --danger-fg: #ffffff;
-  --warn: #87540d;
-  --warn-fg: #ffffff;
+  --warn-text: color-mix(in srgb, var(--warn) 58%, black);
   --ok-fg: #111319;
   --contrast-outline: #283042;
 }
@@ -243,8 +243,7 @@
   --subtle: var(--account-subtle);
   --danger: var(--account-danger);
   --danger-fg: var(--account-danger-fg, #ffffff);
-  --warn: var(--account-warn);
-  --warn-fg: var(--account-warn-fg, #ffffff);
+  --warn-text: var(--account-warn);
 }
 .brand { display: inline-flex; align-items: center; gap: 6px; font-size: 15px; font-weight: 650; letter-spacing: 0.03em; flex-shrink: 0; }
 .brand button { display: grid; border: 0; background: transparent; cursor: pointer; border-radius: 4px; }
@@ -338,7 +337,7 @@
 .account-header .account-add-project { margin-inline-start: auto; flex-shrink: 0; }
 .account-identity { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; color: inherit; background: none; border: 0; text-align: left; border-radius: 4px; }
 .account-name { font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
-.account-deleting { font-size: 11px; color: var(--warn); }
+.account-deleting { font-size: 11px; color: var(--warn-text); }
 .account:has(> .account-login) { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; }
 .account:has(> .account-login) > .account-header { grid-column: 1; grid-row: 1; }
 .account:has(> .account-login) > .account-children { grid-column: 1; grid-row: 2; }
@@ -797,7 +796,7 @@ input::placeholder, textarea::placeholder { color: var(--input-muted, var(--subt
 .usage-meter-label > strong { text-align: right; }
 .usage-meter-label > span, .usage-reset, .usage-unavailable { color: var(--header-muted, var(--subtle)); }
 .usage-reset { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.usage-stale { font-size: 10px; color: var(--warn); }
+.usage-stale { font-size: 10px; color: var(--warn-text); }
 .usage-card[data-stale] { border-block-style: dashed; }
 .usage-action { margin-inline-start: auto; }
 .usage-reload { font-size: 19px; line-height: 1; }
@@ -1082,7 +1081,7 @@ dialog footer { display: flex; justify-content: flex-end; gap: 6px; }
 .chat-status-kv dd { margin: 0; overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .chat-status-list { display: grid; gap: 5px; }
 .chat-status-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
-.chat-status-spend[data-level="warn"] { border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); color: var(--warn); }
+.chat-status-spend[data-level="warn"] { border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); color: var(--warn-text); }
 .chat-status-spend[data-level="danger"] { border-color: color-mix(in srgb, var(--danger) 60%, var(--border)); color: var(--danger); }
 .chat-status-review-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orchestrator-dialog { width: min(460px, calc((100vw - 32px) / var(--interface-scale))); padding: 0; overflow: hidden; }

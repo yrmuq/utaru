@@ -1,5 +1,6 @@
 """One-time, offline import. Never execute code from a project or a toolchain."""
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,15 @@ import subprocess
 import sys
 import tempfile
 import time
+
+if __package__:
+    from . import legacy_account, legacy_rust, legacy_work
+else:
+    # Isolated Python (-I) does not add the installed script directory to sys.path.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import legacy_account
+    import legacy_rust
+    import legacy_work
 
 
 def directory(path):
@@ -39,6 +49,10 @@ def same(source, destination):
     # Check file contents, relative names, types and link destinations, not timestamps.
     if not clean_tree(destination, private_cache=True):
         return False
+    return identical_tree(source, destination)
+
+
+def identical_tree(source, destination):
     with subprocess.Popen(['rsync', '-rlcni', '--delete', '--', str(source) + '/', destination],
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as check:
         if check.stdout.read(1):
@@ -84,9 +98,61 @@ def copy_tree(options, source, stage, update):
             raise subprocess.CalledProcessError(proc.returncode, command)
 
 
-def transfer(source, target, uid, scratch, size, update, *, link=False, public=False):
+def standalone(path):
+    return permitted(path.name) and not path.is_symlink() and regular(path) and path.stat().st_nlink == 1
+
+
+def transfer_file(source, target, uid, scratch, size, update):
+    """Keep downloads private and publish the old path atomically after byte verification."""
+    if not standalone(source) or not directory(target.parent):
+        return False
+    before = source.stat()
+    if before.st_size != size:
+        return False
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        stage = Path(tmp) / 'data'
+        exists = os.path.lexists(target)
+        if exists:
+            if not standalone(target) or (os.getuid() == 0 and target.stat().st_uid != uid):
+                return False
+            expected_mode = 0o700 if before.st_mode & 0o111 else 0o600
+            if target.stat().st_size != size or stat.S_IMODE(target.stat().st_mode) != expected_mode:
+                return False
+            stage = target
+        else:
+            check_space(size, scratch)
+            shutil.copyfile(source, stage)
+            stage.chmod(0o700 if before.st_mode & 0o111 else 0o600)
+            if os.getuid() == 0:
+                os.chown(stage, uid, 1000)
+            os.utime(stage, ns=(before.st_atime_ns, before.st_mtime_ns))
+        update('verify', size)
+        with source.open('rb') as original, stage.open('rb') as copy:
+            if hashlib.file_digest(original, 'sha256').digest() != hashlib.file_digest(copy, 'sha256').digest():
+                if exists:
+                    return False
+                raise ValueError('Incomplete file copy')
+        if not exists:
+            os.link(stage, target)
+            stage.unlink()
+        with tempfile.TemporaryDirectory(dir=source.parent) as local:
+            link = Path(local) / 'link'
+            link.symlink_to(target)
+            now = source.lstat()
+            if not os.path.samestat(before, now) or before.st_ctime_ns != now.st_ctime_ns:
+                return False
+            link.replace(source)
+    return True
+
+
+def transfer(source, target, uid, scratch, size, update, *, link=False, public=False, cluster=False):
     if not directory(source) or not directory(target.parent):
         return False
+    compare = same
+    if cluster:
+        if public or not link or not legacy_work.closed_test_cluster(source):
+            return False
+        compare = same_cluster
     if public and (not target.name or target.name.startswith('.')):
         return False
     verified = False
@@ -97,7 +163,7 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             target = tool_variant(source, target)
     if os.path.lexists(target) and (not directory(target) or public or any(target.iterdir())):
         update('verify', size)
-        if not link or not directory(target) or not (verified or same(source, target)):
+        if not link or not directory(target) or not (verified or compare(source, target)):
             return False
         if os.getuid() == 0 and target.stat().st_uid != uid:
             return False
@@ -108,6 +174,8 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
             # A crash can leave a partial staging copy. Keep its intended destination for verification.
             (Path(tmp) / 'destination').write_text(str(target.relative_to(scratch.parent)))
             options = ['-rlHt', '--no-specials', '--no-devices']
+            if cluster:
+                options.append('--sparse')
             if public:
                 options += ['--safe-links', '--chmod=Du=rwx,Dgo=rx,Fu=rwX,Fgo=rX']
             else:
@@ -116,7 +184,7 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
                 options += ['-og', '--chown=' + str(uid) + ':1000']
             copy_tree(options, source, stage, update)
             update('verify', size)
-            if not same(source, stage):
+            if not compare(source, stage):
                 raise ValueError('Incomplete copy')
             if not public:
                 stage.chmod(0o700)
@@ -139,6 +207,11 @@ def transfer(source, target, uid, scratch, size, update, *, link=False, public=F
     else:
         shutil.rmtree(source)
     return True
+
+
+def same_cluster(source, destination):
+    return (legacy_work.closed_test_cluster(destination) and identical_tree(source, destination)
+            and legacy_work.closed_test_cluster(source))
 
 
 def ignored(repo, relative, uid):
@@ -255,6 +328,108 @@ def packaged_app(path):
         if any(n != 'squashfs-root' and not n.endswith(('.AppImage', '.flatpak', '.zip', '.png')) for n in names):
             return False
     return any(n.endswith('.desktop') for n in os.listdir(app)) and safe_tool(path)
+
+
+def workspace_files(root):
+    """Only take named installers and artifacts from recognized staging layouts."""
+    if not directory(root) or os.path.lexists(root / '.git'):
+        return
+    android = directory(root / 'sdk')
+    apt = root.name.endswith('-apt')
+    for path in root.iterdir():
+        name = path.name
+        if not permitted(name):
+            continue
+        if apt and re.fullmatch(r'[\w.+-]+_[\w.+~%:-]+_(?:amd64|arm64|all)\.deb', name):
+            kind, signature = 'cache', b'!<arch>\n'
+        elif android and re.fullmatch(r'(?:gradle|[bp]|platform-[\d.]+_r\d+|build-tools_r[\d.]+_linux)\.zip', name):
+            kind, signature = 'cache', b'PK\x03\x04'
+        elif android and name == 'java.tar.gz':
+            kind, signature = 'cache', b'\x1f\x8b'
+        elif android and name == 'ktfmt.jar':
+            kind, signature = 'tools', b'PK\x03\x04'
+        elif android and name.endswith('.apk'):
+            kind, signature = 'app', b'PK\x03\x04'
+        elif not apt and name.endswith('.AppImage'):
+            kind, signature = 'appimage', b'\x7fELF'
+        else:
+            continue
+        if not standalone(path):
+            continue
+        header = prefix(path, 12)
+        if header.startswith(signature) and (kind != 'appimage' or header[8:11] == b'AI\x02'):
+            yield kind, path
+
+
+def project_extras(project):
+    root = project / '.tools'
+    if not directory(root) or os.path.lexists(root / '.git'):
+        return
+    yield from workspace_files(root)
+    for name, binaries in [('pg', ['pg_ctl', 'postgres']), ('audit', ['cargo-audit'])]:
+        path = root / name
+        if (directory(path) and directory(path / 'bin') and
+                set(os.listdir(path)) <= {'bin', 'lib', 'share', '.crates.toml', '.crates2.json'} and
+                all(standalone(path / 'bin' / exe) for exe in binaries) and safe_tool(path)):
+            yield 'tools', path
+    downloads = root / 'download'
+    if directory(downloads) and not os.path.lexists(downloads / '.git'):
+        for path in downloads.iterdir():
+            if (path.name.endswith('-desktop') and standalone(path) and path.stat().st_mode & 0o111
+                    and prefix(path, 4) == b'\x7fELF'):
+                yield 'app', path
+
+
+def import_extras(root, uid, builds, tools, scratch, publishers, plan, *, project=False, include_v5=True):
+    owner = uid if uid is not None else 1000
+    apps = builds / 'apps/.accounts'
+    if project:
+        sources = itertools.chain(project_extras(root) if include_v5 else (),
+                                  legacy_work.project_candidates(root),
+                                  legacy_rust.candidates(root, packaged_app))
+    else:
+        sources = itertools.chain(account_extras(root, apps / str(owner)) if include_v5 else (),
+                                  legacy_account.candidates(root), legacy_work.account_candidates(root))
+    for kind, source in sources:
+        if project:
+            path = source.relative_to(root)
+            # Only legacy_rust can return a verified scratch artifact inside Git metadata.
+            repo = root
+            if source.name == 'node_modules' and directory(root / path.parts[0] / '.git'):
+                repo = root / path.parts[0]
+            if '.git' not in path.parts and not eligible_project_path(repo, source, uid if uid is not None else 65534):
+                plan.skip()
+                continue
+            base = tools if kind == 'tools' else builds / ('cache/projects' if kind == 'cache' else 'apps')
+            area = recovery_area(builds, root, ensure(base, mode=0o711), owner)
+            if path.parts[0] == '.tools':
+                relative = path.relative_to('.tools')
+            elif '.git' in path.parts:
+                relative = Path('legacy-checks', *(p for p in path.parts if p != '.git'))
+            else:
+                relative = Path('legacy') / path
+        else:
+            if kind == 'tools':
+                area = private_area(tools / '.accounts', owner)
+            elif kind == 'cache':
+                area = ensure(private_area(builds / 'cache/projects', owner) / '.legacy', owner)
+            else:
+                area = private_area(apps, owner)
+            relative = source.relative_to(root)
+        if kind == 'tools' and source.name == 'ktfmt.jar':
+            relative = relative.parent / 'ktfmt' / source.name
+        target = transfer_path(area, relative, owner)
+        options = dict(single=True) if source.is_file() else dict(link=True)
+        if kind == 'cluster':
+            options['cluster'] = True
+            kind = 'app'
+        plan.add(kind, source, target, owner, publishers if kind == 'tools' else scratch, **options)
+    if not project:
+        registry = builds / 'cache/cargo' / str(owner) / 'legacy/s-cargo/registry'
+        for package in legacy_work.registry_packages(root, registry):
+            if clean_tree(package):
+                relative = package.relative_to(root / 's-cargo/registry')
+                plan.add('cache', package, transfer_path(registry, relative, owner), owner, scratch, link=True)
 
 
 def import_project(project, uid, builds, scratch, plan, tools, publishers):
@@ -489,6 +664,37 @@ def legacy_caches(home, roots):
                     yield 'cargo', registry / child
 
 
+def account_extras(home, recovered):
+    yield from workspace_files(home / 'android')
+    for apt in home.iterdir():
+        if permitted(apt.name) and apt.name.endswith('-apt'):
+            yield from workspace_files(apt)
+    temp = home / 'tmp'
+    if not directory(temp) or os.path.lexists(temp / '.git'):
+        return
+    for root in temp.iterdir():
+        if not permitted(root.name) or not directory(root) or os.path.lexists(root / '.git'):
+            continue
+        # Cargo targets are already handled by import_account_outputs.
+        if regular(root / '.rustc_info.json') or regular(root / 'CACHEDIR.TAG'):
+            continue
+        for path in root.iterdir():
+            if not permitted(path.name):
+                continue
+            if re.fullmatch(r'verified(?:-[\w.-]+)?', path.name) and packaged_app(path):
+                yield 'appimage', path
+        bundle = root / 'squashfs-root'
+        installed = recovered / bundle.relative_to(home)
+        if packaged_app(bundle):
+            yield 'appimage', bundle
+        elif not (bundle.is_symlink() and bundle.readlink() == installed and directory(installed)):
+            continue
+        yield from workspace_files(root)
+        prior = root / 'prior'
+        if standalone(prior) and prior.stat().st_mode & 0o111 and prefix(prior, 4) == b'\x7fELF':
+            yield 'app', prior
+
+
 def import_account_tools(home, uid, builds, tools, scratch, publishers, plan):
     roots = list(tool_roots(home))
     for apt in home.glob('*-apt'):
@@ -549,21 +755,22 @@ class ImportPlan:
     def skip(self):
         self.stats['skipped'] += 1
 
-    def add(self, kind, source, target, uid, scratch, *, lease=None, **options):
-        size = source_size(source)
-        self.jobs.append((kind, source, target, uid, scratch, size, lease, options))
+    def add(self, kind, source, target, uid, scratch, *, lease=None, single=False, **options):
+        size = source.stat().st_size if single else source_size(source)
+        self.jobs.append((kind, source, target, uid, scratch, size, lease, single, options))
         self.stats['total'] += 1
         self.stats['totalBytes'] += size
         self.send('scan', kind)
 
     def run(self):
-        for kind, source, target, uid, scratch, size, lease, options in self.jobs:
+        for kind, source, target, uid, scratch, size, lease, single, options in self.jobs:
             def progress(phase, count):
                 self.send(phase, kind, min(size, count))
 
             self.send('copy', kind)
             try:
-                if transfer(source, target, uid, scratch, size, progress, **options):
+                move = transfer_file if single else transfer
+                if move(source, target, uid, scratch, size, progress, **options):
                     self.stats['movedBytes'] += size
                     self.stats['completed'] += 1
                     if lease:
@@ -591,11 +798,11 @@ def mounted_projects(projects):
 
 
 def migrate(core, builds, tools, projects, profiles, assignments, report=lambda event: None):
-    legacy = builds / '.imported-v1'
-    previous = builds / '.imported-v2'
-    third = builds / '.imported-v3'
-    marker = builds / '.imported-v4'
-    if all(regular(path) for path in (legacy, previous, third, marker)):
+    previous = [builds / f'.imported-v{n}' for n in range(1, 6)]
+    marker = builds / '.imported-v6'
+    initial = not all(regular(path) for path in previous[:-1])
+    include_v5 = initial or not regular(previous[-1])
+    if not include_v5 and regular(marker):
         return
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
@@ -613,6 +820,11 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
             plan.send('scan')
             continue
         try:
+            import_extras(home, uid, builds, tools, scratch, publishers, plan, include_v5=include_v5)
+            if not initial:
+                plan.stats['scanned'] += 1
+                plan.send('scan')
+                continue
             for src, kind, leaf in [('.npm/_cacache', 'npm', '_cacache'), ('.npm/_npx', 'npm', '_npx'),
                                     ('.cargo/registry', 'cargo', 'registry'),
                                     ('.cache/uv', 'uv', ''), ('.cache/pip', 'pip', ''),
@@ -644,19 +856,19 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
         try:
             if name in external:
                 plan.skip()
-            else:
-                import_project(projects / name, uid, builds, scratch, plan, tools, publishers)
+            elif directory(projects / name):
+                import_extras(projects / name, uid, builds, tools, scratch, publishers, plan,
+                              project=True, include_v5=include_v5)
+                if initial:
+                    import_project(projects / name, uid, builds, scratch, plan, tools, publishers)
         except IMPORT_ERRORS:
             plan.stats['failed'] += 1
         plan.stats['scanned'] += 1
         plan.send('scan')
     plan.run()
-    if not os.path.lexists(legacy):
-        legacy.touch(exist_ok=False)
-    if not os.path.lexists(previous):
-        previous.touch(exist_ok=False)
-    if not os.path.lexists(third):
-        third.touch(exist_ok=False)
+    for path in previous:
+        if not os.path.lexists(path):
+            path.touch(exist_ok=False)
     with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         summary = Path(tmp) / 'summary'
         summary.write_text(json.dumps(plan.stats))

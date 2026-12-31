@@ -100,13 +100,14 @@ export class AccountAuth {
       }
       const token = this.sandbox.antigravityToken?.(profile) ?? null
       const keyring = token?.present ? false : await this.sandbox.hasAntigravityKeyring?.(profile).catch(() => false)
-      if (keyring && !afterLogin) return true
+      const started = Date.now()
       const quota = await this.usage.read(profile, { checkingSignIn, force })
+      if (quota.signedIn === false && quota.at >= started && explicitlySignedOut({ message: quota.detail })) return false
       if (quota.signedIn === true && quota.issue !== 'auth') return true
       const needsStatus = ['setup', 'auth', 'no-quota'].includes(quota.issue) ||
         (quota.issue === 'cli-empty' && !token?.present && quota.signedIn == null)
       if (!force && !afterLogin && quota.unavailable && !needsStatus) {
-        return quota.signedIn ?? (token?.present ? true : undefined)
+        return quota.signedIn ?? (token?.present || keyring ? true : undefined)
       }
       try {
         await this.sandbox.runCli(profile, ['login', '--status'])

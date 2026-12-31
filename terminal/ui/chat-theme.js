@@ -24,7 +24,6 @@
     light_border: '--utaru-light-border',
     dark_border: '--utaru-dark-border',
     success: '--ok',
-    warning: '--warn',
     error: '--danger',
     agent_message: '--utaru-agent',
     approval: '--utaru-approval',
@@ -50,7 +49,6 @@
     accent: { fg: '--utaru-accent-fg', muted: '--utaru-accent-muted', outline: '--utaru-accent-outline' },
     link: { fg: '--link-fg', muted: '--link-muted', outline: '--link-outline' },
     success: { fg: '--ok-fg', outline: '--ok-outline' },
-    warning: { fg: '--warn-fg', outline: '--warn-outline' },
     error: { fg: '--danger-fg', outline: '--danger-outline' },
   };
   const safeImageUrl = /^(?:\/theme-images\/(?:built-in|custom)\/[^"'()\\\s]+\/[^"'()\\\s]+|data:image\/(?:png|jpeg|webp|gif|avif);base64,[A-Za-z0-9+/=]+)$/i;

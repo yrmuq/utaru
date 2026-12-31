@@ -1,9 +1,13 @@
 ## Required Behavior
 
+- Only run missing storage imports. Preserve old paths and keep recovered items outside automatic expiry. Never treat a database, repository metadata or an arbitrary temporary folder as disposable output.
+- Only move closed PostgreSQL test clusters from recognized scratch paths after a week without writes. Recheck both trees before switching paths, and retain directories with server PID files even when their sockets are elsewhere.
+
 - Retry nonessential database housekeeping when storage is busy. Reject connections if their session cannot be verified. Expiration checks remain mandatory even when cleanup is deferred.
 
 - Serve only startup status and a waiting page while preparing data. Use `/livez` for process liveness and `/healthz` for readiness. Refuse requests and socket upgrades until account initialization and offline migration finish.
 - Keep the server running if optional build or tool storage fails. Block project moves and deletion if a mounted build store is unavailable. Revalidate each exchange path before granting access.
+- Keep legacy npm and Gradle cache links usable after cleanup. Restore missing cache directories as the account user on launch.
 - Probe the active proxy through its tunnel. Keep direct traffic blocked according to the user's settings during reconnects and avoid changing stored profiles on failed startup.
 
 - Default to seven days for idle managed builds and regenerable caches. Honor explicit retention choices. Preserve active work, recent reads and writes, recovered paths and installed tools. Warn at 20 GB free and check for expired data at 10 GB without blocking work. Require a fresh preview for manual removal. Distinguish tool requests from project configuration hints. Keep bot caches separate from interactive account caches. Share installed tools by name and version without granting agents direct write access.
@@ -13,6 +17,7 @@
 - In project sessions with build storage, keep the account root readable and grant writes only to CLI state and settings. This prevents a second set of unmanaged build directories from accumulating alongside the managed output.
 
 - Keep destructive buttons red (#CC1919) with white text or icons so a custom accent cannot disguise the action.
+- Keep web warning fills and icons orange (#FF922B) across all palettes so the Free and Turbo shields remain recognizable. Adjust small warning text for contrast.
 
 - Give Linux and Android the same owner API for conversations and administration. Keep browser cookies, legacy device tokens, agent credentials and webhook tokens separate from native credentials so no protocol can silently grant access to another.
 - Require HTTPS and WSS for native owner traffic. Keep shell, terminal input and browser session exchange outside the native contract. Preserve existing web and Android routes during migration.
@@ -39,14 +44,14 @@
 - Install a missing CLI on first use. Update an installed CLI only through the sidebar, with native automatic updates disabled in managed sessions.
 - Keep account sign-in codes and callback addresses out of chat messages, history, and terminal WebSockets for sign-in cards. Run the provider sign-in in the selected account's sandbox.
 - Use Codex device authorization for the Utaru sign-in card so users can complete sign-in when their browsers cannot reach the container's loopback callback.
-- Use the Codex request error for quota diagnostics. Startup warnings about bubblewrap also appear on successful reads. Count the short retry of a failed initial connection against the five-attempt limit.
+- Use the Codex request error for quota diagnostics. Startup warnings about bubblewrap also appear on successful reads. Count the short retry of a failed initial connection against the five-attempt limit. Share 28 seconds between startup and reading limits, and retry the first timeout after 30 seconds. Never replay a credit redemption automatically.
 - Read structured Antigravity quota replies even on exit 1. Count retries for silent exits within the same five-attempt budget. A poll before CLI installation must not delay the first quota read. Enforce quota retry delays per account on the server. Manual refresh and the Antigravity sign-in fallback must use the same limit as automatic refresh.
-- Keep Antigravity sign-in independent of an email lookup or permission to view quota. Recheck stalled quota reads after a CLI upgrade while respecting provider rate limits.
+- Keep Antigravity sign-in independent of an email lookup or permission to view quota. Confirm a usage sign-in prompt with native login status and treat a failed keyring startup as temporary when no file-based login is available. Recheck stalled quota reads after a CLI upgrade while respecting provider rate limits.
 - Require a final Antigravity result for bot and webhook success. Cancellation must discard late replies and prevent a retry on another account.
 - Restore the current project's enabled MCP servers and interactive questions when reopening a stalled Antigravity chat. Suppress duplicate history during recovery.
 - Measure the natural height of the usage cards independently of the current header height. Refreshes and sidebar actions must not inflate the header at fractional scales.
 - Keep header usage aligned with the sidebar's configured right edge on desktop (`> 680px`), including while the sidebar is collapsed; on narrow mobile viewports (`<= 680px`), place header usage directly beside the title instead.
-- Retry connection failures, temporary service errors, malformed replies and empty usage results up to five times, retaining the last known percentages as stale. Exhausted retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Other quota errors stay stopped until the container restarts.
+- Retry connection failures, temporary service errors, malformed replies and empty usage results up to five times, retaining the last known percentages as stale. Exhausted retries require a click or window activation. Unclassified quota errors allow a manual retry after a ten-minute cooldown. Recheck explicit Antigravity sign-in prompts after login. Unsupported flags and provider rate limits stay stopped until restart or a compatible CLI change.
 - Send one reset alert per account for simultaneous resets. Skip unused 5h windows and require a fresh weekly balance at or above the configured threshold to avoid alerts when the account cannot work.
 - Redeem a saved Codex reset only after explicit confirmation for the selected account. Reuse the request ID when the outcome is uncertain so a retry cannot spend a second reset.
 - In CLI view, use each account's native CLI theme as the source for the interface theme and persist selections in the provider's config. The Utaru chat view has one separate theme preference for both providers.
@@ -67,6 +72,7 @@
 - The web project menu may stop an existing Remote Control connection. Keep activation hidden and scope connections to the assigned account and workspace rules. Independent project connections must not stop each other when toggled.
 - Reap idle background terminals after 24 hours without user or agent activity. Keep active tasks and pending approval requests running.
 - Update chat activity from provider lifecycle events. Raw terminal input can be draft text or a menu key and must not start a working indicator. Keep chat WebSockets alive with server ping/pong and client ping/sync resync on visibility/online/state-mismatch, handle terminal Codex error/status events and `thread/read` health checks, and enforce cancel/stall recovery watchdogs (restarting hung `agy acp` cleanly via `session/load` with replay suppressed) so chats never stick indefinitely in `working`.
+- Preserve the current command, tool progress, delegated work or retry across quiet periods. Show a neutral wait for a result otherwise. A single missed health check must not end a turn. Only count an Antigravity session list as a heartbeat for a known operation in the matching session.
 - Mark finished chats unread only while no focused browser tab is viewing that chat. Persist the marker per account and project until a browser opens the chat.
 - Treat CLI as a temporary action. Reopen a saved chat in Utaru. Switch chat views by resuming the same provider conversation ID in its original account and workspace. Complete the active turn before switching, and keep the original view available if the new connection fails.
 - Default new projects and newly added resources to denied. Snapshot the catalog once for existing projects. Hide denied shared skills and plugins while preserving built-in skills.

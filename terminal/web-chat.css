@@ -725,7 +725,7 @@ details.web-message > :not(summary) { font-size: var(--chat-work-font-size); }
   background: color-mix(in srgb, var(--ok) 10%, transparent);
 }
 .web-autoreview-badge[data-decision="escalated"] {
-  color: var(--warn);
+  color: var(--warn-text);
   border-color: color-mix(in srgb, var(--warn) 45%, var(--border));
   background: color-mix(in srgb, var(--warn) 10%, transparent);
 }

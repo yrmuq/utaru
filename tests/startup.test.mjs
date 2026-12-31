@@ -118,6 +118,8 @@ test('temporary and already imported volumes do not move existing data', async t
       writeFileSync(join(root, '.imported-v2'), '{}')
       writeFileSync(join(root, '.imported-v3'), '{}')
       writeFileSync(join(root, '.imported-v4'), '{}')
+      writeFileSync(join(root, '.imported-v5'), '{}')
+      writeFileSync(join(root, '.imported-v6'), '{}')
     }
     let runs = 0
     await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { runs++ } })
@@ -126,10 +128,13 @@ test('temporary and already imported volumes do not move existing data', async t
   }
 })
 
-test('v2 storage is scanned again on persistent mounts', async t => {
+test('v5 storage still needs the supplemental import on persistent mounts', async t => {
   const { dir, shared, root, readMounts } = fixture(t)
   writeFileSync(join(root, '.imported-v1'), '')
   writeFileSync(join(root, '.imported-v2'), '{}')
+  writeFileSync(join(root, '.imported-v3'), '{}')
+  writeFileSync(join(root, '.imported-v4'), '{}')
+  writeFileSync(join(root, '.imported-v5'), '{}')
   let ran = false
   await initializeBuildStorage(shared, dir, {}, { root, readMounts, migrate: async () => { ran = true } })
   assert.equal(ran, true)

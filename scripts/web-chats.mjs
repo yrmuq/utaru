@@ -376,7 +376,7 @@ class WebChat {
   }
 
   setPhase(kind, title = '') {
-    const cleanKind = ['sending', 'thinking', 'tool', 'responding', 'command', 'retry', 'agents'].includes(kind) ? kind : null
+    const cleanKind = ['sending', 'thinking', 'tool', 'mcp', 'responding', 'command', 'retry', 'agents'].includes(kind) ? kind : null
     if (!cleanKind) {
       if (this.#phase) {
         this.#phase = null
@@ -416,6 +416,14 @@ class WebChat {
     this.#publish()
   }
 
+  get activeOperation() {
+    if (['command', 'tool', 'mcp', 'agents'].includes(this.#phase?.kind)) return this.#phase
+    if (this.#phase?.kind === 'thinking' && [...this.#agents.values()].some(agent => agent.status === 'working')) {
+      return { kind: 'agents', startedAt: this.#phase.startedAt }
+    }
+    return null
+  }
+
   #displayPhase() {
     if (this.info.connecting) return { kind: 'connecting' }
     if (this.#recovering) return { kind: 'recovering' }
@@ -424,10 +432,9 @@ class WebChat {
     if (this.#limitFailure) return { kind: 'quota', title: this.#limitFailure.label }
     if (this.#failure) return { kind: 'error' }
     if (this.info.status === 'idle') return null
-    if (this.#silent) return { kind: 'silent', startedAt: this.#turnActivityAt }
-    if (this.#phase?.kind === 'thinking' && [...this.#agents.values()].some(agent => agent.status === 'working')) {
-      return { kind: 'agents', startedAt: this.#phase.startedAt }
-    }
+    const operation = this.activeOperation
+    if (operation) return operation
+    if (this.#silent && this.#phase?.kind !== 'retry') return { kind: 'silent', startedAt: this.#turnActivityAt }
     return this.#phase
   }
 

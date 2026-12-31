@@ -139,6 +139,27 @@ test('browser operations remain attached to their original chats and dialogs', {
     }
   })
 
+  await t.test('Free and Turbo shields share the warning color across web themes', async t => {
+    const { page } = await setup(browser, t)
+    for (const current of ['never', 'turbo']) {
+      await page.evaluate(current => webChat.receive({
+        type: 'web-chat', full: true, info: activeSession(), items: [],
+        settings: { commands: [], mode: { current, values: [{ id: current }] } },
+      }), current)
+      for (const theme of ['light', 'dark', 'silver', 'custom:Rose']) {
+        const colors = await page.evaluate(theme => {
+          if (theme.startsWith('custom:')) chatTheme.apply(theme, { mode: 'dark', colors: { warning: '#fbbf24' } })
+          else paintUtaruTheme(theme)
+          return [
+            getComputedStyle(document.querySelector('#web-chat-mode .web-mode-shield path')).fill,
+            getComputedStyle(document.querySelector('#web-chat-interrupt')).backgroundColor,
+          ]
+        }, theme)
+        assert.deepEqual(colors, ['rgb(255, 146, 43)', 'rgb(255, 146, 43)'], current + ' in ' + theme)
+      }
+    }
+  })
+
   await t.test('hovering a neighbor leaves space around the selected menu item', async t => {
     const { page, handlers } = await setup(browser, t)
     handlers['/github/projects'] = () => ({ json: { repos: [{ owner: 'demo', name: 'sample', fullName: 'demo/sample' }] } })
@@ -975,6 +996,29 @@ test('browser operations remain attached to their original chats and dialogs', {
     await meters.last().waitFor()
     assert.deepEqual(await meters.allInnerTexts(), ['52%', '73%'])
     assert.deepEqual(requests, ['/api/usage/two'])
+  })
+
+  await t.test('Antigravity offers sign-in for an expired account and reloads quota immediately on login', async t => {
+    const { page } = await setup(browser, t)
+    await page.waitForFunction(() => quotaRequests.size === 0)
+    await page.route('**/api/usage/two', route => route.fulfill({ json: {
+      at: Date.now(), windows: [{ label: '5h', remaining: 67 }],
+    } }))
+    await page.evaluate(() => {
+      Object.assign(snapshot.profiles[1], { provider: 'antigravity', signedIn: false })
+      quotas.set('two', { unavailable: true, issue: 'auth', signedIn: false, windows: [], retryAt: Date.now() + 60_000 })
+      renderUsage()
+    })
+    const card = page.locator('[data-usage-account="two"]')
+    assert.equal(await card.evaluate(node => node.tagName), 'BUTTON')
+    assert.equal(await card.locator('.usage-issue').count(), 0)
+    await page.evaluate(() => {
+      const previous = structuredClone(snapshot)
+      snapshot.profiles[1].signedIn = true
+      refreshUsage(previous)
+    })
+    await card.locator('.usage-meter strong').waitFor()
+    assert.equal(await card.locator('.usage-meter strong').first().innerText(), '67%')
   })
 
   await t.test('usage keeps the last percentages next to the error and retry time', async t => {

@@ -194,6 +194,36 @@ input()
   assert.ok(!existsSync(dir))
 })
 
+test('old account links survive automatic and manual cache cleanup and are repaired on launch', async t => {
+  const { care, prepare } = fixture(t)
+  const v = prepare()
+  const links = [join(v.NPM_CONFIG_CACHE, '_cacache'), join(v.NPM_CONFIG_CACHE, '_npx'),
+    join(v.GRADLE_USER_HOME, 'caches')].map(target => {
+    const link = join(care.projects, target.split('/').at(-1))
+    symlinkSync(target, link)
+    return link
+  })
+  await promisify(execFile)('bash', ['scripts/build-env.sh', 'true'], { env: { ...v, PATH: '/usr/bin:/bin' } })
+  const now = Date.now() + 8 * day
+  t.mock.method(Date, 'now', () => now)
+  for (const manual of [false, true]) {
+    for (const path of links) {
+      assert.deepEqual(readdirSync(path), [])
+      file(join(path, 'data'))
+    }
+    if (manual) {
+      const { token } = await care.request('preview')
+      await care.request('apply', { token, groups: ['cache'] })
+    } else await care.automatic()
+    for (const path of links) {
+      assert.deepEqual(readdirSync(path), [])
+      assert.equal(statSync(path).uid, uid)
+      assert.equal(statSync(path).mode & 0o777, 0o700)
+    }
+    assert.equal((await care.request('preview')).sizes.cache, undefined)
+  }
+})
+
 test('cache guard from the real launcher protects active work and releases on exit', async t => {
   const { care, prepare } = fixture(t)
   const v = prepare()
@@ -275,6 +305,17 @@ test('a task ends independently of the session, other tasks and cached tools sur
   assert.ok([retained, tool].every(existsSync))
 })
 
+test('scratch cleanup preserves a database with a server PID even when its socket is elsewhere', async t => {
+  const { care, prepare } = fixture(t)
+  const previous = prepare('demo', true)
+  const pid = file(join(previous.UTARU_TASK_DIR, 'database/postmaster.pid'))
+  await care.startup()
+  assert.ok(existsSync(pid))
+  rmSync(pid)
+  await care.startup()
+  assert.ok(!existsSync(previous.UTARU_TASK_DIR))
+})
+
 test('startup checks the transfer receipt and content, never sweeps a newly opened session', async t => {
   const { care, root, prepare } = fixture(t)
   const old = prepare('demo', true)
@@ -288,7 +329,18 @@ test('startup checks the transfer receipt and content, never sweeps a newly open
   const verified = staged('tmp12345678', 'same')
   const partial = staged('tmp00000000', 'different')
   const dest = file(join(root, 'cache/verified/copied'), 'same')
-  const marker = file(join(root, '.imported-v4'), '{"failed":1}')
+  const legacy = join(root, '.migration/tmp99999999/data')
+  file(join(legacy, 'index/entry'), 'index')
+  file(join(legacy, 'src/package'), 'source')
+  const registry = join(root, 'cache/cargo', String(uid), 'registry')
+  file(join(registry, 'index/entry'), 'index')
+  file(join(registry, 'src/package'), 'source')
+  const unknown = join(root, '.migration/tmp88888888/data')
+  file(join(unknown, 'index/entry'), 'index')
+  file(join(unknown, 'src/package'), 'source')
+  file(join(unknown, 'extra/file'), 'extra')
+  file(join(registry, 'extra/file'), 'extra')
+  const marker = file(join(root, '.imported-v6'), '{"failed":1}')
   assert.equal((await care.startup()).migrationBytes, 0)
   assert.ok(existsSync(verified) && !existsSync(old.TMPDIR))
   file(marker, '{"failed":0}')
@@ -296,7 +348,24 @@ test('startup checks the transfer receipt and content, never sweeps a newly open
   const current = prepare('demo', true)
   assert.ok((await checking).migrationBytes > 0)
   assert.ok(!existsSync(verified))
-  assert.ok([partial, dest, current.TMPDIR].every(existsSync))
+  assert.ok(!existsSync(legacy))
+  assert.ok([partial, dest, registry, unknown, current.TMPDIR].every(existsSync))
+})
+
+test('imported project tools are attributed to the project and kept outside removal', async t => {
+  const { care, root, utilities } = fixture(t)
+  const key = '12'.repeat(16)
+  mkdirSync(join(care.projects, 'demo'))
+  file(join(root, 'apps/demo/.recovery-id'), key)
+  for (const name of ['pg/bin/pg_ctl', 'pg/bin/postgres', 'audit/bin/cargo-audit', 'ktfmt/ktfmt.jar']) {
+    file(join(utilities, 'versions/.recovered', key, name), 'program')
+  }
+  const { tools } = await care.request('tools')
+  assert.deepEqual(tools.map(item => item.name).sort(), ['PostgreSQL', 'cargo-audit', 'ktfmt'])
+  for (const item of tools) {
+    assert.deepEqual(item.hints, ['demo'])
+    assert.ok(item.linked && !item.removable && item.size > 0)
+  }
 })
 
 test('tool history counts warm installations, distinguishes pins and rechecks deletion', async t => {

@@ -306,3 +306,98 @@ with tempfile.TemporaryDirectory() as test:
     assert bundle.is_symlink() and (bundle / 'AppDir/AppRun').is_file()
     storage.migrate(*args, report=lambda e: events.clear())
     assert events
+
+# Only recover identified leftovers on a v4 volume. Leave live caches and databases in place.
+with tempfile.TemporaryDirectory() as test:
+    base = Path(test).resolve()
+    builds, tools, projects, core = [base / s for s in ('builds', 'versions', 'projects', 'core')]
+    for path in (builds / 'apps', builds / 'cache', tools, projects, core):
+        path.mkdir(parents=True)
+    for n in range(1, 5):
+        put(builds / f'.imported-v{n}', '{}')
+    home = core / 'codex-1'
+    android = home / 'android'
+    android.mkdir(parents=True)
+    (android / 'sdk').mkdir()
+    put(android / 'gradle.zip', 'PK\x03\x04gradle')
+    put(android / 'ktfmt.jar', 'PK\x03\x04jar')
+    put(android / 'other.zip', 'PK\x03\x04other')
+    put(android / 'local.apk', 'unrelated')
+    put(android / 'collision.apk', 'PK\x03\x04local')
+    conflict = builds / 'apps/.accounts/20001/android/collision.apk'
+    put(conflict, 'different')
+    put(home / 'demo-apt/libthing_2.1-1_amd64.deb', '!<arch>\narchive')
+    put(home / '.cache/pip/current', 'preserve')
+    scratch = home / 'tmp/work'
+    put(scratch / 'squashfs-root/usr/bin/demo')
+    put(scratch / 'squashfs-root/AppRun')
+    put(scratch / 'squashfs-root/demo.desktop')
+    put(scratch / 'prior', '\x7fELFartifact')
+    (scratch / 'prior').chmod(0o755)
+    put(home / 'tmp/private/prior', '\x7fELFuser')
+    root = projects / 'demo/.tools'
+    (root / 'sdk').mkdir(parents=True)
+    put(root / 'gradle.zip', 'PK\x03\x04download')
+    put(root / 'pg/bin/pg_ctl')
+    put(root / 'pg/bin/postgres')
+    put(root / 'pgtest.abc/PG_VERSION', '16')
+    put(root / 'audit/bin/cargo-audit')
+    put(root / 'audit/data/keep')
+    put(root / 'download/demo-desktop', '\x7fELFdesktop')
+    (root / 'download/demo-desktop').chmod(0o755)
+    (root / 'p.zip').symlink_to(android / 'gradle.zip')
+    (root / 'b.zip').hardlink_to(android / 'other.zip')
+    put(projects / 'external/.tools/pg/bin/pg_ctl')
+    put(projects / 'external/.tools/pg/bin/postgres')
+    put(projects / 'tracked/.tools/pg/bin/pg_ctl')
+    put(projects / 'tracked/.tools/pg/bin/postgres')
+    subprocess.run(['git', 'init', '-q', projects / 'tracked'], check=True)
+    profiles = [{'uid': 20001, 'folder': 'codex-1'}]
+    args = (core, builds, tools, projects, profiles, {'demo': None, 'external': None, 'tracked': None})
+    events = []
+    with patch.object(storage, 'mounted_projects', return_value={'external'}):
+        with patch.object(storage.shutil, 'copyfile', side_effect=lambda src, dest: put(dest, 'partial')):
+            try:
+                storage.migrate(*args)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('A damaged copy must not replace the original')
+        assert not (builds / '.imported-v5').exists()
+        assert not (android / 'gradle.zip').is_symlink()
+        assert (android / 'gradle.zip').read_text() == 'PK\x03\x04gradle'
+        storage.migrate(*args, report=events.append)
+    assert (builds / '.imported-v5').is_file() and events[-1]['failed'] == 0
+    assert (android / 'gradle.zip').resolve().is_relative_to(builds / 'cache/projects/20001')
+    assert (android / 'ktfmt.jar').resolve().is_relative_to(tools / '.accounts/20001')
+    assert (home / 'demo-apt/libthing_2.1-1_amd64.deb').is_symlink()
+    assert (scratch / 'prior').is_symlink() and (scratch / 'prior').stat().st_mode & 0o100
+    assert (scratch / 'prior').resolve().is_relative_to(builds / 'apps/.accounts/20001')
+    assert (root / 'download/demo-desktop').resolve().is_relative_to(builds / 'apps/.recovered')
+    assert (root / 'pg').resolve().is_relative_to(tools / '.recovered')
+    assert (root / 'gradle.zip').resolve().is_relative_to(builds / 'cache/projects/.recovered')
+    assert (root / 'pgtest.abc/PG_VERSION').read_text() == '16'
+    assert not (root / 'audit').is_symlink() and not (root / 'b.zip').is_symlink()
+    assert (root / 'p.zip').readlink() == android / 'gradle.zip'
+    assert not (projects / 'tracked/.tools/pg').is_symlink()
+    assert not (projects / 'external/.tools/pg').is_symlink()
+    assert not (home / '.cache/pip').is_symlink() and not (home / 'tmp/private/prior').is_symlink()
+    assert not (android / 'local.apk').is_symlink() and not (android / 'other.zip').is_symlink()
+    assert (android / 'collision.apk').read_text() == 'PK\x03\x04local' and conflict.read_text() == 'different'
+    storage.migrate(*args, report=lambda e: events.clear())
+    assert events
+    # A retry can reuse a verified file if installing its link was interrupted.
+    retry = android / 'retry.apk'
+    put(retry, 'PK\x03\x04retry')
+    destination = conflict.parent / retry.name
+    size = retry.stat().st_size
+    params = (retry, destination, os.getuid(), builds / '.migration', size, lambda *_: None)
+    with patch.object(Path, 'replace', side_effect=OSError('interrupted')):
+        try:
+            storage.transfer_file(*params)
+        except OSError:
+            pass
+        else:
+            raise AssertionError('Expected interrupted link installation')
+    assert not retry.is_symlink() and destination.read_bytes() == retry.read_bytes()
+    assert storage.transfer_file(*params) and retry.resolve() == destination

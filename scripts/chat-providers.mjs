@@ -716,26 +716,22 @@ export class CodexChat {
 
   async checkTurnHealth() {
     if (!this.thread || this.compacting || this.context.info.status !== 'working') return
-    try {
-      const state = await this.rpc.request('thread/read', { threadId: this.thread, includeTurns: true }, 15_000)
-      if (this.context.info.status !== 'working') return
-      const turns = state?.thread?.turns ?? []
-      const current = this.turn ? turns.find(turn => turn.id === this.turn) : turns.at(-1)
-      if (current?.status && current.status !== 'inProgress') {
-        this.#finishTurn(current.status === 'completed', current.error?.message, current.error?.codexErrorInfo)
-        return
-      }
-      const threadStatus = state?.thread?.status?.type
-      if (threadStatus === 'idle' || threadStatus === 'systemError') {
-        this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
-        return
-      }
-      this.context.providerAlive?.()
-    } catch (error) {
-      if (error?.code === 'ETIMEDOUT' && this.context.info.status === 'working') {
-        this.#finishTurn(false, error.message)
-      }
+    // A missed probe is not a failed turn. The watchdog handles sustained silence.
+    const { turn, thread } = this
+    const state = await this.rpc.request('thread/read', { threadId: thread, includeTurns: true }, 15_000)
+    if (this.context.info.status !== 'working' || this.turn !== turn || this.thread !== thread || this.compacting) return
+    const turns = state?.thread?.turns ?? []
+    const current = turn ? turns.find(item => item.id === turn) : turns.at(-1)
+    if (current?.status && current.status !== 'inProgress') {
+      this.#finishTurn(current.status === 'completed', current.error?.message, current.error?.codexErrorInfo)
+      return
     }
+    const threadStatus = state?.thread?.status?.type
+    if (threadStatus === 'idle' || threadStatus === 'systemError') {
+      this.#finishTurn(threadStatus === 'idle' && !this.cancelRequested, state?.thread?.status?.message)
+      return
+    }
+    if (current?.status === 'inProgress' || threadStatus === 'active') this.context.providerAlive?.()
   }
 
   close() {
@@ -868,6 +864,7 @@ export class AntigravityChat {
     this.embedded = capabilities.promptCapabilities?.embeddedContext === true
     this.canHttpMcp = capabilities.mcpCapabilities?.http === true
     this.canFork = Boolean(capabilities.sessionCapabilities?.fork || capabilities.session_capabilities?.fork)
+    this.canListSessions = Boolean(capabilities.sessionCapabilities?.list || capabilities.session_capabilities?.list)
     this.context.options({
       attachments: {
         image: capabilities.promptCapabilities?.image === true,
@@ -1428,6 +1425,16 @@ export class AntigravityChat {
   }
 
   cancel() { this.rpc.notify('session/cancel', { sessionId: this.session }) }
+
+  async checkTurnHealth() {
+    // A responsive session list alone cannot prove that a silent prompt is making progress.
+    if (!this.canListSessions || !this.session || !this.context.activeOperation || this.context.info.status !== 'working') return
+    const { rpc, session, promptSeq } = this
+    const result = await rpc.request('session/list', { cwd: this.context.cwd }, 15_000)
+    if (rpc !== this.rpc || session !== this.session || promptSeq !== this.promptSeq ||
+        this.context.info.status !== 'working' || !this.context.activeOperation) return
+    if (result?.sessions?.some(item => item.sessionId === session)) this.context.providerAlive?.()
+  }
 
   async recoverAfterHang() {
     this.promptSeq++
