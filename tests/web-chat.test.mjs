@@ -100,7 +100,7 @@ function fixture(provider, { resumeError, paginated = false, initializeGate, pre
             break
           }
           result(provider === 'codex' ? {} : { protocolVersion: 1, agentCapabilities: {
-            loadSession: true, promptCapabilities: { image: true, embeddedContext: true },
+            loadSession: true, sessionCapabilities: { list: {} }, promptCapabilities: { image: true, embeddedContext: true },
           } })
           break
         case 'thread/resume':
@@ -1417,6 +1417,105 @@ test('AGY urgent sends require the current turn, skip the line and retain other 
   await until(() => packets.at(-1).queuePaused && packets.at(-1).queued[0]?.id !== editing)
   assert.equal(info.status, 'idle')
   assert.deepEqual(packets.at(-1).queued.map(item => item.text), ['later'])
+})
+
+for (const provider of ['antigravity', 'codex']) {
+  test(provider + ' keeps the command and its timer while waiting for a quiet build', async t => {
+    const rpc = fixture(provider)
+    const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+    t.after(() => chats.close())
+    const info = await chats.start({ id: 'owner', provider }, { project: 'p', mode: 'resume', chat: chatId })
+    const chat = chats.get(info.id)
+    const phase = () => chat.statusSummary().phase
+    const command = 'gh run watch 123'
+    const probes = []
+    chat.agent.rpc.request = async (method, params) => {
+      probes.push({ method, params })
+      if (probes.length === 1) throw Object.assign(new Error('Delayed response'), { code: 'ETIMEDOUT' })
+      if (method === 'session/list') return { sessions: [{ sessionId: chatId }] }
+      return { thread: { status: { type: 'active' }, turns: [{ id: 'turn1', status: 'inProgress' }] } }
+    }
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
+    const wait = async () => {
+      t.mock.timers.tick(45_000)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    const action = started => provider === 'codex'
+      ? chat.agent.event(started ? 'item/started' : 'item/completed', {
+        threadId: chatId, item: { id: 'exec', type: 'commandExecution', command },
+      })
+      : chat.agent.event('session/update', { sessionId: chatId, update: {
+        sessionUpdate: started ? 'tool_call' : 'tool_call_update', toolCallId: 'exec',
+        kind: 'execute', title: command, status: started ? 'in_progress' : 'completed',
+      } })
+    if (provider === 'codex') chat.agent.event('turn/started', { threadId: chatId, turn: { id: 'turn1' } })
+    else chat.working()
+    action(true)
+    const original = phase()
+    assert.equal(original.kind, 'command')
+    for (let i = 0; i < 22; i++) {
+      await wait()
+      assert.equal(info.status, 'working')
+      assert.deepEqual(phase(), original)
+    }
+    assert.ok(probes.length > 1)
+    assert.deepEqual(probes[0], provider === 'codex'
+      ? { method: 'thread/read', params: { threadId: chatId, includeTurns: true } }
+      : { method: 'session/list', params: { cwd: '/projects/p' } })
+    action(false)
+    assert.equal(phase().kind, 'thinking')
+    const count = probes.length
+    await wait()
+    assert.equal(phase().kind, 'silent')
+    if (provider === 'antigravity') assert.equal(probes.length, count)
+    chat.touch()
+    assert.equal(phase().kind, 'thinking')
+    chat.finish(true)
+    assert.equal(phase(), null)
+  })
+
+  test(provider + ' still stops an unresponsive command when no probe confirms the session', async t => {
+    const rpc = fixture(provider)
+    const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+    t.after(() => chats.close())
+    const info = await chats.start({ id: 'owner', provider }, { project: 'p', mode: 'resume', chat: chatId })
+    const chat = chats.get(info.id)
+    chat.agent.rpc.request = async () => {
+      if (provider === 'antigravity') return { sessions: [{ sessionId: 'other' }] }
+      throw Object.assign(new Error('No response'), { code: 'ETIMEDOUT' })
+    }
+    let recoveries = 0
+    chat.agent.recoverAfterHang = async () => { recoveries++; return true }
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.now() })
+    chat.working()
+    chat.setPhase('command', 'gh run watch 123')
+    for (let i = 0; i < 20; i++) {
+      assert.equal(info.status, 'working')
+      t.mock.timers.tick(45_000)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    assert.equal(info.status, 'idle')
+    assert.equal(chat.statusSummary().phase.kind, 'error')
+    assert.equal(recoveries, 1)
+  })
+}
+
+test('a late Codex health reply cannot finish the next turn', async t => {
+  const rpc = fixture('codex')
+  const chats = new WebChats({ shared: { projects: '/projects' }, spawnCli: () => rpc.child }, {})
+  t.after(() => chats.close())
+  const info = await chats.start({ id: 'owner', provider: 'codex' }, { project: 'p', mode: 'resume', chat: chatId })
+  const { agent } = chats.get(info.id)
+  const reply = Promise.withResolvers()
+  agent.rpc.request = () => reply.promise
+  agent.event('turn/started', { threadId: chatId, turn: { id: 'first' } })
+  const probe = agent.checkTurnHealth()
+  agent.event('turn/completed', { threadId: chatId, turn: { id: 'first', status: 'completed' } })
+  agent.event('turn/started', { threadId: chatId, turn: { id: 'next' } })
+  reply.resolve({ thread: { status: { type: 'idle' } } })
+  await probe
+  assert.equal(info.status, 'working')
+  assert.equal(agent.turn, 'next')
 })
 
 test('live subagent events, provider silence, retries and quota remain distinct', async t => {
