@@ -62,7 +62,7 @@ static void allow_account(int ruleset, const char *path)
 {
     int home = open(path, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     allow_fd(ruleset, home, path, READ_EXEC);
-    const char *state[] = { ".codex", ".gemini", ".agents", ".config", NULL };
+    const char *state[] = { ".codex", ".gemini", ".grok", ".agents", ".config", NULL };
     for (int i = 0; state[i]; i++) {
         int fd = account_dir(home, state[i]);
         allow_fd(ruleset, fd, state[i], READ_EXEC | WRITE_TREE);

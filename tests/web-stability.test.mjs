@@ -1491,7 +1491,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.keyboard.press('End')
     await page.evaluate(() => saved.resolve())
     assert.ok(await page.locator('#dialog').isVisible())
-    assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'codex')
+    assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'grok')
   })
 
   await t.test('GitHub columns recover after A → B → A and show last success after a retry', async t => {

@@ -4,7 +4,7 @@ import { Fault } from './fault.mjs'
 import { validUploadName } from './uploads.mjs'
 import { vaultKey } from './project-policy.mjs'
 import { UUID } from './paths.mjs'
-import { AntigravityChat, CodexChat, userPresentation } from './chat-providers.mjs'
+import { AntigravityChat, CodexChat, GrokChat, userPresentation } from './chat-providers.mjs'
 
 const idleTimeout = 60 * 60_000
 const maxIdleSessions = 3
@@ -50,6 +50,8 @@ export function promptInput(payload, attachments) {
     return { ...file, range: range.trim() }
   })
 }
+
+const providerChat = { codex: CodexChat, antigravity: AntigravityChat, grok: GrokChat }
 
 class WebChat {
   #items = new Map()
@@ -127,7 +129,7 @@ class WebChat {
     this.#healthCheckIntervalMs = options.healthCheckIntervalMs ?? 45_000
     this.#turnStallTimeoutMs = options.turnStallTimeoutMs ?? 15 * 60_000
     this.ended = new Promise(resolve => { this.#endedResolve = resolve })
-    const Agent = profile.provider === 'codex' ? CodexChat : AntigravityChat
+    const Agent = providerChat[profile.provider]
     this.agent = new Agent(sandbox, profile, this)
     this.watchRpc(this.agent.rpc)
   }
@@ -244,7 +246,7 @@ class WebChat {
       this.agent.restarting = true
       await this.agent.close()
       if (this.#closed) return
-      const Agent = this.provider === 'codex' ? CodexChat : AntigravityChat
+      const Agent = providerChat[this.provider]
       this.agent = new Agent(this.sandbox,this.profile,this)
       this.watchRpc(this.agent.rpc)
       this.#items.clear()
@@ -696,7 +698,7 @@ class WebChat {
   }
 
   #rememberPrompt(durationMs, completed) {
-    if (this.provider !== 'antigravity' || !this.info.chat || !this.#previousPrompt) return
+    if (this.provider === 'codex' || !this.info.chat || !this.#previousPrompt) return
     this.state.saveChatTiming?.(this.info, this.#userCount, messageDigest(this.#previousPrompt.text),
       this.#previousPrompt.sentAt, durationMs, completed)
   }
@@ -909,7 +911,7 @@ class WebChat {
     await this.agent.open(this.info.chat, saved)
     if (this.#closed) throw new Fault('UTR-034', 'The terminal has already closed.', 404)
     this.#older = []
-    if (this.provider === 'antigravity') {
+    if (this.provider !== 'codex') {
       const items = [...this.#items.values()]
       let turns = 0
       for (let i = items.length - 1; i > 0; --i) {

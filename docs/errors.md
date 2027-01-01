@@ -260,3 +260,4 @@
 | `UTR-698` | Temporary workspace or migration cleanup could not finish. Check write access and available space. |
 | `UTR-699` | The server could not check free disk space or complete a low-space check. Verify the storage mounts. |
 | `UTR-700` | Antigravity exited without a final result. Check the project for partial changes before retrying. |
+| `UTR-701` | Grok returned an incomplete or invalid result. Check the last turn and any file changes before retrying. |

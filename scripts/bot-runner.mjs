@@ -47,7 +47,8 @@ export function botPrompt(bot, job, context, skills) {
 
 // Read only the provider login through the original account sandbox. Never copy a CLI history or a user config.
 async function temporaryHome(sandbox, profile, dir) {
-  const file = profile.provider === 'codex' ? '.codex/auth.json' : '.gemini/antigravity-cli/antigravity-oauth-token'
+  const file = profile.provider === 'grok' ? '.grok/auth.json' :
+    profile.provider === 'codex' ? '.codex/auth.json' : '.gemini/antigravity-cli/antigravity-oauth-token'
   const path = join(dir, file)
   const args = sandbox.terminalArguments(profile, {}, [
     '/usr/bin/cat',
@@ -57,7 +58,7 @@ async function temporaryHome(sandbox, profile, dir) {
   try {
     auth = (await exec('/usr/bin/setpriv', args, { timeout: 5000, encoding: 'buffer', maxBuffer: 1024 * 1024 })).stdout
   } catch {
-    if (profile.provider === 'codex' || !(await sandbox.hasAntigravityKeyring(profile))) {
+    if (profile.provider !== 'antigravity' || !(await sandbox.hasAntigravityKeyring(profile))) {
       throw new Fault('UTR-615', 'Sign in to the bot account again.', 409)
     }
   }

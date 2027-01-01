@@ -7,7 +7,7 @@ const bool = z.boolean()
 const int = z.int()
 const uuid = str.regex(UUID)
 const project = str.min(1).max(160)
-const provider = z.enum(['codex', 'antigravity'])
+const provider = z.enum(['codex', 'antigravity', 'grok'])
 const strings = z.array(str)
 const object = z.looseObject({})
 const records = z.array(object)
@@ -77,7 +77,7 @@ const botConfig = z.looseObject({ ...name, alias: str.optional(), avatar: z.unio
   memory: int.optional(), retention: str.optional(), ttl: int.optional(), policy: z.enum(['wait','parallel','worktree']).optional(),
   weekly: int.optional(), five: int.optional(), accounts: strings.optional(), skills: strings.optional(), grants: strings.optional(),
   writable: bool.optional(), privateFiles: bool.optional(), webSearch: bool.optional(), alerts: strings.optional(), codex: str.optional(),
-  codexEffort: str.optional(), antigravity: str.optional(), antigravityEffort: str.optional() })
+  codexEffort: str.optional(), antigravity: str.optional(), antigravityEffort: str.optional(), grok: str.optional(), grokEffort: str.optional() })
 const taskConfig = z.looseObject({ ...name, project, message: str.optional(), enabled: bool.optional(), webhook: bool.optional(),
   trigger: str, service: str.optional(), overrides: object.optional(), every: int.optional(), time: str.optional(),
   date: str.optional(), days: z.array(int).optional(), combine: bool.optional(), latest: bool.optional() })

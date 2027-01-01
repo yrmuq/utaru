@@ -174,7 +174,7 @@ export class State {
   }
 
   #nextFolder(provider) {
-    const prefix = provider === 'antigravity' ? 'agy' : 'codex'
+    const prefix = provider === 'antigravity' ? 'agy' : provider
     const assigned = new Set(this.db.prepare('SELECT folder FROM profiles').all().map(row => row.folder))
     let number = 1
     while (assigned.has(`${prefix}-${number}`) || exists(join(this.data, `${prefix}-${number}`))) number++

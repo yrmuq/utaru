@@ -34,7 +34,7 @@
       const retrying = stage === 'choose' || stage === 'failed'
       text(title, t(88, { name: providerLabel(account.provider) }))
       methods.hidden = !retrying
-      oauthButton.hidden = codex
+      oauthButton.hidden = account.provider !== 'antigravity'
       text(codeButton, t(codex ? 527 : 250))
       meter.hidden = typeof progress.percent !== 'number' || ['ready', 'complete', 'failed'].includes(stage)
       if (!meter.hidden) meter.value = progress.percent

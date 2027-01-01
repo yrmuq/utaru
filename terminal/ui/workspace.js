@@ -52,7 +52,7 @@
     const all = (selector, fn) => root.querySelectorAll(selector).forEach(fn)
     all(
       '.account-identity .badge[data-provider]',
-      (node) => (node.innerHTML = i(node.dataset.provider === 'antigravity' ? 'spark' : 'codex', 18)),
+      (node) => (node.innerHTML = i(node.dataset.provider === 'antigravity' ? 'spark' : node.dataset.provider, 18)),
     )
     all(
       '.account-more,.project-more,.chat-row-actions-toggle,.bot-row>.icon-btn',

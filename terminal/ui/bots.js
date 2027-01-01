@@ -840,8 +840,8 @@ window.UtaruBots = function ({
     const cache = new Map()
     const formatModel = (item) => window.UtaruModelLabel(item?.label || item?.id || '')
     const formatEffort = (id) => (Object.hasOwn(effortLabels, id) ? t(effortLabels[id]) : id)
-    const pickers = ['codex', 'antigravity'].map(provider => {
-      const title = provider === 'codex' ? 'Codex' : 'Antigravity'
+    const pickers = ['codex', 'antigravity', 'grok'].map(provider => {
+      const title = provider === 'grok' ? 'Grok' : provider === 'codex' ? 'Codex' : 'Antigravity'
       const key = provider + 'Effort'
       values[provider] = settings[provider]
       values[key] = settings[key]

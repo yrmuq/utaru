@@ -18,6 +18,7 @@ export function stripLoginAnsi(output) {
 }
 
 export function accountLoginMethod(provider, view, requested) {
+  if (provider === 'grok') return 'code'
   if (provider === 'codex' && view === 'utaru') return 'code'
   return requested ?? (view === 'utaru' || provider !== 'antigravity' ? 'code' : 'oauth')
 }
@@ -27,6 +28,9 @@ function officialUrl(provider, value) {
   let url
   try { url = new URL(value) } catch { return null }
   if (url.protocol !== 'https:' || url.username || url.password || url.port) return null
+  if (provider === 'grok') {
+    return url.hostname === 'accounts.x.ai' && url.pathname === '/oauth2/device' ? url : null
+  }
   if (provider === 'codex') {
     return url.hostname === 'auth.openai.com' && url.pathname === '/codex/device' ? url : null
   }
@@ -45,6 +49,13 @@ export function loginChallenge(provider, method, capturedUrl, output) {
   }
   if (!url) return provider === 'antigravity' && method === 'oauth' && /Select login method:\s*>\s*1\. Google OAuth(?:\s|2\.|$)/.test(text)
     ? { selectGoogle: true } : {}
+  if (provider === 'grok') {
+    const code = url.searchParams.get('user_code') ?? /\b([A-Z0-9]{4}-[A-Z0-9]{4})\b/.exec(text)?.[1]
+    if (!code || !/^[A-Z0-9]{3,8}-?[A-Z0-9]{3,8}$/.test(code)) return {}
+    const target = new URL('/oauth2/device', url.origin)
+    target.searchParams.set('user_code', code)
+    return { authUrl: target.href, deviceCode: code }
+  }
   if (provider === 'codex') {
     const marker = url.origin + url.pathname
     const at = text.lastIndexOf(marker)

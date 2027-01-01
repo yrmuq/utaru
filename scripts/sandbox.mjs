@@ -2,12 +2,13 @@ import { execFile, execFileSync, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { withPluginRules } from './plugins.mjs'
 import { Fault } from './fault.mjs'
 import { CodexRPC } from './codex-rpc.mjs'
 import { privateAccess } from './exchange.mjs'
+import { PROVIDERS } from './paths.mjs'
 import { assignAccess } from './project-access.mjs'
 
 const run = promisify(execFile)
@@ -134,7 +135,7 @@ export class Sandbox {
 
   async deleteProfile(profile) {
     this.retireProfile(profile)
-    if (!/^(?:agy|codex)-[1-9]\d*$/.test(profile.folder) ||
+    if (!/^(?:agy|codex|grok)-[1-9]\d*$/.test(profile.folder) ||
         !/^[a-z0-9_-]+$/i.test(profile.id) ||
         !Number.isInteger(profile.uid) || profile.uid < 20001 || profile.uid > 59999) throw new Error('Invalid account identity.')
     const home = join(this.accountsPath, profile.folder)
@@ -192,6 +193,8 @@ export class Sandbox {
       'CHROME_EXECUTABLE_PATH=/usr/local/bin/chromium',
       'PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chromium',
     ]
+    if (options.bot) environment.push('UTARU_BOT_SESSION=1')
+    if (user.startsWith('grok-')) environment.push('GROK_MEMORY=0', 'GROK_CURSOR_SKILLS_ENABLED=false', 'GROK_CLAUDE_SKILLS_ENABLED=false')
     if (options.pluginRules) environment.push(`UTARU_PLUGIN_RULES=${options.pluginRules}`)
     if (options.pluginExtensions) environment.push(`UTARU_PLUGIN_EXTENSIONS=${options.pluginExtensions}`)
     const gitConfig = []
@@ -245,6 +248,7 @@ export class Sandbox {
     // A user with write access to the parent could have renamed a protected directory.
     const directories = profile.provider === 'codex'
       ? ['.codex/skills', '.codex/memories']
+      : profile.provider === 'grok' ? ['.grok/skills']
       : ['.gemini/skills', '.gemini/config/skills', '.gemini/antigravity-cli/skills', '.gemini/antigravity-cli/memory']
     try {
       return ['.agents/skills', ...directories].every(relative => {
@@ -263,16 +267,18 @@ export class Sandbox {
   }
 
   binary(provider) {
-    return join(this.shared.cli, provider, '.local', 'bin', provider === 'codex' ? 'codex' : 'agy')
+    if (!PROVIDERS.has(provider)) throw new TypeError('Unknown CLI provider')
+    return join(this.shared.cli, provider, '.local', 'bin', provider === 'antigravity' ? 'agy' : provider)
   }
 
   sessionBinary(provider) {
+    if (!PROVIDERS.has(provider)) throw new TypeError('Unknown CLI provider')
     if (!this.shared.auth) return this.binary(provider)
-    return rootPath + '/scripts/shared-bin/' + (provider === 'codex' ? 'codex' : 'agy')
+    return rootPath + '/scripts/shared-bin/' + (provider === 'antigravity' ? 'agy' : provider)
   }
 
   runCli(profile, args, options = {}) {
-    return run('/usr/bin/setpriv', this.terminalArguments(profile, options, [this.binary(profile.provider), ...args]),
+    return run('/usr/bin/setpriv', this.terminalArguments(profile, options, [this.binary(profile.provider), ...(profile.provider === 'grok' ? ['--no-auto-update'] : []), ...args]),
       { timeout: 15_000, maxBuffer: 1024 * 1024 })
   }
 
@@ -379,8 +385,10 @@ export class Sandbox {
       : [this.sessionBinary(profile.provider), ...args]
     const start = settings => {
       const launch = this.terminalArguments(profile, settings, command)
+      const grokRules = profile.provider === 'grok' && settings.pluginRules ? readFileSync(settings.pluginRules, 'utf8') : null
       const child = spawn('/usr/bin/python3', [rootPath + '/scripts/headless.py', '/usr/bin/setpriv', ...launch],
         { stdio: ['pipe', 'pipe', captureStderr ? 'pipe' : 'ignore'], env: { PATH: '/usr/bin:/bin' } })
+      if (grokRules) child.grokRules = grokRules
       this.shared.builds?.care?.watch(launch, child, settings.storageSession)
       return child
     }
@@ -468,7 +476,7 @@ export class Sandbox {
     const command = ['/usr/bin/bash', '/opt/utaru/scripts/install-cli.sh', provider, update ? 'update' : 'install']
     this.#installProgress.set(provider, { stage: 'checking', percent: 5 })
     const execution = run('/usr/bin/setpriv', this.#arguments(this.#installerOptions(), command),
-      { timeout: 600_000, maxBuffer: 1024 * 1024 })
+      { timeout: provider === 'grok' ? 900_000 : 600_000, maxBuffer: 1024 * 1024 })
     const lines = createInterface({ input: execution.child.stderr })
     lines.on('line', line => {
       const step = installationEvent(line)

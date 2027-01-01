@@ -220,9 +220,9 @@ const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: 
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 releases.onVersionChanged = provider => {
-  if (provider !== 'antigravity') return
+  if (!['grok', 'antigravity'].includes(provider)) return
   const profiles = state.profiles().filter(profile => profile.provider === provider)
-  usage.antigravityUpdated(profiles)
+  usage.providerUpdated(provider, profiles)
   for (const profile of profiles) accountAuth.invalidateCheck(profile.id)
   native.changes.change('usage')
 }
@@ -486,7 +486,7 @@ function loginProgress(id) {
   const meta = { view: login.view, loginMethod: login.loginMethod, attempt: login.attempt }
   if (login.view === 'utaru' && login.stage === 'ready') {
     if (accountAuth.status(profile, true)) {
-      if (!login.closedAt && profile.provider === 'codex') usage.forget(id)
+      if (!login.closedAt && profile.provider !== 'antigravity') usage.forget(id)
       login.stage = 'complete'
       void sessions.stopAndWait(login.session.id)
     } else {
@@ -1163,9 +1163,9 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/profiles/conversations') {
       const owner = state.profile(payload.profile)
       const action = payload.action || 'list'
-      if (owner.provider === 'codex') {
+      if (owner.provider === 'codex' || owner.provider === 'grok') {
         if (action !== 'list') throw new Fault('UTR-241', 'This chat option is unavailable.')
-        result = codexConversations(join(data, owner.folder))
+        result = owner.provider === 'grok' ? await sandbox.metadata(owner, 'storage') : codexConversations(join(data, owner.folder))
       } else {
       if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
       const listArgs = ['conversations', 'list', '--limit', '0', '--sort', 'size']

@@ -20,6 +20,7 @@ const readOnlyCommandRules = [
   'command(git log)',
 ]
 const modes = {
+  grok: new Set(['default', 'plan', 'read-only', 'accept-edits', 'auto', 'turbo']),
   antigravity: new Set(['plan', 'accept-edits', 'auto', 'turbo']),
   codex: new Set(['plan', 'read-only', 'accept-edits', 'workspace-write', 'auto', 'danger-full-access']),
 }

@@ -807,7 +807,7 @@ def migrate(core, builds, tools, projects, profiles, assignments, report=lambda 
     os.umask(0o022)
     scratch = ensure(builds / '.migration')
     publishers = ensure(tools / '.migration')
-    active = {p['uid']: p['folder'] for p in profiles if re.fullmatch(r'(?:agy|codex)-[1-9]\d*', p['folder'])
+    active = {p['uid']: p['folder'] for p in profiles if re.fullmatch(r'(?:agy|codex|grok)-[1-9]\d*', p['folder'])
               and 20001 <= p['uid'] <= 59999}
     assignments = {name: uid for name, uid in assignments.items()
                    if name and permitted(name) and not name.startswith('.') and '/' not in name and (uid is None or uid in active)}
