@@ -31,14 +31,19 @@
       const submitted = active.submitted || progress.submitted
       const stage = progress.stage
       const codex = account.provider === 'codex'
+      const grok = account.provider === 'grok'
       const retrying = stage === 'choose' || stage === 'failed'
       text(title, t(88, { name: providerLabel(account.provider) }))
       methods.hidden = !retrying
-      oauthButton.hidden = account.provider !== 'antigravity'
-      text(codeButton, t(codex ? 527 : 250))
+      oauthButton.hidden = !grok && account.provider !== 'antigravity'
+      text(codeButton, grok ? 'Grok' : t(codex ? 527 : 250))
+      text(oauthButton, grok ? 'Grok Build' : t(252))
       meter.hidden = typeof progress.percent !== 'number' || ['ready', 'complete', 'failed'].includes(stage)
       if (!meter.hidden) meter.value = progress.percent
-      let label = t(stage === 'ready' && progress.authUrl ? (submitted ? 525 : progress.deviceCode ? 522 : 524) : stages[stage])
+      let label = t(stages[stage])
+      if (stage === 'ready' && progress.authUrl) {
+        label = submitted ? t(525) : progress.deviceCode ? t(522) : grok ? '' : t(524)
+      }
       if (progress.speed && !meter.hidden) {
         const large = progress.speed >= 1024 * 1024
         const speed = new Intl.NumberFormat(document.documentElement.lang, { maximumFractionDigits: 1 })
@@ -76,12 +81,18 @@
       changed()
     }
 
+    function begin(flow) {
+      if (flow.account.provider !== 'grok') return start('code')
+      flow.progress = { stage: 'choose' }
+      render()
+    }
+
     async function poll(flow, opening = false) {
       try {
         const progress = await api('/profiles/' + flow.account.id + '/login')
         if (active !== flow || flow.busy) return
         if (opening && (progress.view !== 'utaru' || progress.stage === 'failed' || progress.stage === 'complete')) {
-          return start('code')
+          return begin(flow)
         }
         flow.progress = progress
         if (progress.stage === 'failed') flow.error = { code: progress.code }
@@ -92,7 +103,7 @@
         } else flow.timer = setTimeout(() => void poll(flow), 550)
       } catch (failure) {
         if (active !== flow || flow.busy) return
-        if (opening && failure.code === 'UTR-078') return start('code')
+        if (opening && failure.code === 'UTR-078') return begin(flow)
         flow.progress = { stage: 'failed' }
         flow.error = failure
       }

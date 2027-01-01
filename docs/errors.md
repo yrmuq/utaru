@@ -268,3 +268,4 @@
 | `UTR-706` | Could not read or save private Home Assistant data. |
 | `UTR-707` | Home Assistant did not confirm the action. Check the result before retrying. |
 | `UTR-708` | Response too large. Request one entity or a smaller dashboard. |
+| `UTR-709` | Grok did not provide a valid sign-in link within 45 seconds. |

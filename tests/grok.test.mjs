@@ -28,6 +28,39 @@ test('Grok device sign-in only accepts an official device link and strips unrela
   }
 })
 
+test('Grok selects the requested CLI menu entry and only accepts the matching browser callback', () => {
+  const menu = 'Choose a sign-in method\r\n\x1b[32m▶ Sign in with Grok Build\x1b[0m\r\n  Sign in with Grok\r\nSelect ↑/↓ | Continue Enter | Cancel Esc'
+  for (const method of ['code','oauth']) {
+    const build = method === 'oauth'
+    assert.equal(accountLoginMethod('grok', 'utaru', method), method)
+    const parse = output => loginChallenge('grok', method, null, output)
+    assert.deepEqual(parse(menu.split('Continue')[0]), {})
+    assert.deepEqual(parse(menu), { selectGrok: build ? '\r' : '\x1b[B\r' })
+    const target = new URLSearchParams({
+      challenge: 'a'.repeat(43), uuid: randomUUID(), mode:'login', redirectTarget:'cli',
+      surface:'grok-build', supportsSelectedTeamLogin:'true',
+    })
+    const direct = 'https://cursor.com/loginDeepControl?' + target
+    assert.deepEqual(parse(direct), { authUrl: direct })
+    assert.deepEqual(parse(direct + '&redirect_uri=https://example.invalid'), {})
+    assert.deepEqual(parse(direct.replace('grok-build','other')), {})
+    target.set('signInStarted','1')
+    if (!build) target.set('unified_login','1')
+    const url = new URL('https://cursor.com/api/auth/login')
+    url.searchParams.set('redirect_uri', '/loginDeepControl?' + target)
+    url.searchParams.set(build ? 'force_authkit' : 'force_login', build ? '1' : 'true')
+    assert.deepEqual(parse(menu + '\r\n' + url.href + '\x1b[0m\r\n'), { authUrl: url.href })
+    assert.deepEqual(loginChallenge('grok', method, url.href, ''), { authUrl: url.href })
+    assert.deepEqual(loginChallenge('grok', build ? 'code' : 'oauth', url.href, ''), {})
+    for (const invalid of [
+      url.href.replace('cursor.com','cursor.com.invalid'), url.href.replace('cursor.com','user@cursor.com'),
+      url.href.replace('https:', 'http:'), url.href.replace('grok-build', 'other'),
+      url.href.replace('loginDeepControl', 'other'), url.href + '&redirect_uri=https://example.invalid',
+      url.href.replace('a'.repeat(43), 'bad'), url.href + '&next=other',
+    ]) assert.deepEqual(parse(invalid), {})
+  }
+})
+
 test('Grok account status is independent of quota, usage separates accounts and billing periods', async () => {
   const sandbox = {
     binary: () => process.execPath, bus: async () => {},

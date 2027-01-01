@@ -270,6 +270,9 @@ sessions.onClosed = session => {
     if (login?.session?.id === session.id) {
       login.closedAt ??= Date.now()
       login.exitCode = session.exitCode
+      if (session.loginError && login.stage === 'ready') {
+        Object.assign(login, { stage: 'failed', code: session.loginError })
+      }
     }
     accountAuth.forget(session.profile)
     usage.forget(session.profile)

@@ -332,6 +332,35 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.deepEqual(posts.find(p => p.endpoint === '/policy').body.policy.plugins, ['plugin59'])
   })
 
+  await t.test('Grok offers both login routes and retries a missing link without asking for pasted codes', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    let login = { stage:'failed', view:'utaru' }
+    handlers['/profiles/two/login'] = () => ({ json: login })
+    handlers['/profiles/login'] = ({loginMethod}) => {
+      login = { stage:'ready', view:'utaru', attempt:'test', loginMethod, authUrl:'https://cursor.com/api/auth/login' }
+      return { json:{ attempt:'test' } }
+    }
+    await page.setViewportSize({ width:960, height:680 })
+    await page.evaluate(() => accountLogin.open({ id:'two', provider:'grok' }))
+    const methods = page.locator('#login-methods')
+    await methods.waitFor()
+    assert.deepEqual(await methods.locator('button').allTextContents(), ['Grok', 'Grok Build'])
+    await page.locator('#login-code').click()
+    await page.locator('#login-link').waitFor()
+    assert.equal(await page.locator('#login-entry').isVisible(), false)
+    assert.equal(await page.locator('#login-stage').isVisible(), false)
+    login = { stage:'failed', view:'utaru', code:'UTR-709' }
+    await methods.waitFor()
+    assert.match(await page.locator('#login-error').innerText(), /UTR-709.*Grok/)
+    assert.equal(await page.locator('#login-link').getAttribute('href'), null)
+    await page.locator('#login-oauth').click()
+    await page.locator('#login-link').waitFor()
+    assert.deepEqual(posts.filter(p => p.endpoint === '/profiles/login').map(p => p.body.loginMethod), ['code','oauth'])
+    await page.locator('#login-dismiss').click()
+    await page.locator('#login-view').waitFor({ state:'hidden' })
+    assert.equal(await page.locator('#login-link').getAttribute('href'),null)
+  })
+
   await t.test('Home Assistant connects through Vault, clears credentials and separates project rights', async t => {
     const { page, handlers, posts } = await setup(browser, t)
     const tools = ['states','dashboards','edit','automations','devices','restart'].map(key => ({ key:'hass:' + key, name:key }))
@@ -347,6 +376,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.setViewportSize({width:390,height:720})
     await page.evaluate(() => openSettingsDialog('vault'))
     await page.locator('#hass-row button').click()
+    assert.equal(await page.locator('#vault-hass-form .vault-item-sub:visible').count(),0)
     const token = page.locator('#vault-hass-form input[name=token]')
     assert.equal(await token.getAttribute('type'),'password')
     await page.locator('#vault-hass-form input[name=url]').fill('http://127.0.0.1:8123')

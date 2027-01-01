@@ -197,12 +197,22 @@ export class Sessions {
         throw error
       }
       session.process = process
+      const grokLogin = loginCard && profile.provider === 'grok'
+      if (grokLogin) {
+        session.loginTimer = setTimeout(() => {
+          if (session.stopping || session.authChallenge) return
+          session.loginError = 'UTR-709'
+          this.stop(id)
+        }, 45_000)
+        session.loginTimer.unref()
+      }
       if (session.size) process.stdin.write(session.size)
       process.stdin.on('error', () => {})
       process.stdout.on('data', data => {
         session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
         session.activity = Date.now()
         this.#refresh(session)
+        if (grokLogin && !session.authChallenge && !session.stopping) this.signInChallenge(id)
         // Antigravity has no approval hook. Look for its prompt in new output.
         if (session.provider === 'antigravity' && session.info.status === 'working' &&
             waiting.test(data.toString('utf8').replace(ansi, ''))) {
@@ -224,6 +234,7 @@ export class Sessions {
       process.once('error', error => console.error('UTR-033', id, error.message))
       process.once('close', code => {
         scope?.release()
+        clearTimeout(session.loginTimer)
         session.exitCode = code
         this.#refresh(session)
         if (session.refreshPolicy && !session.stopping && !session.switching && !info.stopped) {
@@ -241,7 +252,7 @@ export class Sessions {
         }
         this.#running.delete(id)
         this.sandbox.invalidateHistory?.(info.profile)
-        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
+        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code, loginError: session.loginError })
         this.onStatusChanged?.()
         try { rmSync(session.statusPath, { force: true }) } catch {}
         if (session.completionPath) {
@@ -267,10 +278,15 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session?.loginCard) return null
     const url = readSessionFile(session.oauthPath, session.uid, 8192)
-    const { selectGoogle, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
+    const { selectGoogle, selectGrok, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
       session.buffer.subarray(-128 * 1024).toString('utf8'))
-    if (parsed.authUrl) session.authChallenge = parsed
-    else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
+    if (parsed.authUrl) {
+      clearTimeout(session.loginTimer)
+      session.authChallenge = parsed
+    } else if (selectGrok && !session.grokSelected && !session.authChallenge && !session.stopping && session.process.stdin.writable) {
+      session.grokSelected = true
+      this.#loginInput(session, selectGrok)
+    } else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
         session.googleSelectAttempts < 5 && (!session.googleSelectedAt || Date.now() - session.googleSelectedAt >= 1500)) {
       session.googleSelectedAt = Date.now()
       session.googleSelectAttempts += 1
