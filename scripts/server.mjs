@@ -125,6 +125,10 @@ function scopeOf(request) {
   return token === undefined ? policy.scopes.get(chat) : null
 }
 integrations.mayDiscover = (ctx,key) => policy.allowed(scopeOf(ctx)?.info,key)
+integrations.onHassWrite = ctx => {
+  const job = ctx.chat.startsWith('bot-') && scopeOf(ctx)?.info
+  if (job) job.hassWrite = true
+}
 integrations.setAuthorizer(request => policy.authorize(scopeOf(request),request))
 policy.onChange = (project,removed,changed) => {
   for (const approval of bots.approvals.values()) {
@@ -900,7 +904,9 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/policy') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
-      return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
+      const catalog = await policy.catalog()
+      const value = policy.read(project)
+      return json(response,200,{ catalog, policy:value, revision:policy.revision(value) })
     }
     if (!request.native && path === '/api/storage/maintenance' && ['GET', 'POST'].includes(method)) {
       const care = shared.builds?.care
@@ -1066,7 +1072,10 @@ const server = createServer(async (request, response) => {
     if (path === '/api/security/log') return json(response,200,policy.journal(payload))
     if (path === '/api/policy') {
       const value = await policy.validate(payload.policy)
-      await state.serial(() => policy.change(payload.project,value))
+      await state.serial(() => {
+        policy.checkRevision(payload.project, value, payload.revision)
+        policy.change(payload.project,value)
+      })
       return json(response,200,{ ok:true })
     }
     if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
@@ -1134,6 +1143,7 @@ const server = createServer(async (request, response) => {
         writable: false,
         message: prompt,
         mode: 'read-only',
+        sideQuestion: true,
         model: activeModel,
       }, { onConversation: () => {}, signal: controller.signal, timeout: 60_000 })
       if (res.error && !res.response) throw new Fault('UTR-009', res.error, 502)
@@ -1293,6 +1303,7 @@ const server = createServer(async (request, response) => {
           break
         case '/api/projects': {
           const value = await policy.validate(payload.policy)
+          policy.checkRevision(null, value, payload.revision)
           state.create(payload.name, payload.profile ?? null, payload.list ?? null)
           policy.write(payload.name,value)
           void sandbox.refreshSharedPackageAccess()

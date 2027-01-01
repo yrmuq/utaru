@@ -12,7 +12,7 @@ const defaultAntigravityAllow = [
   'read_file(/opt/utaru/scripts/agent-skills)',
 ]
 
-export function commandFor(provider, { message, conversation, mode, model, effort, webSearch, allowMcp, allowCommands }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, webSearch, allowMcp, allowCommands, sideQuestion }) {
   if (provider === 'grok') {
     // -p without an argument reads stdin. Keep prompts out of the process list.
     const args = ['--output-format', 'json']
@@ -69,6 +69,7 @@ export function commandFor(provider, { message, conversation, mode, model, effor
   }
 
   const args = conversation ? ['exec', 'resume'] : ['exec']
+  if (sideQuestion && !conversation) args.push('--ephemeral')
   // Utaru applies the requested filesystem policy before launching the CLI.
   args.push('--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox')
   if (model) args.push('--model', model)
@@ -131,7 +132,7 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
       { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
     sandbox.shared?.builds?.care?.watch(launch, child)
     return child
-  })
+  }, profile)
   let stderr = ''
   let error = null
   let response = null
@@ -242,18 +243,19 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
     durationSeconds = (Date.now() - start) / 1000
     let result
     try { result = JSON.parse(grokOutput) } catch { /* Treat missing or truncated output as failure. */ }
-    if (!cancellation.aborted && typeof result?.sessionId === 'string' && UUID.test(result.sessionId) && startedConversation !== result.sessionId) {
-      onConversation(result.sessionId)
-    }
     if (!cancellation.aborted && (result?.is_error || result?.type === 'error')) {
       error = result.message || result.errors?.[0] || 'UTR-701: Grok failed to complete the turn.'
     }
-    if (!error && (!result || result.stopReason !== 'end_turn' ||
-        typeof result.text !== 'string' || (options.schema && result.structuredOutput == null))) {
+    const sessionId = typeof result?.sessionId === 'string' && UUID.test(result.sessionId) ? result.sessionId : null
+    const needsSession = options.chat && options.chat !== 'new'
+    const answered = options.schema ? result?.structuredOutput != null : typeof result?.text === 'string' && result.text.trim()
+    if (!error && (result?.stopReason !== 'end_turn' || !answered ||
+        (needsSession && !sessionId) || (sessionId && startedConversation && sessionId !== startedConversation))) {
       error = 'UTR-701: Grok exited without a complete result.'
     }
     if (!error) {
-      response = result.text
+      if (sessionId && startedConversation !== sessionId) onConversation(sessionId)
+      response = typeof result.text === 'string' ? result.text : null
       structuredOutput = result.structuredOutput ?? null
       usage = result.usage ?? null
       numTurns = result.num_turns ?? 1

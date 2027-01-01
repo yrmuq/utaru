@@ -728,11 +728,15 @@ async function loadQuota(account, force = false) {
 
 function refreshUsage(previous) {
   const now = Date.now()
-  const priorVersion = previous !== snapshot && previous.releases?.find(row => row.provider === 'antigravity')?.current
-  const updated = priorVersion && snapshot.releases?.some(row =>
-    row.provider === 'antigravity' && row.current && row.current !== priorVersion)
+  const updated = new Set()
+  if (previous !== snapshot) for (const provider of ['antigravity', 'grok']) {
+    const prior = previous.releases?.find(row => row.provider === provider)?.current
+    if (prior && snapshot.releases?.some(row => row.provider === provider && row.current && row.current !== prior)) {
+      updated.add(provider)
+    }
+  }
   for (const profile of snapshot.profiles) {
-    if (updated && profile.provider === 'antigravity') {
+    if (updated.has(profile.provider)) {
       quotaRequests.delete(profile.id)
       void loadQuota(profile)
       continue
@@ -2241,6 +2245,7 @@ async function newProject(account, list = null) {
         profile: account?.id ?? null,
         list: account ? null : (list?.id ?? null),
         policy: editor.value(),
+        revision: editor.revision,
       })
       expanded.add(form.get('name'))
       saveExpanded()
@@ -2286,7 +2291,7 @@ async function projectOptions({ name, profile, note, list }) {
         current.profile = owner
         current.list = nextList
       }
-      if (policy) await api('/policy', { project: name, policy })
+      if (policy) await api('/policy', { project: name, policy, revision: editor.revision })
     } finally {
       await refresh()
     }

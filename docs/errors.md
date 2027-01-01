@@ -269,3 +269,7 @@
 | `UTR-707` | Home Assistant did not confirm the action. Check the result before retrying. |
 | `UTR-708` | Response too large. Request one entity or a smaller dashboard. |
 | `UTR-709` | Grok did not provide a valid sign-in link within 45 seconds. |
+| `UTR-710` | Home Assistant could not find the requested device, dashboard or command. |
+| `UTR-711` | Home Assistant rejected the submitted command parameters. |
+| `UTR-712` | An account limit interrupted a bot after it sent an action to Home Assistant. Verify the result before continuing manually. |
+| `UTR-713` | The project permissions or Home Assistant connection changed. Reopen settings and verify access before saving. |

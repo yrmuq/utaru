@@ -1,6 +1,8 @@
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS web
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libatomic1 xz-utils
+RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates curl libatomic1 xz-utils
 COPY scripts/install-node.sh /tmp/
 RUN bash /tmp/install-node.sh "$TARGETARCH"
 WORKDIR /build
@@ -22,7 +24,9 @@ RUN set -eu; \
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS lint
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl
+RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates curl
 RUN set -eu; \
     case "$TARGETARCH" in \
       amd64) sha=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91 ;; \
@@ -36,13 +40,17 @@ RUN set -eu; \
     /usr/local/go/bin/go version -m /out/actionlint | grep -F 'go1.27.5'
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS isolation
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
+RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends gcc libc6-dev linux-libc-dev
 COPY scripts/landlock.c /tmp/landlock.c
 RUN gcc -O2 -Wall -Wextra -Werror -o /tmp/utaru-landlock /tmp/landlock.c
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS tools
 ARG TARGETARCH
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip
+RUN --mount=type=bind,source=dependencies/os-refresh.txt,target=/tmp/os-refresh.txt,ro \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
+    && apt-get install -y --no-install-recommends ca-certificates curl unzip
 COPY scripts/install-agent-tools.sh /tmp/
 RUN mkdir -p /out/usr/local/bin && bash /tmp/install-agent-tools.sh "$TARGETARCH" /out/usr/local/bin \
     && find /out -exec touch -h -d @0 {} +

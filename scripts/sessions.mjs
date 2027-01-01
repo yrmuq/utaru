@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Fault } from './fault.mjs'
 import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
@@ -9,6 +10,7 @@ import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
+const bridge = fileURLToPath(new URL('./pty-bridge.py', import.meta.url))
 const idleTimeout = 60 * 60 * 1000
 const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
 const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
@@ -162,6 +164,8 @@ export class Sessions {
       throw new Fault('UTR-111', 'Finish the other Codex browser sign-in first.', 409)
     }
     const id = randomUUID()
+    const grokTerminal = profile.provider === 'grok' && ['new', 'resume'].includes(mode)
+    const initialChat = grokTerminal && mode === 'new' ? randomUUID() : ''
     const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
     const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
@@ -171,9 +175,9 @@ export class Sessions {
     const start = options => {
       const scope = options.scope
       const current = info.chat && mode === 'new' ? 'resume' : mode
-      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat ?? '', id, loginMethod]
+      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat || initialChat, id, loginMethod]
       const sandbox = this.sandbox.terminalArguments(profile, { ...options, ...scope }, command)
-      const child = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
+      const child = spawn('/usr/bin/python3', ['-B', bridge, '/usr/bin/setpriv', ...sandbox],
         { stdio: ['pipe', 'pipe', 'inherit'], env })
       this.sandbox.shared?.builds?.care?.watch(sandbox, child, id)
       return child
@@ -190,8 +194,13 @@ export class Sessions {
       const scope = project && this.sandbox.shared?.policy?.scope(info, () => this.stop(id))
       let process
       try {
+        if (grokTerminal) {
+          // Do not close a terminal until its own lifecycle hook has confirmed it is idle.
+          info.status = 'working'
+          rmSync(session.statusPath, { force: true })
+        }
         process = ['new', 'resume', 'remote'].includes(mode)
-          ? withPluginRules(this.sandbox, { project, writable, scope }, start) : start({ project, writable, scope })
+          ? withPluginRules(this.sandbox, { project, writable, scope, terminal: true }, start, profile) : start({ project, writable, scope })
       } catch (error) {
         scope?.release()
         throw error

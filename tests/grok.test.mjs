@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { AccountAuth } from '../scripts/account-auth.mjs'
 import { botModels } from '../scripts/bot-tasks.mjs'
+import { Bots, quotaScore } from '../scripts/bots.mjs'
 import { GrokChat } from '../scripts/chat-providers.mjs'
 import { commandFor, runHeadless } from '../scripts/headless.mjs'
 import { history } from '../scripts/history.mjs'
 import { accountLoginMethod, loginChallenge } from '../scripts/login-output.mjs'
+import { Sessions } from '../scripts/sessions.mjs'
 import { quotaWindows, Usage } from '../scripts/usage.mjs'
 import { grokCatalog, resolveWebhookModel } from '../scripts/webhook-models.mjs'
 
@@ -94,6 +98,27 @@ test('Grok account status is independent of quota, usage separates accounts and 
   assert.equal(await auth.verify({ ...profile, id: 'three' }), false)
 })
 
+test('monthly plans use the bot threshold for both owner and backup accounts', async () => {
+  const owner = { ...profile, id: 'first' }
+  const backup = { ...profile, id: 'second' }
+  const bot = { project: 'demo', accounts: [backup.id], weekly: 10, five: 15 }
+  const balance = remaining => ({ signedIn: true, windows: quotaWindows('grok', {
+    period: 'monthly', status: 'ok', usedPercent: 100 - remaining,
+  }) })
+  const usage = { first: balance(100), second: balance(10) }
+  const ctx = {
+    state: { binding: () => owner.id, profiles: () => [owner, backup] },
+    sessions: { prepare() {} }, usage: { read: p => Promise.resolve(usage[p.id]) },
+  }
+  const select = () => Bots.prototype.select.call(ctx, bot, new Set())
+  assert.equal((await select()).profile, owner)
+  usage.first = balance(9)
+  assert.equal((await select()).profile, backup)
+  usage.second = { ...balance(100), unavailable: true }
+  assert.deepEqual(await select(), {})
+  assert.equal(quotaScore({ ...bot, weekly: 0 }, balance(0)), null)
+})
+
 test('Grok history respects account and project boundaries and preserves native transcripts', t => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'grok-history-')))
   t.after(() => rmSync(home, { recursive: true, force: true }))
@@ -126,6 +151,38 @@ test('Grok history respects account and project boundaries and preserves native 
   assert.equal(existsSync(dir), false)
 })
 
+test('Grok diagnoses empty workspaces and preserves additional project paths on recovery and rename', t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'grok-recovery-')))
+  t.after(() => rmSync(home, { recursive: true, force: true }))
+  const call = (action, data) => history('grok', action, data, home)
+  const root = join(home, '.grok/agent-host/sessions')
+  const meta = id => join(root, id, 'meta.json')
+  const paths = id => JSON.parse(readFileSync(meta(id), 'utf8')).workspacePaths
+  const add = workspacePaths => {
+    const id = randomUUID()
+    mkdirSync(join(root, id), { recursive: true })
+    writeFileSync(meta(id), JSON.stringify({ schemaVersion: 1, sessionId: id, workspacePaths,
+      updatedAtMs: 1e17, createdAtMs: 1798771703863 }))
+    return id
+  }
+  const empty = add([])
+  const multi = add(['/projects/lost', '/projects/second/sub', '/projects/lost/src', '/projects/lost/../bad', '/tmp/else'])
+  const issues = call('diagnose', { projects: ['second'] })
+  assert.equal(issues.find(row => row.id === empty).reason, 'empty-workspace')
+  assert.equal(issues.find(row => row.id === multi).reason, 'missing-project')
+  assert.equal(call('storage').count, 2)
+  assert.equal(call('list')[0].updated, 1798771703863)
+  assert.equal(call('recover', { id: empty, project: 'demo' }), 1)
+  assert.deepEqual(paths(empty), ['/projects/demo'])
+  assert.equal(call('recover', { id: multi, project: 'demo' }), 1)
+  assert.deepEqual(paths(multi), ['/projects/demo', '/projects/second/sub', '/projects/demo/src'])
+  assert.equal(call('rename', { oldName: 'second', newName: 'moved' }), 1)
+  assert.equal(paths(multi)[1], '/projects/moved/sub')
+  assert.equal(call('chat-delete', { oldName: 'moved', id: multi }), 0)
+  assert.equal(call('delete', { oldName: 'moved' }), 1)
+  assert.deepEqual(paths(multi), ['/projects/demo', '/projects/demo/src'])
+})
+
 test('Grok keeps native model IDs, uses account-specific choices and independent bot settings', async () => {
   const stdout = 'Default model: grok-test\n\nAvailable models:\n  * grok-test (default)\n    grok-test-high\n'
   const sandbox = { runCli: async () => ({ stdout }) }
@@ -140,6 +197,82 @@ test('Grok keeps native model IDs, uses account-specific choices and independent
   assert.equal(chat.options.model.values.length, 2)
   const models = { grok: 'grok-test', grokEffort: 'high', codex: 'other', codexEffort: 'low' }
   assert.deepEqual(botModels(models, assert.fail, true), models)
+})
+
+test('Grok terminal lifecycle protects active work and plugin snapshots stay local to the launch', async t => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'grok-sessions-')))
+  const account = { ...profile, uid: process.getuid() }
+  const runtimePath = join(home, 'run')
+  const runtime = join(runtimePath, profile.id)
+  mkdirSync(runtime, { recursive: true })
+  mkdirSync(join(home, '.grok', 'skills'), { recursive: true })
+  const accountConfig = join(home, '.grok', 'config.toml')
+  const baseline = '[mcp_servers.common]\ncommand = "echo"\n'
+  writeFileSync(accountConfig, baseline)
+  const pluginIndex = {
+    snapshotBundle(project) {
+      const extPath = join(runtimePath, randomUUID() + '.json')
+      writeFileSync(extPath, JSON.stringify({ mcp: { [project]: { command: 'echo', args: [project] } } }))
+      return { extPath }
+    },
+  }
+  const launches = []
+  const sandbox = {
+    runtimePath, shared: { pluginIndex },
+    terminalArguments(_, { grokHome, pluginExtensions }, command) {
+      const [, , , mode, chat, session] = command
+      const env = { HOME: home, XDG_RUNTIME_DIR: runtime, GROK_HOME: grokHome, UTARU_SESSION_ID: session,
+        UTARU_GROK_CONVERSATION: chat, UTARU_PLUGIN_EXTENSIONS: pluginExtensions, UTARU_SHARED_AUTH_DIR: runtime }
+      execFileSync('/usr/bin/python3', ['-B', 'scripts/session-hook.py', 'prepare', 'grok'], { env })
+      const config = readFileSync(join(grokHome, 'config.toml'), 'utf8')
+      launches.push({ env, config, mode, chat })
+      if (mode !== 'headless') return ['--', '/usr/bin/cat']
+      return ['--', process.execPath, '-e',
+        "process.stdin.resume().on('end', () => console.log(JSON.stringify({text:'ok',stopReason:'end_turn'})))"]
+    },
+  }
+  const sessions = new Sessions(sandbox)
+  t.after(async () => {
+    for (const s of sessions.list()) await sessions.stopAndWait(s.id)
+    sessions.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+  const active = sessions.start(account, { project: 'terminalPlugin', mode: 'new', view: 'cli' })
+  const first = launches[0]
+  assert.ok(sessions.isBusy(active))
+  const hook = (event, id = first.chat, launch = first) => execFileSync('/usr/bin/python3',
+    ['-B', 'scripts/session-hook.py', 'grok-event', event],
+    { env: launch.env, input: JSON.stringify({ session_id: id }) })
+  assert.match(first.config, /hooks\.UserPromptSubmit/)
+  assert.match(first.config, /hooks\.Stop/)
+  hook('SessionStart')
+  assert.equal(sessions.isBusy(active), false)
+  assert.equal(active.chat, first.chat)
+  hook('UserPromptSubmit')
+  hook('Stop', randomUUID())
+  assert.ok(sessions.isBusy(active))
+  sessions.policyChanged('terminalPlugin', [], true)
+  const result = await runHeadless(sandbox, account, { project: 'webhookPlugin', message: 'test' },
+    { signal: new AbortController().signal, timeout: 5000 })
+  assert.equal(result.response, 'ok')
+  assert.equal(launches.length, 2)
+  const webhook = launches[1]
+  assert.match(first.config, /terminalPlugin/)
+  assert.doesNotMatch(first.config, /webhookPlugin/)
+  assert.match(webhook.config, /webhookPlugin/)
+  assert.doesNotMatch(webhook.config, /terminalPlugin|grok-event/)
+  assert.equal(existsSync(webhook.env.GROK_HOME), false)
+  assert.equal(readFileSync(accountConfig, 'utf8'), baseline)
+  assert.equal(realpathSync(join(first.env.GROK_HOME, 'agent-host')), join(home, '.grok/agent-host'))
+  hook('Stop')
+  sessions.list()
+  for (let i = 0; launches.length < 3 && i < 200; i++) await delay(10)
+  assert.equal(launches[2]?.mode, 'resume')
+  assert.equal(launches[2].chat, first.chat)
+  assert.equal(existsSync(first.env.GROK_HOME), false)
+  assert.ok(sessions.isBusy(active))
+  hook('SessionStart', first.chat, launches[2])
+  assert.equal(sessions.isBusy(active), false)
 })
 
 test('Grok headless turns use stdin, continue the right session and reject incomplete replies', async () => {
@@ -164,4 +297,22 @@ test('Grok headless turns use stdin, continue the right session and reject incom
   assert.equal(conversation, id)
   output = { text: 'incomplete', stopReason: 'cancelled' }
   assert.match((await run()).error, /UTR-701/)
+  conversation = undefined
+  options.chat = 'named'
+  output = { type: 'error', sessionId: id, message: 'provider failed' }
+  assert.equal((await run()).error, 'provider failed')
+  assert.equal(conversation, undefined)
+  for (const result of [{ text: 'ok' }, { text: '', sessionId: id }, { text: '  ', sessionId: id }]) {
+    output = { stopReason: 'end_turn', ...result }
+    assert.match((await run()).error, /UTR-701/)
+    assert.equal(conversation, undefined)
+  }
+  options.schema = '{}'
+  output = { stopReason: 'end_turn', structuredOutput: { ok: true }, sessionId: id }
+  assert.deepEqual((await run()).structuredOutput, { ok: true })
+  assert.equal(conversation, id)
+  options.conversation = id
+  output.sessionId = randomUUID()
+  assert.match((await run()).error, /UTR-701/)
+  assert.equal(conversation, id)
 })

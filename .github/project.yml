@@ -27,6 +27,8 @@ commands:
     test "$(APP_TAG=v0.5.0 utaru_image)" = ghcr.io/yrmuq/utaru:v0.5.0
   test: node tests/smoke-container.mjs "$IMAGE"
 docker:
+  image_evidence: true
+  channel_title: true
   refresh_input: dependencies/os-refresh.txt
   license: GPL-3.0
   node: 26.15.0

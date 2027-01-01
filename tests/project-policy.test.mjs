@@ -36,6 +36,27 @@ async function setup(t) {
   return { state, vault, skills, shared, plugins, profile, policy, alerts }
 }
 
+test('stale settings cannot regrant access on a replacement Home Assistant connection', async t => {
+  const { policy, vault } = await setup(t)
+  const home = policy.integrations.hass = { generation: 'first' }
+  vault.hass = { tools: [{ key: 'hass:devices', name: 'Devices' }] }
+  const value = await policy.validate({ tools: ['hass:devices'] })
+  const old = policy.revision(policy.read('new'))
+  const check = revision => policy.checkRevision('new', value, revision)
+  check(old)
+  policy.change('new', value)
+  const withGrant = policy.revision(policy.read('new'))
+  assert.throws(() => check(old), { code:'UTR-713' })
+  policy.revoke('hass:devices')
+  home.generation = 'second'
+  for (const revision of [undefined, old, withGrant]) {
+    assert.throws(() => check(revision), { code:'UTR-713' })
+  }
+  assert.deepEqual(policy.read('new').tools, [])
+  check(policy.revision(policy.read('new')))
+  policy.checkRevision('new', {tools:['github']})
+})
+
 test('existing projects keep only the original catalog and revocation survives rename and recreation',async t => {
   const { state,profile,policy,vault } = await setup(t)
   vault.ssh.push({name:'later'})

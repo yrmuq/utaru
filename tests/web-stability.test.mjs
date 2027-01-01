@@ -361,6 +361,31 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await page.locator('#login-link').getAttribute('href'),null)
   })
 
+  await t.test('Grok cancels a live sign-in before changing methods after a connection failure', async t => {
+    const { page, handlers } = await setup(browser, t)
+    let current
+    const actions = []
+    handlers['/profiles/two/login'] = () => current === 'oauth' ? {status:503,json:{code:'UTR-009'}} :
+      {json:{stage:current ? 'ready' : 'failed', view:'utaru', attempt:current, authUrl:current && 'https://test.invalid/auth'}}
+    handlers['/profiles/login'] = ({loginMethod}) => {
+      actions.push(loginMethod)
+      if (current) return {status:409,json:{code:'UTR-099'}}
+      current = loginMethod
+      return {json:{attempt:current}}
+    }
+    handlers['/profiles/login/cancel'] = ({attempt}) => {
+      actions.push('cancel-' + attempt)
+      if (attempt === current) current = null
+      return {json:{ok:true}}
+    }
+    await page.evaluate(() => accountLogin.open({id:'two',provider:'grok'}))
+    await page.locator('#login-oauth').click()
+    await page.locator('#login-error').waitFor()
+    await page.locator('#login-code').click()
+    await page.locator('#login-link').waitFor()
+    assert.deepEqual(actions,['oauth','cancel-oauth','code'])
+  })
+
   await t.test('Home Assistant connects through Vault, clears credentials and separates project rights', async t => {
     const { page, handlers, posts } = await setup(browser, t)
     const tools = ['states','dashboards','edit','automations','devices','restart'].map(key => ({ key:'hass:' + key, name:key }))
@@ -371,7 +396,7 @@ test('browser operations remain attached to their original chats and dialogs', {
       return { json:{ ok:true } }
     }
     handlers['/integrations/hass/test'] = () => ({ json:{ ok:true } })
-    handlers['/policy'] = () => ({ json:{ catalog:{tools,skills:[],plugins:[]}, policy:{tools:[],skills:[],plugins:[]} } })
+    handlers['/policy'] = () => ({ json:{ revision:'test-revision', catalog:{tools,skills:[],plugins:[]}, policy:{tools:[],skills:[],plugins:[]} } })
     await page.emulateMedia({ reducedMotion:'reduce' })
     await page.setViewportSize({width:390,height:720})
     await page.evaluate(() => openSettingsDialog('vault'))
@@ -384,6 +409,10 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.locator('#vault-hass-form button[type=submit]').click()
     await page.locator('#hass-row .vault-check-btn').click()
     await page.locator('#hass-row .vault-check-btn[data-state=ok]').waitFor()
+    handlers['/integrations/hass/test'] = () => ({ status:502, json:{code:'UTR-703'} })
+    await page.locator('#hass-row .vault-check-btn').click()
+    await page.locator('#hass-row [data-status=fail]').waitFor()
+    assert.equal(await page.locator('#hass-row [data-status=ok]').count(),0)
     assert.equal(await token.inputValue(),'')
     assert.ok(!(await page.locator('#hass-row').innerText()).includes('temporary-test-only'))
     await page.locator('#hass-row .vault-row-actions button').nth(1).click()
@@ -397,6 +426,9 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await checks.count(),6)
     await page.locator('.policy-editor label[title="hass:states"] input').check()
     assert.equal(await page.locator('.policy-editor label[title="hass:restart"] input').isChecked(),false)
+    await page.locator('#dialog-save').click()
+    await page.locator('#dialog-form').waitFor({state:'hidden'})
+    assert.equal(posts.find(p => p.endpoint === '/policy').body.revision,'test-revision')
     assert.equal(posts.filter(p => p.endpoint === '/integrations/hass/connect').length,1)
   })
 
@@ -1100,6 +1132,16 @@ test('browser operations remain attached to their original chats and dialogs', {
     await meters.last().waitFor()
     assert.deepEqual(await meters.allInnerTexts(), ['52%', '73%'])
     assert.deepEqual(requests, ['/api/usage/two'])
+    const [refreshed, error] = await page.evaluate(() => {
+      const previous = { ...snapshot, releases: [{provider:'grok',current:'2.0.30'}] }
+      Object.assign(snapshot.profiles[1], {provider:'grok', signedIn:true})
+      quotas.set('two',{unavailable:true,issue:'flags',retryAt:null,windows:[]})
+      snapshot.releases = [{provider:'grok',current:'2.0.31'}]
+      refreshUsage(previous)
+      return [quotaRequests.has('two'),errorText({code:'UTR-701'})]
+    })
+    assert.ok(refreshed)
+    assert.match(error,/Grok/)
   })
 
   await t.test('Antigravity offers sign-in for an expired account and reloads quota immediately on login', async t => {
@@ -1388,6 +1430,33 @@ test('browser operations remain attached to their original chats and dialogs', {
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('utaru.draft.one.sample.A')))
     assert.equal(stored.text, 'second')
     assert.ok(stored.updatedAt > body.draftUpdatedAt)
+  })
+
+  await t.test('/btw opens in place from a menu or keyboard and preserves the main draft', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const input = page.locator('#web-chat-input')
+    const box = page.locator('#web-chat-btw')
+    handlers['/skills'] = () => ({json:[]})
+    handlers['/chat/btw'] = body => ({ json: { question: body.question, answer: 'Answer in place' } })
+    await input.fill('pending draft')
+    await page.locator('#web-chat-attach').click()
+    await page.locator('#web-chat-add-btw').click()
+    await box.locator('textarea').fill('side question')
+    await box.locator('textarea').press('Enter')
+    await box.getByText('Answer in place').waitFor()
+    assert.equal(await input.inputValue(),'pending draft')
+    assert.equal(posts.find(p => p.endpoint === '/chat/btw').body.question,'side question')
+    await box.locator('button').click()
+    await page.setViewportSize({width:360,height:720})
+    await page.evaluate(() => setSidebar(false))
+    await input.fill('/btw')
+    await page.locator('#web-chat-send').click()
+    await box.locator('textarea').waitFor()
+    assert.equal(await input.inputValue(),'')
+    assert.ok(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await box.locator('textarea').press('Escape')
+    await box.waitFor({state:'hidden'})
+    assert.equal(posts.filter(p=>['/chat/prompt','/chat/command','/sessions'].includes(p.endpoint)).length,0)
   })
 
   await t.test('empty draft retries after network failure and an old /btw cannot reopen', async t => {

@@ -567,7 +567,7 @@ export class SharedAuth {
               let input
               try { input = JSON.parse(route.slice(5)) } catch { throw new Fault('UTR-702', 'Invalid Home Assistant request.') }
               if (input?.action === 'permissions') return hassTools.filter(tool => this.hass.status().connected && permitted(tool.key))
-              return this.hass.run(input, request => this.#authorize(ctx, request), permitted)
+              return this.hass.run(input, request => this.#authorize(ctx, request), permitted, () => this.onHassWrite?.(ctx))
             })().then(result => reply({ result }), error => reply({
               error: error instanceof Fault ? error.code + ': ' + error.message : 'UTR-703: Home Assistant request failed.',
             }))

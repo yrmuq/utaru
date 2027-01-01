@@ -33,7 +33,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
   }
 
   async function editor(project, fields) {
-    const { catalog, policy } = await api('/policy' + (project ? '?project=' + encodeURIComponent(project.name) : ''))
+    const { catalog, policy, revision } = await api('/policy' + (project ? '?project=' + encodeURIComponent(project.name) : ''))
     const root = el('div','policy-editor')
     const tabs = el('div','bot-tabs')
     const panel = el('section','policy-list')
@@ -149,6 +149,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
     return {
       root,
       changed,
+      revision,
       value: () => ({
         ...Object.fromEntries(Object.entries(selected).map(([k,v]) => [k,[...v]])),
         skillsWrite: writeFlags.skillsWrite,

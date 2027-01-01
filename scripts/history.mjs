@@ -1207,6 +1207,11 @@ function codexDeleteOrphan(home, { id }) {
 }
 
 // Grok Build 2.x stores both terminal and ACP sessions in agent-host, keyed by UUID.
+function grokProject(path) {
+  if (typeof path !== 'string' || /\p{Cc}/u.test(path) || path.split('/').includes('..')) return null
+  return projectOf(path)
+}
+
 function grokSessions(home, lookup) {
   const root = join(home, '.grok', 'agent-host', 'sessions')
   if (!realDirectory(root) || realpathSync(root) !== root) return []
@@ -1224,11 +1229,13 @@ function grokSessions(home, lookup) {
       if (error.code === 'ENOENT' || error instanceof SyntaxError) continue
       throw error
     }
-    if (meta?.sessionId !== id || meta.schemaVersion !== 1 || !Array.isArray(meta.workspacePaths)) continue
-    const workspace = meta.workspacePaths?.[0]
-    const project = projectOf(workspace)
+    if (meta?.sessionId !== id || meta.schemaVersion !== 1) continue
+    if (meta.workspacePaths == null) meta.workspacePaths = []
+    if (!Array.isArray(meta.workspacePaths)) continue
+    const project = grokProject(meta.workspacePaths[0])
     const title = typeof meta.title === 'string' ? meta.title : ''
-    const updated = timestamp(meta.updatedAtMs || meta.createdAtMs)
+    const updated = [meta.updatedAtMs, meta.createdAtMs].find(value =>
+      Number.isFinite(value) && value > 0 && Number.isFinite(new Date(value).getTime())) ?? lstatSync(path).mtimeMs
     const row = { id, title, updated, project, archived: meta.isArchived === true }
     sessions.push({ dir, path, meta, row })
   }
@@ -1253,9 +1260,9 @@ function grokHistory(home, action, payload) {
   }
   if (action === 'diagnose') {
     const projects = new Set(payload.projects)
-    return sessions.filter(s => !projects.has(s.row.project) && projectOf(s.meta.workspacePaths?.[0]))
+    return sessions.filter(s => !projects.has(s.row.project))
       .map(({ row }) => ({ kind: 'chat', id: row.id, title: row.title, updated: row.updated,
-        reason: 'missing-project', previousProject: row.project, suggestedProject: null }))
+        reason: row.project ? 'missing-project' : 'empty-workspace', previousProject: row.project, suggestedProject: null }))
   }
   const recovering = action === 'recover' || action === 'recover-delete'
   if (recovering && (!UUID.test(id) || (action === 'recover' && !validProject(payload.project)))) {
@@ -1264,14 +1271,23 @@ function grokHistory(home, action, payload) {
   if (payload.expiredBefore) return 0
   let count = 0
   for (const { dir, path, meta, row } of sessions) {
-    if (!recovering && row.project !== oldName) continue
+    const secondary = (action === 'rename' || action === 'delete') && row.project !== oldName
+    if (secondary) {
+      if (!meta.workspacePaths.slice(1).some(value => grokProject(value) === oldName)) continue
+    } else if (!recovering && row.project !== oldName) continue
     if (action === 'chat-title') meta.title = payload.title
     else if (action === 'chat-archive') meta.isArchived = payload.archived
-    else if (action === 'recover') meta.workspacePaths = [join(PROJECTS, payload.project)]
-    else if (action === 'rename') {
+    else if (action === 'recover') {
+      const root = join(PROJECTS, payload.project)
+      const others = meta.workspacePaths.slice(1).filter(grokProject).map(value =>
+        grokProject(value) === row.project ? root + value.slice(join(PROJECTS, row.project).length) : value)
+      meta.workspacePaths = [...new Set([root, ...others])]
+    } else if (action === 'rename') {
       const root = join(PROJECTS, oldName)
       meta.workspacePaths = meta.workspacePaths.map(value =>
-        projectPath(value, root) ? join(PROJECTS, newName) + value.slice(root.length) : value)
+        grokProject(value) === oldName ? join(PROJECTS, newName) + value.slice(root.length) : value)
+    } else if (secondary) {
+      meta.workspacePaths = meta.workspacePaths.filter(value => grokProject(value) !== oldName)
     } else if (['chat-delete', 'delete', 'recover-delete'].includes(action)) {
       rmSync(dir, { recursive: true })
       count++

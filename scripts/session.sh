@@ -26,6 +26,8 @@ if [[ $provider == grok ]]; then
     bin="$cli/grok"
     args=(--no-auto-update --no-memory)
     if [[ $mode == login ]]; then args+=(login --device-auth); fi
+    if [[ $mode == new || $mode == resume ]]; then export UTARU_GROK_CONVERSATION="$chat"; fi
+    if [[ $mode == new ]]; then args+=(--session-id "$chat"); fi
     if [[ $mode == resume ]]; then args+=(--resume "$chat"); fi
 elif [[ $provider == antigravity ]]; then
     bin="$cli/agy"

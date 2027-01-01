@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { basename, dirname, join, relative } from 'node:path'
 import { existsSync, lstatSync, readdirSync } from 'node:fs'
 import { Fault } from './fault.mjs'
@@ -224,6 +224,19 @@ export class ProjectPolicy {
       plugins: Array.isArray(raw.plugins) ? raw.plugins : [],
       skillsWrite: Boolean(raw.skillsWrite),
       pluginsWrite: Boolean(raw.pluginsWrite),
+    }
+  }
+
+  revision(value) {
+    const generation = this.integrations.hass?.generation ?? null
+    return createHash('sha256').update(JSON.stringify([generation, value])).digest('hex')
+  }
+
+  checkRevision(project, value, revision) {
+    // Older clients can still save unrelated permissions and revoke all HA grants.
+    if (revision == null && !value.tools.some(key => key.startsWith('hass:'))) return
+    if (revision !== this.revision(this.read(project))) {
+      throw new Fault('UTR-713', 'Project permissions or connection changed. Reopen settings and check access.', 409)
     }
   }
 

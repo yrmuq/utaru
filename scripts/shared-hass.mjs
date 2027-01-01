@@ -21,9 +21,19 @@ const conflict = () => new Fault('UTR-705', 'The dashboard or connection changed
 const storage = () => new Fault('UTR-706', 'Could not save or read private Home Assistant data.', 500)
 const denied = () => new Fault('UTR-647', 'Access denied by project or task policy.', 403)
 const uncertain = () => new Fault('UTR-707', 'Home Assistant did not confirm the action. Check its result before retrying.', 502)
+const tooLarge = () => new Fault('UTR-708', 'Response too large. Request one entity, use --prefix for smaller groups or request a smaller dashboard.')
+const notFound = () => new Fault('UTR-710', 'Home Assistant could not find the entity, dashboard or command.', 404)
+const badParameters = () => new Fault('UTR-711', 'Home Assistant rejected the command parameters.')
+function commandError(code, write) {
+  if (['not_found', 'service_not_found', 'entity_not_found', 'unknown_command', 'not_supported'].includes(code)) return notFound()
+  if (['invalid_format', 'service_validation_error', 'invalid_parameters'].includes(code)) return badParameters()
+  if (code === 'timeout') return write ? uncertain() : failed()
+  return rejected()
+}
 const hash = data => createHash('sha256').update(JSON.stringify(data)).digest('hex')
 const maxConfig = 1024 * 1024
 const entity = z.string().regex(/^[a-z][a-z0-9_]*\.[a-z0-9_]+$/).max(255)
+const prefix = z.string().regex(/^[a-z][a-z0-9_]*(?:\.[a-z0-9_]*)?$/).max(255).optional()
 const path = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/)
 const revision = z.string().regex(/^[a-f0-9]{64}$/)
 const dashboard = z.looseObject({
@@ -31,13 +41,14 @@ const dashboard = z.looseObject({
   strategy: z.looseObject({ type: z.string() }).optional(),
 }).refine(value => Array.isArray(value.views) || Boolean(value.strategy))
 const operations = {
-  states: ['states', { entity: entity.optional() }],
+  states: ['states', { entity: entity.optional(), prefix }],
   dashboards: ['dashboards', {}],
   dashboard: ['dashboards', { path }],
   backups: ['edit', { path }],
+  backup: ['edit', { path, backup: z.uuid() }],
   save: ['edit', { path, revision, config: dashboard }],
   restore: ['edit', { path, revision, backup: z.uuid() }],
-  automations: ['automations', {}],
+  automations: ['automations', { prefix }],
   automation: ['automations', { entity, service: z.string() }],
   device: ['devices', { entity, service: z.string(), data: z.record(z.string(), z.unknown()).optional() }],
   restart: ['restart', {}],
@@ -80,6 +91,7 @@ function command(input, permitted) {
   const parsed = z.strictObject({ action: z.literal(action), ...fields }).safeParse(input)
   if (!parsed.success) throw invalid()
   const args = parsed.data
+  if (args.prefix && (args.entity || (action === 'automations' && !Object.hasOwn(automationServices, args.prefix.split('.')[0])))) throw invalid()
   const domain = args.entity?.split('.')[0]
   let service
   if (action === 'device' || action === 'automation') {
@@ -93,7 +105,7 @@ function command(input, permitted) {
   } else if (action === 'restart') {
     service = { domain: 'homeassistant', service: 'restart' }
   }
-  const details = [action, args.path, args.entity, args.service, args.backup, args.data && JSON.stringify(args.data)].filter(Boolean)
+  const details = [action, args.path, args.entity, args.prefix && args.prefix + '*', args.service, args.backup, args.data && JSON.stringify(args.data)].filter(Boolean)
   const request = { kind: 'vault:hass', title: 'Home Assistant · ' + scope, text: details.join(' '),
     signature: scope + ':' + details.slice(0, 4).join(' ') }
   return { args, service, request, key: 'hass:' + scope }
@@ -110,8 +122,8 @@ function settings(input) {
   return { url: address.href.replace(/\/+$/, ''), token }
 }
 
-// One authenticated connection per operation. A dropped mutation is never automatically replayed.
-function exchange(connection, active, work, sockets) {
+// Each exchange is authenticated independently. Never replay a dropped mutation.
+function exchange(connection, active, work, sockets, onWrite) {
   return new Promise((resolve, reject) => {
     const url = connection.url.replace(/^http/, 'ws') + '/api/websocket'
     const ws = new WebSocket(url, { followRedirects: false, perMessageDeflate: false, maxPayload: 16 * 1024 * 1024, handshakeTimeout: 8000 })
@@ -126,13 +138,16 @@ function exchange(connection, active, work, sockets) {
       if (error) reject(error instanceof Fault ? error : failed())
       else resolve(value)
     }
-    function lost() { finish(writing ? uncertain() : failed()) }
+    function lost(error) {
+      finish(writing ? uncertain() : error?.code === 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' ? tooLarge() : failed())
+    }
     function send(type, fields = {}, write = false) {
       if (!active()) throw denied()
       if (ws.readyState !== WebSocket.OPEN || pending) throw failed()
       const id = ++sequence
       return new Promise((resolve, reject) => {
-        pending = { id, resolve, reject }
+        pending = { id, resolve, reject, subscription: type === 'subscribe_entities' }
+        if (write) onWrite?.()
         writing = write
         ws.send(JSON.stringify({ id, type, ...fields }))
       })
@@ -144,22 +159,32 @@ function exchange(connection, active, work, sockets) {
       try {
         if (binary) throw failed()
         const msg = JSON.parse(raw.toString())
-        if (!active()) throw denied()
+        if (!active()) throw writing ? uncertain() : denied()
         if (state === 'hello' && msg.type === 'auth_required') {
           state = 'auth'
           ws.send(JSON.stringify({ type: 'auth', access_token: connection.token }))
         } else if (state === 'auth' && msg.type === 'auth_ok') {
           state = 'ready'
           void Promise.resolve(work(send)).then(value => finish(null, value), finish)
+        } else if (state === 'ready' && pending?.subscription && msg.id === pending.id && msg.type === 'event') {
+          if (!pending.acknowledged || !msg.event?.a) throw failed()
+          state = 'complete'
+          pending.resolve(msg.event.a)
+          pending = null
         } else if (state === 'ready' && pending && msg.type === 'result' && msg.id === pending.id) {
+          if (msg.success === true && pending.subscription) {
+            pending.acknowledged = true
+            return
+          }
           const waiter = pending
           pending = null
+          const write = writing
           writing = false
           if (msg.success === true) waiter.resolve(msg.result)
-          else waiter.reject(rejected())
+          else waiter.reject(commandError(msg.error?.code, write))
         } else if (msg.type === 'auth_invalid') throw rejected()
-        else lost()
-      } catch (error) { finish(error) }
+        else if (state !== 'complete') lost()
+      } catch (error) { finish(writing ? uncertain() : error) }
     })
   })
 }
@@ -178,7 +203,9 @@ function readPrivate(file, fallback) {
 function persist(file, value) {
   const temp = file + '.' + randomUUID()
   try {
-    writeFileSync(temp, JSON.stringify(value), { flag: 'wx', mode: 0o600, flush: true })
+    const data = JSON.stringify(value)
+    if (Buffer.byteLength(data) > 12 * maxConfig) throw storage()
+    writeFileSync(temp, data, { flag: 'wx', mode: 0o600, flush: true })
     renameSync(temp, file)
   } catch {
     try { unlinkSync(temp) } catch {}
@@ -193,14 +220,98 @@ function redact(value, token) {
     if (typeof v === 'string') return v.replace(/([?&](?:token|authSig|access_token)=)[^&\s]+/gi, '$1[redacted]')
     return v
   })
-  if (!clean || Buffer.byteLength(clean) > 1600 * 1024) throw new Fault('UTR-708', 'Response too large. Request one entity or a smaller dashboard.')
+  if (!clean || Buffer.byteLength(clean) > 1600 * 1024) throw tooLarge()
   let output = clean
   for (const secret of secrets) output = output.replaceAll(JSON.stringify(secret).slice(1,-1), '[redacted]')
   return JSON.parse(output)
 }
 
+// Only exact placeholders at the same path and revision can reuse a server-side value.
+function unmask(next, visible, current, depth = 0) {
+  if (depth > 80) throw invalid()
+  if (typeof next === 'string' && next.includes('[redacted]')) {
+    if (next !== visible || current === undefined) throw invalid()
+    return current
+  }
+  if (typeof visible === 'string' && visible.includes('[redacted]')) throw invalid()
+  if (!next || typeof next !== 'object') return next
+  const field = key => unmask(next[key], Object.hasOwn(visible ?? {}, key) ? visible[key] : undefined,
+    Object.hasOwn(current ?? {}, key) ? current[key] : undefined, depth + 1)
+  return Array.isArray(next) ? next.map((_, i) => field(i)) : Object.fromEntries(Object.keys(next).map(k => [k, field(k)]))
+}
+
+function changeSummary(before, after) {
+  const counts = { added: 0, removed: 0, changed: 0 }
+  const paths = []
+  const fields = new Set(['title','views','cards','sections','badges','theme','strategy','type','entities','entity','path','icon','layout'])
+  function compare(a, b, path, depth) {
+    if (a === b) return
+    if (depth < 64 && a && b && typeof a === 'object' && typeof b === 'object' && Array.isArray(a) === Array.isArray(b)) {
+      for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const suffix = Array.isArray(a) ? '[' + key + ']' : '.' + (fields.has(key) ? key : '*')
+        compare(Object.hasOwn(a,key) ? a[key] : undefined, Object.hasOwn(b,key) ? b[key] : undefined, path + suffix, depth + 1)
+      }
+      return
+    }
+    const change = a === undefined ? 'added' : b === undefined ? 'removed' : 'changed'
+    counts[change]++
+    if (paths.length < 6) paths.push(change + ' ' + path.slice(0, 130))
+  }
+  compare(before, after, 'dashboard', 0)
+  return ['Revision ' + hash(before).slice(0,12) + ' → ' + hash(after).slice(0,12),
+    'Added ' + counts.added + ' · Removed ' + counts.removed + ' · Changed ' + counts.changed, ...paths].join('\n')
+}
+
+async function filteredStates(send, { entity, prefix, action }) {
+  const filter = entity ? { entity_ids: [entity] } : { include: { entity_globs: [prefix + '*'] } }
+  const rows = await send('subscribe_entities', filter)
+  const timestamp = seconds => {
+    const value = new Date(seconds * 1000)
+    return Number.isFinite(seconds) && Number.isFinite(value.getTime()) ? value.toISOString() : undefined
+  }
+  return Object.entries(rows)
+    .filter(([id]) => (entity ? id === entity : id.startsWith(prefix)) &&
+      (action !== 'automations' || Object.hasOwn(automationServices, id.split('.')[0])))
+    .map(([entity_id, row]) => ({
+      entity_id, state: row.s, last_changed: timestamp(row.lc),
+      ...(entity ? { attributes: row.a, last_updated: timestamp(row.lu ?? row.lc) } : { name: row.a?.friendly_name }),
+    }))
+}
+
+function history(file) {
+  const copies = readPrivate(file, [])
+  if (!Array.isArray(copies) || copies.some(item => !item?.id || !item.at || !dashboard.safeParse(item.config).success)) throw storage()
+  return copies
+}
+
+async function readDashboard(send, target) {
+  const config = await send('lovelace/config', target)
+  if (!dashboard.safeParse(config).success) throw rejected()
+  return config
+}
+
+async function saveDashboard(send, target, file, config, next) {
+  const previous = history(file)
+  const revision = hash(config)
+  if (hash(next) === revision) return { ok: true, revision, unchanged: true }
+  // A retry of an unconfirmed save must not create another copy of the same revision.
+  const reused = previous.find(item => item.pending && hash(item.config) === revision)
+  const retained = previous.filter(item => item !== reused)
+  const copy = { id: reused?.id ?? randomUUID(), at: reused?.at ?? new Date().toISOString(), config }
+  persist(file, [{ ...copy, pending: true }, ...retained])
+  try {
+    await send('lovelace/config/save', { ...target, config: next }, true)
+  } catch (error) {
+    if (error.code !== 'UTR-707') persist(file, previous)
+    throw error
+  }
+  try { persist(file, [copy, ...retained.slice(0, 9)]) } catch { throw uncertain() }
+  return { ok: true, revision: hash(next), backup: copy.id }
+}
+
 export class SharedHass {
   #connection
+  #inactiveId = randomUUID()
   #busy = false
   #sockets = new Set()
   #writes = new Set()
@@ -214,12 +325,26 @@ export class SharedHass {
     this.file = join(this.dir, 'connection.json')
     try {
       const current = readPrivate(this.file, null)
-      this.#connection = current && settings(current)
+      if (current) {
+        const { generation, legacyHistory, ...rest } = current
+        const config = settings(rest)
+        if (generation == null) {
+          // Preserve URL-keyed backups only for the connection present at upgrade.
+          this.#connection = { ...config, generation: randomUUID(), legacyHistory: true }
+          persist(this.file, this.#connection)
+        } else {
+          this.#connection = { ...config, generation: z.uuid().parse(generation), legacyHistory: legacyHistory === true }
+        }
+      }
     } catch { this.#connection = null }
   }
 
+  get generation() {
+    return this.#connection?.generation ?? this.#inactiveId
+  }
+
   status() {
-    return this.#connection ? { connected: true, url: this.#connection.url, tools: hassTools } : { connected: false }
+    return this.#connection ? { connected: true, url: this.#connection.url, generation: this.generation, tools: hassTools } : { connected: false }
   }
 
   async connect(input, revoke) {
@@ -231,6 +356,7 @@ export class SharedHass {
       if (this.#closed) throw conflict()
       if (next.url !== this.#connection?.url || next.token !== this.#connection?.token) {
         revoke()
+        next.generation = randomUUID()
         persist(this.file, next)
         this.#connection = next
       }
@@ -248,64 +374,75 @@ export class SharedHass {
     if (this.#busy) throw conflict()
     try { unlinkSync(this.file) } catch (error) { if (error.code !== 'ENOENT') throw storage() }
     this.#connection = null
+    this.#inactiveId = randomUUID()
     for (const ws of this.#sockets) ws.terminate()
     revoke()
   }
 
-  async run(input, authorize, permitted) {
+  async run(input, authorize, permitted, onWrite) {
     const { args, service, request, key } = command(input, permitted)
     const current = this.#connection
     if (!current || this.#closed) throw denied()
     const active = () => !this.#closed && current === this.#connection && permitted(key)
+    const target = { url_path: args.path === 'lovelace' ? null : args.path }
+    const file = args.path && join(this.dir, hash([current.legacyHistory ? current.url : current.generation, args.path]) + '.json')
+    const write = args.action === 'save' || args.action === 'restore'
+    let next
+    if (write && active()) {
+      // Do not hold the socket open while waiting for human review.
+      const before = await exchange(current, active, send => readDashboard(send, target), this.#sockets)
+      if (!active()) throw denied()
+      if (args.revision !== hash(before)) throw conflict()
+      if (Buffer.byteLength(JSON.stringify(before)) > maxConfig) throw tooLarge()
+      next = args.action === 'save' ? unmask(args.config, redact(before, current.token), before)
+        : history(file).find(item => item.id === args.backup)?.config
+      if (!dashboard.safeParse(next).success || Buffer.byteLength(JSON.stringify(next)) > maxConfig) throw invalid()
+      request.text += '\n' + changeSummary(before, next)
+    }
     if (!await authorize(request) || !active()) throw denied()
+    if (write && !next) throw denied()
     const work = async send => {
       if (service) {
         await send('call_service', service, true)
         return { ok: true }
       }
       if (args.action === 'states' || args.action === 'automations') {
+        if (args.entity || args.prefix) return filteredStates(send, args)
         const all = await send('get_states')
         if (!Array.isArray(all)) throw failed()
         return all.filter(row => typeof row?.entity_id === 'string' &&
-          (args.action === 'automations' ? Object.hasOwn(automationServices, row.entity_id.split('.')[0]) :
-            !args.entity || row.entity_id === args.entity))
-          .map(({ entity_id, state, attributes, last_changed, last_updated }) => args.entity
-            ? { entity_id, state, attributes, last_changed, last_updated }
-            : { entity_id, state, name: attributes?.friendly_name, last_changed })
+          (args.action !== 'automations' || Object.hasOwn(automationServices, row.entity_id.split('.')[0])))
+          .map(({ entity_id, state, attributes, last_changed }) => ({ entity_id, state, name: attributes?.friendly_name, last_changed }))
       }
       if (args.action === 'dashboards') {
         const rows = await send('lovelace/dashboards/list')
         if (!Array.isArray(rows)) throw failed()
         return rows.map(({ url_path, title, mode }) => ({ path: url_path, title, mode }))
       }
-      const target = { url_path: args.path === 'lovelace' ? null : args.path }
-      const config = await send('lovelace/config', target)
-      if (!dashboard.safeParse(config).success) throw rejected()
+      if (args.action === 'backups' || args.action === 'backup') {
+        await send('get_config')
+        const copies = history(file)
+        if (args.action === 'backups') return copies.map(({ id, at, pending }) => ({ id, at, pending }))
+        const copy = copies.find(item => item.id === args.backup)
+        if (!copy) throw notFound()
+        return { path: args.path, id: copy.id, at: copy.at, config: copy.config }
+      }
+      const config = await readDashboard(send, target)
       const version = hash(config)
       if (args.action === 'dashboard') return { path: args.path, revision: version, config }
-      const file = join(this.dir, hash([current.url, args.path]) + '.json')
-      const previous = readPrivate(file, [])
-      if (!Array.isArray(previous)) throw storage()
-      if (args.action === 'backups') return previous.map(({ id, at }) => ({ id, at }))
       if (args.revision !== version) throw conflict()
-      const next = args.action === 'save' ? args.config : previous.find(item => item.id === args.backup)?.config
-      if (!dashboard.safeParse(next).success || JSON.stringify(next).includes('[redacted]')) throw invalid()
-      if (hash(next) === version) return { ok: true, revision: version, unchanged: true }
-      if ([next, config].some(c => Buffer.byteLength(JSON.stringify(c)) > maxConfig)) throw invalid()
-      // A failed backup must prevent sending the change to Home Assistant.
-      const copy = { id: randomUUID(), at: new Date().toISOString(), config }
       if (!active()) throw denied()
-      persist(file, [copy, ...previous.slice(0, 9)])
-      await send('lovelace/config/save', { ...target, config: next }, true)
-      return { ok: true, revision: hash(next), backup: copy.id }
+      return saveDashboard(send, target, file, config, next)
     }
-    // Hold the lock from the initial read through the server confirmation.
-    const write = args.action === 'save' || args.action === 'restore'
     if (write && this.#writes.has(args.path)) throw conflict()
     if (write) this.#writes.add(args.path)
+    let sent = false
     try {
-      const result = await exchange(current, active, work, this.#sockets)
-      if (!active()) throw denied()
+      const result = await exchange(current, active, work, this.#sockets, () => {
+        onWrite?.()
+        sent = true
+      })
+      if (!active()) throw sent ? uncertain() : denied()
       return redact(result, current.token)
     } finally {
       if (write) this.#writes.delete(args.path)

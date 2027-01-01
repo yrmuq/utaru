@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -199,18 +199,27 @@ export class Plugins {
 }
 
 // A concurrent session on the same account may have different project or bot rules.
-export function withPluginRules(sandbox, options, start) {
+export function withPluginRules(sandbox, options, start, cliProfile) {
   const bundle = options.project && sandbox.shared?.pluginIndex?.snapshotBundle(options.project, options.pluginOverrides, options)
-  if (!bundle) return start(options)
+  // ACP receives MCP through its protocol. Terminal and webhook launches need a private config.
+  const isolated = cliProfile?.provider === 'grok' && !options.bot && (options.terminal || bundle?.extPath)
+  if (!bundle && !isolated) return start(options)
+  let grokHome
   const clean = () => {
-    if (bundle.rulesPath) rmSync(bundle.rulesPath, { force: true })
-    if (bundle.extPath) rmSync(bundle.extPath, { force: true })
+    if (bundle?.rulesPath) rmSync(bundle.rulesPath, { force: true })
+    if (bundle?.extPath) rmSync(bundle.extPath, { force: true })
+    if (grokHome) rmSync(grokHome, { recursive: true, force: true })
   }
   try {
+    if (isolated) {
+      grokHome = mkdtempSync(join(sandbox.runtimePath, 'grok-'))
+      chownSync(grokHome, cliProfile.uid, -1)
+    }
     const child = start({
       ...options,
-      ...(bundle.rulesPath ? { pluginRules: bundle.rulesPath } : {}),
-      ...(bundle.extPath ? { pluginExtensions: bundle.extPath } : {}),
+      ...(grokHome ? { grokHome } : {}),
+      ...(bundle?.rulesPath ? { pluginRules: bundle.rulesPath } : {}),
+      ...(bundle?.extPath ? { pluginExtensions: bundle.extPath } : {}),
     })
     child.once('close', clean)
     return child

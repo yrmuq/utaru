@@ -95,6 +95,9 @@
           return begin(flow)
         }
         flow.progress = progress
+        flow.unconfirmed = null
+        flow.error = null
+        flow.failures = 0
         if (progress.stage === 'failed') flow.error = { code: progress.code }
         else if (progress.stage === 'complete') {
           flow.error = null
@@ -104,10 +107,27 @@
       } catch (failure) {
         if (active !== flow || flow.busy) return
         if (opening && failure.code === 'UTR-078') return begin(flow)
+        if (flow.progress.attempt && failure.code !== 'UTR-078') {
+          flow.failures = (flow.failures || 0) + 1
+          if (flow.failures < 3) {
+            flow.timer = setTimeout(() => void poll(flow), flow.failures * 750)
+            return
+          }
+          flow.unconfirmed = flow.progress.attempt
+        }
         flow.progress = { stage: 'failed' }
         flow.error = failure
       }
       render()
+    }
+
+    async function cancelAttempt(flow, attempt) {
+      try {
+        await api('/profiles/login/cancel', { profile: flow.account.id, attempt })
+      } catch (error) {
+        if (error.code !== 'UTR-078') throw error
+      }
+      flow.unconfirmed = null
     }
 
     async function start(loginMethod) {
@@ -117,8 +137,13 @@
       flow.submitted = flow.copied = false
       flow.progress = { stage: 'checking', percent: 5 }
       flow.busy = true
+      flow.failures = 0
       render()
       try {
+        if (flow.unconfirmed) {
+          await cancelAttempt(flow, flow.unconfirmed)
+          if (active !== flow) return
+        }
         const { attempt } = await api('/profiles/login', { profile: flow.account.id, loginMethod, view: 'utaru' })
         if (active !== flow) return
         flow.progress.attempt = attempt
@@ -137,12 +162,12 @@
       const flow = active
       if (!flow || flow.busy) return
       const { attempt, stage } = flow.progress
-      if (!attempt || stage === 'complete' || stage === 'failed') return close()
+      if (!flow.unconfirmed && (!attempt || stage === 'complete' || stage === 'failed')) return close()
       flow.busy = true
       clearTimeout(flow.timer)
       render()
       try {
-        await api('/profiles/login/cancel', { profile: flow.account.id, attempt })
+        await cancelAttempt(flow, flow.unconfirmed || attempt)
         if (active === flow) close()
         await refresh()
       } catch (failure) {

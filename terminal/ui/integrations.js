@@ -34,6 +34,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   let timer, openedFromCallback, busy = false, previousKey, vaultActive = false
   let editingMcp = null, editingSsh = null, editingSecret = null
   let checkSeq = 0
+  let hassConnection, hassResult
   const authorizationLinks = new Map()
   const checks = new Map()
   const checkButtons = new Map()
@@ -135,6 +136,18 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   function updateCheckButton(key) {
     const node = checkButtons.get(key)
     if (node && node.isConnected) paintCheckButton(node, key)
+    if (key === 'hass:home') {
+      const indicator = id('hass-row').querySelector('[data-hass-check]')
+      if (indicator) indicator.replaceChildren(...hassStatus())
+    }
+  }
+
+  function hassStatus() {
+    if (!hassResult || checks.has('hass:home')) return []
+    const label = hassResult.state === 'ok' ? t(221) : hassResult.message
+    const dot = statusCircle(hassResult.state, label)
+    dot.title = label
+    return [dot]
   }
 
   async function runCheck(kind, name) {
@@ -154,6 +167,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
       message = errorText(error)
     }
     if (checks.get(key)?.seq !== seq) return
+    if (kind === 'hass') hassResult = { state, message }
     const expire = setTimeout(() => {
       if (checks.get(key)?.seq !== seq) return
       checks.delete(key)
@@ -324,6 +338,12 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
 
   function renderHass(hass) {
     const row = id('hass-row')
+    const connection = hass?.connected ? hass.generation || hass.url : null
+    if (hassConnection !== connection) {
+      clearCheck('hass:home')
+      hassResult = null
+      hassConnection = connection
+    }
     row.hidden = !hass
     if (!hass) return
     const open = () => {
@@ -354,7 +374,10 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
         await refresh()
       })
     }, 'danger')
-    row.replaceChildren(meta, statusCircle('ok', t(221)), rowActions(checkButton('hass','home'), editButton(open), disconnect))
+    const status = document.createElement('span')
+    status.dataset.hassCheck = ''
+    status.replaceChildren(...hassStatus())
+    row.replaceChildren(meta, status, rowActions(checkButton('hass','home'), editButton(open), disconnect))
   }
 
   async function refresh() {
@@ -585,6 +608,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     void submitModal(async () => {
       const body = Object.fromEntries(new FormData(hassForm))
       await api('/integrations/hass/connect', body)
+      hassResult = null
       clearCheck('hass:home')
     })
   }

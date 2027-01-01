@@ -6,7 +6,7 @@ on:
 permissions: {contents: read}
 jobs:
   check:
-    if: startsWith(github.ref, 'refs/tags/reserved/')
+    if: github.actor == 'github-actions[bot]' && startsWith(github.ref, 'refs/tags/reserved/')
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -14,13 +14,20 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !**/*.[eE][nN][vV]*
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: yrmuq/.github
-          ref: ${{ 'main' }}
+          ref: main
           path: shared-ci
           persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ci/
+            !**/*.[eE][nN][vV]*
       - env:
-          GH_TOKEN: ${{ github.token }}
           RID: ${{ inputs.reservation }}
         run: python3 shared-ci/ci/version.py

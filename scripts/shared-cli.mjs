@@ -107,9 +107,11 @@ async function hassCommand([action, first, second, third, ...extra]) {
   if (!action || ['-h', '--help', 'help'].includes(action)) {
     console.log([
       'utaru-hass permissions | states [ENTITY] | automations | dashboards',
+      'utaru-hass states --prefix light. | automations --prefix script.    Narrow large lists by entity ID prefix.',
       'utaru-hass dashboard PATH    Read the current revision and config. Use lovelace for the default dashboard.',
       'utaru-hass save PATH REVISION    Read the whole new dashboard config as JSON from stdin. Keeps 10 backups.',
       'utaru-hass backups PATH | restore PATH CURRENT_REVISION BACKUP_ID',
+      'utaru-hass backup PATH BACKUP_ID    Export a redacted copy even if the live dashboard is unreadable.',
       'utaru-hass automation ENTITY SERVICE    turn_on, turn_off, toggle or trigger. Scenes use turn_on.',
       'utaru-hass device ENTITY SERVICE [JSON]    One entity only, e.g. light.desk turn_on',
       '  Light: brightness, brightness_pct, rgb_color, color_temp_kelvin, transition. Fan: set_percentage.',
@@ -121,9 +123,15 @@ async function hassCommand([action, first, second, third, ...extra]) {
     return
   }
   let request
-  if (['states', 'permissions', 'automations', 'dashboards', 'restart'].includes(action)) {
+  if (['states', 'automations'].includes(action) && first === '--prefix') {
+    if (!second || third !== undefined) throw new Error()
+    request = { action, prefix: second }
+  } else if (['states', 'permissions', 'automations', 'dashboards', 'restart'].includes(action)) {
     request = { action, entity: first }
     if (second !== undefined) throw new Error()
+  } else if (action === 'backup') {
+    if (third !== undefined) throw new Error()
+    request = { action, path: first, backup: second }
   } else if (['dashboard','backups','restore','save'].includes(action)) {
     request = { action, path: first, revision: second, backup: third }
     if (action === 'save') {
