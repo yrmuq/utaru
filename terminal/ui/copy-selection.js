@@ -90,7 +90,8 @@
 
   const replayed = new WeakSet();
 
-  function mouseInit(type, x, y, shift, detail, bubbles = true) {
+  function mouseInit(type, x, y, forceSelection, detail, bubbles = true) {
+    const option = forceSelection && navigator.platform.startsWith('Mac');
     const event = new MouseEvent(type, {
       bubbles,
       cancelable: true,
@@ -99,7 +100,8 @@
       buttons: type === 'mousedown' ? 1 : 0,
       clientX: x,
       clientY: y,
-      shiftKey: !!shift,
+      shiftKey: forceSelection && !option,
+      altKey: option,
       detail: detail || 1
     });
     replayed.add(event);
@@ -122,12 +124,14 @@
       const startX = event.clientX;
       const startY = event.clientY;
       const word = event.detail >= 2;
+      // Outside mouse reporting, Shift extends an existing selection instead of starting one.
+      const force = term.modes.mouseTrackingMode !== 'none';
       let drag = word;
-      if (word) root.dispatchEvent(mouseInit('mousedown', startX, startY, true, event.detail));
+      if (word) root.dispatchEvent(mouseInit('mousedown', startX, startY, force, event.detail));
 
       function detach() {
         document.removeEventListener('mousemove', move, true);
-        document.removeEventListener('mouseup', up, false);
+        document.removeEventListener('mouseup', up, true);
         window.removeEventListener('blur', cancel);
       }
 
@@ -139,24 +143,28 @@
         if (drag) return;
         if (Math.abs(ev.clientX - startX) + Math.abs(ev.clientY - startY) < 4) return;
         drag = true;
-        root.dispatchEvent(mouseInit('mousedown', startX, startY, true, 1));
+        root.dispatchEvent(mouseInit('mousedown', startX, startY, force, 1));
       }
 
-      function up() {
+      function up(ev) {
+        if (ev.button !== 0) return;
         detach();
+        const link = screen.classList.contains('xterm-cursor-pointer');
         if (!drag) {
-          // xterm handles links on the screen and reports mouse input on the terminal root.
-          const forward = !screen.classList.contains('xterm-cursor-pointer');
-          screen.dispatchEvent(mouseInit('mousedown', startX, startY, false, 1, forward));
-          screen.dispatchEvent(mouseInit('mouseup', startX, startY, false, 1, forward));
+          // Replay the press before the real release reaches xterm's link handler.
+          screen.dispatchEvent(mouseInit('mousedown', startX, startY, false, 1, !link));
           return;
+        }
+        if (link && screen.contains(ev.target)) {
+          ev.stopPropagation();
+          root.dispatchEvent(mouseInit('mouseup', ev.clientX, ev.clientY, false, 1));
         }
         const text = term.getSelection();
         if (text) copyAndNotify(text, term);
       }
 
       document.addEventListener('mousemove', move, true);
-      document.addEventListener('mouseup', up, false);
+      document.addEventListener('mouseup', up, true);
       window.addEventListener('blur', cancel);
     }, true);
   }

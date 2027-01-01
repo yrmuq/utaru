@@ -3428,6 +3428,7 @@ function selectSession(id, skipRender = false) {
     terminal = new window.Terminal({
       fontFamily: selectedFontFamily(),
       fontSize, scrollback: 10000, scrollSensitivity: 2,
+      macOptionClickForcesSelection: true,
       minimumContrastRatio: 6, // xterm halves the minimum for dim text.
     })
     fit = new window.FitAddon.FitAddon()

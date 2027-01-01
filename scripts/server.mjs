@@ -560,11 +560,7 @@ for (const font of ['inter-latin', 'inter-cyrillic', 'onest-latin', 'onest-cyril
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/packages.js', 'terminal/ui/packages.js')
-assets.set('/vendor/codemirror.js', 'node_modules/codemirror/lib/codemirror.js')
-assets.set('/vendor/codemirror.css', 'node_modules/codemirror/lib/codemirror.css')
-for (const mode of ['xml', 'markdown', 'javascript', 'yaml', 'python', 'shell', 'css', 'htmlmixed']) {
-  assets.set('/vendor/mode-' + mode + '.js', 'node_modules/codemirror/mode/' + mode + '/' + mode + '.js')
-}
+assets.set('/vendor/codemirror.js', 'terminal/codemirror.js')
 assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
 assets.set('/ui/project-policy.js', 'terminal/ui/project-policy.js')
 assets.set('/plugins.css', 'terminal/plugins.css')

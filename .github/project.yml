@@ -12,6 +12,8 @@ inputs:
   - compose.yaml
   - package.json
   - package-lock.json
+  - scripts/build-editor.mjs
+  - terminal/editor.mjs
   - scripts/install-agent-tools.sh
   - scripts/install-node.sh
 commands:

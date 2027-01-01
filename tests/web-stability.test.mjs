@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core'
 const vendor = {
   'marked.js': 'marked/lib/marked.umd.js', 'purify.js': 'dompurify/dist/purify.min.js',
   'xterm.js': '@xterm/xterm/lib/xterm.js', 'fit.js': '@xterm/addon-fit/lib/addon-fit.js',
+  'xterm.css': '@xterm/xterm/css/xterm.css',
 }
 
 function delayed() {
@@ -1534,6 +1535,53 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await page.evaluate(() => active), 'B')
     assert.deepEqual(await resume.started, { id: 'A', itemId: 'existing' })
     resume.reply({ ok: true })
+  })
+
+  await t.test('CLI fits its pane, copies selections and opens each link once', async t => {
+    const { page, state } = await setup(browser, t)
+    state.sessions.find(item => item.id === 'C').view = 'cli'
+    const url = 'https://test.invalid/auth?response_type=code'
+    const typed = []
+    const sizes = []
+    await page.routeWebSocket('**/ws/C', socket => {
+      socket.onMessage(message => {
+        if (typeof message !== 'string') return typed.push(message.toString())
+        const { cols } = JSON.parse(message)
+        if (cols) sizes.push(cols)
+      })
+      socket.send(Buffer.from('Utaru terminal\r\n' + url + '\r\n'))
+    })
+    await page.evaluate(() => {
+      window.openedLinks = []
+      window.open = href => window.openedLinks.push(href)
+      Object.defineProperty(navigator, 'clipboard', { value: null })
+      document.execCommand = () => { window.copiedText = document.activeElement.value; return true }
+      snapshot.sessions.find(item => item.id === 'C').view = 'cli'
+      selectSession('C')
+    })
+    await page.locator('#terminal-pane .auth-bar').waitFor()
+    const screen = page.locator('#terminal-pane .xterm-screen')
+    const { x, y, width, height } = await screen.boundingBox()
+    const [cols, rows] = await page.evaluate(() => [terminal.cols, terminal.rows])
+    const cell = width / cols, line = height / rows
+    await page.mouse.click(x + cell * 4, y + line * 1.5)
+    await page.mouse.click(x + cell * 4, y + line * 1.5)
+    assert.deepEqual(await page.evaluate(() => window.openedLinks), [url, url])
+    await page.mouse.move(x + 1, y + line / 2)
+    await page.mouse.down()
+    await page.mouse.move(x + cell * 5, y + line / 2, { steps: 6 })
+    await page.mouse.up()
+    assert.equal(await page.evaluate(() => window.copiedText), 'Utaru')
+    await page.keyboard.press('k')
+    await page.keyboard.press('Shift+Enter')
+    await page.evaluate(() => setTerminalWidth(320))
+    await page.waitForFunction(() => terminal.element.offsetWidth === 320)
+    assert.ok((await screen.boundingBox()).width <= 320)
+    assert.ok(sizes.at(-1) < sizes[0])
+    assert.equal(typed.join(''), 'k\n')
+    await page.evaluate(() => selectSession('A'))
+    await page.waitForFunction(() => webChat.status() === 'idle')
+    assert.equal(await screen.count(), 0)
   })
 
   await t.test('split drafts, hidden views and a fresh socket after reauthentication', async t => {

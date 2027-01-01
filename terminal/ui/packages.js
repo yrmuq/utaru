@@ -104,25 +104,15 @@
     return result
   }
 
-  const modes = { md: 'markdown', yaml: 'yaml', yml: 'yaml', py: 'python', sh: 'shell', bash: 'shell',
-    js: 'javascript', mjs: 'javascript', ts: 'text/typescript', json: 'application/json',
-    xml: 'xml', svg: 'xml', css: 'css', html: 'htmlmixed' }
   let loading
   function loadEditor() {
-    function script(src) {
-      return new Promise((resolve, reject) => {
-        const tag = document.createElement('script')
-        tag.onload = resolve
-        tag.onerror = reject
-        tag.src = '/vendor/' + src + '.js'
-        document.head.append(tag)
-      })
-    }
-    loading ??= (async () => {
-      await script('codemirror')
-      await Promise.all(['xml', 'javascript', 'yaml', 'python', 'shell', 'css'].map(name => script('mode-' + name)))
-      await Promise.all([script('mode-markdown'), script('mode-htmlmixed')])
-    })()
+    loading ??= new Promise((resolve, reject) => {
+      const tag = document.createElement('script')
+      tag.onload = () => typeof window.UtaruPackageEditor === 'function' ? resolve(window.UtaruPackageEditor) : reject()
+      tag.onerror = reject
+      tag.src = '/vendor/codemirror.js'
+      document.head.append(tag)
+    })
     return loading
   }
 
@@ -230,7 +220,7 @@
       const display = el('div', 'package-display')
       const files = new Map(tree.files.map(entry => [entry.path, { ...entry }]))
       const expanded = new Set()
-      let selected, current, dirty = !tree.version, writing = false, cm, changed = false, newline
+      let selected, current, dirty = !tree.version, writing = false, createEditor, cm, changed = false, newline
       const area = el('textarea', 'package-plain')
       area.spellcheck = false
       area.readOnly = readOnly
@@ -240,7 +230,7 @@
       pane.append(title, fileTools, display)
       const switcher = btn(t(1363), () => {
         if (body.classList.toggle('show-tree')) return
-        cm?.refresh()
+        cm?.requestMeasure()
       }, 'package-toggle')
       const footer = el('footer', 'package-actions')
       footer.append(switcher, status, save)
@@ -254,7 +244,7 @@
       window.addEventListener('beforeunload', leave)
       dialog.addEventListener('close', () => {
         window.removeEventListener('beforeunload', leave)
-        cm?.toTextArea()
+        cm?.destroy()
       })
       dialog.oncancel = event => {
         if (writing || (dirty && !confirm(t(1369)))) event.preventDefault()
@@ -275,7 +265,7 @@
       area.oninput = textChanged
       function flush() {
         if (current && changed) {
-          let value = cm ? cm.getValue() : area.value
+          let value = cm ? cm.state.doc.toString() : area.value
           if (newline === '\r\n') value = value.replace(/\r?\n/g, '\r\n')
           current.data = encode(value)
           changed = false
@@ -326,8 +316,30 @@
         render('', 1)
         nodes.replaceChildren(fragment)
       }
+      function showText(text) {
+        if (createEditor) {
+          const focused = document.activeElement === area
+          try {
+            cm = createEditor({ parent: display, path: selected, text, readOnly, onChange: textChanged })
+            if (focused) {
+              cm.dispatch({ selection: { anchor: area.selectionStart, head: area.selectionEnd }, scrollIntoView: true })
+              cm.focus()
+            }
+            area.hidden = true
+            return
+          } catch {
+            cm?.destroy()
+            cm = createEditor = undefined
+            message(t(1393), true)
+          }
+        }
+        area.hidden = false
+        area.value = text
+      }
       function select(key) {
         flush()
+        cm?.destroy()
+        cm = undefined
         selected = key
         const item = files.get(key)
         current = item?.data !== undefined ? item : null
@@ -365,14 +377,8 @@
         placeholder.textContent = t(current ? 1373 : 1372)
         if (editable) {
           newline = text.includes('\r\n') ? '\r\n' : '\n'
-          if (cm) {
-            cm.swapDoc(new CodeMirror.Doc(text, modes[leaf(key).split('.').pop().toLowerCase()] || null))
-          } else area.value = text
-        }
-        if (cm) {
-          cm.getWrapperElement().hidden = !editable
-          if (editable) requestAnimationFrame(() => cm.refresh())
-        } else area.hidden = !editable
+          showText(text)
+        } else area.hidden = true
         area.setAttribute('aria-label', key)
         draw()
       }
@@ -460,16 +466,13 @@
       if (!readOnly) dropZone(side, upload, error => message(errorText(error), true))
       message(readOnly ? t(1390) : dirty ? t(1370) : '')
       select(files.has(manifest) ? manifest : '')
-      loadEditor().then(() => {
+      loadEditor().then(create => {
         if (!dialog.open) return
-        flush()
-        cm = CodeMirror.fromTextArea(area, { lineNumbers: true, lineWrapping: true, readOnly,
-          tabSize: 2, indentUnit: 2, inputStyle: 'contenteditable', dragDrop: false })
-        cm.on('change', textChanged)
-        select(selected)
+        createEditor = create
+        if (!area.hidden) showText(area.value)
       }).catch(() => {
         loading = undefined
-        message(t(1393), true)
+        if (dialog.open) message(t(1393), true)
       })
     }
 

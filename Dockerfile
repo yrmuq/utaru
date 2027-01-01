@@ -7,20 +7,26 @@ COPY scripts/install-node.sh /tmp/
 RUN bash /tmp/install-node.sh "$TARGETARCH"
 WORKDIR /build
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-# Include the parent directories in each payload so their timestamps stay stable across builds.
+RUN npm ci --include=dev --ignore-scripts --no-audit --no-fund
 RUN set -eu; \
     PLAYWRIGHT_BROWSERS_PATH=/browser/usr/local/share/ms-playwright ./node_modules/.bin/playwright-core install --no-shell chromium; \
     chmod -R a+rX /browser; \
-    mkdir -p /deps/opt/utaru; \
-    mv node_modules /deps/opt/utaru/; \
-    find /deps /browser -exec touch -h -d @0 {} +
+    find /browser -exec touch -h -d @0 {} +
 RUN set -eu; \
     npm install --prefix /opt/npm --no-save --ignore-scripts --no-audit --no-fund npm@12.2.3; \
     npm install --prefix /opt/npm-tar --no-save --ignore-scripts --no-audit --no-fund tar@7.5.24; \
     rm -rf /opt/npm/node_modules/npm/node_modules/tar /opt/npm-tar/node_modules/tar/node_modules; \
     mv /opt/npm-tar/node_modules/tar /opt/npm/node_modules/npm/node_modules/tar; \
     mv /opt/npm-tar/node_modules /opt/npm/node_modules/npm/node_modules/tar/node_modules
+COPY terminal/editor.mjs terminal/
+COPY scripts/build-editor.mjs scripts/
+# Ship only the bundled editor and runtime modules, with stable layer timestamps.
+RUN set -eu; \
+    npm run --silent build:editor > codemirror.js; \
+    npm prune --omit=dev --ignore-scripts --no-audit --no-fund --offline; \
+    mkdir -p /deps/opt/utaru; \
+    mv node_modules /deps/opt/utaru/; \
+    find /deps codemirror.js -exec touch -h -d @0 {} +
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS lint
 ARG TARGETARCH
@@ -125,6 +131,7 @@ COPY --chmod=0755 scripts/reset-2fa.mjs /usr/local/bin/utaru-reset-2fa
 COPY --chmod=0755 scripts/chrome-mcp.sh /usr/local/bin/utaru-chrome-mcp
 COPY scripts/codex-hooks.json /etc/codex/hooks.json
 COPY terminal/ terminal/
+COPY --link --from=web /build/codemirror.js terminal/codemirror.js
 COPY assets/favicon.ico assets/favicon-large.ico assets/icon-192.png assets/sheep-logo.png assets/
 COPY languages/ languages/
 COPY tmux.conf /etc/tmux.conf

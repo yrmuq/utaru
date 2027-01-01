@@ -123,6 +123,7 @@
 - Keep Ubuntu's bundled Pebble out of the runtime image. Utaru starts Node directly and does not need a second service manager with its own embedded Go library.
 - Copy the complete updated Ubuntu filesystem into the final image once. Keep browser, tool and dependency files in separate reusable layers so updates can reuse them.
 - Keep the browser, JavaScript dependencies and standalone tools in separate layers with stable timestamps, including parent directories. Copy VERSION last so a new build number does not invalidate large downloads.
+- Load the bundled editor only when opening a skill or plugin. Keep the plain text editor usable during loading and after errors, including on read-only installations. Preserve each file's line endings.
 
 - Start with Docker's default profiles and require Landlock ABI 3 or newer. Keep the Codex daemon per terminal and inherit filesystem isolation from Utaru. Changes to Codex approval policy must leave that outer isolation in force.
 - Set `TMPPREFIX` within the sandbox's writable runtime directory. Zsh uses it for heredocs and defaults to `/tmp/zsh` even when `TMPDIR` is set.
