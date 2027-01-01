@@ -114,7 +114,7 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
           check.checked = set.has(item.key)
           check.onchange = () => { check.checked ? set.add(item.key) : set.delete(item.key); count() }
           label.title = item.key
-          label.append(check, el('span','',item.name))
+          label.append(check, el('span','',prefix === 'hass:' ? window.hassLabel(t, item.key) : item.name))
           if (item.hasHooks) label.append(el('span', 'plugin-ext-warn', t(1290)))
           if (item.hasMcp) {
             const suffix = item.mcpNames?.length ? ` (${item.mcpNames.join(', ')})` : ''
@@ -127,11 +127,12 @@ window.UtaruPolicy = function ({ api, t, report, element: el, control, state, re
             group.append(label)
           }
         }
+        if (prefix === 'hass:') group.append(el('p','vault-item-sub',t(1834)))
         count()
         panel.append(group)
       }
     }
-    const tools = [['github',t(846)],['mcp:','MCP'],['ssh:','SSH'],['secret:',t(847)]]
+    const tools = [['github',t(846)],['hass:',t(1814)],['mcp:','MCP'],['ssh:','SSH'],['secret:',t(847)]]
     const categories = [['tools',1108,tools],['skills',1109],['plugins',960]]
     const initial = {}
     categories.forEach(([key,label,groups = [['']]]) => {

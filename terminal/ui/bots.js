@@ -776,6 +776,7 @@ window.UtaruBots = function ({
     const grants = []
     for (const [label, options] of [
       [846, [['github', 'GitHub']]],
+      ...(services.hass?.connected ? [[1814, services.hass.tools.map(item => [item.key, window.hassLabel(t, item.key)])]] : []),
       ['MCP', services.mcp.map((x) => ['mcp:' + x.name, x.name])],
       ['SSH', services.ssh.map((x) => ['ssh:' + x.name, x.name])],
       [847, services.secrets.map((x) => ['secret:' + x.name, x.name])],
@@ -965,7 +966,7 @@ window.UtaruBots = function ({
       const section = box('bot-fields')
       const original = overrides[key] ?? bot[key]
       const items = key === 'grants' ? all.catalog.tools.filter(t => bot.grants.includes(t.key)) : all.catalog[key]
-      const options = items.map(t => [t.key,key === 'grants' ? t.key : t.name])
+      const options = items.map(item => [item.key, key === 'grants' ? window.hassLabel(t, item.key) : item.name])
       const get = choices(section,key === 'plugins' ? items.filter(p => original?.[p.key] !== false).map(p => p.key) : original,options)
       section.hidden = overrides[key] === undefined
       custom.append(check(label,!section.hidden,yes => { section.hidden = !yes }),section)

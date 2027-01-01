@@ -261,3 +261,10 @@
 | `UTR-699` | The server could not check free disk space or complete a low-space check. Verify the storage mounts. |
 | `UTR-700` | Antigravity exited without a final result. Check the project for partial changes before retrying. |
 | `UTR-701` | Grok returned an incomplete or invalid result. Check the last turn and any file changes before retrying. |
+| `UTR-702` | Check the Home Assistant address, token or command. |
+| `UTR-703` | Could not reach Home Assistant. Check the server address and connection. |
+| `UTR-704` | Home Assistant rejected the connection or command. Check the token and permissions. |
+| `UTR-705` | The dashboard or connection changed. Read it again before retrying. |
+| `UTR-706` | Could not read or save private Home Assistant data. |
+| `UTR-707` | Home Assistant did not confirm the action. Check the result before retrying. |
+| `UTR-708` | Response too large. Request one entity or a smaller dashboard. |

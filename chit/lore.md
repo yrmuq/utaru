@@ -84,6 +84,7 @@
 - Run local MCP commands inside the calling account’s sandbox to enforce the same project restrictions as shell commands.
 - Keep the chat connected during a remote MCP restart. Never repeat a tool call when its outcome is uncertain. Drop cancelled, expired or no longer permitted requests before resuming.
 - Give each web chat its own broker socket and randomize non-listable shell socket paths so clearing environment variables cannot bypass vault approvals.
+- Home Assistant is opt-in per project. Never expose the token to agents or forward arbitrary service calls. Keep device, automation, restart and dashboard permissions separate. Save a private copy before writing or restoring a dashboard, require its current revision and never automatically repeat an unconfirmed action.
 - Keep vault prompts distinct from provider approvals. Honor the selected turbo mode and saved project grants, including GitHub and MCP scope grants.
 - Use built-in login with bounded scrypt concurrency, replay-checked TOTP and single-use recovery codes to protect the single owner account.
 - Apply per-IP and global rate limits to authentication changes and immediately terminate affected web and mobile sessions upon revocation or password changes.

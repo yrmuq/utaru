@@ -332,6 +332,44 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.deepEqual(posts.find(p => p.endpoint === '/policy').body.policy.plugins, ['plugin59'])
   })
 
+  await t.test('Home Assistant connects through Vault, clears credentials and separates project rights', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const tools = ['states','dashboards','edit','automations','devices','restart'].map(key => ({ key:'hass:' + key, name:key }))
+    let hass = { connected:false }
+    handlers['/integrations'] = () => ({ json:{ github:{}, mcp:[], ssh:[], secrets:[], hass } })
+    handlers['/integrations/hass/connect'] = ({ url }) => {
+      hass = { connected:true, url, tools }
+      return { json:{ ok:true } }
+    }
+    handlers['/integrations/hass/test'] = () => ({ json:{ ok:true } })
+    handlers['/policy'] = () => ({ json:{ catalog:{tools,skills:[],plugins:[]}, policy:{tools:[],skills:[],plugins:[]} } })
+    await page.emulateMedia({ reducedMotion:'reduce' })
+    await page.setViewportSize({width:390,height:720})
+    await page.evaluate(() => openSettingsDialog('vault'))
+    await page.locator('#hass-row button').click()
+    const token = page.locator('#vault-hass-form input[name=token]')
+    assert.equal(await token.getAttribute('type'),'password')
+    await page.locator('#vault-hass-form input[name=url]').fill('http://127.0.0.1:8123')
+    await token.fill('temporary-test-only')
+    await page.locator('#vault-hass-form button[type=submit]').click()
+    await page.locator('#hass-row .vault-check-btn').click()
+    await page.locator('#hass-row .vault-check-btn[data-state=ok]').waitFor()
+    assert.equal(await token.inputValue(),'')
+    assert.ok(!(await page.locator('#hass-row').innerText()).includes('temporary-test-only'))
+    await page.locator('#hass-row .vault-row-actions button').nth(1).click()
+    assert.equal(await token.inputValue(),'')
+    await page.locator('#hass-revoke-note').waitFor()
+    await page.locator('#vault-hass-cancel').click()
+    await page.evaluate(() => document.getElementById('settings-dialog').close())
+    await page.evaluate(() => projectOptions(snapshot.projects[0]))
+    await page.locator('.policy-editor .bot-tabs button').nth(1).click()
+    const checks = page.locator('.policy-editor label[title^="hass:"] input')
+    assert.equal(await checks.count(),6)
+    await page.locator('.policy-editor label[title="hass:states"] input').check()
+    assert.equal(await page.locator('.policy-editor label[title="hass:restart"] input').isChecked(),false)
+    assert.equal(posts.filter(p => p.endpoint === '/integrations/hass/connect').length,1)
+  })
+
   await t.test('vault actions stay visible when connection fields expand or report an error', async t => {
     const { page, handlers } = await setup(browser, t)
     handlers['/integrations'] = () => ({ json: { servers: [], ssh: [], secrets: [], github: {} } })

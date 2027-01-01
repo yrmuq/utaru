@@ -1,5 +1,11 @@
 'use strict'
 
+window.hassLabel = (t, key) => {
+  const part = key.startsWith('hass:') && key.slice(5)
+  const id = { states:1820, dashboards:1821, edit:1822, automations:1823, devices:1824, restart:1825 }
+  return Object.hasOwn(id, part) ? t(id[part]) : key
+}
+
 window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmDelete }) {
   const id = name => document.getElementById(name)
   const settingsDialog = id('settings-dialog')
@@ -7,6 +13,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   const modalTitle = id('vault-modal-title')
   const modalClose = id('vault-modal-close')
   const modalError = id('vault-modal-error')
+  const hassForm = id('vault-hass-form')
   const mcpForm = id('integration-form')
   const sshForm = id('vault-ssh-form')
   const secretForm = id('vault-secret-form')
@@ -139,7 +146,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     let state = 'fail'
     let message = ''
     try {
-      const result = await api(kind === 'ssh' ? '/integrations/ssh/test' : '/integrations/mcp/test', { name })
+      const result = kind === 'hass' ? await api('/integrations/hass/test', {}) : await api(kind === 'ssh' ? '/integrations/ssh/test' : '/integrations/mcp/test', { name })
       state = result?.ok ? 'ok' : 'fail'
       message = result?.error || ''
     } catch (error) {
@@ -185,6 +192,7 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   }
 
   function openFormModal(kind, titleId) {
+    hassForm.hidden = kind !== 'hass'
     mcpForm.hidden = kind !== 'mcp'
     sshForm.hidden = kind !== 'ssh'
     secretForm.hidden = kind !== 'secret'
@@ -203,7 +211,8 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     secretForm.reset()
     setKind()
     setSshAuth()
-    mcpForm.hidden = sshForm.hidden = secretForm.hidden = true
+    hassForm.reset()
+    hassForm.hidden = mcpForm.hidden = sshForm.hidden = secretForm.hidden = true
     showModalError('')
     if (vaultModal.open) vaultModal.close()
   }
@@ -313,15 +322,51 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
     secretForm.elements.value.focus()
   }
 
+  function renderHass(hass) {
+    const row = id('hass-row')
+    row.hidden = !hass
+    if (!hass) return
+    const open = () => {
+      hassForm.reset()
+      hassForm.elements.url.value = hass.url || ''
+      id('hass-revoke-note').hidden = !hass.connected
+      openFormModal('hass', 1814)
+      hassForm.elements[hass.connected ? 'token' : 'url'].focus()
+    }
+    const meta = document.createElement('div')
+    meta.className = 'vault-item-meta'
+    const title = document.createElement('strong')
+    title.textContent = t(1814)
+    meta.append(title)
+    if (!hass.connected) {
+      row.replaceChildren(meta, button(1817, open))
+      return
+    }
+    const url = document.createElement('span')
+    url.className = 'vault-item-sub'
+    url.textContent = hass.url
+    meta.append(url)
+    const disconnect = iconButton('×', t(223), () => {
+      confirmDelete(t(1814), t(1819), async () => {
+        await api('/integrations/hass/disconnect', {})
+        clearCheck('hass:home')
+        previousKey = undefined
+        await refresh()
+      })
+    }, 'danger')
+    row.replaceChildren(meta, statusCircle('ok', t(221)), rowActions(checkButton('hass','home'), editButton(open), disconnect))
+  }
+
   async function refresh() {
     if (!settingsDialog.open || !vaultActive) return
-    const { github, mcp = [], ssh = [], secrets = [] } = await api('/integrations')
+    const { github, hass, mcp = [], ssh = [], secrets = [] } = await api('/integrations')
     if (!settingsDialog.open || !vaultActive) return
-    const key = JSON.stringify([github, mcp, ssh, secrets, [...authorizationLinks], document.documentElement.lang])
+    const key = JSON.stringify([github, hass, mcp, ssh, secrets, [...authorizationLinks], document.documentElement.lang])
     if (key === previousKey) return
     previousKey = key
     checkButtons.clear()
 
+    renderHass(hass)
     const signingIn = github.state === 'pending'
     if (github.connected) {
       githubStatus.replaceChildren(statusCircle('ok', t(221)))
@@ -534,6 +579,15 @@ window.UtaruIntegrations = function ({ api, t, errorText, openVaultTab, confirmD
   id('vault-mcp-add').onclick = addMcp
   id('vault-ssh-add').onclick = addSsh
   id('vault-secret-add').onclick = addSecret
+  id('vault-hass-cancel').onclick = closeVaultModal
+  hassForm.onsubmit = event => {
+    event.preventDefault()
+    void submitModal(async () => {
+      const body = Object.fromEntries(new FormData(hassForm))
+      await api('/integrations/hass/connect', body)
+      clearCheck('hass:home')
+    })
+  }
   modalClose.onclick = closeVaultModal
   mcpCancel.onclick = closeVaultModal
   sshCancel.onclick = closeVaultModal

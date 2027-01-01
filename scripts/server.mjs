@@ -37,6 +37,7 @@ import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
 import { ProjectPolicy } from './project-policy.mjs'
+import { hassTools } from './shared-hass.mjs'
 import { GitHubProjects } from './github-projects.mjs'
 import { Bots } from './bots.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
@@ -614,6 +615,10 @@ function integrationOrigin(request) {
   throw new Fault('UTR-007', 'This request came from another website.', 403)
 }
 
+function revokeHass() {
+  for (const { key } of hassTools) policy.revoke(key)
+}
+
 async function integrationRequest(path, request, response) {
   if (request.method === 'GET') {
     if (path === '/api/integrations') return json(response, 200, await integrations.status())
@@ -633,6 +638,13 @@ async function integrationRequest(path, request, response) {
     case '/api/integrations/oauth/complete':
       if (!request.native) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       await integrations.finish(payload.state, payload.code)
+      break
+    case '/api/integrations/hass/connect':
+      await integrations.hass.connect(payload, revokeHass)
+      break
+    case '/api/integrations/hass/test': return json(response, 200, await integrations.hass.test())
+    case '/api/integrations/hass/disconnect':
+      integrations.hass.disconnect(revokeHass)
       break
     case '/api/integrations/github/login': integrations.github.login(); break
     case '/api/integrations/github/cancel': integrations.github.cancel(); break

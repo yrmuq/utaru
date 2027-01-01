@@ -545,6 +545,7 @@
               </div>
               <a id="github-device-link" href="https://github.com/login/device" target="_blank" rel="noopener noreferrer" data-text="226"></a>
             </div>
+            <div id="hass-row" class="integration-row" hidden></div>
           </div>
           <div class="vault-section">
             <div class="vault-section-header">
@@ -1030,6 +1031,18 @@
       <div class="vault-form-actions">
         <button type="submit" id="vault-mcp-submit" class="action primary" data-text="240"></button>
         <button type="button" id="vault-mcp-cancel" class="action" data-text="12"></button>
+      </div>
+    </form>
+    <form id="vault-hass-form" class="vault-form" autocomplete="off" hidden>
+      <div class="dialog-scroll">
+        <label><span data-text="1815"></span><input type="url" name="url" required maxlength="2048" placeholder="https://homeassistant.example.org" spellcheck="false"></label>
+        <label><span data-text="1816"></span><input name="token" type="password" required minlength="8" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
+        <p class="vault-item-sub" data-text="1818"></p>
+        <p class="vault-item-sub" id="hass-revoke-note" data-text="1833" hidden></p>
+      </div>
+      <div class="vault-form-actions">
+        <button type="submit" class="action primary" data-text="1817"></button>
+        <button type="button" id="vault-hass-cancel" class="action" data-text="12"></button>
       </div>
     </form>
     <form id="vault-ssh-form" class="vault-form" autocomplete="off" hidden>

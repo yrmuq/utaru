@@ -232,7 +232,10 @@ post('policy', { project, policy }, ok)
 post('security/log', { action: str.optional(), before: int.nullish(), through: int.nullish(),
   profile: str.optional(), project: str.optional(), tool: str.optional() }, securityJournal)
 post('security/settings', { retention: int.optional(), attempts: int.optional(), minutes: int.optional(), notify: bool.optional(), stop: bool.optional() }, securitySettings)
-get('integrations', {}, z.object({ github: object, mcp: records, ssh: records, secrets: records }))
+post('integrations/hass/connect', { url: str.max(2048), token: str.min(8).max(8192) }, ok)
+post('integrations/hass/test', {}, ok)
+post('integrations/hass/disconnect', {}, ok)
+get('integrations', {}, z.object({ github: object, hass: z.object({ connected: bool, url: str.optional(), tools: records.optional() }).optional(), mcp: records, ssh: records, secrets: records }))
 for (const action of ['login','cancel','logout']) post('integrations/github/' + action, {}, ok)
 const integrationOutputs = { mcp: mcpStatus, ssh: sshRecord, secrets: secretRecord }
 for (const [group, fields] of Object.entries({ mcp, ssh, secrets: secret })) {
