@@ -145,6 +145,9 @@ try {
     test -x /usr/local/bin/gh
     test -x /usr/local/bin/utaru-chrome-mcp
     test -x /usr/local/bin/chromium
+    test -s /opt/utaru/terminal/codemirror.js
+    test ! -e /opt/utaru/node_modules/esbuild
+    test ! -e /opt/utaru/node_modules/codemirror
     test ! -e /usr/bin/pebble
     test -e /var/lib/dpkg/status
     test "$(id -u coder)" = 1000
@@ -319,14 +322,15 @@ try {
     '/ui/bots.js', '/ui/auth-screen.js', '/ui/account-login.js', '/app.js']) {
     assert.ok(shellScripts.includes(script), script)
   }
-  for (const script of [...shellScripts, '/vendor/codemirror.js', '/vendor/mode-markdown.js']) {
+  for (const script of [...shellScripts, '/vendor/codemirror.js']) {
     const asset = await fetch(origin + script)
     assert.equal(asset.status, 200, script)
     assert.match(asset.headers.get('content-type'), /javascript/, script)
-    await asset.arrayBuffer()
+    if (script === '/vendor/codemirror.js') assert.match(await asset.text(), /UtaruPackageEditor/)
+    else await asset.arrayBuffer()
   }
   const shellStyles = [...markup.matchAll(/<link\b[^>]*\brel="stylesheet"[^>]*\bhref="(\/[^"]+)"/g)].map(match => match[1])
-  for (const style of ['/style.css', '/workspace.css', '/dialogs.css', '/web-chat.css', '/vendor/codemirror.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
+  for (const style of ['/style.css', '/workspace.css', '/dialogs.css', '/web-chat.css', '/bots.css', '/plugins.css', '/proxy.css', '/github-projects.css']) {
     assert.ok(shellStyles.includes(style), style)
   }
   for (const style of shellStyles) {

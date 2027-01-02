@@ -880,19 +880,61 @@
         btwBox.replaceChildren();
         return;
       }
-      const header = node('div', 'web-btw-header');
-      header.append(node('strong', '', `${t(1254)}: ${btwState.question}`));
-      const closeBtn = button('×', () => { btwState = null; renderBtw(); sizeDock(false); }, 'icon-btn');
+      const header = node('div', 'web-btw-head');
+      header.append(node('strong', '', t(1254)));
+      const closeBtn = button('×', () => {
+        btwState = null;
+        renderBtw();
+        sizeDock(false);
+        focusComposer();
+      }, 'icon-btn');
       closeBtn.title = t(27);
       closeBtn.setAttribute('aria-label', t(27));
       header.append(closeBtn);
       const body = node('div', 'web-btw-body');
-      if (btwState.loading) body.textContent = t(1206);
-      else if (btwState.error) body.append(node('p', 'web-btw-error', btwState.error));
-      else body.append(window.UtaruChatMarkup(btwState.answer || '', copy, active?.project));
+      body.setAttribute('aria-live', 'polite');
+      if (btwState.editing || btwState.error) {
+        const editor = node('form', 'web-btw-editor');
+        const field = node('textarea');
+        field.setAttribute('aria-label', t(1842));
+        field.placeholder = t(1842);
+        field.rows = 2;
+        field.maxLength = 8000;
+        field.value = btwState.question;
+        const submit = node('button', 'action', t(312));
+        submit.type = 'submit';
+        const validate = () => { submit.disabled = !field.value.trim(); };
+        field.oninput = validate;
+        validate();
+        editor.onsubmit = event => { event.preventDefault(); void askBtw(field.value); };
+        field.onkeydown = event => {
+          if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+          event.preventDefault();
+          if (!submit.disabled) editor.requestSubmit();
+        };
+        editor.append(field, submit);
+        if (btwState.error) body.append(node('p', 'web-btw-error', btwState.error));
+        body.append(editor);
+      } else {
+        body.append(node('div', 'web-btw-q', btwState.question));
+        if (btwState.loading) body.append(node('span', '', t(1206)));
+        else body.append(window.UtaruChatMarkup(btwState.answer || '', copy, active?.project));
+      }
       btwBox.replaceChildren(header, body);
       btwBox.hidden = false;
+      btwBox.onkeydown = event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeBtn.click(); }
+      };
       sizeDock(false);
+    }
+
+    function openBtw() {
+      if (!active?.id) return;
+      if (!btwState?.editing && !btwState?.loading && !btwState?.error) {
+        btwState = { editing: true, question: '' };
+        renderBtw();
+      }
+      btwBox.querySelector('textarea')?.focus();
     }
 
     async function askBtw(question) {
@@ -907,7 +949,7 @@
         btwState = { question: res.question || btwState.question, loading: false, answer: res.answer || '', error: '' };
       } catch (error) {
         if (active?.id !== id || btwState !== request) return;
-        btwState = { question: btwState.question, loading: false, answer: '', error: error.message || String(error) };
+        btwState = { question: request.question, error: errorText(error) || error.message || String(error) };
       }
       renderBtw();
     }
@@ -1403,6 +1445,10 @@
         if (supported.includes(name)) {
           row.append(button(command, () => {
             commandList.hidePopover();
+            if (name === 'btw') {
+              openBtw();
+              return;
+            }
             if (name === 'diff' && onOpenDiff && active?.project) {
               onOpenDiff(active.project);
               return;
@@ -2393,13 +2439,15 @@
       }
       if (name === 'btw') {
         const question = text.trimStart().slice(name.length + 1).trim();
-        if (!question) return;
+        if (question.length > 8000) return report({ code: 'UTR-245' });
+        if (btwState?.loading) return;
         saved.text = '';
         input.value = '';
         scheduleDraftSync(active, saved, true);
         fitDraft();
         updateControls();
-        void askBtw(question);
+        if (question) void askBtw(question);
+        else openBtw();
         return;
       }
       if (name && (draft.files.length || draft.skills.length)) {
@@ -2941,6 +2989,14 @@
         skillsList.dispatchEvent(new CustomEvent('submenu-position'));
       } catch (error) { report(error); }
     }
+    const addBtw = byId('add-btw');
+    addBtw.onclick = () => {
+      addList.hidePopover();
+      openBtw();
+    };
+    addList.addEventListener('beforetoggle', event => {
+      if (event.newState === 'open') addBtw.hidden = scheduleDialog.open || provider !== 'codex';
+    });
     addList.addEventListener('toggle', event => {
       if (event.newState === 'open') {
         skillsList.replaceChildren(node('span', 'web-menu-option', '…'));

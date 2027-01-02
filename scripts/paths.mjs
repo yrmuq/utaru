@@ -1,7 +1,7 @@
 import { lstatSync } from 'node:fs'
 
 export const PROJECTS = '/projects'
-export const PROVIDERS = new Set(['antigravity', 'codex'])
+export const PROVIDERS = new Set(['antigravity', 'codex', 'grok'])
 export const LEGACY_ANIMAL_AVATARS = ['fox', 'deer', 'bear', 'rabbit', 'panda', 'otter', 'owl', 'frog', 'dog', 'raccoon']
 export const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const EMOJI_PATTERN = /\p{Extended_Pictographic}|\p{Regional_Indicator}|[#*0-9]\uFE0F?\u20E3/u

@@ -7,6 +7,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { test } from 'node:test'
 import { State } from '../scripts/state.mjs'
 import { botCancelled, commandFor, runHeadless } from '../scripts/headless.mjs'
+
+test('only side questions use a temporary Codex session', () => {
+  const options = { message: 'question', mode: 'read-only' }
+  assert.ok(commandFor('codex', { ...options, sideQuestion:true }).args.includes('--ephemeral'))
+  assert.ok(!commandFor('codex', options).args.includes('--ephemeral'))
+  assert.ok(!commandFor('codex', { ...options, conversation:'existing' }).args.includes('--ephemeral'))
+})
 import { Webhook } from '../scripts/webhook.mjs'
 
 const first = 'ce1256e5-306e-493a-b770-d552be5e31c3'

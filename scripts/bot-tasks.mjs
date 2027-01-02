@@ -16,7 +16,7 @@ const short = (s, max = 120) => (typeof s === 'string' && s.trim() && s.length <
 
 export function botModels(input, invalid, partial = false) {
   const settings = {}
-  for (const provider of ['codex', 'antigravity']) {
+  for (const provider of ['codex', 'antigravity', 'grok']) {
     const model = input[provider] ?? ''
     if (typeof model !== 'string' || (model && !modelPattern.test(model))) invalid()
     const key = provider + 'Effort'

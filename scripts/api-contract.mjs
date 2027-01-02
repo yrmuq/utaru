@@ -7,7 +7,7 @@ const bool = z.boolean()
 const int = z.int()
 const uuid = str.regex(UUID)
 const project = str.min(1).max(160)
-const provider = z.enum(['codex', 'antigravity'])
+const provider = z.enum(['codex', 'antigravity', 'grok'])
 const strings = z.array(str)
 const object = z.looseObject({})
 const records = z.array(object)
@@ -77,7 +77,7 @@ const botConfig = z.looseObject({ ...name, alias: str.optional(), avatar: z.unio
   memory: int.optional(), retention: str.optional(), ttl: int.optional(), policy: z.enum(['wait','parallel','worktree']).optional(),
   weekly: int.optional(), five: int.optional(), accounts: strings.optional(), skills: strings.optional(), grants: strings.optional(),
   writable: bool.optional(), privateFiles: bool.optional(), webSearch: bool.optional(), alerts: strings.optional(), codex: str.optional(),
-  codexEffort: str.optional(), antigravity: str.optional(), antigravityEffort: str.optional() })
+  codexEffort: str.optional(), antigravity: str.optional(), antigravityEffort: str.optional(), grok: str.optional(), grokEffort: str.optional() })
 const taskConfig = z.looseObject({ ...name, project, message: str.optional(), enabled: bool.optional(), webhook: bool.optional(),
   trigger: str, service: str.optional(), overrides: object.optional(), every: int.optional(), time: str.optional(),
   date: str.optional(), days: z.array(int).optional(), combine: bool.optional(), latest: bool.optional() })
@@ -173,7 +173,7 @@ post('profiles/{profile}/theme', { theme: str.nullable() }, themeSelection)
 get('usage/{profile}', refresh, z.looseObject({ windows: records, issue: str.optional(), signedIn: bool.optional() }))
 post('usage/{profile}/reset', { idempotencyKey: uuid }, z.looseObject({ outcome: str, usage: object }))
 post('cli/update', { provider }, ok)
-post('projects', { ...binding, policy: policy.optional() }, ok)
+post('projects', { ...binding, policy: policy.optional(), revision: str.optional() }, ok)
 post('projects/bind', binding, ok)
 post('projects/reorder', { ...binding, before: str.nullish() }, ok)
 post('projects/note', { name: project, note: str }, ok)
@@ -227,12 +227,15 @@ post('schedule', { ...scope, ...clock }, schedule)
 post('schedule/update', { ...session, ...scope, ...clock, originalRunAt: int.optional() }, schedule)
 post('schedule/delete', { ...session, ...scope }, schedule)
 get('skills', { project: project.optional() }, z.array(z.object({ name: str, path: str })))
-get('policy', { project: project.optional() }, z.object({ catalog: object, policy }))
-post('policy', { project, policy }, ok)
+get('policy', { project: project.optional() }, z.object({ catalog: object, policy, revision: str }))
+post('policy', { project, policy, revision: str.optional() }, ok)
 post('security/log', { action: str.optional(), before: int.nullish(), through: int.nullish(),
   profile: str.optional(), project: str.optional(), tool: str.optional() }, securityJournal)
 post('security/settings', { retention: int.optional(), attempts: int.optional(), minutes: int.optional(), notify: bool.optional(), stop: bool.optional() }, securitySettings)
-get('integrations', {}, z.object({ github: object, mcp: records, ssh: records, secrets: records }))
+post('integrations/hass/connect', { url: str.max(2048), token: str.min(8).max(8192) }, ok)
+post('integrations/hass/test', {}, ok)
+post('integrations/hass/disconnect', {}, ok)
+get('integrations', {}, z.object({ github: object, hass: z.object({ connected: bool, generation: str.optional(), url: str.optional(), tools: records.optional() }).optional(), mcp: records, ssh: records, secrets: records }))
 for (const action of ['login','cancel','logout']) post('integrations/github/' + action, {}, ok)
 const integrationOutputs = { mcp: mcpStatus, ssh: sshRecord, secrets: secretRecord }
 for (const [group, fields] of Object.entries({ mcp, ssh, secrets: secret })) {

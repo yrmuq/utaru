@@ -37,6 +37,7 @@ import { Plugins } from './plugins.mjs'
 import { skillIndex } from './skill-index.mjs'
 import { MessageScheduler } from './scheduler.mjs'
 import { ProjectPolicy } from './project-policy.mjs'
+import { hassTools } from './shared-hass.mjs'
 import { GitHubProjects } from './github-projects.mjs'
 import { Bots } from './bots.mjs'
 import { formatWallTime, resolveScheduledRunAt, serverTimezone } from './schedule-time.mjs'
@@ -124,6 +125,10 @@ function scopeOf(request) {
   return token === undefined ? policy.scopes.get(chat) : null
 }
 integrations.mayDiscover = (ctx,key) => policy.allowed(scopeOf(ctx)?.info,key)
+integrations.onHassWrite = ctx => {
+  const job = ctx.chat.startsWith('bot-') && scopeOf(ctx)?.info
+  if (job) job.hassWrite = true
+}
 integrations.setAuthorizer(request => policy.authorize(scopeOf(request),request))
 policy.onChange = (project,removed,changed) => {
   for (const approval of bots.approvals.values()) {
@@ -220,9 +225,9 @@ const bots = new Bots({ state, sandbox, sessions, usage, notifications, github: 
 const remote = new RemoteControl(state, sandbox, sessions)
 const releases = new Releases(state, sandbox, sessions, remote)
 releases.onVersionChanged = provider => {
-  if (provider !== 'antigravity') return
+  if (!['grok', 'antigravity'].includes(provider)) return
   const profiles = state.profiles().filter(profile => profile.provider === provider)
-  usage.antigravityUpdated(profiles)
+  usage.providerUpdated(provider, profiles)
   for (const profile of profiles) accountAuth.invalidateCheck(profile.id)
   native.changes.change('usage')
 }
@@ -269,6 +274,9 @@ sessions.onClosed = session => {
     if (login?.session?.id === session.id) {
       login.closedAt ??= Date.now()
       login.exitCode = session.exitCode
+      if (session.loginError && login.stage === 'ready') {
+        Object.assign(login, { stage: 'failed', code: session.loginError })
+      }
     }
     accountAuth.forget(session.profile)
     usage.forget(session.profile)
@@ -486,7 +494,7 @@ function loginProgress(id) {
   const meta = { view: login.view, loginMethod: login.loginMethod, attempt: login.attempt }
   if (login.view === 'utaru' && login.stage === 'ready') {
     if (accountAuth.status(profile, true)) {
-      if (!login.closedAt && profile.provider === 'codex') usage.forget(id)
+      if (!login.closedAt && profile.provider !== 'antigravity') usage.forget(id)
       login.stage = 'complete'
       void sessions.stopAndWait(login.session.id)
     } else {
@@ -552,11 +560,7 @@ for (const font of ['inter-latin', 'inter-cyrillic', 'onest-latin', 'onest-cyril
 assets.set('/ui/proxy.js', 'terminal/ui/proxy.js')
 assets.set('/proxy.css', 'terminal/proxy.css')
 assets.set('/ui/packages.js', 'terminal/ui/packages.js')
-assets.set('/vendor/codemirror.js', 'node_modules/codemirror/lib/codemirror.js')
-assets.set('/vendor/codemirror.css', 'node_modules/codemirror/lib/codemirror.css')
-for (const mode of ['xml', 'markdown', 'javascript', 'yaml', 'python', 'shell', 'css', 'htmlmixed']) {
-  assets.set('/vendor/mode-' + mode + '.js', 'node_modules/codemirror/mode/' + mode + '/' + mode + '.js')
-}
+assets.set('/vendor/codemirror.js', 'terminal/codemirror.js')
 assets.set('/ui/plugins.js', 'terminal/ui/plugins.js')
 assets.set('/ui/project-policy.js', 'terminal/ui/project-policy.js')
 assets.set('/plugins.css', 'terminal/plugins.css')
@@ -614,6 +618,10 @@ function integrationOrigin(request) {
   throw new Fault('UTR-007', 'This request came from another website.', 403)
 }
 
+function revokeHass() {
+  for (const { key } of hassTools) policy.revoke(key)
+}
+
 async function integrationRequest(path, request, response) {
   if (request.method === 'GET') {
     if (path === '/api/integrations') return json(response, 200, await integrations.status())
@@ -633,6 +641,13 @@ async function integrationRequest(path, request, response) {
     case '/api/integrations/oauth/complete':
       if (!request.native) throw new Fault('UTR-005', 'This page or asset could not be found.', 404)
       await integrations.finish(payload.state, payload.code)
+      break
+    case '/api/integrations/hass/connect':
+      await integrations.hass.connect(payload, revokeHass)
+      break
+    case '/api/integrations/hass/test': return json(response, 200, await integrations.hass.test())
+    case '/api/integrations/hass/disconnect':
+      integrations.hass.disconnect(revokeHass)
       break
     case '/api/integrations/github/login': integrations.github.login(); break
     case '/api/integrations/github/cancel': integrations.github.cancel(); break
@@ -885,7 +900,9 @@ const server = createServer(async (request, response) => {
     }
     if (method === 'GET' && path === '/api/policy') {
       const project = new URL(request.url, 'http://localhost').searchParams.get('project')
-      return json(response,200,{ catalog:await policy.catalog(), policy:policy.read(project) })
+      const catalog = await policy.catalog()
+      const value = policy.read(project)
+      return json(response,200,{ catalog, policy:value, revision:policy.revision(value) })
     }
     if (!request.native && path === '/api/storage/maintenance' && ['GET', 'POST'].includes(method)) {
       const care = shared.builds?.care
@@ -1051,7 +1068,10 @@ const server = createServer(async (request, response) => {
     if (path === '/api/security/log') return json(response,200,policy.journal(payload))
     if (path === '/api/policy') {
       const value = await policy.validate(payload.policy)
-      await state.serial(() => policy.change(payload.project,value))
+      await state.serial(() => {
+        policy.checkRevision(payload.project, value, payload.revision)
+        policy.change(payload.project,value)
+      })
       return json(response,200,{ ok:true })
     }
     if (path === '/api/plugins') return json(response, 200, await plugins.api(payload))
@@ -1119,6 +1139,7 @@ const server = createServer(async (request, response) => {
         writable: false,
         message: prompt,
         mode: 'read-only',
+        sideQuestion: true,
         model: activeModel,
       }, { onConversation: () => {}, signal: controller.signal, timeout: 60_000 })
       if (res.error && !res.response) throw new Fault('UTR-009', res.error, 502)
@@ -1163,9 +1184,9 @@ const server = createServer(async (request, response) => {
     else if (path === '/api/profiles/conversations') {
       const owner = state.profile(payload.profile)
       const action = payload.action || 'list'
-      if (owner.provider === 'codex') {
+      if (owner.provider === 'codex' || owner.provider === 'grok') {
         if (action !== 'list') throw new Fault('UTR-241', 'This chat option is unavailable.')
-        result = codexConversations(join(data, owner.folder))
+        result = owner.provider === 'grok' ? await sandbox.metadata(owner, 'storage') : codexConversations(join(data, owner.folder))
       } else {
       if (owner.provider !== 'antigravity') throw new Fault('UTR-241', 'This chat option is unavailable.')
       const listArgs = ['conversations', 'list', '--limit', '0', '--sort', 'size']
@@ -1278,6 +1299,7 @@ const server = createServer(async (request, response) => {
           break
         case '/api/projects': {
           const value = await policy.validate(payload.policy)
+          policy.checkRevision(null, value, payload.revision)
           state.create(payload.name, payload.profile ?? null, payload.list ?? null)
           policy.write(payload.name,value)
           void sandbox.refreshSharedPackageAccess()

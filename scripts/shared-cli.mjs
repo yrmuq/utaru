@@ -103,7 +103,62 @@ Usage:
 `)
 }
 
-if (action === 'gh') {
+async function hassCommand([action, first, second, third, ...extra]) {
+  if (!action || ['-h', '--help', 'help'].includes(action)) {
+    console.log([
+      'utaru-hass permissions | states [ENTITY] | automations | dashboards',
+      'utaru-hass states --prefix light. | automations --prefix script.    Narrow large lists by entity ID prefix.',
+      'utaru-hass dashboard PATH    Read the current revision and config. Use lovelace for the default dashboard.',
+      'utaru-hass save PATH REVISION    Read the whole new dashboard config as JSON from stdin. Keeps 10 backups.',
+      'utaru-hass backups PATH | restore PATH CURRENT_REVISION BACKUP_ID',
+      'utaru-hass backup PATH BACKUP_ID    Export a redacted copy even if the live dashboard is unreadable.',
+      'utaru-hass automation ENTITY SERVICE    turn_on, turn_off, toggle or trigger. Scenes use turn_on.',
+      'utaru-hass device ENTITY SERVICE [JSON]    One entity only, e.g. light.desk turn_on',
+      '  Light: brightness, brightness_pct, rgb_color, color_temp_kelvin, transition. Fan: set_percentage.',
+      '  Cover: open_cover, close_cover, stop_cover, set_cover_position. Climate: set_temperature, set_hvac_mode.',
+      '  Also supports switches, locks, media players, vacuums, valves, buttons, numbers and selectors.',
+      '  Provide only service parameters. Entity, area and device overrides are rejected.',
+      'utaru-hass restart    Restart Home Assistant. Never retry a write without checking its outcome.',
+    ].join('\n'))
+    return
+  }
+  let request
+  if (['states', 'automations'].includes(action) && first === '--prefix') {
+    if (!second || third !== undefined) throw new Error()
+    request = { action, prefix: second }
+  } else if (['states', 'permissions', 'automations', 'dashboards', 'restart'].includes(action)) {
+    request = { action, entity: first }
+    if (second !== undefined) throw new Error()
+  } else if (action === 'backup') {
+    if (third !== undefined) throw new Error()
+    request = { action, path: first, backup: second }
+  } else if (['dashboard','backups','restore','save'].includes(action)) {
+    request = { action, path: first, revision: second, backup: third }
+    if (action === 'save') {
+      let raw = ''
+      for await (const part of process.stdin.setEncoding('utf8')) {
+        raw += part
+        if (raw.length > 1024 * 1024) throw new Error()
+      }
+      request.config = JSON.parse(raw)
+    }
+  } else if (['device','automation'].includes(action)) {
+    request = { action, entity: first, service: second, data: third === undefined ? undefined : JSON.parse(third) }
+  } else throw new Error()
+  if (extra.length) throw new Error()
+  const response = await broker('hass ' + JSON.stringify(request))
+  if (response.error) {
+    console.error(response.error)
+    process.exitCode = 1
+  } else console.log(JSON.stringify(response.result, null, 2))
+}
+
+if (action === 'hass') {
+  await hassCommand(args).catch(() => {
+    console.error('Check utaru-hass --help and the current project session. If a command was sent, confirm its result before retrying.')
+    process.exitCode = 1
+  })
+} else if (action === 'gh') {
   const detail = args.filter(arg => !arg.startsWith('-')).slice(0, 4).join(' ')
   const reply = await broker('github ' + JSON.stringify({ detail })).catch(() => '')
   if (reply && typeof reply === 'object' && reply.error) {

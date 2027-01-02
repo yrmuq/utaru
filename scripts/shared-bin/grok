@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /core/cli/grok/.local/bin/grok "$@"

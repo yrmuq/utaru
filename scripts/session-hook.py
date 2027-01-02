@@ -21,6 +21,8 @@ BUILTIN_VAULT_SKILL = BUILTIN_SKILLS_ROOT / "utaru-vault"
 
 def ensure_vault_skill(provider):
     home = Path.home()
+    if provider == "grok":
+        return
     if provider == "antigravity":
         config = home / ".gemini" / "config"
         manifest = config / "skills.json"
@@ -54,6 +56,9 @@ def prepare_skills(provider):
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     with (runtime / "utaru-config.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if provider == "grok":
+            prepare_grok(home, {})
+            return
         if provider == "antigravity":
             config = home / ".gemini" / "config"
             sync_shared_mcp(config)
@@ -99,6 +104,8 @@ def account_orchestrator(values):
 
 
 def account_theme(provider, values):
+    if provider == "grok":
+        return None
     if provider == "codex":
         path = Path(os.environ["CODEX_HOME"]) / "config.toml"
         settings = tomllib.loads(path.read_text()) if path.exists() else {}
@@ -184,7 +191,7 @@ def format_toml_value(value):
     return json.dumps(str(value))
 
 
-def sync_codex_plugin_mcp(text, mcp_map):
+def sync_codex_plugin_mcp(text, mcp_map, headers_key="http_headers"):
     start_marker = "# BEGIN UTARU PLUGIN MCP"
     end_marker = "# END UTARU PLUGIN MCP"
     pattern = re.compile(r"\n*" + re.escape(start_marker) + r"[\s\S]*?" + re.escape(end_marker) + r"\n*", re.M)
@@ -206,7 +213,7 @@ def sync_codex_plugin_mcp(text, mcp_map):
             for ek, ev in cfg["env"].items():
                 lines.append(f'{json.dumps(ek)} = {format_toml_value(ev)}')
         if cfg.get("headers"):
-            lines.append(f'[mcp_servers.{json.dumps(key)}.http_headers]')
+            lines.append(f'[mcp_servers.{json.dumps(key)}.{headers_key}]')
             for hk, hv in cfg["headers"].items():
                 lines.append(f'{json.dumps(hk)} = {format_toml_value(hv)}')
         blocks.append("\n".join(lines))
@@ -216,6 +223,45 @@ def sync_codex_plugin_mcp(text, mcp_map):
     return cleaned + section
 
 
+def prepare_grok(home, plugin_ext):
+    path = home / ".grok" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = path.read_text() if path.exists() else ""
+    settings = tomllib.loads(text)
+    original = text
+    isolated = os.environ.get("GROK_HOME")
+    if isolated:
+        # Only the generated configuration is per launch. Keep the native history and shared skills.
+        (path.parent / "agent-host").mkdir(mode=0o700, exist_ok=True)
+        for folder in ("agent-host", "skills"):
+            (Path(isolated) / folder).symlink_to(path.parent / folder, target_is_directory=True)
+        path = Path(isolated) / "config.toml"
+    if "skills" not in settings:
+        text += '\n[skills]\npaths = ["/skills", "/opt/utaru/scripts/agent-skills"]\n'
+    if "cli" not in settings:
+        text += '\n[cli]\nauto_update = false\nuse_leader = false\n'
+    servers = {"chrome-devtools": {"command": "/usr/local/bin/utaru-chrome-mcp"}}
+    catalog = Path(os.environ.get("UTARU_SHARED_AUTH_DIR") or "/run/utaru/shared-auth") / "mcp.json"
+    if catalog.exists():
+        for item in json.loads(catalog.read_text()):
+            servers["utaru-" + item["name"]] = {
+                "command": "/usr/local/bin/node",
+                "args": [SHARED_MCP_SCRIPT, item["kind"], item["name"]],
+            }
+    if isolated or os.environ.get("UTARU_BOT_SESSION") == "1":
+        servers.update(plugin_ext.get("mcp", {}))
+    updated = sync_codex_plugin_mcp(text, servers, "headers")
+    if isolated and os.environ.get("UTARU_GROK_CONVERSATION"):
+        for event in ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "StopFailure", "SessionEnd"):
+            command = f"/usr/bin/python3 {SCRIPT} grok-event {event}"
+            updated += f'\n[[hooks.{event}]]\nhooks = [{{type = "command", command = "{command}", timeout = 3}}]\n'
+    tomllib.loads(updated)
+    if isolated or updated != original:
+        with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as pending:
+            pending.write(updated)
+        os.replace(pending.name, path)
+
+
 def prepare(provider):
     home = Path.home()
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
@@ -223,7 +269,9 @@ def prepare(provider):
     with (runtime / "utaru-config.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ensure_vault_skill(provider)
-        if provider == "antigravity":
+        if provider == "grok":
+            prepare_grok(home, plugin_ext)
+        elif provider == "antigravity":
             config = home / ".gemini" / "config"
             hooks_path = config / "hooks.json"
             hooks = json.loads(hooks_path.read_text()) if hooks_path.exists() else {}
@@ -454,18 +502,26 @@ def handle_drafts(event, payload, chat, output, runtime):
         pass  # Missing draft state must not affect status reporting.
 
 
-def publish(event):
+def publish(event, grok=False):
     session = os.environ.get("UTARU_SESSION_ID", "")
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if event in ("shell-idle", "shell-working"):
         payload = {}
     else:
         payload = json.load(sys.stdin)
-    identifier = payload.get("conversationId") or payload.get("session_id")
-    output = plugin_context(event, payload, identifier, runtime)
-    output = portable_output(event, payload, identifier, output)
-    if output or "hookEventName" in payload:
-        print(json.dumps(output, ensure_ascii=False))
+    if grok:
+        identifier = os.environ.get("UTARU_GROK_CONVERSATION", "")
+        current = payload.get("session_id") or payload.get("sessionId") or os.environ.get("GROK_SESSION_ID")
+        if (not CONVERSATION.fullmatch(identifier) or (current and current != identifier)
+                or payload.get("parent_session_id") or payload.get("is_subagent")):
+            return
+        output = {}
+    else:
+        identifier = payload.get("conversationId") or payload.get("session_id")
+        output = plugin_context(event, payload, identifier, runtime)
+        output = portable_output(event, payload, identifier, output)
+        if output or "hookEventName" in payload:
+            print(json.dumps(output, ensure_ascii=False))
     if (event in ("PreInvocation", "Stop") and runtime and payload.get("conversationId")
             and CONVERSATION.fullmatch(identifier) and re.fullmatch(r"/core/agy-[1-9]\d*", str(Path.home()))):
         handle_drafts(event, payload, identifier, output, Path(runtime))
@@ -478,11 +534,11 @@ def publish(event):
         "SessionStart": "ready", "UserPromptSubmit": "working", "PreInvocation": "working",
         "PermissionRequest": "waiting", "PreToolUse": "working", "PostToolUse": "working",
         "Stop": "working" if payload.get("fullyIdle") is False else "idle",
-        "Interrupt": "idle", "shell-idle": "idle", "shell-working": "working",
+        "StopFailure": "idle", "SessionEnd": "idle", "Interrupt": "idle", "shell-idle": "idle", "shell-working": "working",
     }[event]
     update = {"state": state, "at": time.time_ns() // 1_000_000,
               "chat": identifier if identifier and CONVERSATION.fullmatch(identifier) else None}
-    if event == "Stop" and state == "idle":
+    if event in ("Stop", "StopFailure") and state == "idle":
         # Pass only the failure category, never provider diagnostics or assistant prose.
         error = payload.get("error")
         reason = " ".join(str(value) for value in (error, payload.get("errorCode"), payload.get("error_code")) if value)
@@ -507,7 +563,7 @@ try:
     elif sys.argv[1] == "orchestrator":
         print(json.dumps({"orchestrator": account_orchestrator(sys.argv[2:])}))
     else:
-        publish(sys.argv[2])
+        publish(sys.argv[2], grok=sys.argv[1] == "grok-event")
 except (KeyError, OSError, TypeError, ValueError):
     if sys.argv[1] == "skills":
         sys.exit("UTR-060: Could not configure shared skills.")
@@ -515,5 +571,7 @@ except (KeyError, OSError, TypeError, ValueError):
         sys.exit("UTR-079: Could not read or save the account theme.")
     if sys.argv[1] == "prepare":
         print("UTR-060: Could not configure account integrations.", file=sys.stderr)
+        if sys.argv[2] == "grok":
+            sys.exit(1)
     if sys.argv[1] == "mcp":
         print("UTR-096: Could not configure shared MCP for Antigravity.", file=sys.stderr)

@@ -98,6 +98,12 @@ function windowLabel(mins) {
 }
 
 export function quotaWindows(provider, data) {
+  if (provider === 'grok') {
+    const { usedPercent, status, period, resetsAt } = data ?? {}
+    if (status !== 'ok' || !Number.isFinite(usedPercent) || usedPercent < 0 || usedPercent > 100 ||
+        !['weekly', 'monthly'].includes(period)) return []
+    return [{ remaining: Math.round(100 - usedPercent), label: period === 'weekly' ? '1w' : 'monthly', resetAt: resetAt(resetsAt) }]
+  }
   if (provider === 'codex') {
     const snapshot = data?.rateLimitsByLimitId?.codex ?? data?.rateLimits
     return [snapshot?.primary, snapshot?.secondary].filter(bucket => bucket && Number.isFinite(bucket.usedPercent))
@@ -196,9 +202,13 @@ export class Usage {
   }
 
   antigravityUpdated(profiles) {
-    this.#flags.delete('antigravity')
+    this.providerUpdated('antigravity', profiles)
+  }
+
+  providerUpdated(target, profiles) {
+    this.#flags.delete(target)
     for (const { id, provider } of profiles) {
-      if (provider !== 'antigravity') continue
+      if (provider !== target) continue
       // Discard pending reads from the old CLI, but keep server-imposed rate limits.
       this.#bump(id)
       this.#inFlight.delete(id)
@@ -273,7 +283,7 @@ export class Usage {
           const code = error.code == null || /^[\w-]{1,40}$/.test(error.code) ? error.code : undefined
           console.warn('UTR-183', profile.id, profile.provider, 'Unclassified usage failure.', { code, signal: error.signal })
         }
-        const signedOut = issue === 'auth' && (profile.provider !== 'antigravity' || explicitlySignedOut(error) ||
+        const signedOut = issue === 'auth' && (profile.provider === 'codex' || explicitlySignedOut(error) ||
           /\b(?:invalid_grant|invalid_token|unauthenticated|401 Unauthorized|token (?:has )?expired)\b/i.test(detail))
         const setup = signedOut && checkingSignIn && cached?.signedIn !== true
         return { windows: [], issue: setup ? 'setup' : issue, signedIn: signedOut ? false : agyVerified || undefined,
@@ -332,6 +342,22 @@ export class Usage {
 
   async #query(profile, deadline, stream = false) {
     if (!existsSync(this.sandbox.binary(profile.provider))) return { windows: [], issue: 'setup', signedIn: false, missingCli: true }
+    if (profile.provider === 'grok') {
+      let data
+      try {
+        const { stdout } = await this.sandbox.runCli(profile, ['usage', '--json'])
+        data = JSON.parse(stdout)
+      } catch (error) {
+        // A plan can deny access to billing data even when the device is signed in.
+        if (quotaIssue(error) === 'auth' && !explicitlySignedOut(error) && /\b403\b/.test(error.stderr || error.message)) {
+          return { windows: [], issue: 'no-quota', detail: usageErrorDetail(error) }
+        }
+        throw error
+      }
+      const windows = quotaWindows('grok', data)
+      const spend = data?.payAsYouGo?.mode === 'limited' ? extractCodexSpend({ spend: data.payAsYouGo }) : null
+      return { windows, signedIn: true, ...(spend && { spend }), ...(!windows.length && { issue: 'no-quota' }) }
+    }
     if (profile.provider === 'antigravity') {
       const keyringUnavailable = await this.sandbox.bus(profile).then(() => false, () => true)
       const args = stream ? ['usage', '--output-format', 'stream-json'] : ['usage', '--json']

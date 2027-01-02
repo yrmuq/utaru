@@ -75,7 +75,7 @@ def tracked_drafts(home, chat, previous=None):
 
 def prepare(core, folder, uid):
     """Prepare the account before login, without creating an archive of personal data."""
-    if not re.fullmatch(r'(?:agy|codex)-[1-9]\d*', folder) or not 20001 <= uid <= 59999:
+    if not re.fullmatch(r'(?:agy|codex|grok)-[1-9]\d*', folder) or not 20001 <= uid <= 59999:
         raise ValueError('Invalid account')
     home = core / folder
     if not real_dir(home) or not real_dir(core):
@@ -168,7 +168,9 @@ def prepare(core, folder, uid):
             os.replace(pending.name, path)
 
     lock('.agents/skills', 'skills')
-    if folder.startswith('codex-'):
+    if folder.startswith('grok-'):
+        lock('.grok/skills', 'skills', {'utaru-vault': VAULT})
+    elif folder.startswith('codex-'):
         lock('.codex/skills', 'skills', {'.system': SYSTEM, 'utaru-vault': VAULT})
         lock('.codex/memories', 'memory')
     else:

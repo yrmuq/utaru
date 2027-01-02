@@ -765,11 +765,12 @@ export function antigravityPermissionRule(toolCall, meta) {
   return { kind, signature, title: title || kind }
 }
 
-export class AntigravityChat {
+class AcpChat {
   constructor(sandbox, profile, context) {
     this.sandbox = sandbox
     this.profile = profile
     this.context = context
+    this.grok = profile.provider === 'grok'
     this.turbo = false
     this.toolCalls = new Map()
     this.replayMessages = new Map()
@@ -782,10 +783,11 @@ export class AntigravityChat {
   }
 
   #spawnRpc() {
-    return new StdioRPC(this.sandbox.spawnCli(this.profile, ['acp'], {
+    const args = this.grok ? ['--no-auto-update', 'agent', '--no-leader', 'stdio'] : ['acp']
+    return new StdioRPC(this.sandbox.spawnCli(this.profile, args, {
       project: this.context.info.project, writable: this.context.info.writable, captureStderr: true, prepareChat: true, storageSession: this.context.info.id,
       authSocketDir: this.context.chatSocket?.dir, authSocketPath: this.context.chatSocket?.socketPath,
-    }), { label: 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
+    }), { label: this.grok ? 'Grok ACP' : 'Antigravity ACP', jsonrpc: true, notify: (method, params) => this.event(method, params),
       respond: (method, params, id) => this.request(method, params, id) })
   }
 
@@ -823,20 +825,25 @@ export class AntigravityChat {
   }
 
   acpHttpMcpConfig() {
-    if (!this.canHttpMcp || !this.context.info?.project) return { mcpServers: [], eagerMcpServers: [] }
+    if ((!this.grok && !this.canHttpMcp) || !this.context.info?.project) return { mcpServers: [], eagerMcpServers: [] }
     const active = this.sandbox?.shared?.pluginIndex?.activePlugins?.(this.context.info.project) ?? []
     const mcpServers = []
     const eagerMcpServers = []
     for (const plugin of active) {
       if (!plugin.mcp || typeof plugin.mcp !== 'object') continue
       for (const [name, cfg] of Object.entries(plugin.mcp)) {
-        if (!cfg || typeof cfg.url !== 'string' || !/^https?:\/\//i.test(cfg.url) || cfg.command) continue
         const serverName = `utaru-plugin-${plugin.id}-${name}`
+        if (this.grok && typeof cfg?.command === 'string') {
+          const env = Object.entries(cfg.env ?? {}).filter(([, value]) => typeof value === 'string').map(([name, value]) => ({ name, value }))
+          mcpServers.push({ name: serverName, command: cfg.command, args: (cfg.args ?? []).map(String), env })
+          continue
+        }
+        if (!this.canHttpMcp || typeof cfg?.url !== 'string' || !/^https?:\/\//i.test(cfg.url) || cfg.command) continue
         const headers = cfg.headers && typeof cfg.headers === 'object'
           ? Object.entries(cfg.headers).filter(([k, v]) => typeof k === 'string' && typeof v === 'string').map(([k, v]) => ({ name: k, value: v }))
           : []
         mcpServers.push({ type: 'http', name: serverName, url: cfg.url, headers })
-        if (cfg.eager === true) eagerMcpServers.push(serverName)
+        if (!this.grok && cfg.eager === true) eagerMcpServers.push(serverName)
       }
     }
     return { mcpServers, eagerMcpServers }
@@ -849,6 +856,9 @@ export class AntigravityChat {
       clientInfo: { name: 'utaru', title: 'Utaru', version: '1' },
     })
     if (result?.protocolVersion !== 1) throw new Fault('UTR-243', 'The installed CLI uses an unsupported chat protocol.', 502)
+    if (this.grok && result.authMethods?.some(method => method.id === 'cached_token')) {
+      await this.rpc.request('authenticate', { methodId: 'cached_token', _meta: { headless: true } })
+    }
     const capabilities = result.agentCapabilities ?? {}
     this.canLoadSession = Boolean(capabilities.loadSession)
     this.canAudio = capabilities.promptCapabilities?.audio === true
@@ -872,6 +882,7 @@ export class AntigravityChat {
     return {
       cwd: this.context.cwd,
       mcpServers,
+      ...(this.grok && this.rpc.child.grokRules && { _meta: { rules: this.rpc.child.grokRules } }),
       ...(eagerMcpServers.length ? { _meta: { antigravity: { eagerMcpServers } } } : {}),
     }
   }
@@ -880,7 +891,7 @@ export class AntigravityChat {
     const savedSettings = typeof saved === 'string' ? { mode: saved } : (saved ?? {})
     const base = await this.#initializeSession(chat)
     this.session = chat
-    const times = chat && this.promptTimes(chat)
+    const times = chat && (this.grok ? [] : this.promptTimes(chat))
     this.replaying = Boolean(chat)
     this.replayMessages.clear()
     const opened = await this.rpc.request(chat ? 'session/load' : 'session/new',
@@ -929,7 +940,7 @@ export class AntigravityChat {
     }
     this.variants = null
     this.modelEfforts = new Map()
-    if (Array.isArray(this.models?.availableModels)) {
+    if (!this.grok && Array.isArray(this.models?.availableModels)) {
       for (const row of this.models.availableModels) {
         if (typeof row?.modelId !== 'string') continue
         const { base, variant } = antigravityModelVariant(row.modelId)
@@ -938,7 +949,7 @@ export class AntigravityChat {
         this.modelEfforts.set(base, list)
       }
     }
-    if (!this.categories.has('effort') && options.model.values.length) {
+    if (!this.grok && !this.categories.has('effort') && options.model.values.length) {
       const byBase = new Map()
       for (const option of options.model.values) {
         const { base, variant } = antigravityModelVariant(option.id)
@@ -1399,10 +1410,11 @@ export class AntigravityChat {
     }
     this.pendingUsageCommand = false
     if (seq !== this.promptSeq) return
-    const turnUsage = result?.usage ?? result?._meta?.antigravity?.turnUsage
+    const turnUsage = result?.usage ?? (this.grok ? result?._meta?.usage : result?._meta?.antigravity?.turnUsage)
+    const grokModel = this.grok ? this.models?.availableModels?.find(row => row.modelId === this.models.currentModelId) : null
     const ctxUsage = computeContextUsage(
       turnUsage?.contextUsed ?? turnUsage?.inputTokens ?? turnUsage?.promptTokens,
-      turnUsage?.contextWindow ?? turnUsage?.contextLimit,
+      turnUsage?.contextWindow ?? turnUsage?.contextLimit ?? grokModel?._meta?.totalContextTokens,
     )
     if (ctxUsage) this.context.options({ contextUsage: ctxUsage })
     this.context.finish(!['cancelled', 'canceled', 'interrupted', 'refusal'].includes(result?.stopReason))
@@ -1470,3 +1482,6 @@ export class AntigravityChat {
     return this.rpc.close()
   }
 }
+
+export class AntigravityChat extends AcpChat {}
+export class GrokChat extends AcpChat {}

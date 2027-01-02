@@ -38,6 +38,10 @@
   function errorId(code) {
     const number = /^UTR-([0-9]{3})$/.exec(code)?.[1];
     if (!number) return null;
+    if (+number >= 702 && +number <= 708) return 1826 + Number(number) - 702;
+    if (number === '709') return 1835;
+    if (number === '700' || number === '701') return 1836 + Number(number) - 700;
+    if (+number >= 710 && +number <= 713) return 1838 + Number(number) - 710;
     if (number === '681') return 1430;
     if (number === '682') return 1431;
     if (+number >= 600 && +number < 700) return 1000 + Number(number);

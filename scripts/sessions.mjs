@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { accessSync, closeSync, constants, fstatSync, openSync, readSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Fault } from './fault.mjs'
 import { withPluginRules } from './plugins.mjs'
 import { UUID } from './paths.mjs'
@@ -9,6 +10,7 @@ import { authorizationUrl, forwardOAuthCallback } from './codex-login.mjs'
 import { accountLoginMethod, loginChallenge, loginCode } from './login-output.mjs'
 
 const bufferLimit = 1024 * 1024
+const bridge = fileURLToPath(new URL('./pty-bridge.py', import.meta.url))
 const idleTimeout = 60 * 60 * 1000
 const waiting = /\b(?:approve|allow|review)\b[^\r\n]{0,80}(?:\[y\/n\]|press enter)|yes, proceed|waiting for (?:your )?approval|approve this command/i
 const ansi = /\x1b\[[0-?]*[ -\/]*[@-~]/g
@@ -162,6 +164,8 @@ export class Sessions {
       throw new Fault('UTR-111', 'Finish the other Codex browser sign-in first.', 409)
     }
     const id = randomUUID()
+    const grokTerminal = profile.provider === 'grok' && ['new', 'resume'].includes(mode)
+    const initialChat = grokTerminal && mode === 'new' ? randomUUID() : ''
     const info = { id, profile: profile.id, project, writable, mode, chat, status: 'idle' }
     const loginCard = mode === 'login' && view === 'utaru'
     if (mode === 'login') info.loginMethod = loginMethod
@@ -171,9 +175,9 @@ export class Sessions {
     const start = options => {
       const scope = options.scope
       const current = info.chat && mode === 'new' ? 'resume' : mode
-      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat ?? '', id, loginMethod]
+      const command = ['/usr/bin/bash', '/opt/utaru/scripts/session.sh', profile.provider, current, info.chat || initialChat, id, loginMethod]
       const sandbox = this.sandbox.terminalArguments(profile, { ...options, ...scope }, command)
-      const child = spawn('/usr/bin/python3', ['/opt/utaru/scripts/pty-bridge.py', '/usr/bin/setpriv', ...sandbox],
+      const child = spawn('/usr/bin/python3', ['-B', bridge, '/usr/bin/setpriv', ...sandbox],
         { stdio: ['pipe', 'pipe', 'inherit'], env })
       this.sandbox.shared?.builds?.care?.watch(sandbox, child, id)
       return child
@@ -190,19 +194,34 @@ export class Sessions {
       const scope = project && this.sandbox.shared?.policy?.scope(info, () => this.stop(id))
       let process
       try {
+        if (grokTerminal) {
+          // Do not close a terminal until its own lifecycle hook has confirmed it is idle.
+          info.status = 'working'
+          rmSync(session.statusPath, { force: true })
+        }
         process = ['new', 'resume', 'remote'].includes(mode)
-          ? withPluginRules(this.sandbox, { project, writable, scope }, start) : start({ project, writable, scope })
+          ? withPluginRules(this.sandbox, { project, writable, scope, terminal: true }, start, profile) : start({ project, writable, scope })
       } catch (error) {
         scope?.release()
         throw error
       }
       session.process = process
+      const grokLogin = loginCard && profile.provider === 'grok'
+      if (grokLogin) {
+        session.loginTimer = setTimeout(() => {
+          if (session.stopping || session.authChallenge) return
+          session.loginError = 'UTR-709'
+          this.stop(id)
+        }, 45_000)
+        session.loginTimer.unref()
+      }
       if (session.size) process.stdin.write(session.size)
       process.stdin.on('error', () => {})
       process.stdout.on('data', data => {
         session.buffer = Buffer.concat([session.buffer, data]).subarray(-bufferLimit)
         session.activity = Date.now()
         this.#refresh(session)
+        if (grokLogin && !session.authChallenge && !session.stopping) this.signInChallenge(id)
         // Antigravity has no approval hook. Look for its prompt in new output.
         if (session.provider === 'antigravity' && session.info.status === 'working' &&
             waiting.test(data.toString('utf8').replace(ansi, ''))) {
@@ -224,6 +243,7 @@ export class Sessions {
       process.once('error', error => console.error('UTR-033', id, error.message))
       process.once('close', code => {
         scope?.release()
+        clearTimeout(session.loginTimer)
         session.exitCode = code
         this.#refresh(session)
         if (session.refreshPolicy && !session.stopping && !session.switching && !info.stopped) {
@@ -241,7 +261,7 @@ export class Sessions {
         }
         this.#running.delete(id)
         this.sandbox.invalidateHistory?.(info.profile)
-        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code })
+        this.onClosed?.({ ...info, startedAt: session.startedAt, exitCode: code, loginError: session.loginError })
         this.onStatusChanged?.()
         try { rmSync(session.statusPath, { force: true }) } catch {}
         if (session.completionPath) {
@@ -267,10 +287,15 @@ export class Sessions {
     const session = this.#running.get(id)
     if (!session?.loginCard) return null
     const url = readSessionFile(session.oauthPath, session.uid, 8192)
-    const { selectGoogle, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
+    const { selectGoogle, selectGrok, ...parsed } = loginChallenge(session.provider, session.info.loginMethod, url,
       session.buffer.subarray(-128 * 1024).toString('utf8'))
-    if (parsed.authUrl) session.authChallenge = parsed
-    else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
+    if (parsed.authUrl) {
+      clearTimeout(session.loginTimer)
+      session.authChallenge = parsed
+    } else if (selectGrok && !session.grokSelected && !session.authChallenge && !session.stopping && session.process.stdin.writable) {
+      session.grokSelected = true
+      this.#loginInput(session, selectGrok)
+    } else if (selectGoogle && !session.authChallenge && session.process.stdin.writable &&
         session.googleSelectAttempts < 5 && (!session.googleSelectedAt || Date.now() - session.googleSelectedAt >= 1500)) {
       session.googleSelectedAt = Date.now()
       session.googleSelectAttempts += 1

@@ -3709,6 +3709,14 @@ dialog,
   width: auto;
   height: auto;
 }
+#dialog[data-account-form] .provider-pick {
+  flex-wrap: wrap;
+}
+#dialog[data-account-form] .provider-pick .edit-provider {
+  flex: 1 1 max-content;
+  padding-inline: 10px;
+  white-space: normal;
+}
 #dialog[data-account-form] .edit-provider[aria-pressed='true'] {
   color: var(--layout-accent);
   background: var(--layout-soft);

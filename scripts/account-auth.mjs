@@ -94,6 +94,11 @@ export class AccountAuth {
   async #read(profile, { checkingSignIn = true, force = false, afterLogin = false, startedAt = 0 } = {}) {
     try {
       await this.sandbox.bus(profile).catch(() => {})
+      if (profile.provider === 'grok') {
+        const { stdout } = await this.sandbox.runCli(profile, ['whoami', '--format', 'json'])
+        const { isAuthenticated } = JSON.parse(stdout)
+        return typeof isAuthenticated === 'boolean' ? isAuthenticated : undefined
+      }
       if (profile.provider === 'codex') {
         await this.sandbox.runCli(profile, ['login', 'status'])
         return true

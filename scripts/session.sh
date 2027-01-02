@@ -22,7 +22,14 @@ rc="${ZDOTDIR:-$HOME}/.zshrc"
 if [[ ! -e $rc && ! -L $rc ]]; then
     (umask 077; set -o noclobber; cat /opt/utaru/scripts/zshrc > "$rc") || [[ -f $rc ]]
 fi
-if [[ $provider == antigravity ]]; then
+if [[ $provider == grok ]]; then
+    bin="$cli/grok"
+    args=(--no-auto-update --no-memory)
+    if [[ $mode == login ]]; then args+=(login --device-auth); fi
+    if [[ $mode == new || $mode == resume ]]; then export UTARU_GROK_CONVERSATION="$chat"; fi
+    if [[ $mode == new ]]; then args+=(--session-id "$chat"); fi
+    if [[ $mode == resume ]]; then args+=(--resume "$chat"); fi
+elif [[ $provider == antigravity ]]; then
     bin="$cli/agy"
     args=()
     if [[ $mode == login && $5 == code ]]; then args=(login --no-browser); fi
@@ -56,6 +63,9 @@ fi
 if [[ $mode != shell ]]; then
     /usr/bin/python3 /opt/utaru/scripts/session-hook.py prepare "$provider"
 fi
+if [[ $provider == grok && -n ${UTARU_PLUGIN_RULES:-} && ( $mode == new || $mode == resume ) ]]; then
+    args+=(--rules "$(<"$UTARU_PLUGIN_RULES")")
+fi
 if [[ $mode == protocol ]]; then
     shift 4
     exec "$bin" "$@"
@@ -79,6 +89,11 @@ if [[ $mode == headless ]]; then
         ) 9>"$XDG_RUNTIME_DIR/agy-settings.lock"
     fi
     args=("$@")
+    if [[ $provider == grok ]]; then
+        if [[ -n ${UTARU_PLUGIN_RULES:-} ]]; then args=(--rules "$(<"$UTARU_PLUGIN_RULES")" "${args[@]}"); fi
+        if [[ -n $schema ]]; then args=(--json-schema "$schema" "${args[@]}"); fi
+        exec "$bin" --no-auto-update --no-memory "${args[@]}"
+    fi
     if [[ -n $schema ]]; then
         temp=$(mktemp --suffix=.json "$TMPDIR/utaru-schema.XXXXXXXX")
         trap 'rm -f -- "$temp"' EXIT

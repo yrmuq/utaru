@@ -3,11 +3,13 @@ import { Fault } from './fault.mjs'
 
 export const modelPattern = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/
 const antigravityEfforts = ['low', 'medium', 'high', 'xhigh', 'max']
+const grokEfforts = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 const reasoningEfforts = [...antigravityEfforts, 'none', 'minimal', 'ultra']
 const variantPattern = new RegExp(`-(${antigravityEfforts.join('|')})$`)
 const versionOrder = new Intl.Collator('en', { numeric: true })
 
 export function supportsReasoning(provider, value) {
+  if (provider === 'grok') return grokEfforts.includes(value)
   return (provider === 'codex' ? reasoningEfforts : antigravityEfforts).includes(value)
 }
 
@@ -60,8 +62,29 @@ async function antigravityCatalog(sandbox, profile, project) {
   })
 }
 
+export function grokCatalog(text) {
+  // The model list is account-specific. Do not offer a beta or a paid model by assumption.
+  const entries = new Map()
+  const lines = text.replace(/\x1b\[[\d;]*m/g, '').split(/\r?\n/)
+  const start = lines.findIndex(line => /^\s*Available models:\s*$/i.test(line))
+  if (start < 0 || lines.some(line => /you are not authenticated/i.test(line))) return []
+  for (const line of lines.slice(start + 1)) {
+    const row = /^\s*(?:[*•-]\s+)?([a-z0-9][a-z0-9._:@/-]*)(?:\s+(.*))?$/i.exec(line)
+    if (!row || !modelPattern.test(row[1]) || row[1].endsWith(':')) continue
+    const id = row[1]
+    const label = row[2]?.replace(/\(default\)/ig, '').replace(/^[-–—]\s*/, '').trim() || id
+    entries.set(id, { id, label, base: id, ...familyOf(id), variant: null,
+      efforts: /^grok-/i.test(id) ? [...grokEfforts] : [] })
+  }
+  return [...entries.values()]
+}
+
 async function readCatalog(sandbox, profile, project) {
   try {
+    if (profile.provider === 'grok') {
+      const { stdout } = await sandbox.runCli(profile, ['models'], { project })
+      return grokCatalog(stdout)
+    }
     return profile.provider === 'codex' ? await codexCatalog(sandbox, profile, project) :
       await antigravityCatalog(sandbox, profile, project)
   } catch {

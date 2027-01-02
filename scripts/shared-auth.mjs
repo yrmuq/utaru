@@ -10,6 +10,7 @@ import { openRemoteSession } from './mcp-session.mjs'
 import { Fault } from './fault.mjs'
 import { prepareDirectory } from './sandbox.mjs'
 import { RemoteMcp, webUrl } from './shared-mcp.mjs'
+import { SharedHass, hassTools } from './shared-hass.mjs'
 import { SharedGitHub } from './shared-github.mjs'
 
 const group = 1000
@@ -190,6 +191,7 @@ export class SharedAuth {
     prepareDirectory(this.cliSocketDir, { owner: rootUid, group: sharedGroup, mode: 0o750 })
     const githubDirectory = join(data, 'github')
     prepareDirectory(githubDirectory, { owner: rootUid, group: sharedGroup })
+    this.hass = new SharedHass(data)
     this.github = github ?? new SharedGitHub(githubDirectory)
     try {
       for (const entry of JSON.parse(readFileSync(this.private, 'utf8'))) this.#register(entry)
@@ -250,13 +252,14 @@ export class SharedAuth {
   }
 
   keys() {
-    return ['github', ...[...this.#entries.keys()].map(n => 'mcp:' + n),
+    return ['github', ...(this.hass.status().connected ? hassTools.map(t => t.key) : []), ...[...this.#entries.keys()].map(n => 'mcp:' + n),
       ...[...this.#ssh.keys()].map(n => 'ssh:' + n), ...[...this.#secrets.keys()].map(n => 'secret:' + n)]
   }
 
   async status() {
     return {
       github: await this.github.status(),
+      hass: this.hass.status(),
       mcp: [...this.#entries.values()].map(item => ({
         name: item.name,
         kind: item.kind,
@@ -552,6 +555,22 @@ export class SharedAuth {
               try { this.onAgentStatus?.(boundCtx.chat, JSON.parse(line.slice('agent-status '.length))) } catch {}
             }
             socket.end()
+            return
+          }
+          if (route.startsWith('hass ')) {
+            socket.setTimeout(0)
+            socket.pause()
+            const reply = result => { if (!socket.destroyed) socket.end(JSON.stringify(result) + '\n') }
+            const permitted = key => !socket.destroyed && !!ctx && !!this.#authorizer && this.mayDiscover?.(ctx, key) === true
+            void (async () => {
+              if (!ctx || !this.#authorizer || !this.mayDiscover) throw new Fault('UTR-647', 'A project session is required.')
+              let input
+              try { input = JSON.parse(route.slice(5)) } catch { throw new Fault('UTR-702', 'Invalid Home Assistant request.') }
+              if (input?.action === 'permissions') return hassTools.filter(tool => this.hass.status().connected && permitted(tool.key))
+              return this.hass.run(input, request => this.#authorize(ctx, request), permitted, () => this.onHassWrite?.(ctx))
+            })().then(result => reply({ result }), error => reply({
+              error: error instanceof Fault ? error.code + ': ' + error.message : 'UTR-703: Home Assistant request failed.',
+            }))
             return
           }
           if (route === 'github' || route.startsWith('github ')) {
@@ -871,6 +890,7 @@ export class SharedAuth {
     for (const socket of this.#sockets) socket.destroy()
     this.listener?.close()
     rmSync(this.cliSocketDir, { recursive: true, force: true })
+    this.hass.close()
     this.github.close()
   }
 }

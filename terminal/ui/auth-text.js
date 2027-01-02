@@ -79,6 +79,7 @@
     return /[?&]code_challenge=/i.test(url)
       || /[?&]response_type=code\b/i.test(url)
       || /^https:\/\/accounts\.google\.com\//i.test(url)
+      || /^https:\/\/accounts\.x\.ai\/oauth2\/device(?:\?|$)/i.test(url)
       || /^https:\/\/auth\.openai\.com\//i.test(url)
       || /^https:\/\/[^/?#]*antigravity\.google\/[^?#]*oauth/i.test(url);
   }

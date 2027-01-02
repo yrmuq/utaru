@@ -143,6 +143,7 @@ window.UtaruLayout = (() => {
       stop: rect(5, 5, 14, 14, 2.2),
       compass: disk + path('m16.5 7.5-2.7 6.3-6.3 2.7 2.7-6.3Z'),
       chart: path('M3 3v16a2 2 0 0 0 2 2h16M8 16v-5m5 5V5m5 11V8'),
+      grok: path('M19 8a8 8 0 1 0 1 4h-7m9-10-9 9'),
       codex: cloud + path('m8 10.5 2.8 2.8L8 16m5-1h4'),
       android:
         path('m5.9 4.3 2.5 4.4m9.7-4.4-2.5 4.4') +

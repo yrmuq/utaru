@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { PROJECTS, UUID, projectPath, validProject } from './paths.mjs'
+import { PROJECTS, UUID, projectPath, validProject, realDirectory } from './paths.mjs'
 
 const filename = /^rollout-.*-([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.jsonl$/i
 
@@ -1206,7 +1206,104 @@ function codexDeleteOrphan(home, { id }) {
   return { ok: true }
 }
 
+// Grok Build 2.x stores both terminal and ACP sessions in agent-host, keyed by UUID.
+function grokProject(path) {
+  if (typeof path !== 'string' || /\p{Cc}/u.test(path) || path.split('/').includes('..')) return null
+  return projectOf(path)
+}
+
+function grokSessions(home, lookup) {
+  const root = join(home, '.grok', 'agent-host', 'sessions')
+  if (!realDirectory(root) || realpathSync(root) !== root) return []
+  const ids = lookup ? [lookup] : files(root).filter(entry => entry.isDirectory()).map(entry => entry.name)
+  const sessions = []
+  for (const id of ids) {
+    if (!UUID.test(id)) continue
+    const dir = join(root, id)
+    if (!realDirectory(dir)) continue
+    const path = join(dir, 'meta.json')
+    if (!regular(path) || lstatSync(path).size > 1024 * 1024) continue
+    let meta
+    try { meta = JSON.parse(readFileSync(path, 'utf8')) }
+    catch (error) {
+      if (error.code === 'ENOENT' || error instanceof SyntaxError) continue
+      throw error
+    }
+    if (meta?.sessionId !== id || meta.schemaVersion !== 1) continue
+    if (meta.workspacePaths == null) meta.workspacePaths = []
+    if (!Array.isArray(meta.workspacePaths)) continue
+    const project = grokProject(meta.workspacePaths[0])
+    const title = typeof meta.title === 'string' ? meta.title : ''
+    const updated = [meta.updatedAtMs, meta.createdAtMs].find(value =>
+      Number.isFinite(value) && value > 0 && Number.isFinite(new Date(value).getTime())) ?? lstatSync(path).mtimeMs
+    const row = { id, title, updated, project, archived: meta.isArchived === true }
+    sessions.push({ dir, path, meta, row })
+  }
+  return sessions
+}
+
+function grokHistory(home, action, payload) {
+  const { id, oldName, newName } = payload
+  if (id != null && (typeof id !== 'string' || !UUID.test(id))) throw new Error('Invalid chat request')
+  if (action === 'chat-times') return []
+  const sessions = grokSessions(home, id)
+  if (action === 'list') return sessions.filter(s => s.row.project).map(s => s.row)
+  if (action === 'storage') {
+    const items = sessions.map(({ dir, row }) => {
+      const sizeBytes = files(dir).reduce((sum, item) =>
+        sum + (item.isFile() ? lstatSync(join(dir, item.name)).size : 0), 0)
+      return { id: row.id, project: row.project, title: row.title, sizeBytes, size: formatStorageBytes(sizeBytes),
+        modified: new Date(row.updated).toISOString().slice(0, 16).replace('T', ' '), status: row.archived ? 'archived' : 'active' }
+    }).sort((a, b) => b.sizeBytes - a.sizeBytes)
+    const totalBytes = items.reduce((sum, item) => sum + item.sizeBytes, 0)
+    return { items, count: items.length, totalBytes, totalSize: formatStorageBytes(totalBytes), backupSize: null }
+  }
+  if (action === 'diagnose') {
+    const projects = new Set(payload.projects)
+    return sessions.filter(s => !projects.has(s.row.project))
+      .map(({ row }) => ({ kind: 'chat', id: row.id, title: row.title, updated: row.updated,
+        reason: row.project ? 'missing-project' : 'empty-workspace', previousProject: row.project, suggestedProject: null }))
+  }
+  const recovering = action === 'recover' || action === 'recover-delete'
+  if (recovering && (!UUID.test(id) || (action === 'recover' && !validProject(payload.project)))) {
+    throw new Error('Invalid recovery request')
+  }
+  if (payload.expiredBefore) return 0
+  let count = 0
+  for (const { dir, path, meta, row } of sessions) {
+    const secondary = (action === 'rename' || action === 'delete') && row.project !== oldName
+    if (secondary) {
+      if (!meta.workspacePaths.slice(1).some(value => grokProject(value) === oldName)) continue
+    } else if (!recovering && row.project !== oldName) continue
+    if (action === 'chat-title') meta.title = payload.title
+    else if (action === 'chat-archive') meta.isArchived = payload.archived
+    else if (action === 'recover') {
+      const root = join(PROJECTS, payload.project)
+      const others = meta.workspacePaths.slice(1).filter(grokProject).map(value =>
+        grokProject(value) === row.project ? root + value.slice(join(PROJECTS, row.project).length) : value)
+      meta.workspacePaths = [...new Set([root, ...others])]
+    } else if (action === 'rename') {
+      const root = join(PROJECTS, oldName)
+      meta.workspacePaths = meta.workspacePaths.map(value =>
+        grokProject(value) === oldName ? join(PROJECTS, newName) + value.slice(root.length) : value)
+    } else if (secondary) {
+      meta.workspacePaths = meta.workspacePaths.filter(value => grokProject(value) !== oldName)
+    } else if (['chat-delete', 'delete', 'recover-delete'].includes(action)) {
+      rmSync(dir, { recursive: true })
+      count++
+      continue
+    } else throw new Error('Invalid history request')
+    atomicWrite(path, JSON.stringify(meta) + '\n')
+    count++
+  }
+  if (recovering && !count) throw new Error('Missing chat')
+  return count
+}
+
 export function history(provider, action, payload = {}, home = process.env.HOME) {
+  if (provider === 'grok' && ['storage', 'diagnose', 'recover', 'recover-delete', 'chat-times'].includes(action)) {
+    return grokHistory(home, action, payload)
+  }
   if (provider === 'codex' && action === 'relocate-home') return relocateCodexHome(home)
   if (action === 'diagnose' && ['antigravity', 'codex'].includes(provider)) {
     return provider === 'antigravity' ? agyDiagnose(home, payload?.projects) : codexDiagnose(home, payload?.projects)
@@ -1231,7 +1328,7 @@ export function history(provider, action, payload = {}, home = process.env.HOME)
     })
   }
   const chat = ['chat-title', 'chat-archive', 'chat-delete'].includes(action) ? payload : null
-  if ((!chat && !['list', 'rename', 'delete'].includes(action)) || !['antigravity', 'codex'].includes(provider)) throw new Error('Invalid history request')
+  if ((!chat && !['list', 'rename', 'delete'].includes(action)) || !['antigravity', 'codex', 'grok'].includes(provider)) throw new Error('Invalid history request')
   if (chat && (typeof chat.id !== 'string' || !UUID.test(chat.id) ||
       (action === 'chat-title' && (typeof chat.title !== 'string' || !chat.title || chat.title.length > 120 || /\p{Cc}/u.test(chat.title))) ||
       (action === 'chat-archive' && typeof chat.archived !== 'boolean'))) throw new Error('Invalid chat request')
@@ -1242,6 +1339,7 @@ export function history(provider, action, payload = {}, home = process.env.HOME)
   const newRoot = action === 'rename' ? join(PROJECTS, payload.newName) : null
   const lookup = action === 'list' && payload?.id
   if (lookup && !UUID.test(lookup)) throw new Error('Invalid chat request')
+  if (provider === 'grok') return grokHistory(home, action, payload)
   const read = provider === 'antigravity' ? agyHistory : codexHistory
   return read(home, action, oldRoot, newRoot, chat, lookup)
 }

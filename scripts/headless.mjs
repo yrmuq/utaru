@@ -12,7 +12,31 @@ const defaultAntigravityAllow = [
   'read_file(/opt/utaru/scripts/agent-skills)',
 ]
 
-export function commandFor(provider, { message, conversation, mode, model, effort, webSearch, allowMcp, allowCommands }) {
+export function commandFor(provider, { message, conversation, mode, model, effort, webSearch, allowMcp, allowCommands, sideQuestion }) {
+  if (provider === 'grok') {
+    // -p without an argument reads stdin. Keep prompts out of the process list.
+    const args = ['--output-format', 'json']
+    if (conversation) args.push('--resume', conversation)
+    if (model) args.push('--model', model)
+    if (effort) args.push('--effort', effort)
+    if (webSearch === false) args.push('--disable-web-search')
+    if (mode === 'turbo') args.push('--always-approve')
+    else {
+      if (mode) args.push('--permission-mode', mode === 'accept-edits' ? 'acceptEdits' : mode === 'read-only' ? 'plan' : mode)
+      // Translate only validated per-request rules. Utaru still enforces the project and Vault grants.
+      for (const rule of allowMcp ?? []) {
+        const match = /^mcp\(([\w.-]+)\/([\w.*-]+)\)$/.exec(rule)
+        if (match) args.push('--allow', 'MCPTool(' + match[1] + '__' + match[2] + ')')
+        else if (rule === 'mcp(*)') args.push('--allow', 'MCPTool(*)')
+      }
+      for (const rule of allowCommands ?? []) {
+        const match = /^command\(([\w./@+ :=-]+)\)$/.exec(rule)
+        if (match) args.push('--allow', 'Bash(' + match[1] + ':*)')
+      }
+    }
+    args.push('-p')
+    return { args, input: message }
+  }
   if (provider === 'antigravity') {
     const args = ['--output-format', 'stream-json']
     const slash = message.trimStart().startsWith('/')
@@ -45,6 +69,7 @@ export function commandFor(provider, { message, conversation, mode, model, effor
   }
 
   const args = conversation ? ['exec', 'resume'] : ['exec']
+  if (sideQuestion && !conversation) args.push('--ephemeral')
   // Utaru applies the requested filesystem policy before launching the CLI.
   args.push('--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox')
   if (model) args.push('--model', model)
@@ -107,7 +132,7 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
       { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: '/usr/bin:/bin' } })
     sandbox.shared?.builds?.care?.watch(launch, child)
     return child
-  })
+  }, profile)
   let stderr = ''
   let error = null
   let response = null
@@ -140,9 +165,15 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
     child.once('error', failure => { error = failure.message })
     child.once('close', resolve)
   })
+  let grokOutput = ''
   const stream = createInterface({ input: child.stdout, crlfDelay: Infinity })
   try {
     for await (const line of stream) {
+      if (profile.provider === 'grok') {
+        grokOutput += line + '\n'
+        if (grokOutput.length > 16 * 1024 * 1024) throw new Error('UTR-701: Grok output too large.')
+        continue
+      }
       let event
       try { event = JSON.parse(line) } catch { continue }
       if (!event || typeof event !== 'object') continue
@@ -206,6 +237,28 @@ export async function runHeadless(sandbox, profile, options, { onConversation, o
       response = null
       structuredOutput = null
       if (!(durationSeconds > 0)) durationSeconds = (Date.now() - start) / 1000
+    }
+  }
+  if (profile.provider === 'grok') {
+    durationSeconds = (Date.now() - start) / 1000
+    let result
+    try { result = JSON.parse(grokOutput) } catch { /* Treat missing or truncated output as failure. */ }
+    if (!cancellation.aborted && (result?.is_error || result?.type === 'error')) {
+      error = result.message || result.errors?.[0] || 'UTR-701: Grok failed to complete the turn.'
+    }
+    const sessionId = typeof result?.sessionId === 'string' && UUID.test(result.sessionId) ? result.sessionId : null
+    const needsSession = options.chat && options.chat !== 'new'
+    const answered = options.schema ? result?.structuredOutput != null : typeof result?.text === 'string' && result.text.trim()
+    if (!error && (result?.stopReason !== 'end_turn' || !answered ||
+        (needsSession && !sessionId) || (sessionId && startedConversation && sessionId !== startedConversation))) {
+      error = 'UTR-701: Grok exited without a complete result.'
+    }
+    if (!error) {
+      if (sessionId && startedConversation !== sessionId) onConversation(sessionId)
+      response = typeof result.text === 'string' ? result.text : null
+      structuredOutput = result.structuredOutput ?? null
+      usage = result.usage ?? null
+      numTurns = result.num_turns ?? 1
     }
   }
   if (profile.provider === 'codex') {

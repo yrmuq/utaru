@@ -149,18 +149,19 @@
   flex: 1; min-height: 80px; position: relative; border-top: 1px solid var(--border); background: var(--utaru-input);
 }
 .package-display .plugin-hint { padding: 12px; }
-.package-display .CodeMirror, .package-display .package-plain {
+.package-display .cm-editor, .package-display .package-plain {
   position: absolute; inset: 0; width: 100%; height: 100%; resize: none; background: var(--utaru-input);
   color: var(--input-fg, var(--bar-fg)); font: 13px/1.55 ui-monospace, monospace;
 }
-.package-display .CodeMirror-gutters { background: var(--tab-bg); border-color: var(--border); }
-.package-display .CodeMirror-linenumber { color: var(--subtle); }
-.package-display .CodeMirror-cursor { border-color: currentColor; }
-.package-display .CodeMirror-selected { background: color-mix(in srgb, var(--link) 30%, transparent); }
-.package-display .cm-s-default span[class*="cm-"] { color: inherit; }
-.package-display .cm-s-default span:is(.cm-keyword, .cm-header, .cm-atom, .cm-tag, .cm-link, .cm-def, .cm-meta) { color: var(--link); }
-.package-display .cm-s-default span:is(.cm-string, .cm-string-2, .cm-number, .cm-attribute) { color: color-mix(in srgb, var(--ok) 65%, currentColor); }
-.package-display .cm-s-default span.cm-comment { color: var(--input-muted, var(--subtle)); }
+.package-display .cm-editor .cm-scroller { font: inherit; overflow: auto; }
+.package-display .cm-editor.cm-focused { outline: none; }
+.package-display .cm-editor .cm-gutters { background: var(--tab-bg); border-color: var(--border); color: var(--subtle); }
+.package-display .cm-editor .cm-cursor { border-color: currentColor; }
+.package-display .cm-editor .cm-content { caret-color: currentColor; }
+.package-display .cm-editor .cm-selectionBackground { background: color-mix(in srgb, var(--link) 30%, transparent) !important; }
+.package-display .cm-package-accent { color: var(--link); }
+.package-display .cm-package-value { color: color-mix(in srgb, var(--ok) 65%, currentColor); }
+.package-display .cm-package-comment { color: var(--input-muted, var(--subtle)); }
 .package-editor-status { flex: 1; min-width: 80px; font-size: 12px; }
 .package-toggle { display: none; }
 @media (max-width: 680px) {

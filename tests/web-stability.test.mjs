@@ -6,6 +6,7 @@ import { chromium } from 'playwright-core'
 const vendor = {
   'marked.js': 'marked/lib/marked.umd.js', 'purify.js': 'dompurify/dist/purify.min.js',
   'xterm.js': '@xterm/xterm/lib/xterm.js', 'fit.js': '@xterm/addon-fit/lib/addon-fit.js',
+  'xterm.css': '@xterm/xterm/css/xterm.css',
 }
 
 function delayed() {
@@ -330,6 +331,106 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.locator('#dialog-save').click()
     await page.locator('#dialog').waitFor({ state: 'hidden' })
     assert.deepEqual(posts.find(p => p.endpoint === '/policy').body.policy.plugins, ['plugin59'])
+  })
+
+  await t.test('Grok offers both login routes and retries a missing link without asking for pasted codes', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    let login = { stage:'failed', view:'utaru' }
+    handlers['/profiles/two/login'] = () => ({ json: login })
+    handlers['/profiles/login'] = ({loginMethod}) => {
+      login = { stage:'ready', view:'utaru', attempt:'test', loginMethod, authUrl:'https://cursor.com/api/auth/login' }
+      return { json:{ attempt:'test' } }
+    }
+    await page.setViewportSize({ width:960, height:680 })
+    await page.evaluate(() => accountLogin.open({ id:'two', provider:'grok' }))
+    const methods = page.locator('#login-methods')
+    await methods.waitFor()
+    assert.deepEqual(await methods.locator('button').allTextContents(), ['Grok', 'Grok Build'])
+    await page.locator('#login-code').click()
+    await page.locator('#login-link').waitFor()
+    assert.equal(await page.locator('#login-entry').isVisible(), false)
+    assert.equal(await page.locator('#login-stage').isVisible(), false)
+    login = { stage:'failed', view:'utaru', code:'UTR-709' }
+    await methods.waitFor()
+    assert.match(await page.locator('#login-error').innerText(), /UTR-709.*Grok/)
+    assert.equal(await page.locator('#login-link').getAttribute('href'), null)
+    await page.locator('#login-oauth').click()
+    await page.locator('#login-link').waitFor()
+    assert.deepEqual(posts.filter(p => p.endpoint === '/profiles/login').map(p => p.body.loginMethod), ['code','oauth'])
+    await page.locator('#login-dismiss').click()
+    await page.locator('#login-view').waitFor({ state:'hidden' })
+    assert.equal(await page.locator('#login-link').getAttribute('href'),null)
+  })
+
+  await t.test('Grok cancels a live sign-in before changing methods after a connection failure', async t => {
+    const { page, handlers } = await setup(browser, t)
+    let current
+    const actions = []
+    handlers['/profiles/two/login'] = () => current === 'oauth' ? {status:503,json:{code:'UTR-009'}} :
+      {json:{stage:current ? 'ready' : 'failed', view:'utaru', attempt:current, authUrl:current && 'https://test.invalid/auth'}}
+    handlers['/profiles/login'] = ({loginMethod}) => {
+      actions.push(loginMethod)
+      if (current) return {status:409,json:{code:'UTR-099'}}
+      current = loginMethod
+      return {json:{attempt:current}}
+    }
+    handlers['/profiles/login/cancel'] = ({attempt}) => {
+      actions.push('cancel-' + attempt)
+      if (attempt === current) current = null
+      return {json:{ok:true}}
+    }
+    await page.evaluate(() => accountLogin.open({id:'two',provider:'grok'}))
+    await page.locator('#login-oauth').click()
+    await page.locator('#login-error').waitFor()
+    await page.locator('#login-code').click()
+    await page.locator('#login-link').waitFor()
+    assert.deepEqual(actions,['oauth','cancel-oauth','code'])
+  })
+
+  await t.test('Home Assistant connects through Vault, clears credentials and separates project rights', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const tools = ['states','dashboards','edit','automations','devices','restart'].map(key => ({ key:'hass:' + key, name:key }))
+    let hass = { connected:false }
+    handlers['/integrations'] = () => ({ json:{ github:{}, mcp:[], ssh:[], secrets:[], hass } })
+    handlers['/integrations/hass/connect'] = ({ url }) => {
+      hass = { connected:true, url, tools }
+      return { json:{ ok:true } }
+    }
+    handlers['/integrations/hass/test'] = () => ({ json:{ ok:true } })
+    handlers['/policy'] = () => ({ json:{ revision:'test-revision', catalog:{tools,skills:[],plugins:[]}, policy:{tools:[],skills:[],plugins:[]} } })
+    await page.emulateMedia({ reducedMotion:'reduce' })
+    await page.setViewportSize({width:390,height:720})
+    await page.evaluate(() => openSettingsDialog('vault'))
+    await page.locator('#hass-row button').click()
+    assert.equal(await page.locator('#vault-hass-form .vault-item-sub:visible').count(),0)
+    const token = page.locator('#vault-hass-form input[name=token]')
+    assert.equal(await token.getAttribute('type'),'password')
+    await page.locator('#vault-hass-form input[name=url]').fill('http://127.0.0.1:8123')
+    await token.fill('temporary-test-only')
+    await page.locator('#vault-hass-form button[type=submit]').click()
+    await page.locator('#hass-row .vault-check-btn').click()
+    await page.locator('#hass-row .vault-check-btn[data-state=ok]').waitFor()
+    handlers['/integrations/hass/test'] = () => ({ status:502, json:{code:'UTR-703'} })
+    await page.locator('#hass-row .vault-check-btn').click()
+    await page.locator('#hass-row [data-status=fail]').waitFor()
+    assert.equal(await page.locator('#hass-row [data-status=ok]').count(),0)
+    assert.equal(await token.inputValue(),'')
+    assert.ok(!(await page.locator('#hass-row').innerText()).includes('temporary-test-only'))
+    await page.locator('#hass-row .vault-row-actions button').nth(1).click()
+    assert.equal(await token.inputValue(),'')
+    await page.locator('#hass-revoke-note').waitFor()
+    await page.locator('#vault-hass-cancel').click()
+    await page.evaluate(() => document.getElementById('settings-dialog').close())
+    await page.evaluate(() => projectOptions(snapshot.projects[0]))
+    await page.locator('.policy-editor .bot-tabs button').nth(1).click()
+    const checks = page.locator('.policy-editor label[title^="hass:"] input')
+    assert.equal(await checks.count(),6)
+    await page.locator('.policy-editor label[title="hass:states"] input').check()
+    assert.equal(await page.locator('.policy-editor label[title="hass:restart"] input').isChecked(),false)
+    await page.locator('#dialog-save').click()
+    await page.locator('#dialog-form').waitFor({state:'hidden'})
+    assert.equal(posts.find(p => p.endpoint === '/policy').body.revision,'test-revision')
+    assert.equal(posts.filter(p => p.endpoint === '/integrations/hass/connect').length,1)
   })
 
   await t.test('vault actions stay visible when connection fields expand or report an error', async t => {
@@ -1032,6 +1133,16 @@ test('browser operations remain attached to their original chats and dialogs', {
     await meters.last().waitFor()
     assert.deepEqual(await meters.allInnerTexts(), ['52%', '73%'])
     assert.deepEqual(requests, ['/api/usage/two'])
+    const [refreshed, error] = await page.evaluate(() => {
+      const previous = { ...snapshot, releases: [{provider:'grok',current:'2.0.30'}] }
+      Object.assign(snapshot.profiles[1], {provider:'grok', signedIn:true})
+      quotas.set('two',{unavailable:true,issue:'flags',retryAt:null,windows:[]})
+      snapshot.releases = [{provider:'grok',current:'2.0.31'}]
+      refreshUsage(previous)
+      return [quotaRequests.has('two'),errorText({code:'UTR-701'})]
+    })
+    assert.ok(refreshed)
+    assert.match(error,/Grok/)
   })
 
   await t.test('Antigravity offers sign-in for an expired account and reloads quota immediately on login', async t => {
@@ -1322,6 +1433,33 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.ok(stored.updatedAt > body.draftUpdatedAt)
   })
 
+  await t.test('/btw opens in place from a menu or keyboard and preserves the main draft', async t => {
+    const { page, handlers, posts } = await setup(browser, t)
+    const input = page.locator('#web-chat-input')
+    const box = page.locator('#web-chat-btw')
+    handlers['/skills'] = () => ({json:[]})
+    handlers['/chat/btw'] = body => ({ json: { question: body.question, answer: 'Answer in place' } })
+    await input.fill('pending draft')
+    await page.locator('#web-chat-attach').click()
+    await page.locator('#web-chat-add-btw').click()
+    await box.locator('textarea').fill('side question')
+    await box.locator('textarea').press('Enter')
+    await box.getByText('Answer in place').waitFor()
+    assert.equal(await input.inputValue(),'pending draft')
+    assert.equal(posts.find(p => p.endpoint === '/chat/btw').body.question,'side question')
+    await box.locator('button').click()
+    await page.setViewportSize({width:360,height:720})
+    await page.evaluate(() => setSidebar(false))
+    await input.fill('/btw')
+    await page.locator('#web-chat-send').click()
+    await box.locator('textarea').waitFor()
+    assert.equal(await input.inputValue(),'')
+    assert.ok(await box.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+    await box.locator('textarea').press('Escape')
+    await box.waitFor({state:'hidden'})
+    assert.equal(posts.filter(p=>['/chat/prompt','/chat/command','/sessions'].includes(p.endpoint)).length,0)
+  })
+
   await t.test('empty draft retries after network failure and an old /btw cannot reopen', async t => {
     const { page, handlers } = await setup(browser, t)
     const input = page.locator('#web-chat-input')
@@ -1397,6 +1535,53 @@ test('browser operations remain attached to their original chats and dialogs', {
     assert.equal(await page.evaluate(() => active), 'B')
     assert.deepEqual(await resume.started, { id: 'A', itemId: 'existing' })
     resume.reply({ ok: true })
+  })
+
+  await t.test('CLI fits its pane, copies selections and opens each link once', async t => {
+    const { page, state } = await setup(browser, t)
+    state.sessions.find(item => item.id === 'C').view = 'cli'
+    const url = 'https://test.invalid/auth?response_type=code'
+    const typed = []
+    const sizes = []
+    await page.routeWebSocket('**/ws/C', socket => {
+      socket.onMessage(message => {
+        if (typeof message !== 'string') return typed.push(message.toString())
+        const { cols } = JSON.parse(message)
+        if (cols) sizes.push(cols)
+      })
+      socket.send(Buffer.from('Utaru terminal\r\n' + url + '\r\n'))
+    })
+    await page.evaluate(() => {
+      window.openedLinks = []
+      window.open = href => window.openedLinks.push(href)
+      Object.defineProperty(navigator, 'clipboard', { value: null })
+      document.execCommand = () => { window.copiedText = document.activeElement.value; return true }
+      snapshot.sessions.find(item => item.id === 'C').view = 'cli'
+      selectSession('C')
+    })
+    await page.locator('#terminal-pane .auth-bar').waitFor()
+    const screen = page.locator('#terminal-pane .xterm-screen')
+    const { x, y, width, height } = await screen.boundingBox()
+    const [cols, rows] = await page.evaluate(() => [terminal.cols, terminal.rows])
+    const cell = width / cols, line = height / rows
+    await page.mouse.click(x + cell * 4, y + line * 1.5)
+    await page.mouse.click(x + cell * 4, y + line * 1.5)
+    assert.deepEqual(await page.evaluate(() => window.openedLinks), [url, url])
+    await page.mouse.move(x + 1, y + line / 2)
+    await page.mouse.down()
+    await page.mouse.move(x + cell * 5, y + line / 2, { steps: 6 })
+    await page.mouse.up()
+    assert.equal(await page.evaluate(() => window.copiedText), 'Utaru')
+    await page.keyboard.press('k')
+    await page.keyboard.press('Shift+Enter')
+    await page.evaluate(() => setTerminalWidth(320))
+    await page.waitForFunction(() => terminal.element.offsetWidth === 320)
+    assert.ok((await screen.boundingBox()).width <= 320)
+    assert.ok(sizes.at(-1) < sizes[0])
+    assert.equal(typed.join(''), 'k\n')
+    await page.evaluate(() => selectSession('A'))
+    await page.waitForFunction(() => webChat.status() === 'idle')
+    assert.equal(await screen.count(), 0)
   })
 
   await t.test('split drafts, hidden views and a fresh socket after reauthentication', async t => {
@@ -1491,7 +1676,7 @@ test('browser operations remain attached to their original chats and dialogs', {
     await page.keyboard.press('End')
     await page.evaluate(() => saved.resolve())
     assert.ok(await page.locator('#dialog').isVisible())
-    assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'codex')
+    assert.equal(await page.evaluate(() => new FormData(document.getElementById('dialog-form')).get('provider')), 'grok')
   })
 
   await t.test('GitHub columns recover after A → B → A and show last success after a retry', async t => {

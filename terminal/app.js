@@ -128,7 +128,7 @@ let openUsageIssue, usageIssueTimer, usageReadyTimer
 let sessionToolsExpanded = false
 let sessionToolsSessionId = null
 let expandedChatActions = null
-const providerColors = { antigravity: '#3B82F6', codex: '#10A37F' }
+const providerColors = { antigravity: '#3B82F6', codex: '#10A37F', grok: '#8975C9' }
 let snapshot = { profiles: [], projects: [], projectLists: [], pending: [], unavailable: [], sessions: [], jobs: [], remote: [], releases: [] }
 let english, russianCatalog, catalog, languageRequest = 0
 let active, terminal, fit, socket, reconnect, drag, snapshotKey, dialogAction
@@ -587,7 +587,7 @@ async function refresh() {
 }
 
 function providerLabel(provider) {
-  return provider === 'antigravity' ? 'Antigravity' : 'Codex'
+  return provider === 'grok' ? 'Grok' : provider === 'antigravity' ? 'Antigravity' : 'Codex'
 }
 
 function profile(id) {
@@ -728,16 +728,20 @@ async function loadQuota(account, force = false) {
 
 function refreshUsage(previous) {
   const now = Date.now()
-  const priorVersion = previous !== snapshot && previous.releases?.find(row => row.provider === 'antigravity')?.current
-  const updated = priorVersion && snapshot.releases?.some(row =>
-    row.provider === 'antigravity' && row.current && row.current !== priorVersion)
+  const updated = new Set()
+  if (previous !== snapshot) for (const provider of ['antigravity', 'grok']) {
+    const prior = previous.releases?.find(row => row.provider === provider)?.current
+    if (prior && snapshot.releases?.some(row => row.provider === provider && row.current && row.current !== prior)) {
+      updated.add(provider)
+    }
+  }
   for (const profile of snapshot.profiles) {
-    if (updated && profile.provider === 'antigravity') {
+    if (updated.has(profile.provider)) {
       quotaRequests.delete(profile.id)
       void loadQuota(profile)
       continue
     }
-    if (profile.provider === 'codex' && profile.signedIn === false) {
+    if (profile.provider !== 'antigravity' && profile.signedIn === false) {
       quotas.delete(profile.id)
       quotaRequests.delete(profile.id)
       continue
@@ -800,7 +804,7 @@ function positionUsageIssue() {
   }
   stale.hidden = !quota?.windows?.length
   if (!stale.hidden)
-    stale.textContent = t(1730) + ' · ' + quota.windows.map((w) => w.label + ' ' + w.remaining + '%').join(' · ')
+    stale.textContent = t(1730) + ' · ' + quota.windows.map((w) => (w.label === 'monthly' ? t(1813) : w.label) + ' ' + w.remaining + '%').join(' · ')
   const scale = interfaceScale()
   const bounds = anchor.closest('.usage-card').getBoundingClientRect()
   usageIssuePopover.style.maxWidth = `${Math.min(340, (innerWidth - 16) / scale)}px`
@@ -882,7 +886,7 @@ function renderUsage() {
   usageStrip.hidden = !snapshot.profiles.length
   const cards = snapshot.profiles.map((account) => {
     const data = quotas.get(account.id)
-    const needsLogin = account.signedIn === false && (account.provider === 'codex' ||
+    const needsLogin = account.signedIn === false && (account.provider !== 'antigravity' ||
       (data?.signedIn === false && ['auth', 'setup'].includes(data.issue)))
     const card = needsLogin
       ? control('', t(88, { name: account.label }), () => chooseLogin(account), 'usage-card')
@@ -920,7 +924,7 @@ function renderUsage() {
       element('small', 'provider-label', providerLabel(account.provider)),
     )
     const badge = identity.querySelector('.badge[data-provider]')
-    if (badge) badge.innerHTML = UtaruLayout.icon(account.provider === 'codex' ? 'codex' : 'spark', 16)
+    if (badge) badge.innerHTML = UtaruLayout.icon(account.provider === 'antigravity' ? 'spark' : account.provider, 16)
     card.append(identity)
     if (!needsLogin && (data?.unavailable || data?.issue)) {
       card.classList.add('limits-problem')
@@ -948,7 +952,7 @@ function renderUsage() {
       const duration = /^(\d+)([hwdm])$/.exec(window.label ?? '')
       const label = duration
         ? t({ h: 382, w: 383, d: 394, m: 395 }[duration[2]], { count: duration[1] })
-        : window.label || t(53)
+        : window.label === 'monthly' ? t(1813) : window.label || t(53)
       head.append(
         element('span', '', label.replace(/^(\d+)([а-яa-z])$/, '$1 $2')),
         element('strong', '', window.remaining + '%'),
@@ -1186,8 +1190,11 @@ function accountForm(account) {
   providerField.type = 'hidden'
   providerField.name = 'provider'
   providerPick.onkeydown = event => {
-    const index = ['End', 'ArrowRight'].includes(event.key) ? 1 : ['Home', 'ArrowLeft'].includes(event.key) ? 0 : -1
-    if (index < 0) return
+    const buttons = Array.from(providerPick.children)
+    const current = buttons.indexOf(event.target.closest('button'))
+    const index = { Home: 0, End: buttons.length - 1, ArrowRight: (current + 1) % buttons.length,
+      ArrowLeft: (current + buttons.length - 1) % buttons.length }[event.key]
+    if (!Number.isInteger(index)) return
     event.preventDefault()
     const target = providerPick.children[index]
     target.focus()
@@ -1197,6 +1204,7 @@ function accountForm(account) {
     for (const [key, title] of [
       ['antigravity', 'Antigravity'],
       ['codex', 'ChatGPT (Codex)'],
+      ['grok', 'Grok'],
     ]) {
       const button = control(
         '',
@@ -1210,7 +1218,7 @@ function accountForm(account) {
         'edit-provider',
       )
       button.dataset.key = key
-      button.innerHTML = UtaruLayout.icon(key === 'codex' ? 'codex' : 'spark', 17)
+      button.innerHTML = UtaruLayout.icon(key === 'antigravity' ? 'spark' : key, 17)
       button.append(element('span', '', title))
       providerPick.append(button)
     }
@@ -1305,7 +1313,7 @@ function accountForm(account) {
     for (const btn of providerPick.children) btn.setAttribute('aria-pressed', String(btn.dataset.key === provider))
     pick.replaceChildren()
     if (picture) pick.append(avatar({ avatar: picture }))
-    else pick.innerHTML = UtaruLayout.icon(provider === 'codex' ? 'codex' : 'spark', 24)
+    else pick.innerHTML = UtaruLayout.icon(provider === 'antigravity' ? 'spark' : provider, 24)
     if (valid) color.value = value
     error.hidden = valid
     hex.setAttribute('aria-invalid', String(!valid))
@@ -1906,7 +1914,7 @@ async function openChatStatus() {
         for (const win of quotaData?.windows ?? []) {
           const row = element('div', 'chat-status-row')
           const right = [win.remaining + '%', win.resetAt ? resetTime(win.resetAt) : ''].filter(Boolean).join(' · ')
-          row.append(element('span', '', win.label || t(53)), element('strong', '', right))
+          row.append(element('span', '', win.label === 'monthly' ? t(1813) : win.label || t(53)), element('strong', '', right))
           list.append(row)
         }
         if (quotaData?.spend) {
@@ -2237,6 +2245,7 @@ async function newProject(account, list = null) {
         profile: account?.id ?? null,
         list: account ? null : (list?.id ?? null),
         policy: editor.value(),
+        revision: editor.revision,
       })
       expanded.add(form.get('name'))
       saveExpanded()
@@ -2282,7 +2291,7 @@ async function projectOptions({ name, profile, note, list }) {
         current.profile = owner
         current.list = nextList
       }
-      if (policy) await api('/policy', { project: name, policy })
+      if (policy) await api('/policy', { project: name, policy, revision: editor.revision })
     } finally {
       await refresh()
     }
@@ -3419,6 +3428,7 @@ function selectSession(id, skipRender = false) {
     terminal = new window.Terminal({
       fontFamily: selectedFontFamily(),
       fontSize, scrollback: 10000, scrollSensitivity: 2,
+      macOptionClickForcesSelection: true,
       minimumContrastRatio: 6, // xterm halves the minimum for dim text.
     })
     fit = new window.FitAddon.FitAddon()

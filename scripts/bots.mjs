@@ -80,11 +80,11 @@ export function botConfig(input) {
 export function quotaScore(config, usage) {
   if (!usage || usage.unavailable || usage.signedIn === false) return null
   const get = (label) => usage.windows?.find((w) => w.label === label)?.remaining
-  const week = get('1w'),
+  const period = get('1w') ?? get('monthly'),
     five = get('5h')
-  if (!Number.isFinite(week) || week <= 0 || week < config.weekly) return null
+  if (!Number.isFinite(period) || period <= 0 || period < config.weekly) return null
   if (five !== undefined && (!Number.isFinite(five) || five <= 0 || five < config.five)) return null
-  return week * 101 + (five ?? 0)
+  return period * 101 + (five ?? 0)
 }
 
 export function cutoff(retention, now) {
@@ -762,6 +762,11 @@ export class Bots {
         result.error,
       )
     ) {
+      const active = this.active.get(bot.project)
+      if (active?.id === job.id && active.hassWrite) {
+        this.finish(bot, job, null, 'UTR-712: Check the Home Assistant action before manually resuming unfinished work.')
+        return
+      }
       attempts.push({ profile: profile.id, at: Date.now(), until: Date.now() + 5 * min })
       this.db.prepare("UPDATE bot_jobs SET attempt=?,status='queued' WHERE id=?").run(JSON.stringify(attempts), job.id)
       return

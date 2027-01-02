@@ -55,6 +55,7 @@ export class RemoteControl {
     const account = this.state.binding(project)
     if (!account) throw new Fault('UTR-063', 'Assign the project to an account before enabling Remote Control.', 409)
     const profile = this.state.profile(account)
+    if (profile.provider === 'grok') throw new Fault('UTR-241', 'This chat option is unavailable.')
     const record = { profile, status: 'starting', turns: new Set() }
     this.#projects.set(project, record)
     try {
